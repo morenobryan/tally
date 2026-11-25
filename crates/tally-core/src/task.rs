@@ -217,20 +217,19 @@ impl Task {
 
     /// Hides the task from active views until `until`, without changing its state.
     ///
-    /// The domain object has no separate clock, so `until` must be later than the
-    /// task's [`Task::updated_at`] instant; the snooze records `until` as the new
-    /// update instant.
+    /// `until` must be later than `now`. The audit instant [`Task::updated_at`]
+    /// records `now`, not the future wake-up time.
     ///
     /// # Errors
     ///
     /// Returns [`DomainError::SnoozeNotInFuture`] when `until` is not later than
-    /// the last recorded update.
-    pub fn snooze(&mut self, until: Timestamp) -> Result<(), DomainError> {
-        if until <= self.updated_at {
+    /// `now`.
+    pub fn snooze(&mut self, now: Timestamp, until: Timestamp) -> Result<(), DomainError> {
+        if until <= now {
             return Err(DomainError::SnoozeNotInFuture { until });
         }
         self.snooze_until = Some(until);
-        self.updated_at = until;
+        self.updated_at = now;
         Ok(())
     }
 
@@ -283,9 +282,10 @@ mod tests {
     #[test]
     fn snooze_does_not_change_state() {
         let mut t = Task::new("x", ts(10)).unwrap();
-        t.snooze(ts(99)).unwrap();
+        t.snooze(ts(20), ts(99)).unwrap();
         assert_eq!(t.state, State::Inbox);
         assert_eq!(t.snooze_until, Some(ts(99)));
+        assert_eq!(t.updated_at, ts(20));
     }
 
     #[test]
@@ -308,12 +308,13 @@ mod tests {
     fn snooze_rejects_a_time_that_is_not_in_the_future() {
         let mut t = Task::new("x", ts(10)).unwrap();
         assert!(matches!(
-            t.snooze(ts(10)),
+            t.snooze(ts(20), ts(20)),
             Err(DomainError::SnoozeNotInFuture { .. })
         ));
-        assert!(t.snooze(ts(5)).is_err());
+        assert!(t.snooze(ts(20), ts(19)).is_err());
         assert_eq!(t.state, State::Inbox);
         assert_eq!(t.snooze_until, None);
+        assert_eq!(t.updated_at, ts(10));
     }
 
     #[test]
