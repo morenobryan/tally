@@ -425,7 +425,7 @@ git commit -m "feat(store): encrypted database, migrations, keychain key"
 - Produces:
   `pub struct TaskStore { /* Connection */ }` with `pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError>`, `pub fn get(&self, id: &TaskId) -> Result<Option<Task>, StoreError>`, `pub fn all(&self) -> Result<Vec<Task>, StoreError>`, `pub fn events(&self) -> Result<Vec<Event>, StoreError>`.
   `pub enum SinkError { Backend(String) }` (owned by core, so core never depends on rusqlite).
-  `pub trait TaskSink { fn insert(&mut self, task: &Task) -> Result<(), SinkError>; fn update(&mut self, task: &Task) -> Result<(), SinkError>; fn append(&mut self, event: &Event) -> Result<(), SinkError>; }` in `tally-core::ports`; `TaskStore` implements it by mapping `StoreError` to `SinkError::Backend(e.to_string())`.
+  `pub trait TaskSink { fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>; fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>; }` in `tally-core::ports` (ruling R24: the row and its event commit in one transaction); `TaskStore` implements it by wrapping both writes in one SQL transaction and mapping `StoreError` to `SinkError::Backend(e.to_string())`.
   `pub struct Event { pub id: Ulid, pub task_id: Option<TaskId>, pub kind: EventKind, pub at: Timestamp, pub reason: Option<String>, pub before: Option<serde_json::Value>, pub after: Option<serde_json::Value> }`
   `pub enum EventKind { Captured, Completed, Dropped, Snoozed }`
 
@@ -575,7 +575,7 @@ git commit -m "feat(core): in-memory index, filters, and search"
   `pub enum Change { Captured(TaskId), Completed(TaskId), Dropped(TaskId), Snoozed(TaskId) }`
   `pub struct Controller<S: TaskSink> { /* index, sink, clock */ }` with `pub fn new(tasks: Vec<Task>, sink: S, clock: Box<dyn Clock>) -> Self`, `pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError>`, `pub fn tasks(&self, q: &Query) -> Vec<&Task>`, `pub fn get(&self, id: TaskId) -> Option<Task>`.
   Test-only accessors `#[cfg(test)] fn sink(&self) -> &S`, `#[cfg(test)] fn sink_mut(&mut self) -> &mut S`.
-  Durability rule: `dispatch` writes through the sink before returning; a sink error maps to `DomainError::Persistence(SinkError)` and leaves the index untouched.
+  Durability rule: `dispatch` calls `commit_insert`/`commit_update` before returning; a sink error maps to `DomainError::Persistence(SinkError)` and leaves the index untouched.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -636,7 +636,7 @@ git commit -m "feat(core): command controller"
 
 **Files:**
 - Create: `crates/tally-app/src/{main.rs,app.rs,view_model.rs,ui/mod.rs,ui/task_list.rs,ui/theme.rs}`
-- Modify: `crates/tally-app/Cargo.toml` (deps: `gpui` pinned rev, `tally-core`, `tally-store`, `tally-platform`, `jiff`)
+- Modify: `crates/tally-app/Cargo.toml` (deps: `gpui = "0.2.2"` from crates.io with `default-features = false`, `tally-core`, `tally-store`, `tally-platform`, `jiff`)
 
 **Interfaces:**
 - Consumes: `Controller`, `Query`, `TaskId`, `TaskStore`, `resolve_key`, `MacKeychain`.
@@ -671,11 +671,13 @@ Expected: FAIL — `TaskListViewModel` not found.
 
 - [ ] **Step 3: Implement the view model, then the GPUI view**
 
-Pin GPUI in `[workspace.dependencies]`:
+Pin GPUI in `[workspace.dependencies]` (ruling R10: published crate, not a git revision):
 
 ```toml
-gpui = { git = "https://github.com/zed-industries/zed", rev = "<record the revision you pin>" }
+gpui = { version = "0.2.2", default-features = false }
 ```
+
+If macOS linking needs the default features, re-enable only the ones required and record why. Remove `allow-git` from `deny.toml` once the git source is gone.
 
 The view renders `vm.rows` in a virtualized list, paints the selected row, and binds `j`/`k`/`↑`/`↓`, `Enter`, `⌘K`, `Esc`. No business logic in the view: every action goes through `handle_key` and `Controller::dispatch`. Store writes happen synchronously on the UI thread (measured at 1–2 ms). `vm_with_two_tasks` and `controller()` are `#[cfg(test)]` helpers in `view_model.rs`.
 
