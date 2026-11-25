@@ -96,7 +96,7 @@ git commit -m "chore: scaffold workspace with strict lints"
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `pub type Timestamp = jiff::Timestamp; pub type LocalDate = jiff::civil::Date;` in `tally-core::time`; `TaskId`, `State`, `Priority`, `Kind`, `Task`, `DomainError`; `Task::new(&str, Timestamp) -> Result<Task, DomainError>`, `Task::complete(Timestamp)`, `Task::drop_task(Timestamp)`, `Task::snooze(Timestamp)`, `Task::is_terminal() -> bool`.
+- Produces: `pub type Timestamp = jiff::Timestamp; pub type LocalDate = jiff::civil::Date;` in `tally-core::time`; `TaskId`, `State`, `Priority`, `Kind`, `Task`, `DomainError`; `Task::new(&str, Timestamp) -> Result<Task, DomainError>`, `Task::complete(Timestamp)`, `Task::drop_task(Timestamp)`, `Task::snooze(now: Timestamp, until: Timestamp)`, `Task::is_terminal() -> bool`, `Kind::default_estimate_min() -> u16` (deep 90, reactive 15, admin 30).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -132,7 +132,7 @@ fn complete_sets_timestamp_and_is_terminal() {
 #[test]
 fn snooze_does_not_change_state() {
     let mut t = Task::new("x", ts(10)).unwrap();
-    t.snooze(ts(99)).unwrap();
+    t.snooze(ts(10), ts(99)).unwrap();
     assert_eq!(t.state, State::Inbox);
     assert_eq!(t.snooze_until, Some(ts(99)));
 }
@@ -145,7 +145,7 @@ Expected: FAIL — `Task` not found.
 
 - [ ] **Step 3: Implement the types**
 
-`Task` fields exactly as the spec's v0 subset: `id`, `title`, `notes`, `state`, `priority`, `kind`, `due_on`, `deadline_on`, `estimate_min`, `snooze_until`, `started_at`, `completed_at`, `dropped_at`, `created_at`, `updated_at`. Derive `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`. `Priority` maps `P1..P4` to 1..4 for storage. Length check uses `title.graphemes(true).count()`.
+`Task` fields exactly as the spec's v0 subset: `id`, `title`, `notes`, `state`, `priority`, `kind`, `due_on`, `deadline_on`, `estimate_min`, `snooze_until`, `started_at`, `completed_at`, `dropped_at`, `created_at`, `updated_at`. Derive `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`. `Priority` maps `P1..P4` to 1..4 and `Kind` maps `Deep`/`Reactive`/`Admin` to 0/1/2 for storage. Length check uses `title.graphemes(true).count()`.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -510,7 +510,7 @@ git commit -m "feat(store): task repo and event log"
 #[test]
 fn snoozed_tasks_are_hidden_until_their_time() {
     let mut t = Task::new("later", ts(10)).unwrap();
-    t.snooze(ts(100)).unwrap();
+    t.snooze(ts(10), ts(100)).unwrap();
     let idx = TaskIndex::new([t.clone()]);
     assert!(idx.query(&q_at(ts(99))).is_empty());
     assert_eq!(idx.query(&q_at(ts(100))).len(), 1);
