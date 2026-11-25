@@ -130,6 +130,30 @@ impl TaskListView {
         }
     }
 
+    /// Files one capture line and rebuilds the cached rows before returning.
+    ///
+    /// The capture overlay calls this and closes only on `Ok`. On failure the
+    /// message is returned so the overlay can keep the typed text and show it
+    /// without losing anything.
+    pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        match self
+            .app
+            .controller
+            .dispatch(Command::Capture(text.to_owned()))
+        {
+            Ok(_) => {
+                self.refresh(cx);
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("could not capture the task: {error}");
+                self.notice = Some(message.clone());
+                cx.notify();
+                Err(message)
+            }
+        }
+    }
+
     fn edit_query(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) {
         let changed = if keystroke.key == "backspace" {
             self.app.view_model.backspace();

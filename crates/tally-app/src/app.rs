@@ -7,17 +7,26 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use async_channel::Sender;
 use gpui::{
-    Application, Bounds, Context, IntoElement, ParentElement, Render, Styled, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use jiff::Timestamp;
 use tally_core::{Controller, SystemClock};
 use tally_platform::MacKeychain;
+use tally_platform::hotkey::{
+    DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
+};
 use tally_store::{StoreError, TaskStore, resolve_key};
 
-use crate::ui::TaskListView;
+use crate::ui::{CaptureOverlayView, TaskListView};
 use crate::view_model::TaskListViewModel;
+
+/// Width of the capture overlay, in points.
+const CAPTURE_WIDTH: f32 = 560.0;
+/// Height of the capture overlay, in points.
+const CAPTURE_HEIGHT: f32 = 112.0;
 
 /// A failure that prevents the task list from opening.
 #[derive(Debug, Clone)]
@@ -146,7 +155,8 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
-/// Opens the task-list window and runs until it closes.
+/// Opens the task-list window, registers the capture hotkey, and runs until
+/// the last window closes.
 pub(crate) fn run(app: TallyApp) {
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
@@ -162,13 +172,122 @@ pub(crate) fn run(app: TallyApp) {
             cx.new(|cx| TaskListView::new(app, window, cx))
         });
         match opened {
-            Ok(_) => cx.activate(true),
+            Ok(window) => match window.update(cx, |_, _, cx| cx.entity()) {
+                Ok(list) => {
+                    install_hotkey(cx, &list);
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    eprintln!("tally: could not reach the task list view: {error}");
+                    std::process::exit(1);
+                }
+            },
             Err(error) => {
                 eprintln!("tally: could not open the window: {error}");
                 std::process::exit(1);
             }
         }
     });
+}
+
+/// Registers `Option+Space` and spawns the task that opens the overlay.
+///
+/// Registration failures (usually another app already owns the combination)
+/// are reported and the list stays usable. The hotkey callback runs on a
+/// background thread; it only wakes this task through a channel, so all GPUI
+/// work stays on the app thread.
+fn install_hotkey(cx: &App, list: &Entity<TaskListView>) {
+    let (sender, receiver) = async_channel::unbounded::<()>();
+    let handle = register_capture_hotkey(sender);
+    let target = list.downgrade();
+
+    cx.spawn(async move |cx| {
+        // Keeping the handle in the task keeps the Carbon registration alive.
+        let _hotkey = handle;
+        let mut overlay: Option<WindowHandle<CaptureOverlayView>> = None;
+        while receiver.recv().await.is_ok() {
+            if let Some(existing) = overlay {
+                if existing
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok()
+                {
+                    if cx.update(|app| app.activate(true)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                overlay = None;
+            }
+            let Ok(options) = cx.update(|app| capture_window_options(app)) else {
+                break;
+            };
+            let target = target.clone();
+            match cx.open_window(options, move |window, cx| {
+                cx.new(|cx| CaptureOverlayView::new(target, window, cx))
+            }) {
+                Ok(opened) => {
+                    overlay = Some(opened);
+                    // A non-activating panel cannot keep an input method's
+                    // composition context while another app is frontmost, so
+                    // activate Tally before focusing the field. v0 does not
+                    // restore the previous app on close.
+                    if cx.update(|app| app.activate(true)).is_err() {
+                        break;
+                    }
+                    if opened
+                        .update(cx, |_, window, _| window.activate_window())
+                        .is_err()
+                    {
+                        overlay = None;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("tally: could not open the capture overlay: {error}");
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// Parses and registers the default hotkey, reporting why it is unavailable.
+fn register_capture_hotkey(sender: Sender<()>) -> Option<HotkeyHandle> {
+    let result = HotkeySpec::parse(DEFAULT_CAPTURE_HOTKEY).and_then(|spec| {
+        register_hotkey(spec, move || {
+            // A full channel means a press is already pending; one is enough.
+            let _ = sender.try_send(());
+        })
+    });
+    match result {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("tally: global hotkey {DEFAULT_CAPTURE_HOTKEY} is unavailable: {error}");
+            None
+        }
+    }
+}
+
+/// The borderless, always-on-top, focused panel that capture opens over the
+/// current app.
+///
+/// `WindowKind::PopUp` is GPUI 0.2.2's closest option to a borderless panel:
+/// it uses `NSPanel` at pop-up level and joins all spaces. `titlebar: None`
+/// hides the title bar; the window is not movable or resizable so only the
+/// field is visible. The app itself is activated after opening (not by the
+/// panel) so input methods can compose; see [`install_hotkey`].
+fn capture_window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(CAPTURE_WIDTH), px(CAPTURE_HEIGHT)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    }
 }
 
 /// Shows the startup failure instead of exiting silently.

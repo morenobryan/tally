@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+global-hotkey = "0.10.0"
+macos-accessibility-client = "0.0.2"
 security-framework = "2.11.1"
 tally-store = { version = "0.1.0", path = "../tally-store" }
 

@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+async-channel = "2.5.0"
 gpui = { workspace = true }
 jiff = { version = "1.0.3" }
 tally-core = { version = "0.1.0", path = "../tally-core" }
