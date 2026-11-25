@@ -15,6 +15,7 @@
 //! which keeps every rule testable without a clock, a database, or a display.
 
 pub mod calendar;
+pub mod capture;
 pub mod error;
 pub mod ids;
 pub mod task;
@@ -24,6 +25,7 @@ pub mod time;
 pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
+pub use capture::{CaptureDraft, CaptureParse, parse_capture};
 pub use error::DomainError;
 pub use ids::TaskId;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
