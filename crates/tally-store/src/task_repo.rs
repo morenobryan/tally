@@ -25,6 +25,9 @@ const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, dea
 #[derive(Debug)]
 pub struct TaskStore {
     conn: Connection,
+    /// Test-only: panic after the task row and before its event (R9).
+    #[cfg(test)]
+    fault_after_row: bool,
 }
 
 impl TaskStore {
@@ -36,7 +39,23 @@ impl TaskStore {
     /// location, a schema from the future, or a database that is not encrypted.
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError> {
         let conn = crate::db::open(path, key)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            #[cfg(test)]
+            fault_after_row: false,
+        })
+    }
+
+    /// Test-only switch that simulates a crash between the task row and its
+    /// event, the exact window the transactional commit must cover (R24).
+    ///
+    /// The next [`TaskSink::commit_insert`] panics after writing the row. The
+    /// test catches the panic, drops the store, and reopens the file to prove
+    /// the transaction rolled back. Compiled only for unit tests, so it never
+    /// ships (R9).
+    #[cfg(test)]
+    pub(crate) const fn begin_fault_injection(&mut self) {
+        self.fault_after_row = true;
     }
 
     /// Returns the task with `id`, or `None` when no row matches.
@@ -130,6 +149,11 @@ impl TaskSink for TaskStore {
     fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         write_task(&tx, task).map_err(|error| sink_error(&error))?;
+        #[cfg(test)]
+        assert!(
+            !self.fault_after_row,
+            "injected crash after the task row, before the event"
+        );
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }
@@ -373,6 +397,37 @@ mod tests {
         store.insert(&t).unwrap();
         assert!(store.insert(&t).is_err()); // duplicate primary key
         assert_eq!(store.all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dropped_connection_mid_transaction_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut store = TaskStore::open(&path, &[6u8; 32]).unwrap();
+        store.begin_fault_injection();
+
+        let task = Task::new("partial", ts(1)).unwrap();
+        let event = Event {
+            id: TaskId::new().into(),
+            task_id: Some(task.id),
+            kind: EventKind::Captured,
+            at: ts(1),
+            reason: None,
+            before: None,
+            after: None,
+        };
+        // A process death between the two statements must not leave the
+        // transaction half-applied (R24). The panic unwinds out of
+        // `commit_insert`, dropping the transaction and rolling it back.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            TaskSink::commit_insert(&mut store, &task, &event)
+        }));
+        assert!(result.is_err(), "fault injection did not fire");
+        drop(store);
+
+        let reopened = TaskStore::open(&path, &[6u8; 32]).unwrap();
+        assert!(reopened.all().unwrap().is_empty(), "task row survived");
+        assert!(reopened.events().unwrap().is_empty(), "event survived");
     }
 
     proptest! {

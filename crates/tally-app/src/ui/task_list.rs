@@ -81,6 +81,7 @@ impl TaskListView {
         let TallyApp {
             controller,
             view_model,
+            ..
         } = &mut self.app;
         let action = view_model.handle_key_in_mode(key, search_focused, controller);
         match action {
@@ -176,6 +177,7 @@ impl TaskListView {
         let TallyApp {
             controller,
             view_model,
+            ..
         } = &mut self.app;
         view_model.refresh(controller, Timestamp::now());
         self.notice = self.app.view_model.error().map(str::to_owned);
@@ -205,6 +207,11 @@ impl TaskListView {
 
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // The first render is the startup finish line; later frames are not
+        // part of the cold-start budget.
+        if self.app.trace.mark_first_frame() {
+            self.app.trace.record();
+        }
         let theme = Theme::dark();
         let view_model = &self.app.view_model;
         let rows = Rc::clone(&view_model.display_rows);

@@ -15,11 +15,13 @@
 //! Tally's desktop shell: a thin GPUI layer over the core view model.
 
 mod app;
+mod startup;
 mod ui;
 mod view_model;
 
 fn main() {
-    match app::TallyApp::load() {
+    let started = std::time::Instant::now();
+    match app::TallyApp::load(started) {
         Ok(tally) => app::run(tally),
         Err(error) => {
             eprintln!("tally: {error}");

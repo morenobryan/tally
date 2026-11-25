@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use async_channel::Sender;
 use gpui::{
@@ -21,6 +22,7 @@ use tally_platform::hotkey::{
 use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, resolve_key};
 
+use crate::startup::StartupTrace;
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::TaskListViewModel;
 
@@ -112,25 +114,42 @@ impl fmt::Display for StartupError {
 pub(crate) struct TallyApp {
     pub(crate) controller: Controller<TaskStore>,
     pub(crate) view_model: TaskListViewModel,
+    /// Phase timings for the 100 ms cold-start budget.
+    pub(crate) trace: StartupTrace,
 }
 
 impl TallyApp {
     /// Opens the encrypted store, seeds the controller, and builds the list.
-    pub(crate) fn load() -> Result<Self, StartupError> {
+    ///
+    /// `started` is when `main` began; each phase is timed as it runs, and the
+    /// view records the first frame once it renders.
+    pub(crate) fn load(started: Instant) -> Result<Self, StartupError> {
+        let mut trace = StartupTrace::new(started);
+
         let path = database_path()?;
+        let key_started = Instant::now();
         let key = resolve_key(&MacKeychain::tally(), path.exists())
             .map_err(|error| StartupError::from_store(&error))?;
+        trace.key_ms = key_started.elapsed().as_millis();
+
+        let open_started = Instant::now();
         let store =
             TaskStore::open(&path, &key).map_err(|error| StartupError::from_store(&error))?;
+        trace.open_ms = open_started.elapsed().as_millis();
+
+        let index_started = Instant::now();
         let tasks = store
             .all()
             .map_err(|error| StartupError::from_store(&error))?;
         let controller = Controller::new(tasks, store, Box::new(SystemClock));
+        trace.index_ms = index_started.elapsed().as_millis();
+
         let mut view_model = TaskListViewModel::new();
         view_model.refresh(&controller, Timestamp::now());
         Ok(Self {
             controller,
             view_model,
+            trace,
         })
     }
 }
