@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 security-framework = "2.11.1"
-tally-store = { path = "../tally-store" }
+tally-store = { version = "0.1.0", path = "../tally-store" }
 
 [lints]
 workspace = true

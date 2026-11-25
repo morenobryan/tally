@@ -10,6 +10,15 @@ use tally_store::{KeyError, KeyProvider};
 /// `errSecItemNotFound` from `Security/SecBase.h`: no matching item exists.
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25_300;
 
+/// Keychain service name for the database key.
+///
+/// The app must use this constant (through [`MacKeychain::tally`]) rather than
+/// retyping the string: a typo would silently create a second keychain item.
+pub const SERVICE: &str = "dev.tally";
+
+/// Keychain account name for the database key.
+pub const ACCOUNT: &str = "db-key";
+
 /// Stores the 32-byte database key as a generic password.
 ///
 /// Production uses service `dev.tally` and account `db-key`; both are fields
@@ -20,6 +29,17 @@ pub struct MacKeychain {
     pub service: String,
     /// Keychain account name inside the service.
     pub account: String,
+}
+
+impl MacKeychain {
+    /// Returns the provider Tally uses for its database key.
+    #[must_use]
+    pub fn tally() -> Self {
+        Self {
+            service: SERVICE.to_owned(),
+            account: ACCOUNT.to_owned(),
+        }
+    }
 }
 
 impl KeyProvider for MacKeychain {
@@ -38,5 +58,17 @@ impl KeyProvider for MacKeychain {
     fn store(&self, key: &[u8; 32]) -> Result<(), KeyError> {
         set_generic_password(&self.service, &self.account, key)
             .map_err(|err| KeyError::Keychain { status: err.code() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tally_uses_the_pinned_service_and_account() {
+        let keychain = MacKeychain::tally();
+        assert_eq!(keychain.service, SERVICE);
+        assert_eq!(keychain.account, ACCOUNT);
     }
 }
