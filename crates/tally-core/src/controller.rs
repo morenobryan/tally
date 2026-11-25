@@ -1,0 +1,449 @@
+//! The command controller: the one seam between input and durable state.
+//!
+//! Every UI action funnels through [`Controller::dispatch`]. A command is
+//! applied to a copy of the task, written through the [`TaskSink`], recorded as
+//! exactly one [`Event`], and only then committed to the in-memory
+//! [`TaskIndex`]. A sink failure therefore leaves the index exactly as it was
+//! and returns [`DomainError::Persistence`].
+//!
+//! The sink has no transactions spanning a row write and an event append. If
+//! the row write succeeds and the append fails, the command reports the
+//! failure and the index stays put, but the row is already durable; a crash in
+//! that window can leave a task without its audit entry.
+
+use std::fmt;
+
+use serde_json::Value;
+
+use crate::capture::parse_capture;
+use crate::error::DomainError;
+use crate::ids::TaskId;
+use crate::index::TaskIndex;
+use crate::ports::{Event, EventKind, TaskSink};
+use crate::query::Query;
+use crate::task::Task;
+use crate::time::{Clock, Timestamp};
+
+/// One user intention, ready to be applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Parse one line of capture text and add the task it describes.
+    Capture(String),
+    /// Mark the task with this id done.
+    Complete(TaskId),
+    /// Abandon the task with this id.
+    Drop(TaskId),
+    /// Hide the task with this id until `until`.
+    Snooze {
+        /// Task to snooze.
+        id: TaskId,
+        /// Instant at which the task becomes visible again.
+        until: Timestamp,
+    },
+}
+
+/// What actually changed, for the caller to repaint with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// A new task exists.
+    Captured(TaskId),
+    /// A task became done.
+    Completed(TaskId),
+    /// A task was abandoned.
+    Dropped(TaskId),
+    /// A task was hidden until a later instant.
+    Snoozed(TaskId),
+}
+
+/// Applies commands to the domain and persists them before the index moves.
+pub struct Controller<S: TaskSink> {
+    index: TaskIndex,
+    sink: S,
+    clock: Box<dyn Clock>,
+}
+
+impl<S: TaskSink> fmt::Debug for Controller<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Controller")
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: TaskSink> Controller<S> {
+    /// Builds a controller whose index starts from `tasks`.
+    #[must_use]
+    pub fn new(tasks: Vec<Task>, sink: S, clock: Box<dyn Clock>) -> Self {
+        Self {
+            index: TaskIndex::new(tasks),
+            sink,
+            clock,
+        }
+    }
+
+    /// Applies `cmd`, durably, and reports what changed.
+    ///
+    /// The task and its event are written to the sink before the index is
+    /// updated. On a sink failure the index is untouched and the error is
+    /// [`DomainError::Persistence`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyTitle`] or [`DomainError::TitleTooLong`]
+    /// when a capture does not produce a valid task,
+    /// [`DomainError::InvalidTransition`] when a task cannot make the change,
+    /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
+    /// [`DomainError::NotFound`] when the task is not in the index, and
+    /// [`DomainError::Persistence`] when the sink fails.
+    pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
+        match cmd {
+            Command::Capture(input) => self.capture(&input),
+            Command::Complete(id) => self.transition(
+                id,
+                EventKind::Completed,
+                Change::Completed(id),
+                Task::complete,
+            ),
+            Command::Drop(id) => {
+                self.transition(id, EventKind::Dropped, Change::Dropped(id), Task::drop_task)
+            }
+            Command::Snooze { id, until } => {
+                self.transition(id, EventKind::Snoozed, Change::Snoozed(id), |task, now| {
+                    task.snooze(now, until)
+                })
+            }
+        }
+    }
+
+    /// Returns a copy of the task with `id`, or `None` when it is unknown.
+    #[must_use]
+    pub fn get(&self, id: TaskId) -> Option<Task> {
+        self.index.get(id).cloned()
+    }
+
+    /// Returns the tasks matching `q`, in the index's documented order.
+    #[must_use]
+    pub fn tasks(&self, q: &Query) -> Vec<&Task> {
+        self.index.query(q)
+    }
+
+    /// Test-only read access to the sink.
+    #[cfg(test)]
+    const fn sink(&self) -> &S {
+        &self.sink
+    }
+
+    /// Test-only write access to the sink.
+    #[cfg(test)]
+    const fn sink_mut(&mut self) -> &mut S {
+        &mut self.sink
+    }
+
+    fn capture(&mut self, input: &str) -> Result<Change, DomainError> {
+        let now = self.clock.now_utc();
+        let draft = parse_capture(input, self.clock.today())?.draft;
+
+        let mut task = Task::new(&draft.title, now)?;
+        task.priority = draft.priority;
+        task.kind = draft.kind;
+        task.due_on = draft.due_on;
+        task.deadline_on = draft.deadline_on;
+
+        self.sink.insert(&task)?;
+        self.append(
+            task.id,
+            EventKind::Captured,
+            None,
+            Some(snapshot(&task)),
+            now,
+        )?;
+        let id = task.id;
+        self.index.upsert(task);
+        Ok(Change::Captured(id))
+    }
+
+    fn transition(
+        &mut self,
+        id: TaskId,
+        kind: EventKind,
+        change: Change,
+        apply: impl FnOnce(&mut Task, Timestamp) -> Result<(), DomainError>,
+    ) -> Result<Change, DomainError> {
+        let now = self.clock.now_utc();
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        let before = snapshot(current);
+        let mut updated = current.clone();
+        apply(&mut updated, now)?;
+
+        self.sink.update(&updated)?;
+        self.append(id, kind, Some(before), Some(snapshot(&updated)), now)?;
+        self.index.upsert(updated);
+        Ok(change)
+    }
+
+    fn append(
+        &mut self,
+        task_id: TaskId,
+        kind: EventKind,
+        before: Option<Value>,
+        after: Option<Value>,
+        at: Timestamp,
+    ) -> Result<(), DomainError> {
+        let event = Event {
+            id: TaskId::new().into(),
+            task_id: Some(task_id),
+            kind,
+            at,
+            reason: None,
+            before,
+            after,
+        };
+        self.sink.append(&event)?;
+        Ok(())
+    }
+}
+
+/// Snapshots `task` for the audit log. A snapshot is diagnostic only, so a
+/// serialization failure degrades to JSON null instead of failing the command.
+fn snapshot(task: &Task) -> Value {
+    serde_json::to_value(task).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ports::{Event, SinkError, TaskSink};
+    use crate::test_support::*;
+    use crate::{
+        Change, Command, Controller, DomainError, EventKind, Priority, Query, State, Task, TaskId,
+    };
+
+    /// A sink whose task writes succeed but whose updates always fail.
+    #[derive(Debug, Default)]
+    struct UpdateFails {
+        inner: MemSink,
+    }
+
+    impl UpdateFails {
+        const fn inner(&self) -> &MemSink {
+            &self.inner
+        }
+    }
+
+    impl TaskSink for UpdateFails {
+        fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
+            self.inner.insert(task)
+        }
+
+        fn update(&mut self, _task: &Task) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
+        fn append(&mut self, event: &Event) -> Result<(), SinkError> {
+            self.inner.append(event)
+        }
+    }
+
+    #[test]
+    fn capture_parses_persists_and_indexes() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let change = c
+            .dispatch(Command::Capture("fix bug !p2 ~tomorrow".into()))
+            .unwrap();
+        let Change::Captured(id) = change else {
+            panic!("wrong change")
+        };
+        let t = c.get(id).unwrap();
+        assert_eq!(t.priority, Priority::P2);
+        assert_eq!(t.due_on, Some(date(2026, 11, 26)));
+        assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn completion_persists_before_returning() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::Complete(id)).unwrap();
+        assert_eq!(c.sink().stored(id).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn persistence_failure_surfaces_and_does_not_mutate_the_index() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        c.sink_mut().fail_next_insert();
+        let err = c.dispatch(Command::Capture("x".into()));
+        assert!(matches!(err, Err(DomainError::Persistence(_))));
+        assert_eq!(c.tasks(&q_at(ts(1))).len(), 0);
+    }
+
+    #[test]
+    fn capture_records_one_event_with_a_post_change_snapshot() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("fix bug !p2".into())).unwrap()
+        else {
+            unreachable!()
+        };
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.task_id, Some(id));
+        assert_eq!(event.kind, EventKind::Captured);
+        assert_eq!(event.at, clock.now);
+        assert_eq!(event.before, None);
+        let after = event.after.as_ref().unwrap();
+        assert_eq!(after["title"], "fix bug");
+        assert_eq!(after["priority"], "P2");
+    }
+
+    #[test]
+    fn completion_records_one_event_with_before_and_after_snapshots() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+
+        let change = c.dispatch(Command::Complete(id)).unwrap();
+        assert_eq!(change, Change::Completed(id));
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 2);
+        let event = &events[1];
+        assert_eq!(event.task_id, Some(id));
+        assert_eq!(event.kind, EventKind::Completed);
+        assert_eq!(event.before.as_ref().unwrap()["state"], "inbox");
+        assert_eq!(event.after.as_ref().unwrap()["state"], "done");
+        assert_eq!(c.get(id).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn drop_persists_and_records_one_event() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+
+        let change = c.dispatch(Command::Drop(id)).unwrap();
+        assert_eq!(change, Change::Dropped(id));
+        assert_eq!(c.sink().stored(id).unwrap().state, State::Dropped);
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, EventKind::Dropped);
+        assert!(events[1].before.is_some());
+        assert!(events[1].after.is_some());
+    }
+
+    #[test]
+    fn snooze_uses_the_clock_instant_and_hides_the_task_until_then() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        let until = ts_within(date(2026, 11, 26), 9, 0);
+
+        let change = c.dispatch(Command::Snooze { id, until }).unwrap();
+        assert_eq!(change, Change::Snoozed(id));
+
+        let stored = c.sink().stored(id).unwrap();
+        assert_eq!(stored.snooze_until, Some(until));
+        assert_eq!(stored.state, State::Inbox);
+        assert_eq!(stored.updated_at, clock.now);
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), 0);
+        assert_eq!(c.get(id).unwrap().snooze_until, Some(until));
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, EventKind::Snoozed);
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_index_and_the_event_log_untouched() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = Controller::new(vec![], UpdateFails::default(), Box::new(clock));
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+
+        let err = c.dispatch(Command::Complete(id));
+        assert!(matches!(err, Err(DomainError::Persistence(_))));
+        assert_eq!(c.get(id).unwrap().state, State::Inbox);
+        assert_eq!(c.sink().inner().stored(id).unwrap().state, State::Inbox);
+        assert_eq!(c.sink().inner().events().len(), 1);
+    }
+
+    #[test]
+    fn commands_naming_an_unknown_task_are_not_found() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let ghost = TaskId::new();
+
+        assert_eq!(
+            c.dispatch(Command::Complete(ghost)),
+            Err(DomainError::NotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::Drop(ghost)),
+            Err(DomainError::NotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::Snooze {
+                id: ghost,
+                until: ts(100)
+            }),
+            Err(DomainError::NotFound(ghost))
+        );
+        assert_eq!(c.sink().events().len(), 0);
+        assert_eq!(c.tasks(&q_at(ts(1))).len(), 0);
+    }
+
+    #[test]
+    fn an_invalid_transition_changes_nothing() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::Complete(id)).unwrap();
+
+        let err = c.dispatch(Command::Complete(id));
+        assert!(matches!(err, Err(DomainError::InvalidTransition { .. })));
+        assert_eq!(c.sink().stored(id).unwrap().state, State::Done);
+        assert_eq!(c.sink().events().len(), 2);
+    }
+
+    #[test]
+    fn a_rejected_capture_persists_nothing() {
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+
+        let err = c.dispatch(Command::Capture(" !p1 ".into()));
+        assert_eq!(err, Err(DomainError::EmptyTitle));
+        assert_eq!(c.sink().events().len(), 0);
+        assert_eq!(c.tasks(&q_at(ts(1))).len(), 0);
+    }
+
+    #[test]
+    fn new_seeds_the_index_and_tasks_delegates_to_the_index() {
+        let mut done = Task::new("done", ts(1)).unwrap();
+        done.complete(ts(2)).unwrap();
+        let inbox = Task::new("inbox", ts(1)).unwrap();
+        let c = controller_with(
+            vec![done.clone(), inbox.clone()],
+            FixedClock::at(date(2026, 11, 25)),
+        );
+
+        assert_eq!(c.get(inbox.id), Some(inbox));
+        assert_eq!(c.get(TaskId::new()), None);
+
+        let q = Query {
+            states: vec![State::Done],
+            ..q_at(ts(10))
+        };
+        let titles: Vec<&str> = c.tasks(&q).iter().map(|task| task.title.as_str()).collect();
+        assert_eq!(titles, ["done"]);
+    }
+}

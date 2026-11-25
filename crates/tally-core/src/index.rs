@@ -55,6 +55,14 @@ impl TaskIndex {
         }
     }
 
+    /// Returns the task with `id`, or `None` when it is not in the index.
+    #[must_use]
+    pub fn get(&self, id: TaskId) -> Option<&Task> {
+        self.by_id
+            .get(&id)
+            .and_then(|&position| self.tasks.get(position))
+    }
+
     /// Returns the tasks matching `q`, in the documented total order.
     ///
     /// An empty [`Query::states`] means every state. Future snoozes are hidden
@@ -273,6 +281,15 @@ mod tests {
 
         idx.remove(crate::ids::TaskId::new());
         assert_eq!(idx.query(&q_at(ts(10))).len(), 0);
+    }
+
+    #[test]
+    fn get_returns_a_task_by_id_and_none_for_unknown_ids() {
+        let task = titled("first", 1);
+        let idx = TaskIndex::new([task.clone()]);
+
+        assert_eq!(idx.get(task.id), Some(&task));
+        assert_eq!(idx.get(crate::ids::TaskId::new()), None);
     }
 
     proptest! {

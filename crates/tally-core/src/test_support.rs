@@ -2,9 +2,12 @@
 
 use jiff::tz::TimeZone;
 
+use crate::controller::Controller;
 use crate::ids::TaskId;
+use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
+pub use crate::time::FixedClock;
 use crate::time::{LocalDate, Timestamp};
 
 /// Builds a calendar date from its year, month, and day.
@@ -75,6 +78,70 @@ const fn state_rank(state: State) -> u8 {
         State::Done => 3,
         State::Dropped => 4,
     }
+}
+
+/// A [`TaskSink`] that keeps every write in memory.
+///
+/// `insert` can be made to fail once, which lets a test prove the controller
+/// reports a persistence failure without changing the index.
+#[derive(Debug, Default)]
+pub struct MemSink {
+    inserted: Vec<Task>,
+    updated: Vec<Task>,
+    events: Vec<Event>,
+    fail_insert: bool,
+}
+
+impl MemSink {
+    /// Returns the task with `id` as the sink last saw it.
+    ///
+    /// An update wins over the original insert.
+    #[must_use]
+    pub fn stored(&self, id: TaskId) -> Option<&Task> {
+        self.updated
+            .iter()
+            .rev()
+            .find(|task| task.id == id)
+            .or_else(|| self.inserted.iter().rev().find(|task| task.id == id))
+    }
+
+    /// Returns the events appended so far, oldest first.
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// Makes the next [`TaskSink::insert`] fail.
+    pub const fn fail_next_insert(&mut self) {
+        self.fail_insert = true;
+    }
+}
+
+impl TaskSink for MemSink {
+    fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
+        if self.fail_insert {
+            self.fail_insert = false;
+            return Err(SinkError::Backend("injected insert failure".into()));
+        }
+        self.inserted.push(task.clone());
+        Ok(())
+    }
+
+    fn update(&mut self, task: &Task) -> Result<(), SinkError> {
+        self.updated.push(task.clone());
+        Ok(())
+    }
+
+    fn append(&mut self, event: &Event) -> Result<(), SinkError> {
+        self.events.push(event.clone());
+        Ok(())
+    }
+}
+
+/// Builds a controller over `tasks` with an in-memory sink and `clock`.
+#[must_use]
+pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
+    Controller::new(tasks, MemSink::default(), Box::new(clock))
 }
 
 /// Builds an inbox task whose priority is `p` counted from zero: 0 is
