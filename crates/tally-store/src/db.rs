@@ -11,8 +11,9 @@ use crate::migrations::MIGRATIONS;
 /// Opens the encrypted database at `path`, creating it if it does not exist.
 ///
 /// The key is applied before any statement reads the file, encryption is
-/// verified, WAL and foreign keys are enabled, and pending migrations run.
-/// The caller owns the connection; closing it is the last write barrier.
+/// verified, WAL, full synchronous commits, and foreign keys are enabled, and
+/// pending migrations run. The caller owns the connection; closing it is the
+/// last write barrier.
 ///
 /// # Errors
 ///
@@ -30,6 +31,11 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     verify_key(&conn)?;
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(map_sqlite_error)?;
+    // FULL makes every commit fsync the WAL before returning, so a successful
+    // capture/complete/drop/snooze write survives a crash. Do not let a build
+    // default (which may be NORMAL in WAL mode) weaken that guarantee.
+    conn.execute_batch("PRAGMA synchronous = FULL;")
         .map_err(map_sqlite_error)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(map_sqlite_error)?;

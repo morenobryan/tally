@@ -53,19 +53,24 @@ impl TaskStore {
         raw.map(decode_task).transpose()
     }
 
-    /// Returns every task ordered by creation instant and then id.
+    /// Returns every task ordered chronologically by creation instant, then id.
+    ///
+    /// The sort happens after decoding because RFC 3339 text is not
+    /// fixed-width: a timestamp without a fraction sorts after one with a
+    /// fraction of the same second when compared as text.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
     pub fn all(&self) -> Result<Vec<Task>, StoreError> {
-        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at, id");
+        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], RawTask::from_row)?;
         let mut tasks = Vec::new();
         for row in rows {
             tasks.push(decode_task(row?)?);
         }
+        tasks.sort_by_key(|task| (task.created_at, task.id));
         Ok(tasks)
     }
 
@@ -329,7 +334,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn store_round_trip_is_lossless(title in "\\PC{1,80}") {
+        fn store_round_trip_is_lossless(title in "\\S{1,80}") {
             let dir = tempfile::tempdir().unwrap();
             let mut store = TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap();
             let mut t = Task::new(&title, ts(1)).unwrap();
@@ -339,6 +344,48 @@ mod tests {
             prop_assert_eq!(stored.title, t.title);
             prop_assert_eq!(stored.notes.as_deref(), Some(title.as_str()));
         }
+    }
+
+    #[test]
+    fn all_orders_chronologically_across_fractional_widths_and_ties_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+
+        let mut whole = Task::new("whole", ts(1)).unwrap();
+        whole.created_at = "2026-01-01T10:00:00Z".parse().unwrap();
+        let mut half = Task::new("half", ts(1)).unwrap();
+        half.created_at = "2026-01-01T10:00:00.500Z".parse().unwrap();
+        let mut twelfth = Task::new("twelfth", ts(1)).unwrap();
+        twelfth.created_at = "2026-01-01T10:00:00.12Z".parse().unwrap();
+        let mut twelfth_precise = Task::new("twelfth-precise", ts(1)).unwrap();
+        twelfth_precise.created_at = "2026-01-01T10:00:00.1205Z".parse().unwrap();
+        let mut half_tie = Task::new("half-tie", ts(1)).unwrap();
+        half_tie.created_at = "2026-01-01T10:00:00.500Z".parse().unwrap();
+        let mut twelfth_tie = Task::new("twelfth-tie", ts(1)).unwrap();
+        twelfth_tie.created_at = "2026-01-01T10:00:00.12Z".parse().unwrap();
+
+        // Insert out of order; `all()` must sort by instant, then id.
+        for task in [
+            &half_tie,
+            &twelfth_precise,
+            &whole,
+            &twelfth_tie,
+            &half,
+            &twelfth,
+        ] {
+            store.insert(task).unwrap();
+        }
+
+        let expected = [
+            whole.id,
+            twelfth.id,
+            twelfth_tie.id,
+            twelfth_precise.id,
+            half.id,
+            half_tie.id,
+        ];
+        let actual: Vec<_> = store.all().unwrap().iter().map(|task| task.id).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

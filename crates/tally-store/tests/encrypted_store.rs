@@ -13,6 +13,20 @@
 use tally_store::{StaticKeyProvider, StoreError, open, resolve_key};
 
 #[test]
+fn opening_the_database_enables_full_synchronous_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let conn = open(&path, &[7u8; 32]).unwrap();
+    let synchronous: i64 = conn
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        synchronous, 2,
+        "commits must fsync the WAL before returning"
+    );
+}
+
+#[test]
 fn wrong_key_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
