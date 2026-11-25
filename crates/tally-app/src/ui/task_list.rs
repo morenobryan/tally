@@ -9,11 +9,11 @@ use gpui::{
     ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Priority, Task, TaskId, Timestamp};
+use tally_core::{Command, Priority, Task, TaskId, Timestamp};
 
 use crate::app::TallyApp;
 use crate::ui::theme::Theme;
-use crate::view_model::{ViewAction, ViewKey};
+use crate::view_model::{ViewAction, ViewKey, snooze_until_tomorrow_nine};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
@@ -61,6 +61,7 @@ impl TaskListView {
             "down" => Some(ViewKey::Down),
             "enter" => Some(ViewKey::Enter),
             "escape" => Some(ViewKey::Escape),
+            "s" if !self.search_focused => Some(ViewKey::Snooze),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
             _ => None,
@@ -90,11 +91,36 @@ impl TaskListView {
                 self.refresh(cx);
                 return;
             }
+            Some(ViewAction::Snooze(id)) => {
+                self.snooze(id, cx);
+                return;
+            }
             None => {}
         }
         self.notice = self.app.view_model.error().map(str::to_owned);
         self.reveal_selection();
         cx.notify();
+    }
+
+    /// Snoozes `id` until tomorrow at 09:00, then rebuilds the visible list.
+    fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
+        let until = match snooze_until_tomorrow_nine(self.app.controller.today()) {
+            Ok(until) => until,
+            Err(error) => {
+                self.notice = Some(format!(
+                    "could not work out tomorrow's snooze time: {error}"
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        match self.app.controller.dispatch(Command::Snooze { id, until }) {
+            Ok(_) => self.refresh(cx),
+            Err(error) => {
+                self.notice = Some(format!("could not snooze the task: {error}"));
+                cx.notify();
+            }
+        }
     }
 
     fn edit_query(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) {
@@ -357,6 +383,7 @@ fn footer(theme: Theme) -> impl IntoElement {
         .text_color(theme.muted)
         .child("j / k or ↑ ↓ move")
         .child("↵ complete")
+        .child("s snooze")
         .child("⌘K search")
 }
 

@@ -18,7 +18,7 @@ use crate::index::TaskIndex;
 use crate::ports::{Event, EventKind, TaskSink};
 use crate::query::Query;
 use crate::task::Task;
-use crate::time::{Clock, Timestamp};
+use crate::time::{Clock, LocalDate, Timestamp};
 
 /// One user intention, ready to be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +121,12 @@ impl<S: TaskSink> Controller<S> {
     #[must_use]
     pub fn tasks(&self, q: &Query) -> Vec<&Task> {
         self.index.query(q)
+    }
+
+    /// Returns the current local civil date from the injected clock.
+    #[must_use]
+    pub fn today(&self) -> LocalDate {
+        self.clock.today()
     }
 
     /// Test-only read access to the sink.
@@ -436,5 +442,11 @@ mod tests {
         };
         let titles: Vec<&str> = c.tasks(&q).iter().map(|task| task.title.as_str()).collect();
         assert_eq!(titles, ["done"]);
+    }
+
+    #[test]
+    fn today_delegates_to_the_injected_clock() {
+        let c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        assert_eq!(c.today(), date(2026, 11, 25));
     }
 }

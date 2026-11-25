@@ -3,10 +3,27 @@
 //! The GPUI view owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
-use tally_core::{Command, Controller, Query, State, TaskId, TaskSink, Timestamp};
+use tally_core::{Command, Controller, LocalDate, Query, State, TaskId, TaskSink, Timestamp};
 
 /// The task states a fast list shows: everything still open.
 const OPEN_STATES: [State; 3] = [State::Inbox, State::Active, State::Waiting];
+
+/// Returns tomorrow at 09:00 in the machine's local timezone.
+///
+/// This is the v0 snooze target: one small policy, kept out of the view.
+///
+/// # Errors
+///
+/// Returns [`jiff::Error`] only if `today` is at the edge of the calendar range
+/// or that local civil time cannot be resolved. Neither is reachable from the
+/// current date.
+pub(crate) fn snooze_until_tomorrow_nine(today: LocalDate) -> Result<Timestamp, jiff::Error> {
+    let tomorrow = today.tomorrow()?;
+    Ok(tomorrow
+        .at(9, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())?
+        .timestamp())
+}
 
 /// One keystroke the list understands, independent of the GUI toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +38,8 @@ pub(crate) enum ViewKey {
     CmdK,
     /// Clear the search and return focus to the list.
     Escape,
+    /// Hide the selected task until tomorrow at 09:00.
+    Snooze,
 }
 
 /// What the view should do after a key was handled.
@@ -32,6 +51,8 @@ pub(crate) enum ViewAction {
     FocusSearch,
     /// The search was cleared; focus belongs back on the list.
     ClearSearch,
+    /// Snooze the task with this id until tomorrow at 09:00.
+    Snooze(TaskId),
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -107,6 +128,7 @@ impl TaskListViewModel {
                 self.query.clear();
                 Some(ViewAction::ClearSearch)
             }
+            ViewKey::Snooze => self.selected.map(ViewAction::Snooze),
         }
     }
 
@@ -298,6 +320,24 @@ mod tests {
     }
 
     #[test]
+    fn a_snoozed_task_leaves_the_list_after_refresh() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        let first = vm.selected.unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        let until = snooze_until_tomorrow_nine(date(2026, 11, 25)).unwrap();
+        controller
+            .dispatch(Command::Snooze { id: first, until })
+            .unwrap();
+
+        vm.refresh(&controller, now());
+
+        assert!(!vm.rows.contains(&first));
+        assert_eq!(vm.selected, Some(second));
+    }
+
+    #[test]
     fn down_and_up_move_one_row_and_clamp_at_the_ends() {
         let mut vm = vm_with_two_tasks();
         let first = vm.rows.first().copied().unwrap();
@@ -426,6 +466,29 @@ mod tests {
 
         assert_eq!(action, Some(ViewAction::FocusSearch));
         assert_eq!(vm.query, "keep");
+    }
+
+    #[test]
+    fn snooze_asks_the_view_to_snooze_the_selected_row_and_keeps_it_selected() {
+        let mut vm = vm_with_two_tasks();
+        let selected = vm.selected.unwrap();
+
+        let action = vm.handle_key(ViewKey::Snooze, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::Snooze(selected)));
+        assert_eq!(vm.selected, Some(selected));
+        assert_eq!(vm.rows.len(), 2, "the view model does not dispatch snooze");
+    }
+
+    #[test]
+    fn snooze_until_tomorrow_nine_is_nine_local_on_the_next_day() {
+        let today = date(2026, 11, 25);
+
+        let until = snooze_until_tomorrow_nine(today).unwrap();
+        let local = until.to_zoned_datetime(jiff::tz::TimeZone::system());
+
+        assert_eq!(local.date(), date(2026, 11, 26));
+        assert_eq!(local.time(), jiff::civil::time(9, 0, 0, 0));
     }
 
     #[test]
