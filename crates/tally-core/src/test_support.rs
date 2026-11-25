@@ -2,12 +2,27 @@
 
 use jiff::tz::TimeZone;
 
+use crate::ids::TaskId;
+use crate::query::Query;
+use crate::task::{Priority, State, Task};
 use crate::time::{LocalDate, Timestamp};
 
 /// Builds a calendar date from its year, month, and day.
 #[must_use]
 pub const fn date(y: i16, m: i8, d: i8) -> LocalDate {
     jiff::civil::date(y, m, d)
+}
+
+/// Builds an instant `millis` milliseconds after the UNIX epoch.
+///
+/// # Panics
+///
+/// Panics only when `millis` falls outside the range representable by
+/// [`Timestamp`], which no test value does.
+#[must_use]
+#[allow(clippy::expect_used)]
+pub fn ts(millis: i64) -> Timestamp {
+    Timestamp::from_millisecond(millis).expect("test instants are representable")
 }
 
 /// Builds an instant at `hour`:`minute` UTC on `date`.
@@ -23,4 +38,61 @@ pub fn ts_within(date: LocalDate, hour: i8, minute: i8) -> Timestamp {
         .to_zoned_datetime(TimeZone::UTC)
         .expect("UTC civil datetimes are unambiguous")
         .timestamp()
+}
+
+/// Builds an unfiltered query at `now` that hides future snoozes.
+#[must_use]
+pub const fn q_at(now: Timestamp) -> Query {
+    Query {
+        states: Vec::new(),
+        text: None,
+        include_snoozed: false,
+        now,
+    }
+}
+
+/// Returns the documented ordering key for `task`.
+///
+/// The third element is the raw due date. The index places `None` after every
+/// date, so compare this key only where the due dates are uniform, as the
+/// ordering property test does.
+#[must_use]
+pub const fn sort_key(task: &Task) -> (u8, u8, Option<LocalDate>, Timestamp, TaskId) {
+    (
+        state_rank(task.state),
+        task.priority.as_u8(),
+        task.due_on,
+        task.created_at,
+        task.id,
+    )
+}
+
+const fn state_rank(state: State) -> u8 {
+    match state {
+        State::Inbox => 0,
+        State::Active => 1,
+        State::Waiting => 2,
+        State::Done => 3,
+        State::Dropped => 4,
+    }
+}
+
+/// Builds an inbox task whose priority is `p` counted from zero: 0 is
+/// [`Priority::P1`], 1 is P2, 2 is P3, and anything else is P4.
+///
+/// # Panics
+///
+/// Panics only if the fixed test title is rejected, which cannot happen.
+#[must_use]
+#[allow(clippy::expect_used)]
+pub fn task_with_priority(p: u8) -> Task {
+    let priority = match p {
+        0 => Priority::P1,
+        1 => Priority::P2,
+        2 => Priority::P3,
+        _ => Priority::P4,
+    };
+    let mut task = Task::new("task", ts(10)).expect("the fixed test title is valid");
+    task.priority = priority;
+    task
 }
