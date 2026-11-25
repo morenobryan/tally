@@ -18,9 +18,12 @@
 
 pub mod db;
 pub mod error;
+pub mod event_repo;
 pub mod key;
 mod migrations;
+pub mod task_repo;
 
 pub use db::{ensure_schema, open};
 pub use error::StoreError;
 pub use key::{KeyError, KeyProvider, StaticKeyProvider, resolve_key};
+pub use task_repo::TaskStore;

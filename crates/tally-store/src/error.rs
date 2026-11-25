@@ -43,4 +43,18 @@ pub enum StoreError {
     /// A key provider failed.
     #[error(transparent)]
     Keychain(#[from] KeyError),
+
+    /// A stored value was not in the format this version of Tally expects.
+    #[error("column {column} contains a value this version cannot read")]
+    Corrupt {
+        /// Name of the column whose value could not be decoded.
+        column: &'static str,
+    },
+
+    /// A write targeted a row that does not exist.
+    #[error("no task with id {id} exists")]
+    NotFound {
+        /// Identifier that was looked up.
+        id: String,
+    },
 }

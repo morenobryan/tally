@@ -742,6 +742,7 @@ dependencies = [
  "jiff",
  "proptest",
  "serde",
+ "serde_json",
  "thiserror",
  "ulid",
  "unicode-segmentation",
@@ -760,8 +761,10 @@ name = "tally-store"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "proptest",
  "rusqlite",
  "serde_json",
+ "tally-core",
  "tempfile",
  "thiserror",
 ]

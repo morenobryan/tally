@@ -18,6 +18,7 @@ pub mod calendar;
 pub mod capture;
 pub mod error;
 pub mod ids;
+pub mod ports;
 pub mod task;
 pub mod time;
 
@@ -28,6 +29,7 @@ pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, parse_capture};
 pub use error::DomainError;
 pub use ids::TaskId;
+pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp};
 

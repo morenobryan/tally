@@ -1,0 +1,109 @@
+//! Ports the domain needs from the outside world.
+//!
+//! Persistence is injected through [`TaskSink`], so `tally-core` never depends
+//! on a database driver. The store implements the port and reports its own
+//! failures as [`SinkError::Backend`].
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use ulid::Ulid;
+
+use crate::ids::TaskId;
+use crate::task::Task;
+use crate::time::Timestamp;
+
+/// Something that went wrong while persisting a change.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SinkError {
+    /// The backing store refused or failed the write.
+    #[error("persistence backend error: {0}")]
+    Backend(String),
+}
+
+/// The kind of change an [`Event`] records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    /// A task was captured.
+    Captured,
+    /// A task was completed.
+    Completed,
+    /// A task was dropped.
+    Dropped,
+    /// A task was snoozed.
+    Snoozed,
+}
+
+/// One entry in the append-only audit log.
+///
+/// Events are written alongside the change they describe and are never edited
+/// afterwards; later slices use them for undo and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// Stable identifier of the event itself.
+    pub id: Ulid,
+    /// Task the event concerns, when it is about a single task.
+    pub task_id: Option<TaskId>,
+    /// What happened.
+    pub kind: EventKind,
+    /// When it happened, as supplied by the caller.
+    pub at: Timestamp,
+    /// Optional human-readable explanation.
+    pub reason: Option<String>,
+    /// Task snapshot before the change.
+    pub before: Option<serde_json::Value>,
+    /// Task snapshot after the change.
+    pub after: Option<serde_json::Value>,
+}
+
+/// The domain's write port to durable storage.
+pub trait TaskSink {
+    /// Stores a task that does not exist yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot write the row.
+    fn insert(&mut self, task: &Task) -> Result<(), SinkError>;
+
+    /// Rewrites an existing task, including clearing optional fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot find or write the
+    /// row.
+    fn update(&mut self, task: &Task) -> Result<(), SinkError>;
+
+    /// Appends an event to the audit log.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot append the event.
+    fn append(&mut self, event: &Event) -> Result<(), SinkError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::json;
+
+    #[test]
+    fn event_kind_serializes_lowercase() {
+        assert_eq!(
+            serde_json::to_value(EventKind::Captured).unwrap(),
+            json!("captured")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Completed).unwrap(),
+            json!("completed")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Dropped).unwrap(),
+            json!("dropped")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Snoozed).unwrap(),
+            json!("snoozed")
+        );
+    }
+}

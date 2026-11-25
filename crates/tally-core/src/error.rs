@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use crate::ports::SinkError;
 use crate::task::State;
 use crate::time::Timestamp;
 
@@ -36,4 +37,8 @@ pub enum DomainError {
         /// Rejected wake-up instant.
         until: Timestamp,
     },
+
+    /// The persistence port failed the write.
+    #[error("could not persist the change: {0}")]
+    Persistence(#[from] SinkError),
 }

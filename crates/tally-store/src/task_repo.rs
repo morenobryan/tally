@@ -1,0 +1,485 @@
+//! Task rows and the [`TaskSink`] implementation backed by `SQLCipher`.
+//!
+//! Column encodings are pinned by the schema migration: dates are
+//! `YYYY-MM-DD`, timestamps are RFC 3339, `state` is lowercase, `priority` is
+//! `1..=4`, and `kind` is `0..=2`. A value that does not decode is reported as
+//! [`StoreError::Corrupt`] rather than defaulted, so a damaged row is never
+//! silently rewritten.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use tally_core::{
+    Event, Kind, LocalDate, Priority, SinkError, State, Task, TaskId, TaskSink, Timestamp,
+};
+
+use crate::error::StoreError;
+use crate::event_repo;
+
+/// All task columns, in the order [`RawTask::from_row`] expects them.
+const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
+     estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at";
+
+/// Reads and writes tasks in the encrypted database.
+#[derive(Debug)]
+pub struct TaskStore {
+    conn: Connection,
+}
+
+impl TaskStore {
+    /// Opens the database at `path` and returns a repository over it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`crate::open`]: a wrong key, an unwritable
+    /// location, a schema from the future, or a database that is not encrypted.
+    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError> {
+        let conn = crate::db::open(path, key)?;
+        Ok(Self { conn })
+    }
+
+    /// Returns the task with `id`, or `None` when no row matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn get(&self, id: &TaskId) -> Result<Option<Task>, StoreError> {
+        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1");
+        let raw = self
+            .conn
+            .query_row(&sql, [id.to_string()], RawTask::from_row)
+            .optional()?;
+        raw.map(decode_task).transpose()
+    }
+
+    /// Returns every task ordered by creation instant and then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all(&self) -> Result<Vec<Task>, StoreError> {
+        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at, id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], RawTask::from_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            tasks.push(decode_task(row?)?);
+        }
+        Ok(tasks)
+    }
+
+    /// Returns the event log, newest last, in insertion order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn events(&self) -> Result<Vec<Event>, StoreError> {
+        event_repo::read_all(&self.conn)
+    }
+}
+
+impl TaskSink for TaskStore {
+    fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
+        insert_task(&mut self.conn, task).map_err(|error| SinkError::Backend(error.to_string()))
+    }
+
+    fn update(&mut self, task: &Task) -> Result<(), SinkError> {
+        update_task(&mut self.conn, task).map_err(|error| SinkError::Backend(error.to_string()))
+    }
+
+    fn append(&mut self, event: &Event) -> Result<(), SinkError> {
+        event_repo::append(&self.conn, event).map_err(|error| SinkError::Backend(error.to_string()))
+    }
+}
+
+/// Inserts `task` atomically; a duplicate id leaves no partial row.
+fn insert_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            task.id.to_string(),
+            task.title,
+            task.notes,
+            state_str(task.state),
+            task.priority.as_u8(),
+            task.kind.as_u8(),
+            task.due_on.map(|date| date.to_string()),
+            task.deadline_on.map(|date| date.to_string()),
+            task.estimate_min,
+            task.snooze_until.map(|at| at.to_string()),
+            task.started_at.map(|at| at.to_string()),
+            task.completed_at.map(|at| at.to_string()),
+            task.dropped_at.map(|at| at.to_string()),
+            task.created_at.to_string(),
+            task.updated_at.to_string(),
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Rewrites every non-key column of `task`, clearing absent options to NULL.
+fn update_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    let changed = tx.execute(
+        "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
+         due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
+         completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14 WHERE id = ?15",
+        params![
+            task.title,
+            task.notes,
+            state_str(task.state),
+            task.priority.as_u8(),
+            task.kind.as_u8(),
+            task.due_on.map(|date| date.to_string()),
+            task.deadline_on.map(|date| date.to_string()),
+            task.estimate_min,
+            task.snooze_until.map(|at| at.to_string()),
+            task.started_at.map(|at| at.to_string()),
+            task.completed_at.map(|at| at.to_string()),
+            task.dropped_at.map(|at| at.to_string()),
+            task.created_at.to_string(),
+            task.updated_at.to_string(),
+            task.id.to_string(),
+        ],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            id: task.id.to_string(),
+        });
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// A task row before decoding, so type conversion happens outside rusqlite.
+struct RawTask {
+    id: String,
+    title: String,
+    notes: Option<String>,
+    state: String,
+    priority: i64,
+    kind: i64,
+    due_on: Option<String>,
+    deadline_on: Option<String>,
+    estimate_min: Option<i64>,
+    snooze_until: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    dropped_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl RawTask {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            notes: row.get(2)?,
+            state: row.get(3)?,
+            priority: row.get(4)?,
+            kind: row.get(5)?,
+            due_on: row.get(6)?,
+            deadline_on: row.get(7)?,
+            estimate_min: row.get(8)?,
+            snooze_until: row.get(9)?,
+            started_at: row.get(10)?,
+            completed_at: row.get(11)?,
+            dropped_at: row.get(12)?,
+            created_at: row.get(13)?,
+            updated_at: row.get(14)?,
+        })
+    }
+}
+
+fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
+    Ok(Task {
+        id: raw.id.parse().map_err(|_| corrupt("id"))?,
+        title: raw.title,
+        notes: raw.notes,
+        state: decode_state(&raw.state)?,
+        priority: decode_priority(raw.priority)?,
+        kind: decode_kind(raw.kind)?,
+        due_on: decode_date(raw.due_on.as_deref(), "due_on")?,
+        deadline_on: decode_date(raw.deadline_on.as_deref(), "deadline_on")?,
+        estimate_min: decode_estimate(raw.estimate_min)?,
+        snooze_until: decode_timestamp(raw.snooze_until.as_deref(), "snooze_until")?,
+        started_at: decode_timestamp(raw.started_at.as_deref(), "started_at")?,
+        completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
+        dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
+        created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
+        updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
+    })
+}
+
+fn decode_state(value: &str) -> Result<State, StoreError> {
+    match value {
+        "inbox" => Ok(State::Inbox),
+        "active" => Ok(State::Active),
+        "waiting" => Ok(State::Waiting),
+        "done" => Ok(State::Done),
+        "dropped" => Ok(State::Dropped),
+        _ => Err(corrupt("state")),
+    }
+}
+
+fn decode_priority(value: i64) -> Result<Priority, StoreError> {
+    u8::try_from(value)
+        .ok()
+        .and_then(Priority::from_u8)
+        .ok_or_else(|| corrupt("priority"))
+}
+
+fn decode_kind(value: i64) -> Result<Kind, StoreError> {
+    u8::try_from(value)
+        .ok()
+        .and_then(Kind::from_u8)
+        .ok_or_else(|| corrupt("kind"))
+}
+
+fn decode_estimate(value: Option<i64>) -> Result<Option<u16>, StoreError> {
+    value
+        .map(|minutes| u16::try_from(minutes).map_err(|_| corrupt("estimate_min")))
+        .transpose()
+}
+
+fn decode_date(value: Option<&str>, column: &'static str) -> Result<Option<LocalDate>, StoreError> {
+    value
+        .map(|text| text.parse().map_err(|_| corrupt(column)))
+        .transpose()
+}
+
+fn decode_timestamp(
+    value: Option<&str>,
+    column: &'static str,
+) -> Result<Option<Timestamp>, StoreError> {
+    value
+        .map(|text| text.parse().map_err(|_| corrupt(column)))
+        .transpose()
+}
+
+fn decode_required_timestamp(value: &str, column: &'static str) -> Result<Timestamp, StoreError> {
+    value.parse().map_err(|_| corrupt(column))
+}
+
+const fn state_str(state: State) -> &'static str {
+    match state {
+        State::Inbox => "inbox",
+        State::Active => "active",
+        State::Waiting => "waiting",
+        State::Done => "done",
+        State::Dropped => "dropped",
+    }
+}
+
+const fn corrupt(column: &'static str) -> StoreError {
+    StoreError::Corrupt { column }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tally_core::test_support::date;
+    use tally_core::{
+        Event, EventKind, Kind, Priority, SinkError, State, Task, TaskSink, Timestamp,
+    };
+
+    use crate::error::StoreError;
+
+    use proptest::prelude::*;
+
+    fn ts(millis: i64) -> Timestamp {
+        Timestamp::from_millisecond(millis).unwrap()
+    }
+
+    fn open(dir: &tempfile::TempDir) -> TaskStore {
+        TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap()
+    }
+
+    #[test]
+    fn round_trips_every_task_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut t = Task::new("unicode 日本語 👨‍👩‍👧‍👦", ts(1)).unwrap();
+        t.priority = Priority::P2;
+        t.kind = Kind::Reactive;
+        t.due_on = Some(date(2026, 12, 1));
+        t.estimate_min = Some(15);
+        t.snooze_until = Some(ts(500));
+        t.notes = Some("line one\nline two".into());
+        store.insert(&t).unwrap();
+        assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+    }
+
+    #[test]
+    fn failed_write_leaves_no_partial_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("x", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        assert!(store.insert(&t).is_err()); // duplicate primary key
+        assert_eq!(store.all().unwrap().len(), 1);
+    }
+
+    proptest! {
+        #[test]
+        fn store_round_trip_is_lossless(title in "\\PC{1,80}") {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap();
+            let mut t = Task::new(&title, ts(1)).unwrap();
+            t.notes = Some(title.clone());
+            store.insert(&t).unwrap();
+            let stored = store.get(&t.id).unwrap().unwrap();
+            prop_assert_eq!(stored.title, t.title);
+            prop_assert_eq!(stored.notes.as_deref(), Some(title.as_str()));
+        }
+    }
+
+    #[test]
+    fn update_rewrites_every_mutable_column_and_clears_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut t = Task::new("before", ts(1)).unwrap();
+        t.notes = Some("note".into());
+        t.state = State::Active;
+        t.priority = Priority::P1;
+        t.kind = Kind::Deep;
+        t.due_on = Some(date(2026, 1, 2));
+        t.deadline_on = Some(date(2026, 2, 3));
+        t.estimate_min = Some(45);
+        t.snooze_until = Some(ts(100));
+        t.started_at = Some(ts(2));
+        t.completed_at = Some(ts(3));
+        t.dropped_at = Some(ts(4));
+        t.updated_at = ts(5);
+        store.insert(&t).unwrap();
+
+        let mut changed = t.clone();
+        changed.title = "after".into();
+        changed.notes = None;
+        changed.state = State::Waiting;
+        changed.priority = Priority::P4;
+        changed.kind = Kind::Admin;
+        changed.due_on = None;
+        changed.deadline_on = None;
+        changed.estimate_min = None;
+        changed.snooze_until = None;
+        changed.started_at = None;
+        changed.completed_at = None;
+        changed.dropped_at = None;
+        changed.created_at = ts(9);
+        changed.updated_at = ts(10);
+        store.update(&changed).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap(), Some(changed));
+    }
+
+    #[test]
+    fn updating_a_missing_task_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("ghost", ts(1)).unwrap();
+        let err = store.update(&t).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("no task with id")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.all().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_malformed_state_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at) \
+                 VALUES (?1,'x','bogus',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt { column: "state" })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_timestamp_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at) \
+                 VALUES (?1,'x','inbox',4,2,'yesterday','1970-01-01T00:00:00Z')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "created_at"
+            })
+        ));
+    }
+
+    #[test]
+    fn stores_pinned_discriminants_and_text_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut t = Task::new("pinned", ts(1)).unwrap();
+        t.priority = Priority::P1;
+        t.kind = Kind::Deep;
+        t.state = State::Done;
+        t.due_on = Some(date(2026, 12, 1));
+        store.insert(&t).unwrap();
+
+        let (priority, kind, state, due_on, created_at): (i64, i64, String, String, String) = store
+            .conn
+            .query_row(
+                "SELECT priority, kind, state, due_on, created_at FROM tasks WHERE id = ?1",
+                [t.id.to_string()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!((priority, kind), (1, 0));
+        assert_eq!(state, "done");
+        assert_eq!(due_on, "2026-12-01");
+        assert_eq!(created_at, ts(1).to_string());
+    }
+
+    #[test]
+    fn task_store_reads_the_event_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let event = Event {
+            id: tally_core::TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::Captured,
+            at: ts(1),
+            reason: None,
+            before: None,
+            after: None,
+        };
+        store.append(&event).unwrap();
+        assert_eq!(store.events().unwrap(), vec![event]);
+    }
+}
