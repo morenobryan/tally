@@ -158,3 +158,14 @@ fn resolve_key_refuses_a_key_without_a_database() {
         Err(StoreError::DanglingKey)
     ));
 }
+
+#[test]
+fn debug_output_never_contains_the_database_key() {
+    let provider = StaticKeyProvider::some([0xAB; 32]);
+    let rendered = format!("{provider:?}");
+    assert!(rendered.contains("<redacted>"));
+    assert!(
+        !rendered.contains(&"ab".repeat(32)),
+        "Debug leaked the key: {rendered}"
+    );
+}

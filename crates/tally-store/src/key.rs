@@ -60,9 +60,17 @@ pub trait KeyProvider {
 ///
 /// Tests must never touch the real keychain, so they use this provider. It is
 /// also handy for recovery flows that already have the key in hand.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct StaticKeyProvider {
     key: Mutex<Option<[u8; 32]>>,
+}
+
+impl core::fmt::Debug for StaticKeyProvider {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Never format the key itself: debug output reaches logs, `dbg!`, and
+        // panic messages, which are exactly the places key material must not go.
+        f.write_str("StaticKeyProvider { key: <redacted> }")
+    }
 }
 
 impl StaticKeyProvider {
