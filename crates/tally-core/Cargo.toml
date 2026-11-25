@@ -5,6 +5,15 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+jiff = { version = "1.0.3", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+ulid = { version = "3.0.0", features = ["serde"] }
+unicode-segmentation = "1.13.3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+insta = "1.49.0"
+proptest = "1.12.0"
