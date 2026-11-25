@@ -107,8 +107,7 @@ impl Kind {
 
     /// Returns the planner's default effort estimate in minutes for this kind.
     #[must_use]
-    #[allow(clippy::trivially_copy_pass_by_ref)] // Signature fixed by the plan.
-    pub const fn default_estimate_min(&self) -> u16 {
+    pub const fn default_estimate_min(self) -> u16 {
         match self {
             Self::Deep => 90,
             Self::Reactive => 15,
