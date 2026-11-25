@@ -156,8 +156,12 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
-/// Opens the task-list window, registers the capture hotkey, and runs until
-/// the last window closes.
+/// Opens the task-list window, registers the capture hotkey, and runs the
+/// GPUI event loop.
+///
+/// The loop keeps running after the list window closes: the hidden capture
+/// window (and the app itself) outlive it, so "last window" is not a quit
+/// condition here.
 pub(crate) fn run(app: TallyApp) {
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
@@ -221,6 +225,17 @@ fn install_hotkey(cx: &mut App, list: &Entity<TaskListView>) {
                         {
                             if cx.update(|app| app.activate(true)).is_err() {
                                 break;
+                            }
+                            // A second hotkey can arrive while another app is
+                            // active. Activating Tally can leave the list window
+                            // key, so make the panel key again exactly as the
+                            // first-show path does; otherwise typing lands in
+                            // the list's search field.
+                            if existing
+                                .update(cx, |_, window, _| window.activate_window())
+                                .is_err()
+                            {
+                                visible = None;
                             }
                             continue;
                         }

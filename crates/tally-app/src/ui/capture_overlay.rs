@@ -161,7 +161,10 @@ impl CaptureOverlayView {
     /// Files the field through the task list, then closes only on success.
     ///
     /// A failed capture puts the text back and keeps the overlay open, so the
-    /// person can retry or copy their input. Composing text is never filed.
+    /// person can retry or copy their input. If the list window is closed
+    /// (GPUI keeps the app alive, but the list entity is gone), the text is
+    /// restored and a notice asks for the list to be reopened. Composing text
+    /// is never filed.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.state.composing {
             return;
@@ -170,7 +173,9 @@ impl CaptureOverlayView {
             return;
         };
         let Some(target) = self.target.upgrade() else {
-            self.finish(window);
+            self.state.text = text;
+            self.notice = Some("the task list is closed — reopen it to save this".to_owned());
+            cx.notify();
             return;
         };
         match target.update(cx, |list, cx| list.capture(&text, cx)) {
