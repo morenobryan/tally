@@ -11,15 +11,27 @@
 
 use std::ops::Range;
 
+use async_channel::Sender;
 use gpui::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, GlobalElementId, IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels,
     Render, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, div,
     fill, point, prelude::*, px, relative, size,
 };
+use tally_platform::FrontmostApp;
 
 use crate::ui::TaskListView;
 use crate::ui::theme::Theme;
+
+/// Messages the overlay and the hotkey listener send to the window manager
+/// task in [`app`](crate::app).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureEvent {
+    /// The global hotkey was pressed.
+    Hotkey,
+    /// The overlay window has closed and can be replaced.
+    Closed,
+}
 
 /// The text field's contents and whether an input method is composing.
 ///
@@ -57,17 +69,22 @@ impl CaptureState {
 /// The root view of the capture overlay window.
 pub(crate) struct CaptureOverlayView {
     target: WeakEntity<TaskListView>,
+    /// Where the window manager task listens for "the window closed".
+    events: Sender<CaptureEvent>,
     focus: FocusHandle,
     state: CaptureState,
     /// Byte range of the input method's marked text, if any.
     marked: Option<Range<usize>>,
     notice: Option<String>,
+    /// Application to reactivate when this window closes.
+    previous: Option<FrontmostApp>,
 }
 
 impl CaptureOverlayView {
     /// Builds the overlay, focuses its field, and remembers where to file.
     pub(crate) fn new(
         target: WeakEntity<TaskListView>,
+        events: Sender<CaptureEvent>,
         window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> Self {
@@ -75,11 +92,45 @@ impl CaptureOverlayView {
         window.focus(&focus);
         Self {
             target,
+            events,
             focus,
             state: CaptureState::default(),
             marked: None,
             notice: None,
+            previous: None,
         }
+    }
+
+    /// Clears the field and remembers the app to return focus to.
+    ///
+    /// The window is pre-created hidden, so this runs right before it is
+    /// ordered front.
+    pub(crate) fn prepare(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        previous: Option<FrontmostApp>,
+    ) {
+        self.state = CaptureState::default();
+        self.marked = None;
+        self.notice = None;
+        self.previous = previous;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    /// Closes the overlay and hands focus back to the previous application.
+    ///
+    /// The window manager task replaces the closed window from
+    /// [`CaptureEvent::Closed`], so the next press is fast again.
+    fn finish(&mut self, window: &mut Window) {
+        window.remove_window();
+        if let Some(previous) = self.previous.take()
+            && !previous.activate()
+        {
+            eprintln!("tally: could not return focus to the previous application");
+        }
+        let _ = self.events.try_send(CaptureEvent::Closed);
     }
 
     fn on_key_down(
@@ -91,7 +142,7 @@ impl CaptureOverlayView {
         match event.keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
-                window.remove_window();
+                self.finish(window);
             }
             "enter" => {
                 cx.stop_propagation();
@@ -119,11 +170,11 @@ impl CaptureOverlayView {
             return;
         };
         let Some(target) = self.target.upgrade() else {
-            window.remove_window();
+            self.finish(window);
             return;
         };
         match target.update(cx, |list, cx| list.capture(&text, cx)) {
-            Ok(()) => window.remove_window(),
+            Ok(()) => self.finish(window),
             Err(message) => {
                 self.state.text = text;
                 self.notice = Some(message);

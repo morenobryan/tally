@@ -11,7 +11,9 @@
 //! macOS integration for Tally: the keychain key, the global hotkey, and
 //! Accessibility permission checks.
 
+pub mod frontmost;
 pub mod hotkey;
 pub mod keychain;
 
+pub use frontmost::FrontmostApp;
 pub use keychain::MacKeychain;

@@ -4989,6 +4989,8 @@ version = "0.1.0"
 dependencies = [
  "global-hotkey",
  "macos-accessibility-client",
+ "objc2",
+ "objc2-app-kit",
  "security-framework 2.11.1",
  "tally-store",
 ]

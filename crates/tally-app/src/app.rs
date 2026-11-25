@@ -9,18 +9,19 @@ use std::path::PathBuf;
 
 use async_channel::Sender;
 use gpui::{
-    App, Application, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, AsyncApp, Bounds, Context, Entity, IntoElement, ParentElement, Render,
+    Styled, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
+    prelude::*, px, rgb, size,
 };
 use jiff::Timestamp;
 use tally_core::{Controller, SystemClock};
-use tally_platform::MacKeychain;
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
+use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, resolve_key};
 
-use crate::ui::{CaptureOverlayView, TaskListView};
+use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::TaskListViewModel;
 
 /// Width of the capture overlay, in points.
@@ -190,59 +191,80 @@ pub(crate) fn run(app: TallyApp) {
     });
 }
 
-/// Registers `Option+Space` and spawns the task that opens the overlay.
+/// Registers `Option+Space` and spawns the task that manages the overlay.
 ///
 /// Registration failures (usually another app already owns the combination)
 /// are reported and the list stays usable. The hotkey callback runs on a
 /// background thread; it only wakes this task through a channel, so all GPUI
 /// work stays on the app thread.
-fn install_hotkey(cx: &App, list: &Entity<TaskListView>) {
-    let (sender, receiver) = async_channel::unbounded::<()>();
-    let handle = register_capture_hotkey(sender);
+///
+/// One overlay window is created hidden at startup. A press focuses and
+/// orders it front; its close sends [`CaptureEvent::Closed`], which creates
+/// the next hidden window. Window creation thus stays off the hotkey path.
+fn install_hotkey(cx: &mut App, list: &Entity<TaskListView>) {
+    let (sender, receiver) = async_channel::unbounded::<CaptureEvent>();
+    let handle = register_capture_hotkey(sender.clone());
     let target = list.downgrade();
+    let mut ready = open_overlay(cx, &target, &sender, false);
 
     cx.spawn(async move |cx| {
         // Keeping the handle in the task keeps the Carbon registration alive.
         let _hotkey = handle;
-        let mut overlay: Option<WindowHandle<CaptureOverlayView>> = None;
-        while receiver.recv().await.is_ok() {
-            if let Some(existing) = overlay {
-                if existing
-                    .update(cx, |_, window, _| window.activate_window())
-                    .is_ok()
-                {
+        let mut visible: Option<WindowHandle<CaptureOverlayView>> = None;
+        while let Ok(event) = receiver.recv().await {
+            match event {
+                CaptureEvent::Hotkey => {
+                    if let Some(existing) = visible {
+                        if existing
+                            .update(cx, |_, window, _| window.activate_window())
+                            .is_ok()
+                        {
+                            if cx.update(|app| app.activate(true)).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        visible = None;
+                    }
+
+                    let handle = ready
+                        .take()
+                        .map_or_else(|| open_overlay_async(cx, &target, &sender, true), Some);
+                    let Some(handle) = handle else {
+                        continue;
+                    };
+
+                    // Record the app to return to before Tally takes focus.
+                    let previous = FrontmostApp::current();
+                    // Order the panel front first; this is what the person
+                    // sees, and it does not require activating Tally.
+                    let prepared = handle.update(cx, |view, window, cx| {
+                        view.prepare(window, cx, previous);
+                        window.activate_window();
+                    });
+                    if prepared.is_err() {
+                        continue;
+                    }
+                    // Input methods need an active app, so activate Tally
+                    // after the panel is visible.
                     if cx.update(|app| app.activate(true)).is_err() {
                         break;
                     }
-                    continue;
-                }
-                overlay = None;
-            }
-            let Ok(options) = cx.update(|app| capture_window_options(app)) else {
-                break;
-            };
-            let target = target.clone();
-            match cx.open_window(options, move |window, cx| {
-                cx.new(|cx| CaptureOverlayView::new(target, window, cx))
-            }) {
-                Ok(opened) => {
-                    overlay = Some(opened);
-                    // A non-activating panel cannot keep an input method's
-                    // composition context while another app is frontmost, so
-                    // activate Tally before focusing the field. v0 does not
-                    // restore the previous app on close.
-                    if cx.update(|app| app.activate(true)).is_err() {
-                        break;
-                    }
-                    if opened
+                    // Activating may move key status to the main list window.
+                    if handle
                         .update(cx, |_, window, _| window.activate_window())
                         .is_err()
                     {
-                        overlay = None;
+                        visible = None;
+                        continue;
                     }
+                    visible = Some(handle);
                 }
-                Err(error) => {
-                    eprintln!("tally: could not open the capture overlay: {error}");
+                CaptureEvent::Closed => {
+                    visible = None;
+                    if ready.is_none() {
+                        ready = open_overlay_async(cx, &target, &sender, false);
+                    }
                 }
             }
         }
@@ -250,12 +272,59 @@ fn install_hotkey(cx: &App, list: &Entity<TaskListView>) {
     .detach();
 }
 
+/// Creates the overlay window on the app thread.
+///
+/// `visible == false` creates it off screen with neither focus nor an order
+/// front; a later `Window::activate_window` shows it.
+fn open_overlay(
+    cx: &mut App,
+    target: &WeakEntity<TaskListView>,
+    events: &Sender<CaptureEvent>,
+    visible: bool,
+) -> Option<WindowHandle<CaptureOverlayView>> {
+    let options = capture_window_options(cx, visible);
+    let target = target.clone();
+    let events = events.clone();
+    match cx.open_window(options, move |window, cx| {
+        cx.new(|cx| CaptureOverlayView::new(target, events, window, cx))
+    }) {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("tally: could not create the capture overlay: {error}");
+            None
+        }
+    }
+}
+
+/// [`open_overlay`] for the foreground task that owns the app context.
+fn open_overlay_async(
+    cx: &AsyncApp,
+    target: &WeakEntity<TaskListView>,
+    events: &Sender<CaptureEvent>,
+    visible: bool,
+) -> Option<WindowHandle<CaptureOverlayView>> {
+    let Ok(options) = cx.update(|app| capture_window_options(app, visible)) else {
+        return None;
+    };
+    let target = target.clone();
+    let events = events.clone();
+    match cx.open_window(options, move |window, cx| {
+        cx.new(|cx| CaptureOverlayView::new(target, events, window, cx))
+    }) {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("tally: could not create the capture overlay: {error}");
+            None
+        }
+    }
+}
+
 /// Parses and registers the default hotkey, reporting why it is unavailable.
-fn register_capture_hotkey(sender: Sender<()>) -> Option<HotkeyHandle> {
+fn register_capture_hotkey(sender: Sender<CaptureEvent>) -> Option<HotkeyHandle> {
     let result = HotkeySpec::parse(DEFAULT_CAPTURE_HOTKEY).and_then(|spec| {
         register_hotkey(spec, move || {
             // A full channel means a press is already pending; one is enough.
-            let _ = sender.try_send(());
+            let _ = sender.try_send(CaptureEvent::Hotkey);
         })
     });
     match result {
@@ -273,15 +342,15 @@ fn register_capture_hotkey(sender: Sender<()>) -> Option<HotkeyHandle> {
 /// `WindowKind::PopUp` is GPUI 0.2.2's closest option to a borderless panel:
 /// it uses `NSPanel` at pop-up level and joins all spaces. `titlebar: None`
 /// hides the title bar; the window is not movable or resizable so only the
-/// field is visible. The app itself is activated after opening (not by the
+/// field is visible. The app itself is activated after showing (not by the
 /// panel) so input methods can compose; see [`install_hotkey`].
-fn capture_window_options(cx: &App) -> WindowOptions {
+fn capture_window_options(cx: &App, visible: bool) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(CAPTURE_WIDTH), px(CAPTURE_HEIGHT)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
-        focus: true,
-        show: true,
+        focus: visible,
+        show: visible,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
