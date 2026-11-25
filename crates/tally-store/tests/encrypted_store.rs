@@ -10,7 +10,12 @@
     clippy::indexing_slicing
 )]
 
-use tally_store::{StaticKeyProvider, StoreError, open, resolve_key};
+use tally_core::{Event, EventKind, SinkError, Task, TaskId, TaskSink, Timestamp};
+use tally_store::{StaticKeyProvider, StoreError, TaskStore, open, resolve_key};
+
+fn ts(millis: i64) -> Timestamp {
+    Timestamp::from_millisecond(millis).unwrap()
+}
 
 #[test]
 fn opening_the_database_enables_full_synchronous_commits() {
@@ -147,6 +152,35 @@ fn schema_newer_than_this_binary_is_refused() {
             supported: 1
         })
     ));
+}
+
+#[test]
+fn a_failed_event_append_rolls_back_the_task_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+
+    let first = Task::new("first", ts(1)).unwrap();
+    let event = Event {
+        id: TaskId::new().into(),
+        task_id: Some(first.id),
+        kind: EventKind::Captured,
+        at: ts(1),
+        reason: None,
+        before: None,
+        after: None,
+    };
+    store.commit_insert(&first, &event).unwrap();
+
+    // Reusing the event id makes the append fail after the row write.
+    let second = Task::new("second", ts(2)).unwrap();
+    let err = store.commit_insert(&second, &event);
+    assert!(
+        matches!(err, Err(SinkError::Backend(_))),
+        "a duplicate event id must fail the commit: {err:?}"
+    );
+    assert!(store.get(&second.id).unwrap().is_none());
+    assert_eq!(store.all().unwrap().len(), 1);
+    assert_eq!(store.events().unwrap(), vec![event]);
 }
 
 #[test]

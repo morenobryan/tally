@@ -1,15 +1,11 @@
 //! The command controller: the one seam between input and durable state.
 //!
 //! Every UI action funnels through [`Controller::dispatch`]. A command is
-//! applied to a copy of the task, written through the [`TaskSink`], recorded as
-//! exactly one [`Event`], and only then committed to the in-memory
-//! [`TaskIndex`]. A sink failure therefore leaves the index exactly as it was
-//! and returns [`DomainError::Persistence`].
-//!
-//! The sink has no transactions spanning a row write and an event append. If
-//! the row write succeeds and the append fails, the command reports the
-//! failure and the index stays put, but the row is already durable; a crash in
-//! that window can leave a task without its audit entry.
+//! applied to a copy of the task, and the task plus its audit event are
+//! committed to the [`TaskSink`] in one atomic write (R24). Only after that
+//! succeeds is the in-memory [`TaskIndex`] updated. A sink failure therefore
+//! leaves the index exactly as it was and returns
+//! [`DomainError::Persistence`].
 
 use std::fmt;
 
@@ -83,9 +79,9 @@ impl<S: TaskSink> Controller<S> {
 
     /// Applies `cmd`, durably, and reports what changed.
     ///
-    /// The task and its event are written to the sink before the index is
-    /// updated. On a sink failure the index is untouched and the error is
-    /// [`DomainError::Persistence`].
+    /// The task and its event are committed to the sink in one atomic write
+    /// before the index is updated. On a sink failure the index is untouched
+    /// and the error is [`DomainError::Persistence`].
     ///
     /// # Errors
     ///
@@ -149,14 +145,14 @@ impl<S: TaskSink> Controller<S> {
         task.due_on = draft.due_on;
         task.deadline_on = draft.deadline_on;
 
-        self.sink.insert(&task)?;
-        self.append(
-            task.id,
+        let event = audit_event(
+            Some(task.id),
             EventKind::Captured,
+            now,
             None,
             Some(snapshot(&task)),
-            now,
-        )?;
+        );
+        self.sink.commit_insert(&task, &event)?;
         let id = task.id;
         self.index.upsert(task);
         Ok(Change::Captured(id))
@@ -177,31 +173,29 @@ impl<S: TaskSink> Controller<S> {
         let mut updated = current.clone();
         apply(&mut updated, now)?;
 
-        self.sink.update(&updated)?;
-        self.append(id, kind, Some(before), Some(snapshot(&updated)), now)?;
+        let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
+        self.sink.commit_update(&updated, &event)?;
         self.index.upsert(updated);
         Ok(change)
     }
+}
 
-    fn append(
-        &mut self,
-        task_id: TaskId,
-        kind: EventKind,
-        before: Option<Value>,
-        after: Option<Value>,
-        at: Timestamp,
-    ) -> Result<(), DomainError> {
-        let event = Event {
-            id: TaskId::new().into(),
-            task_id: Some(task_id),
-            kind,
-            at,
-            reason: None,
-            before,
-            after,
-        };
-        self.sink.append(&event)?;
-        Ok(())
+/// Builds one audit entry, with a fresh monotonic id.
+fn audit_event(
+    task_id: Option<TaskId>,
+    kind: EventKind,
+    at: Timestamp,
+    before: Option<Value>,
+    after: Option<Value>,
+) -> Event {
+    Event {
+        id: TaskId::new().into(),
+        task_id,
+        kind,
+        at,
+        reason: None,
+        before,
+        after,
     }
 }
 
@@ -232,16 +226,12 @@ mod tests {
     }
 
     impl TaskSink for UpdateFails {
-        fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
-            self.inner.insert(task)
+        fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_insert(task, event)
         }
 
-        fn update(&mut self, _task: &Task) -> Result<(), SinkError> {
+        fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
             Err(SinkError::Backend("injected update failure".into()))
-        }
-
-        fn append(&mut self, event: &Event) -> Result<(), SinkError> {
-            self.inner.append(event)
         }
     }
 
@@ -277,6 +267,7 @@ mod tests {
         let err = c.dispatch(Command::Capture("x".into()));
         assert!(matches!(err, Err(DomainError::Persistence(_))));
         assert_eq!(c.tasks(&q_at(ts(1))).len(), 0);
+        assert_eq!(c.sink().events().len(), 0);
     }
 
     #[test]

@@ -82,8 +82,8 @@ const fn state_rank(state: State) -> u8 {
 
 /// A [`TaskSink`] that keeps every write in memory.
 ///
-/// `insert` can be made to fail once, which lets a test prove the controller
-/// reports a persistence failure without changing the index.
+/// A commit can be made to fail once, which lets a test prove the controller
+/// reports a persistence failure without changing the index or the log.
 #[derive(Debug, Default)]
 pub struct MemSink {
     inserted: Vec<Task>,
@@ -111,28 +111,25 @@ impl MemSink {
         &self.events
     }
 
-    /// Makes the next [`TaskSink::insert`] fail.
+    /// Makes the next [`TaskSink::commit_insert`] fail as a whole.
     pub const fn fail_next_insert(&mut self) {
         self.fail_insert = true;
     }
 }
 
 impl TaskSink for MemSink {
-    fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
+    fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
         if self.fail_insert {
             self.fail_insert = false;
             return Err(SinkError::Backend("injected insert failure".into()));
         }
         self.inserted.push(task.clone());
+        self.events.push(event.clone());
         Ok(())
     }
 
-    fn update(&mut self, task: &Task) -> Result<(), SinkError> {
+    fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
         self.updated.push(task.clone());
-        Ok(())
-    }
-
-    fn append(&mut self, event: &Event) -> Result<(), SinkError> {
         self.events.push(event.clone());
         Ok(())
     }

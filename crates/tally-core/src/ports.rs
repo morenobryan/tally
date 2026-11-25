@@ -3,6 +3,9 @@
 //! Persistence is injected through [`TaskSink`], so `tally-core` never depends
 //! on a database driver. The store implements the port and reports its own
 //! failures as [`SinkError::Backend`].
+//!
+//! A task write and its audit event are always one command: the sink must
+//! commit both or neither, so the log can never disagree with the task rows.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -57,28 +60,27 @@ pub struct Event {
 }
 
 /// The domain's write port to durable storage.
+///
+/// Both methods commit the task row and its event together. A partial write is
+/// not observable to the caller: the implementation either makes both visible
+/// or reports [`SinkError`] with neither visible.
 pub trait TaskSink {
-    /// Stores a task that does not exist yet.
+    /// Stores a task that does not exist yet together with its event.
     ///
     /// # Errors
     ///
-    /// Returns [`SinkError`] when the backing store cannot write the row.
-    fn insert(&mut self, task: &Task) -> Result<(), SinkError>;
+    /// Returns [`SinkError`] when the backing store cannot write the row or the
+    /// event; neither is kept in that case.
+    fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>;
 
-    /// Rewrites an existing task, including clearing optional fields.
+    /// Rewrites an existing task, including clearing optional fields, together
+    /// with its event.
     ///
     /// # Errors
     ///
     /// Returns [`SinkError`] when the backing store cannot find or write the
-    /// row.
-    fn update(&mut self, task: &Task) -> Result<(), SinkError>;
-
-    /// Appends an event to the audit log.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SinkError`] when the backing store cannot append the event.
-    fn append(&mut self, event: &Event) -> Result<(), SinkError>;
+    /// row or cannot append the event; neither change is kept.
+    fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>;
 }
 
 #[cfg(test)]

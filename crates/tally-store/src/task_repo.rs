@@ -82,26 +82,73 @@ impl TaskStore {
     pub fn events(&self) -> Result<Vec<Event>, StoreError> {
         event_repo::read_all(&self.conn)
     }
+
+    /// Inserts `task` without an audit event.
+    ///
+    /// The [`TaskSink`] port should be used for command-driven writes, where
+    /// the task and its event commit together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError::Backend`] when the row cannot be written, including
+    /// a duplicate id.
+    pub fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        write_task(&tx, task).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    /// Rewrites `task` without an audit event, clearing absent options.
+    ///
+    /// The [`TaskSink`] port should be used for command-driven writes, where
+    /// the task and its event commit together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError::Backend`] when the row cannot be found or written.
+    pub fn update(&mut self, task: &Task) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        rewrite_task(&tx, task).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    /// Appends `event` without a task change.
+    ///
+    /// The [`TaskSink`] port should be used for command-driven writes, where
+    /// the task and its event commit together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError::Backend`] when the event cannot be appended,
+    /// including a duplicate id.
+    pub fn append(&self, event: &Event) -> Result<(), SinkError> {
+        event_repo::append(&self.conn, event).map_err(|error| sink_error(&error))
+    }
 }
 
 impl TaskSink for TaskStore {
-    fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
-        insert_task(&mut self.conn, task).map_err(|error| SinkError::Backend(error.to_string()))
+    fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        write_task(&tx, task).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
     }
 
-    fn update(&mut self, task: &Task) -> Result<(), SinkError> {
-        update_task(&mut self.conn, task).map_err(|error| SinkError::Backend(error.to_string()))
-    }
-
-    fn append(&mut self, event: &Event) -> Result<(), SinkError> {
-        event_repo::append(&self.conn, event).map_err(|error| SinkError::Backend(error.to_string()))
+    fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        rewrite_task(&tx, task).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
     }
 }
 
-/// Inserts `task` atomically; a duplicate id leaves no partial row.
-fn insert_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
-    let tx = conn.transaction()?;
-    tx.execute(
+fn sink_error(error: impl std::fmt::Display) -> SinkError {
+    SinkError::Backend(error.to_string())
+}
+
+/// Inserts `task` on `conn`, which must already be inside a transaction.
+fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
@@ -123,14 +170,13 @@ fn insert_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
             task.updated_at.to_string(),
         ],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
-/// Rewrites every non-key column of `task`, clearing absent options to NULL.
-fn update_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
-    let tx = conn.transaction()?;
-    let changed = tx.execute(
+/// Rewrites every non-key column of `task` on `conn`, which must already be
+/// inside a transaction.
+fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14 WHERE id = ?15",
@@ -157,7 +203,6 @@ fn update_task(conn: &mut Connection, task: &Task) -> Result<(), StoreError> {
             id: task.id.to_string(),
         });
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -291,9 +336,7 @@ mod tests {
     use super::*;
 
     use tally_core::test_support::date;
-    use tally_core::{
-        Event, EventKind, Kind, Priority, SinkError, State, Task, TaskSink, Timestamp,
-    };
+    use tally_core::{Event, EventKind, Kind, Priority, SinkError, State, Task, Timestamp};
 
     use crate::error::StoreError;
 
@@ -516,7 +559,7 @@ mod tests {
     #[test]
     fn task_store_reads_the_event_log() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = open(&dir);
+        let store = open(&dir);
         let event = Event {
             id: tally_core::TaskId::new().into(),
             task_id: None,
