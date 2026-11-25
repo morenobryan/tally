@@ -1,2 +1,26 @@
-//! Persistence for Tally: an encrypted `SQLCipher` database, schema migrations,
-//! the task repository, and the event log.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+//! Persistence for Tally: an encrypted `SQLCipher` database, numbered schema
+//! migrations, and the key that unlocks both.
+//!
+//! The database is the user's only copy of their tasks. Every failure path
+//! here is deliberate: a wrong key is reported as such, a missing key never
+//! causes a silent reset, and a schema from the future is refused instead of
+//! being written over.
+
+pub mod db;
+pub mod error;
+pub mod key;
+mod migrations;
+
+pub use db::{ensure_schema, open};
+pub use error::StoreError;
+pub use key::{KeyError, KeyProvider, StaticKeyProvider, resolve_key};

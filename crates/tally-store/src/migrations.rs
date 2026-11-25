@@ -1,0 +1,33 @@
+//! Numbered schema migrations.
+//!
+//! `MIGRATIONS[n - 1]` upgrades the database from version `n - 1` to `n`.
+//! `PRAGMA user_version` records the applied version. A migration that has
+//! shipped is never edited; append a new one instead, because an existing
+//! database will never run an older entry twice.
+//!
+//! # Version 1
+//!
+//! Tasks keep their storage discriminants: `priority` is `1..=4` for
+//! `P1..=P4`, and `kind` is `0` for `Deep`, `1` for `Reactive`, and `2` for
+//! `Admin`. Dates are `YYYY-MM-DD` text, timestamps are RFC 3339 text, and
+//! nulls mean "not set".
+
+/// Upgrades indexed by target version, starting at 1.
+// `pub(crate)` is the widest visibility that is useful here: the module is
+// private, so `pub` would only widen the crate's public API by accident.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
+  state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
+  due_on TEXT, deadline_on TEXT, estimate_min INTEGER, snooze_until TEXT,
+  started_at TEXT, completed_at TEXT, dropped_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX tasks_state ON tasks(state);
+CREATE INDEX tasks_due ON tasks(due_on);
+CREATE TABLE events (
+  id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
+  reason TEXT, before_json TEXT, after_json TEXT
+);
+"];

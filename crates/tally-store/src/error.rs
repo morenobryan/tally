@@ -1,0 +1,46 @@
+//! Persistence errors.
+
+use thiserror::Error;
+
+use crate::key::KeyError;
+
+/// Something that went wrong while opening, migrating, or using the store.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// The database file could not be created, opened, or written.
+    #[error("database i/o error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// SQLite rejected a statement.
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// The key does not decrypt the database.
+    #[error("the database key is wrong")]
+    BadKey,
+
+    /// The database exists but its key is gone.
+    #[error("the database exists but its key was not found in the keychain")]
+    KeyMissing,
+
+    /// A key exists but the database it belongs to does not.
+    #[error("a database key exists but the database file is missing")]
+    DanglingKey,
+
+    /// The database was written by a newer version of Tally.
+    #[error("database schema version {found} is newer than the supported version {supported}")]
+    SchemaTooNew {
+        /// Version stored in `PRAGMA user_version`.
+        found: i64,
+        /// Highest version this binary knows how to migrate to.
+        supported: i64,
+    },
+
+    /// The linked SQLite was not `SQLCipher`, so writing would leak plaintext.
+    #[error("SQLite was built without SQLCipher; refusing to store plaintext")]
+    NotEncrypted,
+
+    /// A key provider failed.
+    #[error(transparent)]
+    Keychain(#[from] KeyError),
+}

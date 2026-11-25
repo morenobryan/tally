@@ -1,0 +1,42 @@
+//! Keychain-backed storage for the database key.
+//!
+//! The key lives in a generic password item so it is protected by the login
+//! keychain rather than by a file Tally has to manage. A missing item is a
+//! normal state (`Ok(None)`), not an error: a fresh install has no key yet.
+
+use security_framework::passwords::{get_generic_password, set_generic_password};
+use tally_store::{KeyError, KeyProvider};
+
+/// `errSecItemNotFound` from `Security/SecBase.h`: no matching item exists.
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25_300;
+
+/// Stores the 32-byte database key as a generic password.
+///
+/// Production uses service `dev.tally` and account `db-key`; both are fields
+/// so recovery tools can point at a different item without a second type.
+#[derive(Debug, Clone)]
+pub struct MacKeychain {
+    /// Keychain service name.
+    pub service: String,
+    /// Keychain account name inside the service.
+    pub account: String,
+}
+
+impl KeyProvider for MacKeychain {
+    fn load(&self) -> Result<Option<[u8; 32]>, KeyError> {
+        match get_generic_password(&self.service, &self.account) {
+            Ok(bytes) => {
+                let key = <[u8; 32]>::try_from(bytes.as_slice())
+                    .map_err(|_| KeyError::InvalidLength { found: bytes.len() })?;
+                Ok(Some(key))
+            }
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+            Err(err) => Err(KeyError::Keychain { status: err.code() }),
+        }
+    }
+
+    fn store(&self, key: &[u8; 32]) -> Result<(), KeyError> {
+        set_generic_password(&self.service, &self.account, key)
+            .map_err(|err| KeyError::Keychain { status: err.code() })
+    }
+}

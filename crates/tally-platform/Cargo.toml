@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+security-framework = "2.11.1"
+tally-store = { path = "../tally-store" }
 
 [lints]
 workspace = true
