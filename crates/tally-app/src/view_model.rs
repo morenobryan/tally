@@ -3,10 +3,41 @@
 //! The GPUI view owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
-use tally_core::{Command, Controller, LocalDate, Query, State, TaskId, TaskSink, Timestamp};
+use std::rc::Rc;
+
+use tally_core::{
+    Command, Controller, LocalDate, Priority, Query, State, Task, TaskId, TaskSink, Timestamp,
+};
 
 /// The task states a fast list shows: everything still open.
 const OPEN_STATES: [State; 3] = [State::Inbox, State::Active, State::Waiting];
+
+/// One row's display data, built once per [`refresh`](TaskListViewModel::refresh).
+///
+/// Rendering only slices this cache for the visible range, so a frame never
+/// clones tasks or formats every title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskListRow {
+    /// Task this row represents.
+    pub(crate) id: TaskId,
+    /// Title, copied once per data change.
+    pub(crate) title: String,
+    /// Priority and date hint, formatted once per data change.
+    pub(crate) meta: String,
+    /// Priority label (`P1` through `P4`), for the row colour.
+    pub(crate) priority: &'static str,
+}
+
+impl TaskListRow {
+    fn from_task(task: &Task) -> Self {
+        Self {
+            id: task.id,
+            title: task.title.clone(),
+            meta: meta_line(task),
+            priority: priority_label(task.priority),
+        }
+    }
+}
 
 /// Returns tomorrow at 09:00 in the machine's local timezone.
 ///
@@ -53,6 +84,8 @@ pub(crate) enum ViewAction {
     ClearSearch,
     /// Snooze the task with this id until tomorrow at 09:00.
     Snooze(TaskId),
+    /// Enter was pressed while searching: return focus to the list.
+    FocusList,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -64,17 +97,20 @@ pub(crate) struct TaskListViewModel {
     pub(crate) selected: Option<TaskId>,
     /// Visible task ids, in the controller's order.
     pub(crate) rows: Vec<TaskId>,
+    /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
+    pub(crate) display_rows: Rc<Vec<TaskListRow>>,
     error: Option<String>,
 }
 
 impl TaskListViewModel {
     /// Builds an empty view model. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             query: String::new(),
             selected: None,
             rows: Vec::new(),
+            display_rows: Rc::new(Vec::new()),
             error: None,
         }
     }
@@ -94,11 +130,14 @@ impl TaskListViewModel {
             include_snoozed: false,
             now,
         };
-        self.rows = controller
-            .tasks(&query)
-            .into_iter()
-            .map(|task| task.id)
-            .collect();
+        let tasks = controller.tasks(&query);
+        self.rows = tasks.iter().map(|task| task.id).collect();
+        self.display_rows = Rc::new(
+            tasks
+                .iter()
+                .map(|task| TaskListRow::from_task(task))
+                .collect(),
+        );
         self.selected = self.selection_after_refresh(previous, previous_index);
         self.error = None;
     }
@@ -135,6 +174,31 @@ impl TaskListViewModel {
     /// Appends a typed character to the search text.
     pub(crate) fn type_char(&mut self, ch: char) {
         self.query.push(ch);
+    }
+
+    /// Handles a key according to whether the search field has focus.
+    ///
+    /// This is the view's entry point. With search focused, `Enter` only
+    /// returns focus to the list (R26) and never completes a row; `Escape`
+    /// clears the query. Arrows and `CmdK` fall through to the list handling.
+    pub(crate) fn handle_key_in_mode<S: TaskSink>(
+        &mut self,
+        key: ViewKey,
+        search_focused: bool,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        if search_focused {
+            self.error = None;
+            match key {
+                ViewKey::Enter => return Some(ViewAction::FocusList),
+                ViewKey::Escape => {
+                    self.query.clear();
+                    return Some(ViewAction::ClearSearch);
+                }
+                _ => {}
+            }
+        }
+        self.handle_key(key, controller)
     }
 
     /// Removes the last character from the search text, if any.
@@ -208,6 +272,25 @@ impl TaskListViewModel {
 impl Default for TaskListViewModel {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+const fn priority_label(priority: Priority) -> &'static str {
+    match priority {
+        Priority::P1 => "P1",
+        Priority::P2 => "P2",
+        Priority::P3 => "P3",
+        Priority::P4 => "P4",
+    }
+}
+
+fn meta_line(task: &Task) -> String {
+    let label = priority_label(task.priority);
+    match (task.due_on, task.deadline_on) {
+        (Some(due), Some(deadline)) => format!("{label} · due {due} · by {deadline}"),
+        (Some(due), None) => format!("{label} · due {due}"),
+        (None, Some(deadline)) => format!("{label} · by {deadline}"),
+        (None, None) => label.to_owned(),
     }
 }
 
@@ -317,6 +400,102 @@ mod tests {
         );
         assert_eq!(vm.selected, Some(first));
         assert!(vm.error().is_some());
+    }
+
+    #[test]
+    fn refresh_builds_the_display_rows() {
+        let controller = controller();
+        let mut vm = TaskListViewModel::new();
+        assert_eq!(vm.display_rows.len(), 0);
+
+        vm.refresh(&controller, now());
+
+        let rows = vm.display_rows.as_slice();
+        assert_eq!(rows.len(), 2);
+        let first = rows.first().unwrap();
+        assert_eq!(first.id, FIRST.parse().unwrap());
+        assert_eq!(first.title, "first");
+        assert_eq!(first.priority, "P4");
+    }
+
+    #[test]
+    fn only_refresh_rebuilds_the_cached_display_rows() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        let cached = Rc::clone(&vm.display_rows);
+
+        for key in [
+            ViewKey::Down,
+            ViewKey::Up,
+            ViewKey::CmdK,
+            ViewKey::Escape,
+            ViewKey::Snooze,
+        ] {
+            vm.handle_key(key, &mut controller);
+            assert!(
+                Rc::ptr_eq(&vm.display_rows, &cached),
+                "{key:?} rebuilt the display rows"
+            );
+        }
+        vm.handle_key(ViewKey::Enter, &mut controller);
+        assert!(
+            Rc::ptr_eq(&vm.display_rows, &cached),
+            "Enter rebuilt the display rows outside refresh"
+        );
+
+        vm.handle_key_in_mode(ViewKey::Enter, true, &mut controller);
+        assert!(
+            Rc::ptr_eq(&vm.display_rows, &cached),
+            "search-mode Enter rebuilt the display rows"
+        );
+
+        vm.refresh(&controller, now());
+        assert!(
+            !Rc::ptr_eq(&vm.display_rows, &cached),
+            "refresh must replace the cache"
+        );
+    }
+
+    #[test]
+    fn enter_in_list_mode_completes_and_enter_in_search_mode_only_focuses_the_list() {
+        let mut list_controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&list_controller, now());
+        let first = vm.selected.unwrap();
+
+        let action = vm.handle_key_in_mode(ViewKey::Enter, false, &mut list_controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(first)));
+        assert_eq!(list_controller.get(first).unwrap().state, State::Done);
+
+        let mut search_controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&search_controller, now());
+        let selected = vm.selected;
+        let rows = vm.rows.clone();
+
+        let action = vm.handle_key_in_mode(ViewKey::Enter, true, &mut search_controller);
+
+        assert_eq!(action, Some(ViewAction::FocusList));
+        assert_eq!(
+            search_controller.get(first).unwrap().state,
+            State::Inbox,
+            "Enter in search mode must not complete anything"
+        );
+        assert_eq!(vm.rows, rows);
+        assert_eq!(vm.selected, selected);
+    }
+
+    #[test]
+    fn escape_in_search_mode_clears_the_query() {
+        let mut vm = vm_with_two_tasks();
+        vm.query = "first".into();
+
+        let action = vm.handle_key_in_mode(ViewKey::Escape, true, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::ClearSearch));
+        assert_eq!(vm.query, "");
     }
 
     #[test]

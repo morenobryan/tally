@@ -4,16 +4,18 @@
 //! handed to [`TaskListViewModel`](crate::view_model::TaskListViewModel); the
 //! model decides what happens and dispatches through the controller.
 
+use std::rc::Rc;
+
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Keystroke,
     ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Command, Priority, Task, TaskId, Timestamp};
+use tally_core::{Command, TaskId, Timestamp};
 
 use crate::app::TallyApp;
 use crate::ui::theme::Theme;
-use crate::view_model::{ViewAction, ViewKey, snooze_until_tomorrow_nine};
+use crate::view_model::{TaskListRow, ViewAction, ViewKey, snooze_until_tomorrow_nine};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
@@ -45,13 +47,13 @@ impl TaskListView {
     fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform {
             if keystroke.key.eq_ignore_ascii_case("k") {
-                self.apply(ViewKey::CmdK, cx);
+                self.apply(ViewKey::CmdK, window, cx);
             }
             return;
         }
@@ -67,19 +69,20 @@ impl TaskListView {
             _ => None,
         };
         if let Some(key) = key {
-            self.apply(key, cx);
+            self.apply(key, window, cx);
         } else if self.search_focused {
             self.edit_query(keystroke, cx);
         }
     }
 
     /// Sends one interpreted key to the view model and applies its answer.
-    fn apply(&mut self, key: ViewKey, cx: &mut Context<'_, Self>) {
+    fn apply(&mut self, key: ViewKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let search_focused = self.search_focused;
         let TallyApp {
             controller,
             view_model,
         } = &mut self.app;
-        let action = view_model.handle_key(key, controller);
+        let action = view_model.handle_key_in_mode(key, search_focused, controller);
         match action {
             Some(ViewAction::Complete(_)) => {
                 self.refresh(cx);
@@ -94,6 +97,10 @@ impl TaskListView {
             Some(ViewAction::Snooze(id)) => {
                 self.snooze(id, cx);
                 return;
+            }
+            Some(ViewAction::FocusList) => {
+                self.search_focused = false;
+                window.focus(&self.focus);
             }
             None => {}
         }
@@ -170,32 +177,16 @@ impl TaskListView {
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
     }
-
-    fn row_specs(&self) -> Vec<RowSpec> {
-        let view_model = &self.app.view_model;
-        view_model
-            .rows
-            .iter()
-            .filter_map(|id| {
-                let task = self.app.controller.get(*id)?;
-                Some(RowSpec {
-                    id: task.id,
-                    title: task.title.clone(),
-                    meta: meta_line(&task),
-                    priority: priority_label(task.priority),
-                    selected: view_model.selected == Some(task.id),
-                })
-            })
-            .collect()
-    }
 }
 
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = Theme::dark();
-        let rows = self.row_specs();
+        let view_model = &self.app.view_model;
+        let rows = Rc::clone(&view_model.display_rows);
         let count = rows.len();
-        let query = self.app.view_model.query.clone();
+        let selected = view_model.selected;
+        let query = view_model.query.clone();
         let search_focused = self.search_focused;
         let notice = self.notice.clone();
         let entity = cx.entity();
@@ -227,7 +218,13 @@ impl Render for TaskListView {
                         .iter()
                         .enumerate()
                         .map(|(offset, row)| {
-                            row_element(row, start + offset, theme, entity.clone())
+                            row_element(
+                                row,
+                                start + offset,
+                                selected == Some(row.id),
+                                theme,
+                                entity.clone(),
+                            )
                         })
                         .collect::<Vec<_>>()
                 })
@@ -239,19 +236,11 @@ impl Render for TaskListView {
     }
 }
 
-/// The data one rendered row needs, copied out so the list closure is `'static`.
-struct RowSpec {
-    id: TaskId,
-    title: String,
-    meta: String,
-    priority: &'static str,
-    selected: bool,
-}
-
 /// Renders one task row. Clicking it selects it; keys still do the work.
 fn row_element(
-    row: &RowSpec,
+    row: &TaskListRow,
     index: usize,
+    selected: bool,
     theme: Theme,
     entity: Entity<TaskListView>,
 ) -> gpui::Stateful<gpui::Div> {
@@ -267,8 +256,8 @@ fn row_element(
         .border_b_1()
         .border_color(theme.border)
         .cursor_pointer()
-        .when(row.selected, |this| this.bg(theme.selected))
-        .when(!row.selected, |this| {
+        .when(selected, |this| this.bg(theme.selected))
+        .when(!selected, |this| {
             this.hover(move |this| this.bg(theme.hover))
         })
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -385,23 +374,4 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("↵ complete")
         .child("s snooze")
         .child("⌘K search")
-}
-
-const fn priority_label(priority: Priority) -> &'static str {
-    match priority {
-        Priority::P1 => "P1",
-        Priority::P2 => "P2",
-        Priority::P3 => "P3",
-        Priority::P4 => "P4",
-    }
-}
-
-fn meta_line(task: &Task) -> String {
-    let label = priority_label(task.priority);
-    match (task.due_on, task.deadline_on) {
-        (Some(due), Some(deadline)) => format!("{label} · due {due} · by {deadline}"),
-        (Some(due), None) => format!("{label} · due {due}"),
-        (None, Some(deadline)) => format!("{label} · by {deadline}"),
-        (None, None) => label.to_owned(),
-    }
 }
