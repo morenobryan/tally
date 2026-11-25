@@ -104,6 +104,17 @@ impl Kind {
             _ => None,
         }
     }
+
+    /// Returns the planner's default effort estimate in minutes for this kind.
+    #[must_use]
+    #[allow(clippy::trivially_copy_pass_by_ref)] // Signature fixed by the plan.
+    pub const fn default_estimate_min(&self) -> u16 {
+        match self {
+            Self::Deep => 90,
+            Self::Reactive => 15,
+            Self::Admin => 30,
+        }
+    }
 }
 
 /// A single unit of work.
@@ -315,6 +326,13 @@ mod tests {
         assert_eq!(t.state, State::Inbox);
         assert_eq!(t.snooze_until, None);
         assert_eq!(t.updated_at, ts(10));
+    }
+
+    #[test]
+    fn kind_default_estimates_match_the_constraints() {
+        assert_eq!(Kind::Deep.default_estimate_min(), 90);
+        assert_eq!(Kind::Reactive.default_estimate_min(), 15);
+        assert_eq!(Kind::Admin.default_estimate_min(), 30);
     }
 
     #[test]
