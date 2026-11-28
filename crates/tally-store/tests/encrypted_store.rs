@@ -124,7 +124,7 @@ fn wrong_key_is_rejected() {
 }
 
 #[test]
-fn database_file_contains_no_plaintext_title() {
+fn live_wal_and_checkpointed_database_contain_no_plaintext_title() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[1u8; 32]).unwrap();
@@ -134,12 +134,21 @@ fn database_file_contains_no_plaintext_title() {
         [],
     )
     .unwrap();
+    let wal = std::fs::read(path.with_extension("db-wal")).expect("live WAL is required");
+    assert!(
+        wal.len() > 32,
+        "live WAL must contain frames, not just a header"
+    );
+    assert!(!wal.windows(b"CANARY-123".len()).any(|w| w == b"CANARY-123"));
     drop(conn);
-    for file in [path.clone(), path.with_extension("db-wal")] {
-        if let Ok(bytes) = std::fs::read(&file) {
-            assert!(!bytes.windows(10).any(|w| w == b"CANARY-123"));
-        }
-    }
+    let db = std::fs::read(&path).unwrap();
+    assert!(db.len() > 100, "database must contain pages");
+    assert!(!db.windows(b"CANARY-123".len()).any(|w| w == b"CANARY-123"));
+    let reopened = open(&path, &[1u8; 32]).unwrap();
+    let title: String = reopened
+        .query_row("SELECT title FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "CANARY-123");
 }
 
 #[test]
@@ -263,6 +272,111 @@ fn a_failed_event_append_rolls_back_the_task_row() {
     assert!(store.get(&second.id).unwrap().is_none());
     assert_eq!(store.all().unwrap().len(), 1);
     assert_eq!(store.events().unwrap(), vec![event]);
+}
+
+#[test]
+fn a_failed_update_event_rolls_back_the_rewrite_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [5; 32];
+    let mut store = TaskStore::open(&path, &key).unwrap();
+    let task = Task::new("synthetic original", ts(1)).unwrap();
+    let event = Event {
+        id: TaskId::new().into(),
+        task_id: Some(task.id),
+        kind: EventKind::Captured,
+        at: ts(1),
+        reason: None,
+        before: None,
+        after: None,
+    };
+    store.commit_insert(&task, &event).unwrap();
+    let mut done = task.clone();
+    done.complete(ts(2)).unwrap();
+    assert!(matches!(
+        store.commit_update(&done, &event),
+        Err(SinkError::Backend(_))
+    ));
+    drop(store);
+
+    let reopened = TaskStore::open(&path, &key).unwrap();
+    assert_eq!(reopened.get(&task.id).unwrap(), Some(task));
+    assert_eq!(reopened.events().unwrap(), vec![event]);
+}
+
+#[test]
+fn subprocess_excludes_a_second_owner_and_recovers_a_committed_wal_after_exit() {
+    const MODE: &str = "TALLY_TEST_PROCESS_VAULT";
+    const MARKER: &str = "tally-synthetic-process-fixture";
+    const DB: &str = "subprocess-fixture.db";
+    const KEY: [u8; 32] = [17; 32];
+
+    if let Ok(mode) = std::env::var(MODE) {
+        assert_eq!(
+            std::fs::read(MARKER).unwrap(),
+            b"synthetic integration test"
+        );
+        let path = std::path::Path::new(DB);
+        match mode.as_str() {
+            "contend" => {
+                assert!(matches!(
+                    VaultLock::acquire(path),
+                    Err(StoreError::AlreadyRunning)
+                ));
+                std::process::exit(40);
+            }
+            "commit" => {
+                let mut store = TaskStore::open(path, &KEY).unwrap();
+                let task = Task::new("synthetic committed before exit", ts(1)).unwrap();
+                let event = Event {
+                    id: TaskId::new().into(),
+                    task_id: Some(task.id),
+                    kind: EventKind::Captured,
+                    at: ts(1),
+                    reason: None,
+                    before: None,
+                    after: None,
+                };
+                store.commit_insert(&task, &event).unwrap();
+                std::process::exit(41); // Deliberately skips SQLite and vault-lock destructors.
+            }
+            _ => panic!("unknown subprocess mode"),
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(MARKER), "synthetic integration test").unwrap();
+    let path = dir.path().join(DB);
+    let child = |mode: &str, code| {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "subprocess_excludes_a_second_owner_and_recovers_a_committed_wal_after_exit",
+            ])
+            .env(MODE, mode)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+    };
+
+    let owner = TaskStore::open(&path, &KEY).unwrap();
+    child("contend", 40);
+    drop(owner);
+    child("commit", 41);
+    assert!(
+        std::fs::metadata(path.with_extension("db-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+    let reopened = TaskStore::open(&path, &KEY).unwrap();
+    let tasks = reopened.all().unwrap();
+    let events = reopened.events().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "synthetic committed before exit");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].task_id, Some(tasks[0].id));
 }
 
 #[test]
