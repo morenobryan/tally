@@ -41,7 +41,7 @@ pub enum EventKind {
 ///
 /// Events are written alongside the change they describe and are never edited
 /// afterwards; later slices use them for undo and diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// Stable identifier of the event itself.
     pub id: Ulid,
@@ -57,6 +57,17 @@ pub struct Event {
     pub before: Option<serde_json::Value>,
     /// Task snapshot after the change.
     pub after: Option<serde_json::Value>,
+}
+
+impl core::fmt::Debug for Event {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Event")
+            .field("id", &self.id)
+            .field("task_id", &self.task_id)
+            .field("kind", &self.kind)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The domain's write port to durable storage.

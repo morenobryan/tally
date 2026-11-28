@@ -21,7 +21,7 @@ use crate::task::Task;
 use crate::time::{Clock, LocalDate, Timestamp};
 
 /// One user intention, ready to be applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Command {
     /// Parse one line of capture text and add the task it describes.
     Capture(String),
@@ -38,6 +38,22 @@ pub enum Command {
     },
     /// Hide the task until tomorrow at 09:00 in the local calendar.
     SnoozeTomorrow(TaskId),
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capture(_) => f.write_str("Capture(<redacted>)"),
+            Self::Complete(id) => f.debug_tuple("Complete").field(id).finish(),
+            Self::Drop(id) => f.debug_tuple("Drop").field(id).finish(),
+            Self::Snooze { id, until } => f
+                .debug_struct("Snooze")
+                .field("id", id)
+                .field("until", until)
+                .finish(),
+            Self::SnoozeTomorrow(id) => f.debug_tuple("SnoozeTomorrow").field(id).finish(),
+        }
+    }
 }
 
 /// What actually changed, for the caller to repaint with.
@@ -62,9 +78,7 @@ pub struct Controller<S: TaskSink> {
 
 impl<S: TaskSink> fmt::Debug for Controller<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Controller")
-            .field("index", &self.index)
-            .finish_non_exhaustive()
+        f.debug_struct("Controller").finish_non_exhaustive()
     }
 }
 
@@ -299,6 +313,36 @@ mod tests {
         assert_eq!(t.priority, Priority::P2);
         assert_eq!(t.due_on, Some(date(2026, 11, 26)));
         assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn routine_debug_never_prints_task_text_or_event_snapshots() {
+        let private = "PRIVATE_TALLY_CANARY";
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let command = Command::Capture(private.to_owned());
+        let mut c = controller_with(vec![], clock);
+        let command_debug = format!("{command:?}");
+        let Change::Captured(id) = c.dispatch(command).unwrap() else {
+            panic!("expected capture");
+        };
+        let mut task = c.get(id).unwrap();
+        task.notes = Some(private.to_owned());
+        let query = Query {
+            text: Some(private.to_owned()),
+            ..q_at(clock.now)
+        };
+        let parse = crate::parse_capture(&format!("title @{private}"), clock.date).unwrap();
+        let event = &c.sink().events()[0];
+        for output in [
+            command_debug,
+            format!("{c:?}"),
+            format!("{task:?}"),
+            format!("{event:?}"),
+            format!("{query:?}"),
+            format!("{parse:?}"),
+        ] {
+            assert!(!output.contains(private), "Debug printed private text");
+        }
     }
 
     #[test]

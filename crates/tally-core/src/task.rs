@@ -117,7 +117,7 @@ impl Kind {
 }
 
 /// A single unit of work.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     /// Stable identifier.
     pub id: TaskId,
@@ -149,6 +149,17 @@ pub struct Task {
     pub created_at: Timestamp,
     /// Audit instant for the most recent change.
     pub updated_at: Timestamp,
+}
+
+impl core::fmt::Debug for Task {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Task")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .field("priority", &self.priority)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Task {

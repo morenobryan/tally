@@ -24,7 +24,7 @@ use crate::task::{Kind, Priority};
 use crate::time::LocalDate;
 
 /// A task as typed, before it is validated and stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CaptureDraft {
     /// The remaining text with every recognized token removed.
     pub title: String,
@@ -39,12 +39,32 @@ pub struct CaptureDraft {
 }
 
 /// A parsed capture plus any marker tokens the grammar did not understand.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CaptureParse {
     /// The draft built from everything the grammar recognized.
     pub draft: CaptureDraft,
     /// Marker tokens left in the title, in input order.
     pub rejected: Vec<String>,
+}
+
+impl core::fmt::Debug for CaptureDraft {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CaptureDraft")
+            .field("priority", &self.priority)
+            .field("kind", &self.kind)
+            .field("due_on", &self.due_on)
+            .field("deadline_on", &self.deadline_on)
+            .finish_non_exhaustive()
+    }
+}
+
+impl core::fmt::Debug for CaptureParse {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CaptureParse")
+            .field("draft", &self.draft)
+            .field("rejected_count", &self.rejected.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Parses one line of capture text against the injected local date.

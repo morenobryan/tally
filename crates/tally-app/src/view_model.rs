@@ -18,7 +18,7 @@ const CLOCK_RECHECK: Duration = Duration::from_secs(1);
 ///
 /// Rendering only slices this cache for the visible range, so a frame never
 /// clones tasks or formats every title.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TaskListRow {
     /// Task this row represents.
     pub(crate) id: TaskId,
@@ -28,6 +28,14 @@ pub(crate) struct TaskListRow {
     pub(crate) meta: String,
     /// Priority label (`P1` through `P4`), for the row colour.
     pub(crate) priority: &'static str,
+}
+
+impl core::fmt::Debug for TaskListRow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskListRow")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TaskListRow {
@@ -80,7 +88,6 @@ pub(crate) enum ViewAction {
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
-#[derive(Debug)]
 pub(crate) struct TaskListViewModel {
     /// Current search text.
     pub(crate) query: String,
@@ -93,6 +100,14 @@ pub(crate) struct TaskListViewModel {
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
     next_wake: Option<Timestamp>,
+}
+
+impl core::fmt::Debug for TaskListViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskListViewModel")
+            .field("row_count", &self.rows.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TaskListViewModel {

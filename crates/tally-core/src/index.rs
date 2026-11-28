@@ -16,10 +16,18 @@ use crate::task::{State, Task};
 use crate::time::{LocalDate, Timestamp};
 
 /// An in-memory task set with filters, snooze visibility, and stable ordering.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TaskIndex {
     tasks: Vec<Task>,
     by_id: HashMap<TaskId, usize>,
+}
+
+impl core::fmt::Debug for TaskIndex {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskIndex")
+            .field("len", &self.tasks.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TaskIndex {
