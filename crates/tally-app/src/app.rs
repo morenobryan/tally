@@ -22,7 +22,7 @@ use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
 use tally_platform::{FrontmostApp, MacKeychain};
-use tally_store::{StoreError, TaskStore, resolve_key};
+use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
@@ -52,6 +52,11 @@ impl StartupError {
 
     fn from_store(error: &StoreError) -> Self {
         match error {
+            StoreError::AlreadyRunning => Self::new(
+                "Tally is already running for this database.",
+                "Switch to the running copy of Tally, or quit it with Command-Q before \
+                 launching another copy. Do not delete the vault lock file.",
+            ),
             StoreError::KeyMissing => Self::new(
                 "The task database exists, but its key is missing from your keychain.",
                 "Restore the db-key keychain item (service dev.tally) from a backup. If \
@@ -60,9 +65,10 @@ impl StartupError {
             ),
             StoreError::DanglingKey => Self::new(
                 "A database key exists, but the database file is missing.",
-                "Restore ~/Library/Application Support/Tally/tally.db from a backup, or \
-                 remove the db-key item from your keychain if you intend to start again. \
-                 Tally will not quietly replace the missing database.",
+                "Restore the matching encrypted database from a backup. If you are \
+                 certain the first launch was interrupted and no tasks were ever saved, \
+                 quit Tally and remove the orphaned db-key item (service dev.tally) to \
+                 retry first setup. Tally will not quietly replace missing data.",
             ),
             StoreError::BadKey => Self::new(
                 "The database key does not unlock the task database.",
@@ -130,13 +136,16 @@ impl TallyApp {
 
         let path = database_path()?;
         let key_started = Instant::now();
-        let key = resolve_key(&MacKeychain::tally(), path.exists())
+        let vault = VaultLock::acquire(&path).map_err(|error| StartupError::from_store(&error))?;
+        let key = vault
+            .resolve_key(&MacKeychain::tally())
             .map_err(|error| StartupError::from_store(&error))?;
         trace.key_ms = key_started.elapsed().as_millis();
 
         let open_started = Instant::now();
-        let store =
-            TaskStore::open(&path, &key).map_err(|error| StartupError::from_store(&error))?;
+        let store = vault
+            .open(&key)
+            .map_err(|error| StartupError::from_store(&error))?;
         trace.open_ms = open_started.elapsed().as_millis();
 
         let index_started = Instant::now();

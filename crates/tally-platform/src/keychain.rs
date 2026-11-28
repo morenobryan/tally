@@ -4,11 +4,14 @@
 //! keychain rather than by a file Tally has to manage. A missing item is a
 //! normal state (`Ok(None)`), not an error: a fresh install has no key yet.
 
-use security_framework::passwords::{get_generic_password, set_generic_password};
+use security_framework::os::macos::keychain::SecKeychain;
+use security_framework::passwords::get_generic_password;
 use tally_store::{KeyError, KeyProvider};
 
 /// `errSecItemNotFound` from `Security/SecBase.h`: no matching item exists.
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25_300;
+/// `errSecDuplicateItem` from `Security/SecBase.h`: the item was not changed.
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25_299;
 
 /// Keychain service name for the database key.
 ///
@@ -55,9 +58,13 @@ impl KeyProvider for MacKeychain {
         }
     }
 
-    fn store(&self, key: &[u8; 32]) -> Result<(), KeyError> {
-        set_generic_password(&self.service, &self.account, key)
-            .map_err(|err| KeyError::Keychain { status: err.code() })
+    fn create(&self, key: &[u8; 32]) -> Result<(), KeyError> {
+        SecKeychain::default()
+            .and_then(|keychain| keychain.add_generic_password(&self.service, &self.account, key))
+            .map_err(|err| match err.code() {
+                ERR_SEC_DUPLICATE_ITEM => KeyError::AlreadyExists,
+                status => KeyError::Keychain { status },
+            })
     }
 }
 

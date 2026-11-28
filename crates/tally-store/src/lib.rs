@@ -22,8 +22,10 @@ pub mod event_repo;
 pub mod key;
 mod migrations;
 pub mod task_repo;
+mod vault;
 
 pub use db::{ensure_schema, open};
 pub use error::StoreError;
 pub use key::{KeyError, KeyProvider, StaticKeyProvider, resolve_key};
 pub use task_repo::TaskStore;
+pub use vault::VaultLock;

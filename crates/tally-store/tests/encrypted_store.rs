@@ -11,10 +11,92 @@
 )]
 
 use tally_core::{Event, EventKind, SinkError, Task, TaskId, TaskSink, Timestamp};
-use tally_store::{StaticKeyProvider, StoreError, TaskStore, open, resolve_key};
+use tally_store::{
+    KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
+};
 
 fn ts(millis: i64) -> Timestamp {
     Timestamp::from_millisecond(millis).unwrap()
+}
+
+struct UntouchableProvider;
+
+impl KeyProvider for UntouchableProvider {
+    fn load(&self) -> Result<Option<[u8; 32]>, KeyError> {
+        panic!("key provider reached before vault validation");
+    }
+
+    fn create(&self, _key: &[u8; 32]) -> Result<(), KeyError> {
+        panic!("key provider reached before vault validation");
+    }
+}
+
+#[test]
+fn ownership_precedes_inspection_and_lasts_until_the_store_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let provider = StaticKeyProvider::none();
+    let lock = VaultLock::acquire(&path).unwrap();
+    assert!(matches!(
+        VaultLock::acquire(&path),
+        Err(StoreError::AlreadyRunning)
+    ));
+    let key = lock.resolve_key(&provider).unwrap();
+    let store = lock.open(&key).unwrap();
+    assert!(matches!(
+        VaultLock::acquire(&path),
+        Err(StoreError::AlreadyRunning)
+    ));
+    assert!(matches!(
+        TaskStore::open(&path, &key),
+        Err(StoreError::AlreadyRunning)
+    ));
+
+    let other = dir.path().join("other.db");
+    drop(VaultLock::acquire(&other).unwrap());
+    drop(store);
+    let lock = VaultLock::acquire(&path).unwrap();
+    assert_eq!(lock.resolve_key(&provider).unwrap(), key);
+}
+
+#[test]
+fn stat_error_is_not_a_missing_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    // A deterministic error other than NotFound when following this path.
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let lock = VaultLock::acquire(&path).unwrap();
+    assert!(matches!(
+        lock.resolve_key(&UntouchableProvider),
+        Err(StoreError::Io(_))
+    ));
+}
+
+#[test]
+fn interrupted_first_run_preserves_the_key_and_refuses_to_create_a_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let provider = StaticKeyProvider::none();
+    let lock = VaultLock::acquire(&path).unwrap();
+    let key = lock.resolve_key(&provider).unwrap();
+    drop(lock); // The process stopped before SQLite created the database.
+    let lock = VaultLock::acquire(&path).unwrap();
+    assert!(matches!(
+        lock.resolve_key(&provider),
+        Err(StoreError::DanglingKey)
+    ));
+    assert_eq!(provider.stored(), Some(key));
+    assert!(!path.exists());
+}
+
+#[test]
+fn create_only_provider_rejects_a_second_key() {
+    let provider = StaticKeyProvider::some([7; 32]);
+    assert!(matches!(
+        provider.create(&[8; 32]),
+        Err(KeyError::AlreadyExists)
+    ));
+    assert_eq!(provider.stored(), Some([7; 32]));
 }
 
 #[test]

@@ -16,6 +16,7 @@ use tally_core::{
 
 use crate::error::StoreError;
 use crate::event_repo;
+use crate::vault::VaultLock;
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
@@ -27,7 +28,10 @@ struct InjectedAfterTaskRow;
 /// Reads and writes tasks in the encrypted database.
 #[derive(Debug)]
 pub struct TaskStore {
+    // Fields drop in order: close SQLite (including any final checkpoint)
+    // before another process can acquire the lock.
     conn: Connection,
+    _vault: VaultLock,
     /// Test-only: panic after the task row and before its event (R9).
     #[cfg(test)]
     fault_after_row: bool,
@@ -39,11 +43,18 @@ impl TaskStore {
     /// # Errors
     ///
     /// Returns the same errors as [`crate::open`]: a wrong key, an unwritable
-    /// location, a schema from the future, or a database that is not encrypted.
+    /// location, a schema from the future, or a database that is not encrypted,
+    /// as well as failure to acquire the vault lock.
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError> {
-        let conn = crate::db::open(path, key)?;
+        VaultLock::acquire(path)?.open(key)
+    }
+
+    pub(crate) fn open_locked(vault: VaultLock, key: &[u8; 32]) -> Result<Self, StoreError> {
+        vault.database_exists()?;
+        let conn = crate::db::open(vault.path(), key)?;
         Ok(Self {
             conn,
+            _vault: vault,
             #[cfg(test)]
             fault_after_row: false,
         })

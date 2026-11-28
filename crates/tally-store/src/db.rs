@@ -15,6 +15,9 @@ use crate::migrations::MIGRATIONS;
 /// pending migrations run. The caller owns the connection; closing it is the
 /// last write barrier.
 ///
+/// This is a low-level connection initializer, not a vault opener. Use
+/// [`crate::VaultLock`] for the app vault, including before key resolution.
+///
 /// # Errors
 ///
 /// Returns [`StoreError::BadKey`] when `key` does not decrypt an existing file,

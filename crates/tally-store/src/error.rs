@@ -7,6 +7,10 @@ use crate::key::KeyError;
 /// Something that went wrong while opening, migrating, or using the store.
 #[derive(Debug, Error)]
 pub enum StoreError {
+    /// Another process already holds the vault lock.
+    #[error("Tally is already running for this database")]
+    AlreadyRunning,
+
     /// The database file could not be created, opened, or written.
     #[error("database i/o error: {0}")]
     Io(#[from] std::io::Error),

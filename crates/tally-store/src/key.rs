@@ -14,6 +14,10 @@ use crate::error::StoreError;
 /// Failures reading or writing the database key.
 #[derive(Debug, Error)]
 pub enum KeyError {
+    /// Provisioning found an existing item and left it untouched.
+    #[error("a database key already exists; it was not changed")]
+    AlreadyExists,
+
     /// The macOS keychain refused the request.
     #[error("keychain returned status {status}")]
     Keychain {
@@ -48,12 +52,13 @@ pub trait KeyProvider {
     /// or when the stored value is not a 32-byte key.
     fn load(&self) -> Result<Option<[u8; 32]>, KeyError>;
 
-    /// Saves `key`, replacing any previous value.
+    /// Creates a key item. This operation must never replace a previous value.
     ///
     /// # Errors
     ///
-    /// Returns [`KeyError`] when the backing store cannot be written.
-    fn store(&self, key: &[u8; 32]) -> Result<(), KeyError>;
+    /// Returns [`KeyError::AlreadyExists`] if an item already exists, or a
+    /// provider error if the backing store cannot be written.
+    fn create(&self, key: &[u8; 32]) -> Result<(), KeyError>;
 }
 
 /// A provider that keeps the key in memory.
@@ -103,8 +108,11 @@ impl KeyProvider for StaticKeyProvider {
         Ok(*key)
     }
 
-    fn store(&self, key: &[u8; 32]) -> Result<(), KeyError> {
+    fn create(&self, key: &[u8; 32]) -> Result<(), KeyError> {
         let mut slot = self.key.lock().map_err(|_| KeyError::Poisoned)?;
+        if slot.is_some() {
+            return Err(KeyError::AlreadyExists);
+        }
         *slot = Some(*key);
         drop(slot);
         Ok(())
@@ -128,7 +136,7 @@ pub fn resolve_key(provider: &dyn KeyProvider, db_exists: bool) -> Result<[u8; 3
         (false, None) => {
             let mut key = [0u8; 32];
             getrandom::fill(&mut key).map_err(KeyError::Random)?;
-            provider.store(&key)?;
+            provider.create(&key)?;
             Ok(key)
         }
     }
