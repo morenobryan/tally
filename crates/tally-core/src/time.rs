@@ -1,5 +1,7 @@
 //! Shared instants and calendar dates, plus the clock port.
 
+use jiff::tz::TimeZone;
+
 /// An instant in UTC with nanosecond precision.
 pub type Timestamp = jiff::Timestamp;
 
@@ -14,8 +16,14 @@ pub trait Clock: Send + Sync {
     /// Returns the current instant in UTC.
     fn now_utc(&self) -> Timestamp;
 
+    /// Returns the local date and its timezone for an already-sampled instant.
+    /// The pair must agree so calendar arithmetic can use the same zone.
+    fn local_calendar(&self, instant: Timestamp) -> (LocalDate, TimeZone);
+
     /// Returns the current civil date in the machine's local timezone.
-    fn today(&self) -> LocalDate;
+    fn today(&self) -> LocalDate {
+        self.local_calendar(self.now_utc()).0
+    }
 }
 
 /// A clock backed by the operating system.
@@ -27,8 +35,9 @@ impl Clock for SystemClock {
         Timestamp::now()
     }
 
-    fn today(&self) -> LocalDate {
-        jiff::ZonedDateTime::now().date()
+    fn local_calendar(&self, instant: Timestamp) -> (LocalDate, TimeZone) {
+        let zone = TimeZone::system();
+        (instant.to_zoned_datetime(zone.clone()).date(), zone)
     }
 }
 
@@ -74,8 +83,8 @@ impl Clock for FixedClock {
         self.now
     }
 
-    fn today(&self) -> LocalDate {
-        self.date
+    fn local_calendar(&self, _instant: Timestamp) -> (LocalDate, TimeZone) {
+        (self.date, TimeZone::UTC)
     }
 }
 
@@ -114,15 +123,8 @@ mod tests {
     #[test]
     fn system_clock_today_is_local_civil_date() {
         let clock = SystemClock;
-        let now = clock.now_utc();
+        let now = ts_within(date(2026, 11, 25), 23, 59);
         let expected = now.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
-        let today = clock.today();
-        let yesterday = expected.yesterday().unwrap();
-        let tomorrow = expected.tomorrow().unwrap();
-        assert!(
-            today == expected || today == yesterday || today == tomorrow,
-            "today {today} is more than one day from the local date {expected} \
-             of the sampled instant"
-        );
+        assert_eq!(clock.local_calendar(now).0, expected);
     }
 }

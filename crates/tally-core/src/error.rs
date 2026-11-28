@@ -39,6 +39,10 @@ pub enum DomainError {
         until: Timestamp,
     },
 
+    /// Tomorrow's local wake-up could not be represented.
+    #[error("could not work out tomorrow's local snooze time")]
+    SnoozeSchedule,
+
     /// A command named a task the controller does not know.
     #[error("no task with id {0}")]
     NotFound(TaskId),

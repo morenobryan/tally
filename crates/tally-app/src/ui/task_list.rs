@@ -11,11 +11,12 @@ use gpui::{
     ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Command, TaskId, Timestamp};
+use tally_core::{Command, TaskId};
+use tally_platform::native_key_is_repeat;
 
 use crate::app::TallyApp;
 use crate::ui::theme::Theme;
-use crate::view_model::{TaskListRow, ViewAction, ViewKey, snooze_until_tomorrow_nine};
+use crate::view_model::{TaskListRow, ViewAction, ViewKey};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
@@ -42,6 +43,12 @@ impl TaskListView {
         cx.observe(&app, |view, _, cx| {
             view.reveal_selection(cx);
             cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.app.update(cx, TallyApp::check_wakes);
+            }
         })
         .detach();
         let view = Self {
@@ -80,6 +87,10 @@ impl TaskListView {
             _ => None,
         };
         if let Some(key) = key {
+            cx.stop_propagation();
+            if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+                return;
+            }
             self.apply(key, window, cx);
         } else if self.search_focused {
             self.edit_query(keystroke, cx);
@@ -121,18 +132,8 @@ impl TaskListView {
 
     /// Snoozes `id` until tomorrow at 09:00, then rebuilds the visible list.
     fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
-        let until = match snooze_until_tomorrow_nine(self.app.read(cx).controller.today()) {
-            Ok(until) => until,
-            Err(error) => {
-                self.notice = Some(format!(
-                    "could not work out tomorrow's snooze time: {error}"
-                ));
-                cx.notify();
-                return;
-            }
-        };
         match self.app.update(cx, |app, _| {
-            app.controller.dispatch(Command::Snooze { id, until })
+            app.controller.dispatch(Command::SnoozeTomorrow(id))
         }) {
             Ok(_) => self.refresh(cx),
             Err(error) => {
@@ -162,7 +163,7 @@ impl TaskListView {
 
     fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.app.update(cx, |app, _| {
-            app.view_model.refresh(&app.controller, Timestamp::now());
+            app.refresh_rows();
         });
         self.notice = None;
         self.reveal_selection(cx);
@@ -252,6 +253,7 @@ impl Render for TaskListView {
                         })
                         .collect::<Vec<_>>()
                 })
+                .track_scroll(self.scroll_handle.clone())
                 .flex_1(),
             );
         }
@@ -284,12 +286,19 @@ fn row_element(
         .when(!selected, |this| {
             this.hover(move |this| this.bg(theme.hover))
         })
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| {
                 this.select(id, cx);
+                window.focus(&this.focus);
                 cx.notify();
             });
         })
+        .child(
+            div()
+                .w(px(3.0))
+                .h(px(20.0))
+                .when(selected, |this| this.bg(theme.accent)),
+        )
         .child(
             div().w(px(10.0)).child(
                 div()

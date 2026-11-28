@@ -1,14 +1,10 @@
-//! Global capture hotkey: parsing the spec, registering it, and the
-//! Accessibility permission check.
+//! Global capture hotkey: parsing and registering it.
 //!
 //! Registration uses Carbon's `RegisterEventHotKey` through
 //! [`global_hotkey`]. Carbon hotkeys do not need the Accessibility
-//! permission; only event taps (media keys, synthetic input) do. The
-//! Accessibility helpers below are kept for future features, not as a
-//! precondition for the capture hotkey.
+//! permission; Tally does not install an event tap.
 
 use std::fmt;
-use std::io;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as GlobalModifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -276,33 +272,6 @@ const fn to_global_modifiers(modifiers: Modifiers) -> GlobalModifiers {
         bits = bits.union(GlobalModifiers::SHIFT);
     }
     bits
-}
-
-/// Returns whether Tally is a trusted Accessibility client.
-///
-/// Carbon hotkey registration does not need this; keep it for features that
-/// use event taps or synthetic input.
-#[must_use]
-pub fn is_accessibility_trusted() -> bool {
-    macos_accessibility_client::accessibility::application_is_trusted()
-}
-
-/// Opens System Settings at Privacy & Security → Accessibility.
-///
-/// # Errors
-///
-/// Returns the error from launching `open` (for example when it is missing).
-pub fn open_accessibility_settings() -> io::Result<()> {
-    let status = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "System Settings exited with {status}"
-        )))
-    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use gpui::{
     Render, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowHandle,
     div, fill, point, prelude::*, px, relative, size,
 };
-use tally_platform::FrontmostApp;
+use tally_platform::{FrontmostApp, native_key_is_repeat};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::app::TallyApp;
@@ -234,7 +234,7 @@ impl CaptureOverlayView {
             }
             "enter" => {
                 cx.stop_propagation();
-                if !event.is_held {
+                if !event.is_held && !native_key_is_repeat() {
                     self.submit(window, cx);
                 }
             }

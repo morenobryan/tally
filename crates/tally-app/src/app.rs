@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use gpui::{
@@ -18,7 +18,6 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use jiff::Timestamp;
 use tally_core::{Command, Controller, SystemClock};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
@@ -159,7 +158,7 @@ impl TallyApp {
 
         let view_model_started = Instant::now();
         let mut view_model = TaskListViewModel::new();
-        view_model.refresh(&controller, Timestamp::now());
+        view_model.refresh(&controller, controller.now());
         trace.view_model_ms = view_model_started.elapsed().as_millis();
         Ok(Self {
             controller,
@@ -172,9 +171,22 @@ impl TallyApp {
         self.controller
             .dispatch(Command::Capture(text.to_owned()))
             .map_err(|error| format!("could not capture the task: {error}"))?;
-        self.view_model.refresh(&self.controller, Timestamp::now());
+        self.refresh_rows();
         cx.notify();
         Ok(())
+    }
+
+    pub(crate) fn refresh_rows(&mut self) {
+        self.view_model
+            .refresh(&self.controller, self.controller.now());
+    }
+
+    pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
+        let now = self.controller.now();
+        if self.view_model.refresh_for_time(&self.controller, now) {
+            cx.notify();
+        }
+        self.view_model.delay_until_recheck(now)
     }
 }
 
@@ -270,7 +282,8 @@ pub(crate) fn run(app: TallyApp) {
         show_list(cx);
         let list_window = window_started.elapsed();
         let hotkey_started = Instant::now();
-        install_capture(cx, app);
+        install_capture(cx, app.clone());
+        watch_snooze_wakes(cx, &app);
         let hotkey_overlay = hotkey_started.elapsed();
         cx.activate(true);
         let mut trace = trace.borrow_mut();
@@ -298,6 +311,7 @@ fn show_list(cx: &mut App) {
         return;
     }
     let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, TallyApp::check_wakes);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -316,6 +330,16 @@ fn show_list(cx: &mut App) {
         Ok(handle) => cx.global_mut::<ShellState>().list = Some(handle),
         Err(error) => eprintln!("tally: could not open the task list: {error}"),
     }
+}
+
+fn watch_snooze_wakes(cx: &App, app: &Entity<TallyApp>) {
+    let app = app.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(delay) = app.update(cx, TallyApp::check_wakes) {
+            cx.background_executor().timer(delay).await;
+        }
+    })
+    .detach();
 }
 
 fn clear_if_current<T: Eq>(current: &mut Option<T>, closed: &T) -> bool {

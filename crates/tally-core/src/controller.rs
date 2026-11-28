@@ -36,6 +36,8 @@ pub enum Command {
         /// Instant at which the task becomes visible again.
         until: Timestamp,
     },
+    /// Hide the task until tomorrow at 09:00 in the local calendar.
+    SnoozeTomorrow(TaskId),
 }
 
 /// What actually changed, for the caller to repaint with.
@@ -89,24 +91,36 @@ impl<S: TaskSink> Controller<S> {
     /// when a capture does not produce a valid task,
     /// [`DomainError::InvalidTransition`] when a task cannot make the change,
     /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
+    /// [`DomainError::SnoozeSchedule`] when the local wake time is unavailable,
     /// [`DomainError::NotFound`] when the task is not in the index, and
     /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
+        let now = self.now();
         match cmd {
-            Command::Capture(input) => self.capture(&input),
+            Command::Capture(input) => self.capture(&input, now),
             Command::Complete(id) => self.transition(
                 id,
+                now,
                 EventKind::Completed,
                 Change::Completed(id),
                 Task::complete,
             ),
-            Command::Drop(id) => {
-                self.transition(id, EventKind::Dropped, Change::Dropped(id), Task::drop_task)
-            }
-            Command::Snooze { id, until } => {
-                self.transition(id, EventKind::Snoozed, Change::Snoozed(id), |task, now| {
-                    task.snooze(now, until)
-                })
+            Command::Drop(id) => self.transition(
+                id,
+                now,
+                EventKind::Dropped,
+                Change::Dropped(id),
+                Task::drop_task,
+            ),
+            Command::Snooze { id, until } => self.snooze(id, now, until),
+            Command::SnoozeTomorrow(id) => {
+                let (today, zone) = self.clock.local_calendar(now);
+                let until = today
+                    .tomorrow()
+                    .and_then(|tomorrow| tomorrow.at(9, 0, 0, 0).to_zoned_datetime(zone))
+                    .map_err(|_| DomainError::SnoozeSchedule)?
+                    .timestamp();
+                self.snooze(id, now, until)
             }
         }
     }
@@ -121,6 +135,18 @@ impl<S: TaskSink> Controller<S> {
     #[must_use]
     pub fn tasks(&self, q: &Query) -> Vec<&Task> {
         self.index.query(q)
+    }
+
+    /// Returns the matching tasks and the next snooze visibility change.
+    #[must_use]
+    pub fn tasks_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
+        self.index.query_with_next_wake(q)
+    }
+
+    /// Returns the current instant from the injected clock.
+    #[must_use]
+    pub fn now(&self) -> Timestamp {
+        self.clock.now_utc()
     }
 
     /// Returns the current local civil date from the injected clock.
@@ -141,9 +167,8 @@ impl<S: TaskSink> Controller<S> {
         &mut self.sink
     }
 
-    fn capture(&mut self, input: &str) -> Result<Change, DomainError> {
-        let now = self.clock.now_utc();
-        let draft = parse_capture(input, self.clock.today())?.draft;
+    fn capture(&mut self, input: &str, now: Timestamp) -> Result<Change, DomainError> {
+        let draft = parse_capture(input, self.clock.local_calendar(now).0)?.draft;
 
         let mut task = Task::new(&draft.title, now)?;
         task.priority = draft.priority;
@@ -164,14 +189,29 @@ impl<S: TaskSink> Controller<S> {
         Ok(Change::Captured(id))
     }
 
+    fn snooze(
+        &mut self,
+        id: TaskId,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.transition(
+            id,
+            now,
+            EventKind::Snoozed,
+            Change::Snoozed(id),
+            |task, now| task.snooze(now, until),
+        )
+    }
+
     fn transition(
         &mut self,
         id: TaskId,
+        now: Timestamp,
         kind: EventKind,
         change: Change,
         apply: impl FnOnce(&mut Task, Timestamp) -> Result<(), DomainError>,
     ) -> Result<Change, DomainError> {
-        let now = self.clock.now_utc();
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
@@ -254,6 +294,53 @@ mod tests {
         assert_eq!(t.priority, Priority::P2);
         assert_eq!(t.due_on, Some(date(2026, 11, 26)));
         assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn capture_and_tomorrow_snooze_use_the_same_command_instant_and_local_calendar() {
+        use crate::{Clock, LocalDate, Timestamp};
+        use jiff::tz::TimeZone;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 23:30 in New York, on the eve of a DST change. Every second sample
+        // crosses midnight, so a command must not use two independent reads.
+        struct MidnightClock(AtomicUsize);
+        impl Clock for MidnightClock {
+            fn now_utc(&self) -> Timestamp {
+                let sample = self.0.fetch_add(1, Ordering::Relaxed);
+                ts_within(
+                    date(2026, 3, 8),
+                    if sample.is_multiple_of(2) { 4 } else { 5 },
+                    30,
+                )
+            }
+
+            fn local_calendar(&self, instant: Timestamp) -> (LocalDate, TimeZone) {
+                let zone = TimeZone::get("America/New_York").unwrap();
+                (instant.to_zoned_datetime(zone.clone()).date(), zone)
+            }
+        }
+        let fresh_clock = || Box::new(MidnightClock(AtomicUsize::new(0)));
+        let mut controller = Controller::new(Vec::new(), MemSink::default(), fresh_clock());
+        let Change::Captured(id) = controller
+            .dispatch(Command::Capture("local ~today".into()))
+            .unwrap()
+        else {
+            panic!("expected capture");
+        };
+        let task = controller.get(id).unwrap();
+        let instant = ts_within(date(2026, 3, 8), 4, 30);
+        assert_eq!(task.created_at, instant);
+        assert_eq!(task.due_on, Some(date(2026, 3, 7)));
+
+        let mut controller = Controller::new(vec![task], MemSink::default(), fresh_clock());
+        assert_eq!(
+            controller.dispatch(Command::SnoozeTomorrow(id)).unwrap(),
+            Change::Snoozed(id)
+        );
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.updated_at, instant);
+        assert_eq!(task.snooze_until, Some(ts_within(date(2026, 3, 8), 13, 0)));
     }
 
     #[test]

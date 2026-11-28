@@ -8,12 +8,13 @@
     )
 )]
 
-//! macOS integration for Tally: the keychain key, the global hotkey, and
-//! Accessibility permission checks.
+//! macOS integration for Tally: Keychain, global hotkeys, and focus/input.
 
 pub mod frontmost;
 pub mod hotkey;
+mod keyboard;
 pub mod keychain;
 
 pub use frontmost::FrontmostApp;
+pub use keyboard::native_key_is_repeat;
 pub use keychain::MacKeychain;

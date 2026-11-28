@@ -3,14 +3,16 @@
 //! The GPUI view owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-use tally_core::{
-    Command, Controller, LocalDate, Priority, Query, State, Task, TaskId, TaskSink, Timestamp,
-};
+use tally_core::{Command, Controller, Priority, Query, State, Task, TaskId, TaskSink, Timestamp};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The task states a fast list shows: everything still open.
 const OPEN_STATES: [State; 3] = [State::Inbox, State::Active, State::Waiting];
+/// Bound the delay after a sleep or wall-clock jump regardless of the next
+/// snooze deadline. Each poll between deadlines is two instant comparisons.
+const CLOCK_RECHECK: Duration = Duration::from_secs(1);
 
 /// One row's display data, built once per [`refresh`](TaskListViewModel::refresh).
 ///
@@ -39,23 +41,6 @@ impl TaskListRow {
     }
 }
 
-/// Returns tomorrow at 09:00 in the machine's local timezone.
-///
-/// This is the v0 snooze target: one small policy, kept out of the view.
-///
-/// # Errors
-///
-/// Returns [`jiff::Error`] only if `today` is at the edge of the calendar range
-/// or that local civil time cannot be resolved. Neither is reachable from the
-/// current date.
-pub(crate) fn snooze_until_tomorrow_nine(today: LocalDate) -> Result<Timestamp, jiff::Error> {
-    let tomorrow = today.tomorrow()?;
-    Ok(tomorrow
-        .at(9, 0, 0, 0)
-        .to_zoned_datetime(jiff::tz::TimeZone::system())?
-        .timestamp())
-}
-
 /// One keystroke the list understands, independent of the GUI toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewKey {
@@ -71,6 +56,12 @@ pub(crate) enum ViewKey {
     Escape,
     /// Hide the selected task until tomorrow at 09:00.
     Snooze,
+}
+
+impl ViewKey {
+    pub(crate) const fn accepts_repeat(self) -> bool {
+        !matches!(self, Self::Enter | Self::Snooze)
+    }
 }
 
 /// What the view should do after a key was handled.
@@ -100,6 +91,8 @@ pub(crate) struct TaskListViewModel {
     /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
     pub(crate) display_rows: Rc<Vec<TaskListRow>>,
     error: Option<String>,
+    refreshed_at: Option<Timestamp>,
+    next_wake: Option<Timestamp>,
 }
 
 impl TaskListViewModel {
@@ -112,6 +105,8 @@ impl TaskListViewModel {
             rows: Vec::new(),
             display_rows: Rc::new(Vec::new()),
             error: None,
+            refreshed_at: None,
+            next_wake: None,
         }
     }
 
@@ -130,7 +125,9 @@ impl TaskListViewModel {
             include_snoozed: false,
             now,
         };
-        let tasks = controller.tasks(&query);
+        let (tasks, next_wake) = controller.tasks_with_next_wake(&query);
+        self.refreshed_at = Some(now);
+        self.next_wake = next_wake;
         self.rows = tasks.iter().map(|task| task.id).collect();
         self.display_rows = Rc::new(
             tasks
@@ -140,6 +137,29 @@ impl TaskListViewModel {
         );
         self.selected = self.selection_after_refresh(previous, previous_index);
         self.error = None;
+    }
+
+    /// Checks time without rebuilding rows unless a boundary was crossed.
+    pub(crate) fn refresh_for_time<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+        now: Timestamp,
+    ) -> bool {
+        if self.refreshed_at.is_none_or(|previous| now < previous)
+            || self.next_wake.is_some_and(|wake| now >= wake)
+        {
+            let notice = self.error.take();
+            self.refresh(controller, now);
+            self.error = notice;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn delay_until_recheck(&self, now: Timestamp) -> Duration {
+        self.next_wake
+            .and_then(|wake| Duration::try_from(wake.duration_since(now)).ok())
+            .map_or(CLOCK_RECHECK, |delay| delay.min(CLOCK_RECHECK))
     }
 
     /// Handles one key. Completion is dispatched here, not in the view.
@@ -201,9 +221,11 @@ impl TaskListViewModel {
         self.handle_key(key, controller)
     }
 
-    /// Removes the last character from the search text, if any.
+    /// Removes the last grapheme from the search text, if any.
     pub(crate) fn backspace(&mut self) {
-        self.query.pop();
+        if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
+            self.query.truncate(offset);
+        }
     }
 
     /// Returns the message from the most recent failed action, if any.
@@ -307,6 +329,61 @@ mod tests {
 
     fn now() -> tally_core::Timestamp {
         ts_within(date(2026, 11, 25), 9, 0)
+    }
+
+    #[test]
+    fn destructive_keys_ignore_repeat_but_navigation_does_not() {
+        assert!(!ViewKey::Enter.accepts_repeat());
+        assert!(!ViewKey::Snooze.accepts_repeat());
+        assert!(ViewKey::Down.accepts_repeat());
+        assert!(ViewKey::Up.accepts_repeat());
+    }
+
+    #[test]
+    fn query_backspace_removes_a_whole_grapheme() {
+        let mut vm = TaskListViewModel::new();
+        vm.query = "a👨‍👩‍👧‍👦".into();
+        vm.backspace();
+        assert_eq!(vm.query, "a");
+    }
+
+    #[test]
+    fn idle_wake_refreshes_at_the_deadline_without_losing_query_or_selection() {
+        let day = date(2026, 11, 25);
+        let until = ts_within(day, 10, 0);
+        let mut waking = fixture_task(FIRST, "matching, hidden until ten");
+        waking.snooze_until = Some(until);
+        let selected = fixture_task(SECOND, "matching, always visible");
+        let id = selected.id;
+        let controller = controller_with(vec![waking, selected], FixedClock::at(day));
+        let mut vm = TaskListViewModel::new();
+        vm.query = "matching".into();
+        vm.refresh(&controller, now());
+        let initial = Rc::clone(&vm.display_rows);
+
+        assert!(!vm.refresh_for_time(&controller, ts_within(day, 9, 59)));
+        assert!(Rc::ptr_eq(&vm.display_rows, &initial));
+        assert_eq!(vm.rows, [id]);
+        assert!(vm.refresh_for_time(&controller, until));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap(), id]);
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.query, "matching");
+        assert!(!vm.refresh_for_time(&controller, ts_within(day, 12, 0)));
+    }
+
+    #[test]
+    fn time_refresh_after_resume_catches_up_and_after_clock_rewind_hides_again() {
+        let day = date(2026, 11, 25);
+        let mut waking = fixture_task(FIRST, "wake later");
+        waking.snooze_until = Some(ts_within(day, 10, 0));
+        let controller = controller_with(vec![waking], FixedClock::at(day));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+        assert!(vm.refresh_for_time(&controller, ts_within(day, 18, 0)));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+        assert!(vm.refresh_for_time(&controller, now()));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
     }
 
     fn fixture_task(id: &str, title: &str) -> Task {
@@ -505,7 +582,7 @@ mod tests {
         vm.refresh(&controller, now());
         let first = vm.selected.unwrap();
         let second = vm.rows.get(1).copied().unwrap();
-        let until = snooze_until_tomorrow_nine(date(2026, 11, 25)).unwrap();
+        let until = ts_within(date(2026, 11, 26), 9, 0);
         controller
             .dispatch(Command::Snooze { id: first, until })
             .unwrap();
@@ -657,17 +734,6 @@ mod tests {
         assert_eq!(action, Some(ViewAction::Snooze(selected)));
         assert_eq!(vm.selected, Some(selected));
         assert_eq!(vm.rows.len(), 2, "the view model does not dispatch snooze");
-    }
-
-    #[test]
-    fn snooze_until_tomorrow_nine_is_nine_local_on_the_next_day() {
-        let today = date(2026, 11, 25);
-
-        let until = snooze_until_tomorrow_nine(today).unwrap();
-        let local = until.to_zoned_datetime(jiff::tz::TimeZone::system());
-
-        assert_eq!(local.date(), date(2026, 11, 26));
-        assert_eq!(local.time(), jiff::civil::time(9, 0, 0, 0));
     }
 
     #[test]

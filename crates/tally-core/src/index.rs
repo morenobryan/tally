@@ -69,19 +69,35 @@ impl TaskIndex {
     /// unless [`Query::include_snoozed`] is set.
     #[must_use]
     pub fn query(&self, q: &Query) -> Vec<&Task> {
+        self.query_with_next_wake(q).0
+    }
+
+    /// Also returns the earliest hidden task's wake time for these states.
+    /// The deadline is a conservative bound: it ignores the text filter,
+    /// avoiding text matching against tasks that are not yet visible.
+    pub(crate) fn query_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
         let text = q.text.as_ref().map(|text| text.to_lowercase());
+        let mut next_wake: Option<Timestamp> = None;
         let mut matches: Vec<&Task> = self
             .tasks
             .iter()
             .filter(|task| state_matches(&q.states, task.state))
-            .filter(|task| q.include_snoozed || snooze_visible(task, q.now))
+            .filter(|task| {
+                if !q.include_snoozed
+                    && let Some(until) = task.snooze_until.filter(|&until| until > q.now)
+                {
+                    next_wake = Some(next_wake.map_or(until, |next| next.min(until)));
+                    return false;
+                }
+                true
+            })
             .filter(|task| {
                 text.as_ref()
                     .is_none_or(|text| search::matches_text(task, text))
             })
             .collect();
         matches.sort_by(|a, b| compare(a, b));
-        matches
+        (matches, next_wake)
     }
 
     /// Returns the tasks whose title or notes contain `term`, ignoring case.
