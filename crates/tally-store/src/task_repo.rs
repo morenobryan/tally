@@ -60,6 +60,21 @@ impl TaskStore {
         })
     }
 
+    /// Closes SQLite explicitly, returning the ownership guard separately.
+    /// This lets the app keep excluding other processes during final teardown,
+    /// including if closing the connection reports an error.
+    pub fn close(self) -> (VaultLock, Result<(), StoreError>) {
+        let Self {
+            conn,
+            _vault: vault,
+            ..
+        } = self;
+        let closed = conn
+            .close()
+            .map_err(|(_conn, error)| StoreError::from(error));
+        (vault, closed)
+    }
+
     /// Test-only switch that injects a panic between the task row and its
     /// event, the exact window the transactional commit must cover (R24).
     ///

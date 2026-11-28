@@ -62,14 +62,54 @@ fn ownership_precedes_inspection_and_lasts_until_the_store_closes() {
 #[test]
 fn stat_error_is_not_a_missing_vault() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tally.db");
-    // A deterministic error other than NotFound when following this path.
-    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let vault_dir = dir.path().join("vault");
+    std::fs::create_dir(&vault_dir).unwrap();
+    let path = vault_dir.join("tally.db");
     let lock = VaultLock::acquire(&path).unwrap();
+    // Simulate the location becoming inaccessible after lock acquisition.
+    // Following the parent now produces ELOOP even for symlink_metadata.
+    std::fs::rename(&vault_dir, dir.path().join("parked")).unwrap();
+    std::os::unix::fs::symlink(&vault_dir, &vault_dir).unwrap();
     assert!(matches!(
         lock.resolve_key(&UntouchableProvider),
         Err(StoreError::Io(_))
     ));
+}
+
+#[test]
+fn interrupted_first_run_can_finish_initializing_an_empty_database_with_the_same_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let provider = StaticKeyProvider::some([6; 32]);
+    std::fs::File::create(&path).unwrap();
+    let lock = VaultLock::acquire(&path).unwrap();
+    let key = lock.resolve_key(&provider).unwrap();
+    assert_eq!(key, [6; 32]);
+    assert_eq!(lock.open(&key).unwrap().all().unwrap(), Vec::new());
+    assert_eq!(provider.stored(), Some([6; 32]));
+}
+
+#[test]
+fn clean_close_finishes_the_connection_before_releasing_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [21; 32];
+    let mut store = TaskStore::open(&path, &key).unwrap();
+    let task = Task::new("closed synthetic fixture", ts(1)).unwrap();
+    store.insert(&task).unwrap();
+    let wal = path.with_extension("db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 32);
+
+    let (guard, closed) = store.close();
+    closed.unwrap();
+    assert!(!wal.exists(), "the last connection did not finish its WAL");
+    assert!(matches!(
+        VaultLock::acquire(&path),
+        Err(StoreError::AlreadyRunning)
+    ));
+    drop(guard);
+    let reopened = TaskStore::open(&path, &key).unwrap();
+    assert_eq!(reopened.get(&task.id).unwrap(), Some(task));
 }
 
 #[test]

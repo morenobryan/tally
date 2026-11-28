@@ -79,6 +79,11 @@ impl<S: TaskSink> Controller<S> {
         }
     }
 
+    /// Consumes the controller and returns the persistence backend for shutdown.
+    pub fn into_sink(self) -> S {
+        self.sink
+    }
+
     /// Applies `cmd`, durably, and reports what changed.
     ///
     /// The task and its event are committed to the sink in one atomic write

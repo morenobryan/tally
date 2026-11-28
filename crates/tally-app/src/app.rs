@@ -121,7 +121,7 @@ impl fmt::Display for StartupError {
 /// App-owned state, loaded before the event loop and shared by both windows.
 #[derive(Debug)]
 pub(crate) struct TallyApp {
-    pub(crate) controller: Controller<TaskStore>,
+    pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
@@ -161,7 +161,7 @@ impl TallyApp {
         view_model.refresh(&controller, controller.now());
         trace.view_model_ms = view_model_started.elapsed().as_millis();
         Ok(Self {
-            controller,
+            controller: Some(controller),
             view_model,
             trace: Rc::new(RefCell::new(trace)),
         })
@@ -169,6 +169,8 @@ impl TallyApp {
 
     pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
         self.controller
+            .as_mut()
+            .ok_or_else(|| "Tally is quitting".to_owned())?
             .dispatch(Command::Capture(text.to_owned()))
             .map_err(|error| format!("could not capture the task: {error}"))?;
         self.refresh_rows();
@@ -177,16 +179,28 @@ impl TallyApp {
     }
 
     pub(crate) fn refresh_rows(&mut self) {
-        self.view_model
-            .refresh(&self.controller, self.controller.now());
+        if let Some(controller) = &self.controller {
+            self.view_model.refresh(controller, controller.now());
+        }
     }
 
     pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
-        let now = self.controller.now();
-        if self.view_model.refresh_for_time(&self.controller, now) {
+        let Some(controller) = &self.controller else {
+            return Duration::from_secs(1);
+        };
+        let now = controller.now();
+        if self.view_model.refresh_for_time(controller, now) {
             cx.notify();
         }
         self.view_model.delay_until_recheck(now)
+    }
+
+    fn close_for_quit(&mut self) -> Option<VaultLock> {
+        let (vault, closed) = self.controller.take()?.into_sink().close();
+        if let Err(error) = closed {
+            eprintln!("tally: database close reported an error; keep all SQLite sidecars: {error}");
+        }
+        Some(vault)
     }
 }
 
@@ -255,6 +269,7 @@ actions!(
 struct ShellState {
     app: Entity<TallyApp>,
     list: Option<WindowHandle<TaskListView>>,
+    shutdown_vault: Option<VaultLock>,
 }
 
 impl Global for ShellState {}
@@ -277,7 +292,17 @@ pub(crate) fn run(app: TallyApp) {
         cx.set_global(ShellState {
             app: app.clone(),
             list: None,
+            shutdown_vault: None,
         });
+        let shutdown = app.clone();
+        cx.on_app_quit(move |cx| {
+            // AppKit may terminate without dropping the application globals.
+            // Close the connection now but retain the process lock until exit.
+            let vault = shutdown.update(cx, |app, _| app.close_for_quit());
+            cx.global_mut::<ShellState>().shutdown_vault = vault;
+            async {}
+        })
+        .detach();
         let window_started = Instant::now();
         show_list(cx);
         let list_window = window_started.elapsed();

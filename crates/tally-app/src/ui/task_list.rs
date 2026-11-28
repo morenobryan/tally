@@ -101,8 +101,9 @@ impl TaskListView {
     fn apply(&mut self, key: ViewKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         let search_focused = self.search_focused;
         let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_mut()?;
             app.view_model
-                .handle_key_in_mode(key, search_focused, &mut app.controller)
+                .handle_key_in_mode(key, search_focused, controller)
         });
         match action {
             Some(ViewAction::Complete(_)) => {
@@ -133,13 +134,16 @@ impl TaskListView {
     /// Snoozes `id` until tomorrow at 09:00, then rebuilds the visible list.
     fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
         match self.app.update(cx, |app, _| {
-            app.controller.dispatch(Command::SnoozeTomorrow(id))
+            app.controller
+                .as_mut()
+                .map(|controller| controller.dispatch(Command::SnoozeTomorrow(id)))
         }) {
-            Ok(_) => self.refresh(cx),
-            Err(error) => {
+            Some(Ok(_)) => self.refresh(cx),
+            Some(Err(error)) => {
                 self.notice = Some(format!("could not snooze the task: {error}"));
                 cx.notify();
             }
+            None => {}
         }
     }
 
