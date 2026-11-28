@@ -21,6 +21,9 @@ use crate::event_repo;
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at";
 
+#[cfg(test)]
+struct InjectedAfterTaskRow;
+
 /// Reads and writes tasks in the encrypted database.
 #[derive(Debug)]
 pub struct TaskStore {
@@ -46,7 +49,7 @@ impl TaskStore {
         })
     }
 
-    /// Test-only switch that simulates a crash between the task row and its
+    /// Test-only switch that injects a panic between the task row and its
     /// event, the exact window the transactional commit must cover (R24).
     ///
     /// The next [`TaskSink::commit_insert`] panics after writing the row. The
@@ -150,10 +153,9 @@ impl TaskSink for TaskStore {
         let tx = self.conn.transaction().map_err(sink_error)?;
         write_task(&tx, task).map_err(|error| sink_error(&error))?;
         #[cfg(test)]
-        assert!(
-            !self.fault_after_row,
-            "injected crash after the task row, before the event"
-        );
+        if self.fault_after_row {
+            std::panic::panic_any(InjectedAfterTaskRow);
+        }
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }
@@ -400,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn dropped_connection_mid_transaction_rolls_back() {
+    fn unwind_between_task_row_and_event_rolls_back_transaction() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let mut store = TaskStore::open(&path, &[6u8; 32]).unwrap();
@@ -416,13 +418,16 @@ mod tests {
             before: None,
             after: None,
         };
-        // A process death between the two statements must not leave the
-        // transaction half-applied (R24). The panic unwinds out of
-        // `commit_insert`, dropping the transaction and rolling it back.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Unwinding drops the transaction and tests its rollback (R24).
+        // This is not evidence for abrupt process termination or power loss.
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             TaskSink::commit_insert(&mut store, &task, &event)
-        }));
-        assert!(result.is_err(), "fault injection did not fire");
+        }))
+        .expect_err("fault injection did not fire");
+        assert!(
+            panic.is::<InjectedAfterTaskRow>(),
+            "unexpected panic before rollback assertion"
+        );
         drop(store);
 
         let reopened = TaskStore::open(&path, &[6u8; 32]).unwrap();

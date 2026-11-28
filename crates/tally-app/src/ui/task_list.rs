@@ -207,10 +207,12 @@ impl TaskListView {
 
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        // The first render is the startup finish line; later frames are not
-        // part of the cold-start budget.
-        if self.app.trace.mark_first_frame() {
-            self.app.trace.record();
+        // Mark callback entry, not presentation. Setup may still be running.
+        {
+            let mut trace = self.app.trace.borrow_mut();
+            if trace.mark_render_entry() {
+                trace.record();
+            }
         }
         let theme = Theme::dark();
         let view_model = &self.app.view_model;

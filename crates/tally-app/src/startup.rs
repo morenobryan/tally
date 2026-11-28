@@ -1,16 +1,11 @@
-//! Cold-start phase timing for the 100 ms budget.
+//! Startup phase diagnostics, not launch-to-interactive measurements.
 //!
-//! Tracing costs a handful of `Instant` reads and one environment lookup, and
-//! uses no logging dependency: one line goes to stderr, once, only when
-//! `TALLY_TRACE=1` is set.
+//! One line goes to stderr when `TALLY_TRACE=1`, after both window setup
+//! and the first task-list render entry have been observed.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-/// One cold start, split into its four phases.
-///
-/// `first_frame_ms` runs from the top of `main`, so it is also the total. The
-/// other three are durations; view-model refresh, window creation, and first
-/// layout are the gap between their sum and `first_frame_ms`.
+/// Inside-main startup timings. Render entry is not presentation or input readiness.
 #[derive(Debug)]
 pub(crate) struct StartupTrace {
     /// Keychain read, or generation and storage of a new key.
@@ -19,10 +14,21 @@ pub(crate) struct StartupTrace {
     pub(crate) open_ms: u128,
     /// Reading every task and building the in-memory index.
     pub(crate) index_ms: u128,
-    /// The top of `main` to the first task-list render.
-    pub(crate) first_frame_ms: u128,
+    /// Creating and refreshing the initial view model.
+    pub(crate) view_model_ms: u128,
     started: Instant,
-    first_frame_recorded: bool,
+    render_entry_ms: Option<u128>,
+    setup: Option<WindowSetupPhases>,
+}
+
+/// GPUI phases can straddle render entry if the window renders during setup.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct WindowSetupPhases {
+    pub(crate) gpui_init: Duration,
+    pub(crate) gpui_ready: Duration,
+    pub(crate) list_window: Duration,
+    pub(crate) hotkey_overlay: Duration,
 }
 
 impl StartupTrace {
@@ -33,32 +39,73 @@ impl StartupTrace {
             key_ms: 0,
             open_ms: 0,
             index_ms: 0,
-            first_frame_ms: 0,
+            view_model_ms: 0,
             started,
-            first_frame_recorded: false,
+            render_entry_ms: None,
+            setup: None,
         }
     }
 
-    /// Records the first render and reports whether this was the first one.
-    ///
-    /// Later renders return `false`, so the trace line is emitted once.
+    /// Saves first render entry and returns true if this completes the trace.
     #[must_use]
-    pub(crate) fn mark_first_frame(&mut self) -> bool {
-        if self.first_frame_recorded {
+    pub(crate) fn mark_render_entry(&mut self) -> bool {
+        if self.render_entry_ms.is_some() {
             return false;
         }
-        self.first_frame_ms = self.started.elapsed().as_millis();
-        self.first_frame_recorded = true;
-        true
+        self.render_entry_ms = Some(self.started.elapsed().as_millis());
+        self.setup.is_some()
+    }
+
+    /// Saves setup timings and returns true if this completes the trace.
+    #[must_use]
+    pub(crate) const fn finish_setup(&mut self, setup: WindowSetupPhases) -> bool {
+        if self.setup.is_some() {
+            return false;
+        }
+        self.setup = Some(setup);
+        self.render_entry_ms.is_some()
     }
 
     /// Prints one line to stderr when `TALLY_TRACE=1`; silent otherwise.
     pub(crate) fn record(&self) {
-        if std::env::var_os("TALLY_TRACE").is_some_and(|value| value.to_str() == Some("1")) {
+        if let (Some(render_entry_ms), Some(setup)) = (self.render_entry_ms, &self.setup)
+            && std::env::var_os("TALLY_TRACE").is_some_and(|value| value == "1")
+        {
             eprintln!(
-                "tally startup: key={}ms open={}ms index={}ms first_frame={}ms",
-                self.key_ms, self.open_ms, self.index_ms, self.first_frame_ms
+                "tally startup phases: key={}ms open={}ms index={}ms view_model={}ms \
+                 gpui_init={}ms gpui_ready={}ms list_window={}ms hotkey_overlay={}ms \
+                 render_entry={render_entry_ms}ms",
+                self.key_ms,
+                self.open_ms,
+                self.index_ms,
+                self.view_model_ms,
+                setup.gpui_init.as_millis(),
+                setup.gpui_ready.as_millis(),
+                setup.list_window.as_millis(),
+                setup.hotkey_overlay.as_millis(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StartupTrace, WindowSetupPhases};
+    use std::time::Instant;
+
+    #[test]
+    fn trace_is_ready_once_after_render_and_setup_in_either_order() {
+        let mut early_render = StartupTrace::new(Instant::now());
+        assert!(!early_render.mark_render_entry());
+        assert!(!early_render.mark_render_entry());
+        assert!(early_render.finish_setup(WindowSetupPhases::default()));
+        assert!(!early_render.mark_render_entry());
+        assert!(!early_render.finish_setup(WindowSetupPhases::default()));
+
+        let mut late_render = StartupTrace::new(Instant::now());
+        assert!(!late_render.finish_setup(WindowSetupPhases::default()));
+        assert!(!late_render.finish_setup(WindowSetupPhases::default()));
+        assert!(late_render.mark_render_entry());
+        assert!(!late_render.mark_render_entry());
     }
 }

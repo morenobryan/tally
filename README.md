@@ -29,14 +29,14 @@ cargo run -p tally-app --release
 
 The first build compiles GPUI and the bundled SQLCipher, which takes a while.
 Later builds are incremental. The binary lands at
-`target/release/tally-app`; run it directly to measure the release startup path:
+`target/release/tally-app`; run it directly to open the release build:
 
 ```sh
 ./target/release/tally-app
 ```
 
-A debug build works too, but the startup budget is measured against the release
-binary.
+A debug build works too, but use the release binary for
+[startup acceptance](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance).
 
 On first launch Tally creates its database and a random 256-bit key. It opens a
 single task-list window and registers the capture hotkey.
@@ -47,8 +47,8 @@ single task-list window and registers the capture hotkey.
   SQLite `-wal` and `-shm` files while Tally is running. It is encrypted with
   SQLCipher; the plaintext never touches disk.
 - **Key:** a 32-byte generic password in your login keychain, service
-  `dev.tally`, account `db-key`. Tally reads it at startup with `PRAGMA key`
-  before any other statement.
+  `dev.tally`, account `db-key`. Tally reads it at startup and applies it to
+  the SQLCipher connection before reading the database.
 
 Back up both the database **and** the keychain item (or `login.keychain-db`).
 The database is useless without its key, and Tally deliberately refuses to
@@ -62,22 +62,16 @@ what is missing, its startup window (and stderr) says one of:
 | Symptom | Message | What to do |
 | --- | --- | --- |
 | Database exists, keychain item does not | "The task database exists, but its key is missing from your keychain." | Restore the `dev.tally` / `db-key` item, or the whole login keychain, from a backup. If you restored `tally.db` from a backup, restore its key too. |
-| Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup. Only remove the keychain item if you intend to start over. |
+| Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup with the matching key. |
 | Keychain item does not unlock the file | "The database key does not unlock the task database." | Restore the matching key. Without it the encrypted data cannot be recovered. |
 
 There is no in-app key export or re-entry screen in v0. Recovering the
 keychain item means restoring it with Keychain Access or from a keychain backup
 (Time Machine keeps `~/Library/Keychains/login.keychain-db`).
 
-If you have decided the data is not worth keeping, this **destroys every task**
-and starts a fresh install:
-
-```sh
-rm ~/Library/Application\ Support/Tally/tally.db*
-security delete-generic-password -s dev.tally -a db-key
-```
-
-Relaunch Tally afterwards; it generates a new key and database.
+For recovery testing, use a disposable macOS account or VM with synthetic
+data and a separate Keychain. Do not change a real database or Keychain to
+simulate a failure. See the [recovery checklist](docs/qa/v0-checklist.md#5-wrong-key-and-missing-key-recovery-messages).
 
 ## Using Tally
 
@@ -128,8 +122,10 @@ relaunch, and capture again.
 
 Search is a case-insensitive substring match over titles and notes, evaluated
 against the in-memory index. The list shows open tasks (inbox, active, waiting);
-future snoozes are hidden until their moment. Completed tasks stay in the
-database and event log but leave the open list.
+future snoozes are hidden when the list is refreshed. After expiry, a refresh
+or relaunch can show the task again; an idle window does not wake or reveal it
+automatically. Completed tasks stay in the database and event log but leave
+the open list.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
@@ -139,13 +135,9 @@ hotkey-remapping UI.
 
 ## Known v0 limitations
 
-- **Cold start is above the 100 ms design target** on the current build. The
-  traced phases show the keychain, database, and index together take about
-  10 ms; the rest is GPUI application and first-window startup. This build uses
-  GPUI's `runtime_shaders` feature because the development host has only the
-  Command Line Tools, so Metal shaders are compiled at launch instead of at
-  build time; that is likely part of the gap. Measure your own machine with
-  `TALLY_TRACE=1` before trusting a number.
+- **The <100 ms launch-to-interactive release target is not verified.** The
+  in-process trace is a phase diagnostic, not an acceptance measurement. Use
+  the [external launch procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance).
 - **The list cannot be reopened after its window is closed** without quitting
   and relaunching. The capture overlay stays usable but cannot file; see above.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
@@ -179,24 +171,36 @@ cargo bench -p tally-core index_build
 
 `index_build` builds 50,000 tasks with `Task::new` inside the bench (no fixture
 data is committed) and reports the time for `TaskIndex::new` alone. The v0
-target is under 60 ms.
+microbenchmark target is under 60 ms; it excludes store open, task reads and
+decoding, view-model refresh, and UI. The [50k encrypted fixture check](docs/qa/v0-checklist.md#14-production-shaped-50k-encrypted-startup)
+is separate.
 
-### Cold-start trace
+### Startup phase diagnostic
 
-Set `TALLY_TRACE=1` to print one line to stderr when the list first renders:
+Set `TALLY_TRACE=1` to print one diagnostic line to stderr after startup
+setup and first task-list render entry have both been observed:
 
 ```sh
 TALLY_TRACE=1 ./target/release/tally-app
 ```
 
 ```text
-tally startup: key=Nms open=Nms index=Nms first_frame=Nms
+tally startup phases: key=Nms open=Nms index=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms hotkey_overlay=Nms render_entry=Nms
 ```
 
-The fields are: keychain key resolution, `SQLCipher` open plus migrations,
-reading every task and building the index, and the top of `main` to the first
-render (the total). The 100 ms cold-start budget applies to `first_frame`.
-Without `TALLY_TRACE=1` the app is silent.
+`index` includes task loading/decoding and controller/index construction.
+`gpui_init` times `Application::new`; `gpui_ready` times `run` to its callback.
+`list_window` covers list window/options setup and may include render entry.
+`hotkey_overlay` covers hotkey registration, hidden overlay creation, and
+listener scheduling. `render_entry` is elapsed from inside `main` to entry
+into the first list render. It excludes pre-main work and does not establish
+that any pixels are visible or that input responds. Fields can overlap that
+milestone; do not sum them or compare `render_entry` to the release gate.
+No phase trace is printed without `TALLY_TRACE=1`.
+
+The app loads the key, store, and index synchronously. It uses GPUI's event
+loop and executor, including an async hotkey listener; the app does not
+start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release is in
 [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md).

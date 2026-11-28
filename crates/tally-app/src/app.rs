@@ -4,8 +4,10 @@
 //! from the controller's in-memory index; writes go through the controller and
 //! commit synchronously on the UI thread (1–2 ms measured).
 
+use std::cell::RefCell;
 use std::fmt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
 
 use async_channel::Sender;
@@ -22,7 +24,7 @@ use tally_platform::hotkey::{
 use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, resolve_key};
 
-use crate::startup::StartupTrace;
+use crate::startup::{StartupTrace, WindowSetupPhases};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::TaskListViewModel;
 
@@ -114,15 +116,15 @@ impl fmt::Display for StartupError {
 pub(crate) struct TallyApp {
     pub(crate) controller: Controller<TaskStore>,
     pub(crate) view_model: TaskListViewModel,
-    /// Phase timings for the 100 ms cold-start budget.
-    pub(crate) trace: StartupTrace,
+    /// Shared by the list render and the window setup code on the app thread.
+    pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
 
 impl TallyApp {
     /// Opens the encrypted store, seeds the controller, and builds the list.
     ///
     /// `started` is when `main` began; each phase is timed as it runs, and the
-    /// view records the first frame once it renders.
+    /// view records entry into its first render.
     pub(crate) fn load(started: Instant) -> Result<Self, StartupError> {
         let mut trace = StartupTrace::new(started);
 
@@ -144,12 +146,14 @@ impl TallyApp {
         let controller = Controller::new(tasks, store, Box::new(SystemClock));
         trace.index_ms = index_started.elapsed().as_millis();
 
+        let view_model_started = Instant::now();
         let mut view_model = TaskListViewModel::new();
         view_model.refresh(&controller, Timestamp::now());
+        trace.view_model_ms = view_model_started.elapsed().as_millis();
         Ok(Self {
             controller,
             view_model,
-            trace,
+            trace: Rc::new(RefCell::new(trace)),
         })
     }
 }
@@ -182,7 +186,14 @@ fn database_path() -> Result<PathBuf, StartupError> {
 /// window (and the app itself) outlive it, so "last window" is not a quit
 /// condition here.
 pub(crate) fn run(app: TallyApp) {
-    Application::new().run(move |cx| {
+    let trace = Rc::clone(&app.trace);
+    let init_started = Instant::now();
+    let application = Application::new();
+    let gpui_init = init_started.elapsed();
+    let run_started = Instant::now();
+    application.run(move |cx| {
+        let gpui_ready = run_started.elapsed();
+        let window_started = Instant::now();
         let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -195,11 +206,23 @@ pub(crate) fn run(app: TallyApp) {
         let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| TaskListView::new(app, window, cx))
         });
+        let list_window = window_started.elapsed();
         match opened {
             Ok(window) => match window.update(cx, |_, _, cx| cx.entity()) {
                 Ok(list) => {
+                    let hotkey_started = Instant::now();
                     install_hotkey(cx, &list);
+                    let hotkey_overlay = hotkey_started.elapsed();
                     cx.activate(true);
+                    let mut trace = trace.borrow_mut();
+                    if trace.finish_setup(WindowSetupPhases {
+                        gpui_init,
+                        gpui_ready,
+                        list_window,
+                        hotkey_overlay,
+                    }) {
+                        trace.record();
+                    }
                 }
                 Err(error) => {
                     eprintln!("tally: could not reach the task list view: {error}");
