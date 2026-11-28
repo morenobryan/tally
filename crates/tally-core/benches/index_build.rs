@@ -17,12 +17,15 @@ const TASK_COUNT: usize = 50_000;
 ///
 /// Every generated title is non-empty and far below the 500-grapheme limit,
 /// so `Task::new` cannot reject one; `filter_map` keeps the bench free of a
-/// lint-suppressed `unwrap` without changing the count.
+/// lint-suppressed `unwrap`, and the assertion makes a shortfall loud instead
+/// of quietly benchmarking fewer tasks.
 fn tasks() -> Vec<Task> {
     let now = Timestamp::now();
-    (0..TASK_COUNT)
+    let tasks: Vec<Task> = (0..TASK_COUNT)
         .filter_map(|n| Task::new(&format!("benchmark task {n}"), now).ok())
-        .collect()
+        .collect();
+    assert_eq!(tasks.len(), TASK_COUNT, "generated a short task set");
+    tasks
 }
 
 fn index_build(c: &mut Criterion) {
