@@ -1,26 +1,26 @@
 //! The capture overlay: one text field that files a task and disappears.
 //!
-//! The overlay owns only its input state. Filing goes through
-//! [`TaskListView::capture`](crate::ui::TaskListView), which dispatches
-//! [`Command::Capture`](tally_core::Command::Capture) and refreshes the list's
-//! cached rows before this window closes.
+//! The overlay owns its input state, not the store. Filing goes through
+//! the app entity whether or not a list window is open.
 //!
 //! Text entry uses GPUI's `EntityInputHandler`, so macOS input methods can
-//! compose (marked text) before anything is filed. `CaptureState::commit`
+//! compose (marked text) before anything is filed. `CaptureState::submit`
 //! refuses to return text while a composition is in progress.
 
 use std::ops::Range;
+use std::{borrow::Cow, fmt};
 
 use async_channel::Sender;
 use gpui::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, GlobalElementId, IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels,
-    Render, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, div,
-    fill, point, prelude::*, px, relative, size,
+    Render, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowHandle,
+    div, fill, point, prelude::*, px, relative, size,
 };
 use tally_platform::FrontmostApp;
+use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::ui::TaskListView;
+use crate::app::TallyApp;
 use crate::ui::theme::Theme;
 
 /// Messages the overlay and the hotkey listener send to the window manager
@@ -29,8 +29,13 @@ use crate::ui::theme::Theme;
 pub(crate) enum CaptureEvent {
     /// The global hotkey was pressed.
     Hotkey,
+    /// Capture was invoked from the Tally menu.
+    Local,
     /// The overlay window has closed and can be replaced.
-    Closed,
+    Closed {
+        panel: WindowHandle<CaptureOverlayView>,
+        return_to_list: bool,
+    },
 }
 
 /// The text field's contents and whether an input method is composing.
@@ -38,43 +43,107 @@ pub(crate) enum CaptureEvent {
 /// Kept separate from the task list's search state: the overlay is its own
 /// editor, and `commit` is the single gate through which text can become a
 /// task.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct CaptureState {
-    /// Everything typed, including any marked (uncommitted) composition.
-    pub(crate) text: String,
-    /// Whether an input method has marked text that is not final yet.
-    pub(crate) composing: bool,
+#[derive(Default)]
+struct CaptureState {
+    text: String,
+    selection: Range<usize>,
+    marked: Option<Range<usize>>,
+}
+
+impl fmt::Debug for CaptureState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CaptureState { text: <redacted> }")
+    }
 }
 
 impl CaptureState {
-    /// Returns the trimmed text ready to file, or `None` while composing,
-    /// empty, or whitespace-only.
-    ///
-    /// On `Some`, the field is cleared for the next capture. On `None` the
-    /// text is left untouched, so a blocked commit never loses input.
-    pub(crate) fn commit(&mut self) -> Option<String> {
-        if self.composing {
-            return None;
+    #[cfg(test)]
+    fn from_text(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            selection: text.len()..text.len(),
+            marked: None,
         }
-        let trimmed = self.text.trim();
-        if trimmed.is_empty() {
-            return None;
+    }
+
+    fn submit(&mut self, file: impl FnOnce(&str) -> Result<(), String>) -> Result<bool, String> {
+        if self.marked.is_some() || self.text.trim().is_empty() {
+            return Ok(false);
         }
-        let committed = trimmed.to_owned();
-        self.text.clear();
-        Some(committed)
+        file(&self.text)?;
+        *self = Self::default();
+        Ok(true)
+    }
+
+    fn range_from_utf16(&self, range: Range<usize>) -> Range<usize> {
+        utf8_range(&self.text, range)
+    }
+
+    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        utf16_offset(&self.text, range.start)..utf16_offset(&self.text, range.end)
+    }
+
+    fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .map(|range| self.range_from_utf16(range))
+            .or_else(|| self.marked.clone())
+            .unwrap_or_else(|| self.selection.clone())
+    }
+
+    fn replace_committed(&mut self, range: Option<Range<usize>>, text: &str) {
+        let range = self.replacement_range(range);
+        let text = single_line(text);
+        let end = range.start + text.len();
+        self.text.replace_range(range, &text);
+        self.selection = end..end;
+        self.marked = None;
+    }
+
+    fn replace_marked(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+    ) {
+        let range = self.replacement_range(range);
+        let start = range.start;
+        let end = start + text.len();
+        self.text.replace_range(range, text);
+        self.marked = (start != end).then_some(start..end);
+        // AppKit gives this selection relative to the newly inserted marked
+        // text, in UTF-16 units, not relative to the entire field or old range.
+        self.selection = selected.map_or(end..end, |selected| {
+            let selected = utf8_range(text, selected);
+            start + selected.start..start + selected.end
+        });
+    }
+
+    fn backspace(&mut self) {
+        if self.marked.is_some() {
+            return;
+        }
+        let mut range = self.selection.clone();
+        if range.is_empty() {
+            let prefix = self.text.get(..range.start).unwrap_or_default();
+            let Some((start, _)) = prefix.grapheme_indices(true).next_back() else {
+                return;
+            };
+            range.start = start;
+        }
+        let start = range.start;
+        self.text.replace_range(range, "");
+        self.selection = start..start;
     }
 }
 
 /// The root view of the capture overlay window.
 pub(crate) struct CaptureOverlayView {
-    target: WeakEntity<TaskListView>,
+    app: Entity<TallyApp>,
     /// Where the window manager task listens for "the window closed".
     events: Sender<CaptureEvent>,
     focus: FocusHandle,
     state: CaptureState,
-    /// Byte range of the input method's marked text, if any.
-    marked: Option<Range<usize>>,
+    layout: Option<(gpui::ShapedLine, Bounds<Pixels>)>,
     notice: Option<String>,
     /// Application to reactivate when this window closes.
     previous: Option<FrontmostApp>,
@@ -83,7 +152,7 @@ pub(crate) struct CaptureOverlayView {
 impl CaptureOverlayView {
     /// Builds the overlay, focuses its field, and remembers where to file.
     pub(crate) fn new(
-        target: WeakEntity<TaskListView>,
+        app: Entity<TallyApp>,
         events: Sender<CaptureEvent>,
         window: &mut Window,
         cx: &Context<'_, Self>,
@@ -91,17 +160,17 @@ impl CaptureOverlayView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         Self {
-            target,
+            app,
             events,
             focus,
             state: CaptureState::default(),
-            marked: None,
+            layout: None,
             notice: None,
             previous: None,
         }
     }
 
-    /// Clears the field and remembers the app to return focus to.
+    /// Remembers the app to return focus to without changing the draft.
     ///
     /// The window is pre-created hidden, so this runs right before it is
     /// ordered front.
@@ -110,11 +179,11 @@ impl CaptureOverlayView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         previous: Option<FrontmostApp>,
+        replace_invoker: bool,
     ) {
-        self.state = CaptureState::default();
-        self.marked = None;
-        self.notice = None;
-        self.previous = previous;
+        if previous.is_some() || replace_invoker {
+            self.previous = previous;
+        }
         window.focus(&self.focus);
         cx.notify();
     }
@@ -125,12 +194,18 @@ impl CaptureOverlayView {
     /// [`CaptureEvent::Closed`], so the next press is fast again.
     fn finish(&mut self, window: &mut Window) {
         window.remove_window();
+        let return_to_list = self.previous.is_none();
         if let Some(previous) = self.previous.take()
             && !previous.activate()
         {
             eprintln!("tally: could not return focus to the previous application");
         }
-        let _ = self.events.try_send(CaptureEvent::Closed);
+        if let Some(panel) = window.window_handle().downcast() {
+            let _ = self.events.try_send(CaptureEvent::Closed {
+                panel,
+                return_to_list,
+            });
+        }
     }
 
     fn on_key_down(
@@ -139,78 +214,60 @@ impl CaptureOverlayView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        match event.keystroke.key.as_str() {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform {
+            if keystroke.key == "v" && self.state.marked.is_none() {
+                cx.stop_propagation();
+                if !event.is_held
+                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                {
+                    self.state.replace_committed(None, &text);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        match keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
                 self.finish(window);
             }
             "enter" => {
                 cx.stop_propagation();
-                self.submit(window, cx);
+                if !event.is_held {
+                    self.submit(window, cx);
+                }
             }
             "backspace" => {
                 cx.stop_propagation();
-                if !self.state.composing {
-                    self.backspace(cx);
+                if self.state.marked.is_none() {
+                    self.state.backspace();
+                    cx.notify();
                 }
             }
             _ => {}
         }
     }
 
-    /// Files the field through the task list, then closes only on success.
-    ///
-    /// A failed capture puts the text back and keeps the overlay open, so the
-    /// person can retry or copy their input. If the list window is closed
-    /// (GPUI keeps the app alive, but the list entity is gone), the text is
-    /// restored and a notice asks for the list to be reopened. Composing text
-    /// is never filed.
+    /// Files through the app controller, then closes only on durable success.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.state.composing {
-            return;
-        }
-        let Some(text) = self.state.commit() else {
-            return;
-        };
-        let Some(target) = self.target.upgrade() else {
-            self.state.text = text;
-            self.notice = Some("the task list is closed — reopen it to save this".to_owned());
-            cx.notify();
-            return;
-        };
-        match target.update(cx, |list, cx| list.capture(&text, cx)) {
-            Ok(()) => self.finish(window),
+        match self
+            .state
+            .submit(|text| self.app.update(cx, |app, cx| app.capture(text, cx)))
+        {
+            Ok(true) => self.finish(window),
+            Ok(false) => {}
             Err(message) => {
-                self.state.text = text;
                 self.notice = Some(message);
                 cx.notify();
             }
         }
     }
 
-    fn backspace(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((index, _)) = self.state.text.char_indices().next_back() else {
-            return;
-        };
-        self.state.text.truncate(index);
-        cx.notify();
-    }
-
-    fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        utf8_offset(&self.state.text, range.start)..utf8_offset(&self.state.text, range.end)
-    }
-
-    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        utf16_offset(&self.state.text, range.start)..utf16_offset(&self.state.text, range.end)
-    }
-
-    /// Replaces `range` (byte offsets) with `new_text`, keeping the caret at
-    /// the end. `range` comes from `AppKit` and is already clamped by the
-    /// offset helpers.
-    fn replace_range(&mut self, range: Range<usize>, new_text: &str) {
-        let before = self.state.text.get(..range.start).unwrap_or_default();
-        let after = self.state.text.get(range.end..).unwrap_or_default();
-        self.state.text = format!("{before}{new_text}{after}");
+    fn current_layout(&self) -> Option<&(gpui::ShapedLine, Bounds<Pixels>)> {
+        self.layout
+            .as_ref()
+            .filter(|(line, _)| line.text.as_ref() == self.state.text)
     }
 }
 
@@ -222,8 +279,8 @@ impl EntityInputHandler for CaptureOverlayView {
         _window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
-        *adjusted_range = Some(self.range_to_utf16(&range));
+        let range = self.state.range_from_utf16(range_utf16);
+        *adjusted_range = Some(self.state.range_to_utf16(&range));
         Some(self.state.text.get(range).unwrap_or_default().to_owned())
     }
 
@@ -233,9 +290,8 @@ impl EntityInputHandler for CaptureOverlayView {
         _window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.state.text.encode_utf16().count();
         Some(UTF16Selection {
-            range: end..end,
+            range: self.state.range_to_utf16(&self.state.selection),
             reversed: false,
         })
     }
@@ -245,12 +301,14 @@ impl EntityInputHandler for CaptureOverlayView {
         _window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|range| self.range_to_utf16(range))
+        self.state
+            .marked
+            .as_ref()
+            .map(|range| self.state.range_to_utf16(range))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.marked = None;
-        self.state.composing = false;
+        self.state.marked = None;
         cx.notify();
     }
 
@@ -261,15 +319,7 @@ impl EntityInputHandler for CaptureOverlayView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let end = self.state.text.len();
-        let range = range_utf16
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or_else(|| self.marked.clone())
-            .unwrap_or(end..end);
-        self.replace_range(range, new_text);
-        self.marked = None;
-        self.state.composing = false;
+        self.state.replace_committed(range_utf16, new_text);
         cx.notify();
     }
 
@@ -277,48 +327,53 @@ impl EntityInputHandler for CaptureOverlayView {
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
-        _new_selected_range_utf16: Option<Range<usize>>,
+        new_selected_range_utf16: Option<Range<usize>>,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let end = self.state.text.len();
-        let range = range_utf16
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or_else(|| self.marked.clone())
-            .unwrap_or(end..end);
-        let marked = if new_text.is_empty() {
-            None
-        } else {
-            Some(range.start..range.start.saturating_add(new_text.len()))
-        };
-        self.replace_range(range, new_text);
-        self.marked = marked;
-        self.state.composing = self.marked.is_some();
+        self.state
+            .replace_marked(range_utf16, new_text, new_selected_range_utf16);
         cx.notify();
     }
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<Bounds<Pixels>> {
-        // The candidate window only needs a stable point near the field.
+        let range = self.state.range_from_utf16(range_utf16);
+        let (left, right) = self
+            .current_layout()
+            .map_or((px(0.0), px(0.0)), |(line, bounds)| {
+                let offset = bounds.left() - element_bounds.left();
+                (
+                    offset + line.x_for_index(range.start),
+                    offset + line.x_for_index(range.end),
+                )
+            });
         Some(Bounds::new(
-            element_bounds.origin,
-            size(px(2.0), element_bounds.size.height),
+            point(
+                element_bounds.left() + left.min(right),
+                element_bounds.top(),
+            ),
+            size(
+                (right - left).abs().max(px(2.0)),
+                element_bounds.size.height,
+            ),
         ))
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui::Point<Pixels>,
+        point: gpui::Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<usize> {
-        Some(self.state.text.encode_utf16().count())
+        let (line, bounds) = self.current_layout()?;
+        let index = line.closest_index_for_x(point.x - bounds.left());
+        Some(utf16_offset(&self.state.text, index))
     }
 }
 
@@ -414,7 +469,7 @@ impl Element for CaptureField {
     ) -> Self::PrepaintState {
         let (text, marked) = {
             let view = self.view.read(cx);
-            (view.state.text.clone(), view.marked.clone())
+            (view.state.text.clone(), view.state.marked.clone())
         };
         let text_style = window.text_style();
         let (text, color) = if text.is_empty() {
@@ -477,7 +532,7 @@ impl Element for CaptureField {
     ) {
         let view = self.view.read(cx);
         let focus = view.focus.clone();
-        let text_len = view.state.text.len();
+        let selection = view.state.selection.clone();
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.view.clone()),
@@ -487,21 +542,53 @@ impl Element for CaptureField {
         let Some(line) = prepaint.take() else {
             return;
         };
-        if let Err(error) = line.paint(bounds.origin, window.line_height(), window, cx) {
-            eprintln!("tally: could not paint the capture field: {error}");
-        }
-        if focus.is_focused(window) {
-            let caret = if text_len == 0 { 0 } else { text_len };
-            let x = line.x_for_index(caret);
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.left() + x, bounds.top()),
-                    size(px(2.0), bounds.size.height),
-                ),
-                self.theme.accent,
-            ));
-        }
+        let caret = line.x_for_index(selection.end);
+        let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
+        let origin = point(bounds.left() - offset, bounds.top());
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if focus.is_focused(window) && !selection.is_empty() {
+                let start = line.x_for_index(selection.start);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + start.min(caret), origin.y),
+                        size((caret - start).abs(), bounds.size.height),
+                    ),
+                    self.theme.selected,
+                ));
+            }
+            if let Err(error) = line.paint(origin, window.line_height(), window, cx) {
+                eprintln!("tally: could not paint the capture field: {error}");
+            }
+            if focus.is_focused(window) && selection.is_empty() {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + caret, origin.y),
+                        size(px(2.0), bounds.size.height),
+                    ),
+                    self.theme.accent,
+                ));
+            }
+        });
+        self.view.update(cx, |view, _| {
+            view.layout = Some((line, Bounds::new(origin, bounds.size)));
+        });
     }
+}
+
+fn single_line(text: &str) -> Cow<'_, str> {
+    let separators = [
+        '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}', '\t',
+    ];
+    if text.contains(separators) {
+        Cow::Owned(text.replace("\r\n", " ").replace(separators, " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn utf8_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let start = utf8_offset(text, range.start);
+    start..utf8_offset(text, range.end).max(start)
 }
 
 fn utf8_offset(text: &str, utf16_offset: usize) -> usize {
@@ -535,44 +622,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ime_composition_blocks_commit() {
-        let mut s = CaptureState {
-            text: "にほ".into(),
-            composing: true,
-        };
-        assert_eq!(s.commit(), None);
-        s.composing = false;
-        assert_eq!(s.commit(), Some("にほ".into()));
+    fn ime_composition_blocks_commit_and_honors_relative_utf16_selection() {
+        let mut s = CaptureState::from_text("a終");
+        s.replace_marked(Some(1..1), "😀にほん", Some(2..4));
+        assert_eq!(s.text, "a😀にほん終");
+        assert_eq!(s.selection, 5..11);
+        assert_eq!(s.marked, Some(1..14));
+        assert_eq!(
+            s.submit(|_| panic!("composing text reached persistence")),
+            Ok(false)
+        );
+        s.replace_committed(None, "日本");
+        assert_eq!(s.text, "a日本終");
+        assert_eq!(s.selection, 7..7);
+        assert!(s.marked.is_none());
     }
 
     #[test]
-    fn capture_commit_clears_the_field_only_when_it_returns_text() {
-        let mut s = CaptureState {
-            text: "buy milk".into(),
-            composing: false,
-        };
-        assert_eq!(s.commit(), Some("buy milk".into()));
+    fn failed_submission_preserves_exact_draft_and_selection_until_success() {
+        let mut s = CaptureState::from_text("  buy  milk  ");
+        let selection = s.selection.clone();
+        assert_eq!(
+            s.submit(|text| {
+                assert_eq!(text, "  buy  milk  ");
+                Err("disk full".to_owned())
+            }),
+            Err("disk full".to_owned())
+        );
+        assert_eq!(s.text, "  buy  milk  ");
+        assert_eq!(s.selection, selection);
+        assert_eq!(s.submit(|_| Ok(())), Ok(true));
         assert_eq!(s.text, "");
-        assert_eq!(s.commit(), None);
     }
 
     #[test]
     fn capture_commit_rejects_blank_text_and_keeps_it() {
-        let mut s = CaptureState {
-            text: "   \n".into(),
-            composing: false,
-        };
-        assert_eq!(s.commit(), None);
-        assert_eq!(s.text, "   \n");
+        let mut s = CaptureState::from_text("   ");
+        assert_eq!(
+            s.submit(|_| panic!("blank text reached persistence")),
+            Ok(false)
+        );
+        assert_eq!(s.text, "   ");
     }
 
     #[test]
-    fn capture_commit_trims_outer_whitespace_but_keeps_inner_spacing() {
-        let mut s = CaptureState {
-            text: "  write the  plan  ".into(),
-            composing: false,
-        };
-        assert_eq!(s.commit(), Some("write the  plan".into()));
+    fn single_line_paste_preserves_words_and_backspace_removes_graphemes() {
+        let mut s = CaptureState::default();
+        s.replace_committed(None, "a\r\nb\nc\u{2028}e\u{301}👨‍👩‍👧‍👦");
+        assert_eq!(s.text, "a b c e\u{301}👨‍👩‍👧‍👦");
+        s.backspace();
+        assert_eq!(s.text, "a b c e\u{301}");
+        s.backspace();
+        assert_eq!(s.text, "a b c ");
     }
 
     #[test]

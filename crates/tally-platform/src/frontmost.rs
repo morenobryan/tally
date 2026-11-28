@@ -7,6 +7,7 @@
 //! forbids it).
 
 use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol as _;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 
 /// A snapshot of the application that was frontmost before capture took focus.
@@ -25,6 +26,13 @@ impl FrontmostApp {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|app| Self { app })
+    }
+
+    /// Whether this snapshot names the running Tally process itself.
+    #[must_use]
+    pub fn is_current_process(&self) -> bool {
+        self.app
+            .isEqual(Some(&NSRunningApplication::currentApplication()))
     }
 
     /// Asks macOS to activate this application again.

@@ -8,16 +8,18 @@ use std::cell::RefCell;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use async_channel::Sender;
 use gpui::{
-    App, Application, AsyncApp, Bounds, Context, Entity, IntoElement, ParentElement, Render,
-    Styled, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Application, AsyncApp, Bounds, Context, Entity, Global, IntoElement, KeyBinding, Menu,
+    MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use jiff::Timestamp;
-use tally_core::{Controller, SystemClock};
+use tally_core::{Command, Controller, SystemClock};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -117,7 +119,7 @@ impl fmt::Display for StartupError {
     }
 }
 
-/// Everything the window needs, loaded before the event loop starts.
+/// App-owned state, loaded before the event loop and shared by both windows.
 #[derive(Debug)]
 pub(crate) struct TallyApp {
     pub(crate) controller: Controller<TaskStore>,
@@ -165,6 +167,15 @@ impl TallyApp {
             trace: Rc::new(RefCell::new(trace)),
         })
     }
+
+    pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        self.controller
+            .dispatch(Command::Capture(text.to_owned()))
+            .map_err(|error| format!("could not capture the task: {error}"))?;
+        self.view_model.refresh(&self.controller, Timestamp::now());
+        cx.notify();
+        Ok(())
+    }
 }
 
 /// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
@@ -188,148 +199,216 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
-/// Opens the task-list window, registers the capture hotkey, and runs the
-/// GPUI event loop.
-///
-/// The loop keeps running after the list window closes: the hidden capture
-/// window (and the app itself) outlive it, so "last window" is not a quit
-/// condition here.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_wake_is_coalesced_without_losing_local_requests() {
+        let (events, receiver) = async_channel::unbounded();
+        let requests = CaptureRequests::new(events.clone());
+        requests.hotkey();
+        requests.hotkey();
+        events.try_send(CaptureEvent::Local).unwrap();
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Hotkey));
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Local));
+        assert!(receiver.try_recv().is_err());
+        requests.acknowledge_hotkey();
+        requests.hotkey();
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Hotkey));
+    }
+
+    #[test]
+    fn late_close_cannot_forget_a_newer_panel() {
+        let mut visible = Some(2);
+        assert!(!clear_if_current(&mut visible, &1));
+        assert_eq!(visible, Some(2));
+        assert!(clear_if_current(&mut visible, &2));
+        assert_eq!(visible, None);
+    }
+}
+
+actions!(
+    tally,
+    [
+        #[derive(Eq)]
+        ShowList,
+        #[derive(Eq)]
+        Capture,
+        #[derive(Eq)]
+        Quit
+    ]
+);
+
+struct ShellState {
+    app: Entity<TallyApp>,
+    list: Option<WindowHandle<TaskListView>>,
+}
+
+impl Global for ShellState {}
+
+/// Opens the list and installs app-level capture and reopen entry points.
 pub(crate) fn run(app: TallyApp) {
     let trace = Rc::clone(&app.trace);
     let init_started = Instant::now();
     let application = Application::new();
+    application.on_reopen(|cx| {
+        if cx.has_global::<ShellState>() {
+            show_list(cx);
+        }
+    });
     let gpui_init = init_started.elapsed();
     let run_started = Instant::now();
     application.run(move |cx| {
         let gpui_ready = run_started.elapsed();
-        let window_started = Instant::now();
-        let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Tally".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| TaskListView::new(app, window, cx))
+        let app = cx.new(|_| app);
+        cx.set_global(ShellState {
+            app: app.clone(),
+            list: None,
         });
+        let window_started = Instant::now();
+        show_list(cx);
         let list_window = window_started.elapsed();
-        match opened {
-            Ok(window) => match window.update(cx, |_, _, cx| cx.entity()) {
-                Ok(list) => {
-                    let hotkey_started = Instant::now();
-                    install_hotkey(cx, &list);
-                    let hotkey_overlay = hotkey_started.elapsed();
-                    cx.activate(true);
-                    let mut trace = trace.borrow_mut();
-                    if trace.finish_setup(WindowSetupPhases {
-                        gpui_init,
-                        gpui_ready,
-                        list_window,
-                        hotkey_overlay,
-                    }) {
-                        trace.record();
-                    }
-                }
-                Err(error) => {
-                    eprintln!("tally: could not reach the task list view: {error}");
-                    std::process::exit(1);
-                }
-            },
-            Err(error) => {
-                eprintln!("tally: could not open the window: {error}");
-                std::process::exit(1);
-            }
+        let hotkey_started = Instant::now();
+        install_capture(cx, app);
+        let hotkey_overlay = hotkey_started.elapsed();
+        cx.activate(true);
+        let mut trace = trace.borrow_mut();
+        if trace.finish_setup(WindowSetupPhases {
+            gpui_init,
+            gpui_ready,
+            list_window,
+            hotkey_overlay,
+        }) {
+            trace.record();
         }
     });
 }
 
-/// Registers `Option+Space` and spawns the task that manages the overlay.
-///
-/// Registration failures (usually another app already owns the combination)
-/// are reported and the list stays usable. The hotkey callback runs on a
-/// background thread; it only wakes this task through a channel, so all GPUI
-/// work stays on the app thread.
-///
-/// One overlay window is created hidden at startup. A press focuses and
-/// orders it front; its close sends [`CaptureEvent::Closed`], which creates
-/// the next hidden window. Window creation thus stays off the hotkey path.
-fn install_hotkey(cx: &mut App, list: &Entity<TaskListView>) {
+fn activate_existing_list(cx: &mut App) -> bool {
+    cx.global::<ShellState>().list.is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    })
+}
+
+fn show_list(cx: &mut App) {
+    if activate_existing_list(cx) {
+        return;
+    }
+    let app = cx.global::<ShellState>().app.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(760.0), px(640.0)),
+            cx,
+        ))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Tally".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    match cx.open_window(options, |window, cx| {
+        cx.new(|cx| TaskListView::new(app, window, cx))
+    }) {
+        Ok(handle) => cx.global_mut::<ShellState>().list = Some(handle),
+        Err(error) => eprintln!("tally: could not open the task list: {error}"),
+    }
+}
+
+fn clear_if_current<T: Eq>(current: &mut Option<T>, closed: &T) -> bool {
+    if current.as_ref() == Some(closed) {
+        *current = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Coalesce global wakes only; local requests and close events must not be
+/// dropped because a wake is waiting to be processed.
+struct CaptureRequests {
+    events: Sender<CaptureEvent>,
+    pending: AtomicBool,
+}
+
+impl CaptureRequests {
+    const fn new(events: Sender<CaptureEvent>) -> Self {
+        Self {
+            events,
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    fn hotkey(&self) {
+        if !self.pending.swap(true, Ordering::Relaxed) {
+            let _ = self.events.try_send(CaptureEvent::Hotkey);
+        }
+    }
+
+    fn acknowledge_hotkey(&self) {
+        self.pending.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Registers global and local capture independently. One hidden panel is
+/// prewarmed so window creation stays off the usual hotkey path.
+fn install_capture(cx: &mut App, app: Entity<TallyApp>) {
     let (sender, receiver) = async_channel::unbounded::<CaptureEvent>();
-    let handle = register_capture_hotkey(sender.clone());
-    let target = list.downgrade();
-    let mut ready = open_overlay(cx, &target, &sender, false);
+    let local = sender.clone();
+    cx.on_action(move |_: &Capture, _| {
+        let _ = local.try_send(CaptureEvent::Local);
+    });
+    cx.on_action(|_: &ShowList, cx| show_list(cx));
+    install_menu(cx, true);
+    let requests = Arc::new(CaptureRequests::new(sender.clone()));
+    let handle = register_capture_hotkey(Arc::clone(&requests));
+    let mut ready = open_overlay(cx, &app, &sender);
 
     cx.spawn(async move |cx| {
         // Keeping the handle in the task keeps the Carbon registration alive.
         let _hotkey = handle;
-        let mut visible: Option<WindowHandle<CaptureOverlayView>> = None;
+        let mut visible = None;
         while let Ok(event) = receiver.recv().await {
             match event {
-                CaptureEvent::Hotkey => {
-                    if let Some(existing) = visible {
-                        if existing
-                            .update(cx, |_, window, _| window.activate_window())
-                            .is_ok()
-                        {
-                            if cx.update(|app| app.activate(true)).is_err() {
-                                break;
-                            }
-                            // A second hotkey can arrive while another app is
-                            // active. Activating Tally can leave the list window
-                            // key, so make the panel key again exactly as the
-                            // first-show path does; otherwise typing lands in
-                            // the list's search field.
-                            if existing
-                                .update(cx, |_, window, _| window.activate_window())
-                                .is_err()
-                            {
-                                visible = None;
-                            }
-                            continue;
-                        }
-                        visible = None;
+                CaptureEvent::Hotkey | CaptureEvent::Local => {
+                    let local = event == CaptureEvent::Local;
+                    // Snapshot before even the on-demand window creation path.
+                    let previous = (!local)
+                        .then(FrontmostApp::current)
+                        .flatten()
+                        .filter(|app| !app.is_current_process());
+                    if !local {
+                        requests.acknowledge_hotkey();
                     }
-
-                    let handle = ready
-                        .take()
-                        .map_or_else(|| open_overlay_async(cx, &target, &sender, true), Some);
-                    let Some(handle) = handle else {
-                        continue;
-                    };
-
-                    // Record the app to return to before Tally takes focus.
-                    let previous = FrontmostApp::current();
-                    // Order the panel front first; this is what the person
-                    // sees, and it does not require activating Tally.
-                    let prepared = handle.update(cx, |view, window, cx| {
-                        view.prepare(window, cx, previous);
-                        window.activate_window();
-                    });
-                    if prepared.is_err() {
-                        continue;
-                    }
-                    // Input methods need an active app, so activate Tally
-                    // after the panel is visible.
-                    if cx.update(|app| app.activate(true)).is_err() {
-                        break;
-                    }
-                    // Activating may move key status to the main list window.
-                    if handle
-                        .update(cx, |_, window, _| window.activate_window())
-                        .is_err()
+                    if let Some(handle) = visible
+                        && show_overlay(cx, handle, previous.clone(), local)
                     {
-                        visible = None;
                         continue;
                     }
-                    visible = Some(handle);
+                    visible = ready
+                        .take()
+                        .or_else(|| {
+                            cx.update(|cx| open_overlay(cx, &app, &sender))
+                                .ok()
+                                .flatten()
+                        })
+                        .filter(|handle| show_overlay(cx, *handle, previous, true));
                 }
-                CaptureEvent::Closed => {
-                    visible = None;
-                    if ready.is_none() {
-                        ready = open_overlay_async(cx, &target, &sender, false);
+                CaptureEvent::Closed {
+                    panel,
+                    return_to_list,
+                } => {
+                    if clear_if_current(&mut visible, &panel) {
+                        if return_to_list {
+                            let _ = cx.update(activate_existing_list);
+                        }
+                        ready = cx
+                            .update(|cx| open_overlay(cx, &app, &sender))
+                            .ok()
+                            .flatten();
                     }
                 }
             }
@@ -338,44 +417,66 @@ fn install_hotkey(cx: &mut App, list: &Entity<TaskListView>) {
     .detach();
 }
 
-/// Creates the overlay window on the app thread.
-///
-/// `visible == false` creates it off screen with neither focus nor an order
-/// front; a later `Window::activate_window` shows it.
-fn open_overlay(
-    cx: &mut App,
-    target: &WeakEntity<TaskListView>,
-    events: &Sender<CaptureEvent>,
-    visible: bool,
-) -> Option<WindowHandle<CaptureOverlayView>> {
-    let options = capture_window_options(cx, visible);
-    let target = target.clone();
-    let events = events.clone();
-    match cx.open_window(options, move |window, cx| {
-        cx.new(|cx| CaptureOverlayView::new(target, events, window, cx))
-    }) {
-        Ok(handle) => Some(handle),
-        Err(error) => {
-            eprintln!("tally: could not create the capture overlay: {error}");
-            None
-        }
+fn install_menu(cx: &mut App, live: bool) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let mut items = Vec::new();
+    if live {
+        cx.bind_keys([
+            KeyBinding::new("cmd-shift-n", Capture, None),
+            KeyBinding::new("cmd-1", ShowList, None),
+        ]);
+        items.extend([
+            MenuItem::action("Show List", ShowList),
+            MenuItem::action("Capture…", Capture),
+            MenuItem::separator(),
+        ]);
     }
+    items.push(MenuItem::action("Quit Tally", Quit));
+    cx.set_menus(vec![Menu {
+        name: "Tally".into(),
+        items,
+    }]);
 }
 
-/// [`open_overlay`] for the foreground task that owns the app context.
-fn open_overlay_async(
-    cx: &AsyncApp,
-    target: &WeakEntity<TaskListView>,
+fn show_overlay(
+    cx: &mut AsyncApp,
+    handle: WindowHandle<CaptureOverlayView>,
+    previous: Option<FrontmostApp>,
+    replace_invoker: bool,
+) -> bool {
+    if handle
+        .update(cx, |view, window, cx| {
+            view.prepare(
+                window,
+                cx,
+                previous,
+                replace_invoker || !window.is_window_active(),
+            );
+            window.activate_window();
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // Show first, then activate for IME, then reassert key status in case
+    // activation made the list the key window.
+    cx.update(|cx| cx.activate(true)).is_ok()
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+}
+
+/// Create off-screen with no focus; `show_overlay` orders it front.
+fn open_overlay(
+    cx: &mut App,
+    app: &Entity<TallyApp>,
     events: &Sender<CaptureEvent>,
-    visible: bool,
 ) -> Option<WindowHandle<CaptureOverlayView>> {
-    let Ok(options) = cx.update(|app| capture_window_options(app, visible)) else {
-        return None;
-    };
-    let target = target.clone();
+    let app = app.clone();
     let events = events.clone();
-    match cx.open_window(options, move |window, cx| {
-        cx.new(|cx| CaptureOverlayView::new(target, events, window, cx))
+    match cx.open_window(capture_window_options(cx), move |window, cx| {
+        cx.new(|cx| CaptureOverlayView::new(app, events, window, cx))
     }) {
         Ok(handle) => Some(handle),
         Err(error) => {
@@ -386,13 +487,9 @@ fn open_overlay_async(
 }
 
 /// Parses and registers the default hotkey, reporting why it is unavailable.
-fn register_capture_hotkey(sender: Sender<CaptureEvent>) -> Option<HotkeyHandle> {
-    let result = HotkeySpec::parse(DEFAULT_CAPTURE_HOTKEY).and_then(|spec| {
-        register_hotkey(spec, move || {
-            // A full channel means a press is already pending; one is enough.
-            let _ = sender.try_send(CaptureEvent::Hotkey);
-        })
-    });
+fn register_capture_hotkey(requests: Arc<CaptureRequests>) -> Option<HotkeyHandle> {
+    let result = HotkeySpec::parse(DEFAULT_CAPTURE_HOTKEY)
+        .and_then(|spec| register_hotkey(spec, move || requests.hotkey()));
     match result {
         Ok(handle) => Some(handle),
         Err(error) => {
@@ -409,14 +506,14 @@ fn register_capture_hotkey(sender: Sender<CaptureEvent>) -> Option<HotkeyHandle>
 /// it uses `NSPanel` at pop-up level and joins all spaces. `titlebar: None`
 /// hides the title bar; the window is not movable or resizable so only the
 /// field is visible. The app itself is activated after showing (not by the
-/// panel) so input methods can compose; see [`install_hotkey`].
-fn capture_window_options(cx: &App, visible: bool) -> WindowOptions {
+/// panel) so input methods can compose; see [`show_overlay`].
+fn capture_window_options(cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(CAPTURE_WIDTH), px(CAPTURE_HEIGHT)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
-        focus: visible,
-        show: visible,
+        focus: false,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -430,6 +527,7 @@ fn capture_window_options(cx: &App, visible: bool) -> WindowOptions {
 /// Exits non-zero if even the error window cannot be created.
 pub(crate) fn run_startup_error(error: StartupError) {
     Application::new().run(move |cx| {
+        install_menu(cx, false);
         let bounds = Bounds::centered(None, size(px(640.0), px(280.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
