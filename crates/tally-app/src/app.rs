@@ -2,7 +2,7 @@
 //!
 //! All durable state is loaded once, before the window opens. Reads then come
 //! from the controller's in-memory index; writes go through the controller and
-//! commit synchronously on the UI thread (1–2 ms measured).
+//! commit synchronously on the UI thread, before success is reported.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -25,7 +25,7 @@ use tally_platform::hotkey::{
 use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, VaultLock};
 
-use crate::startup::{StartupTrace, WindowSetupPhases};
+use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::TaskListViewModel;
 
@@ -135,9 +135,11 @@ impl TallyApp {
     pub(crate) fn load(started: Instant) -> Result<Self, StartupError> {
         let mut trace = StartupTrace::new(started);
 
+        let vault_started = Instant::now();
         let path = database_path()?;
-        let key_started = Instant::now();
         let vault = VaultLock::acquire(&path).map_err(|error| StartupError::from_store(&error))?;
+        trace.vault_ms = vault_started.elapsed().as_millis();
+        let key_started = Instant::now();
         let key = vault
             .resolve_key(&MacKeychain::tally())
             .map_err(|error| StartupError::from_store(&error))?;
@@ -252,6 +254,13 @@ mod tests {
         assert!(clear_if_current(&mut visible, &2));
         assert_eq!(visible, None);
     }
+
+    #[test]
+    fn pending_prewarm_never_creates_a_second_panel() {
+        assert!(should_prewarm(None::<u8>, None));
+        assert!(!should_prewarm(Some(1), None));
+        assert!(!should_prewarm(None, Some(2)));
+    }
 }
 
 actions!(
@@ -306,21 +315,42 @@ pub(crate) fn run(app: TallyApp) {
         let window_started = Instant::now();
         show_list(cx);
         let list_window = window_started.elapsed();
-        let hotkey_started = Instant::now();
-        install_capture(cx, app.clone());
+        let capture_started = Instant::now();
+        let events = install_capture(cx, app.clone());
+        schedule_prewarm(cx, events);
+        let capture_setup = capture_started.elapsed();
         watch_snooze_wakes(cx, &app);
-        let hotkey_overlay = hotkey_started.elapsed();
         cx.activate(true);
         let mut trace = trace.borrow_mut();
         if trace.finish_setup(WindowSetupPhases {
             gpui_init,
             gpui_ready,
             list_window,
-            hotkey_overlay,
+            capture_setup,
         }) {
             trace.record();
         }
     });
+}
+
+fn schedule_prewarm(cx: &mut App, events: Sender<CaptureEvent>) {
+    if let Some(list) = cx.global::<ShellState>().list {
+        let _ = list.update(cx, |_, window, _| {
+            // GPUI runs queued frame callbacks before the next draw/present.
+            // Allow a list draw/present attempt on that tick, then enqueue
+            // warming on the following tick. This is not a pixels milestone.
+            window.on_next_frame(move |window, _| {
+                window.refresh();
+                window.on_next_frame(move |_, _| {
+                    let _ = events.try_send(CaptureEvent::Prewarm);
+                });
+            });
+        });
+    }
+}
+
+const fn should_prewarm<T: Copy>(ready: Option<T>, visible: Option<T>) -> bool {
+    ready.is_none() && visible.is_none()
 }
 
 fn activate_existing_list(cx: &mut App) -> bool {
@@ -402,9 +432,8 @@ impl CaptureRequests {
     }
 }
 
-/// Registers global and local capture independently. One hidden panel is
-/// prewarmed so window creation stays off the usual hotkey path.
-fn install_capture(cx: &mut App, app: Entity<TallyApp>) {
+/// Registers global and local capture independently of window prewarming.
+fn install_capture(cx: &mut App, app: Entity<TallyApp>) -> Sender<CaptureEvent> {
     let (sender, receiver) = async_channel::unbounded::<CaptureEvent>();
     let local = sender.clone();
     cx.on_action(move |_: &Capture, _| {
@@ -414,14 +443,25 @@ fn install_capture(cx: &mut App, app: Entity<TallyApp>) {
     install_menu(cx, true);
     let requests = Arc::new(CaptureRequests::new(sender.clone()));
     let handle = register_capture_hotkey(Arc::clone(&requests));
-    let mut ready = open_overlay(cx, &app, &sender);
+    let events = sender.clone();
 
     cx.spawn(async move |cx| {
         // Keeping the handle in the task keeps the Carbon registration alive.
         let _hotkey = handle;
+        let mut ready = None;
         let mut visible = None;
         while let Ok(event) = receiver.recv().await {
             match event {
+                CaptureEvent::Prewarm => {
+                    if should_prewarm(ready, visible) {
+                        let started = Instant::now();
+                        ready = cx
+                            .update(|cx| open_overlay(cx, &app, &sender))
+                            .ok()
+                            .flatten();
+                        record_prewarm(started.elapsed(), ready.is_some());
+                    }
+                }
                 CaptureEvent::Hotkey | CaptureEvent::Local => {
                     let local = event == CaptureEvent::Local;
                     // Snapshot before even the on-demand window creation path.
@@ -464,6 +504,7 @@ fn install_capture(cx: &mut App, app: Entity<TallyApp>) {
         }
     })
     .detach();
+    events
 }
 
 fn install_menu(cx: &mut App, live: bool) {

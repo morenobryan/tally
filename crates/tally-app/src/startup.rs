@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 /// Inside-main startup timings. Render entry is not presentation or input readiness.
 #[derive(Debug)]
 pub(crate) struct StartupTrace {
+    /// Preparing the vault path and acquiring exclusive ownership.
+    pub(crate) vault_ms: u128,
     /// Keychain read, or generation and storage of a new key.
     pub(crate) key_ms: u128,
     /// Opening `SQLCipher`, verifying the key, and running migrations.
@@ -28,7 +30,7 @@ pub(crate) struct WindowSetupPhases {
     pub(crate) gpui_init: Duration,
     pub(crate) gpui_ready: Duration,
     pub(crate) list_window: Duration,
-    pub(crate) hotkey_overlay: Duration,
+    pub(crate) capture_setup: Duration,
 }
 
 impl StartupTrace {
@@ -36,6 +38,7 @@ impl StartupTrace {
     #[must_use]
     pub(crate) const fn new(started: Instant) -> Self {
         Self {
+            vault_ms: 0,
             key_ms: 0,
             open_ms: 0,
             index_ms: 0,
@@ -69,12 +72,13 @@ impl StartupTrace {
     /// Prints one line to stderr when `TALLY_TRACE=1`; silent otherwise.
     pub(crate) fn record(&self) {
         if let (Some(render_entry_ms), Some(setup)) = (self.render_entry_ms, &self.setup)
-            && std::env::var_os("TALLY_TRACE").is_some_and(|value| value == "1")
+            && trace_enabled()
         {
             eprintln!(
-                "tally startup phases: key={}ms open={}ms index={}ms view_model={}ms \
-                 gpui_init={}ms gpui_ready={}ms list_window={}ms hotkey_overlay={}ms \
+                "tally startup phases: vault={}ms key={}ms open={}ms index={}ms view_model={}ms \
+                 gpui_init={}ms gpui_ready={}ms list_window={}ms capture_setup={}ms \
                  render_entry={render_entry_ms}ms",
+                self.vault_ms,
                 self.key_ms,
                 self.open_ms,
                 self.index_ms,
@@ -82,10 +86,23 @@ impl StartupTrace {
                 setup.gpui_init.as_millis(),
                 setup.gpui_ready.as_millis(),
                 setup.list_window.as_millis(),
-                setup.hotkey_overlay.as_millis(),
+                setup.capture_setup.as_millis(),
             );
         }
     }
+}
+
+pub(crate) fn record_prewarm(elapsed: Duration, prepared: bool) {
+    if trace_enabled() {
+        eprintln!(
+            "tally capture prewarm: window={}ms prepared={prepared}",
+            elapsed.as_millis()
+        );
+    }
+}
+
+fn trace_enabled() -> bool {
+    std::env::var_os("TALLY_TRACE").is_some_and(|value| value == "1")
 }
 
 #[cfg(test)]

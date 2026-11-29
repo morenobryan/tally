@@ -13,7 +13,7 @@ edition = "2024"
 # - `runtime_shaders`: this build host has only the Command Line Tools, so
 #   `xcrun metal` is unavailable at build time; GPUI compiles its Metal shaders
 #   through the Metal framework at launch instead.
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

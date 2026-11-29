@@ -27,6 +27,8 @@ use crate::ui::theme::Theme;
 /// task in [`app`](crate::app).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureEvent {
+    /// The list has had a frame opportunity; prepare a hidden overlay.
+    Prewarm,
     /// The global hotkey was pressed.
     Hotkey,
     /// Capture was invoked from the Tally menu.

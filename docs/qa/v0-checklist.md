@@ -11,7 +11,7 @@ Record the machine and the build first:
 - macOS version and model:
 - Display / refresh rate:
 - Date, time zone, and whether DST is in effect:
-- Commit / build (`git rev-parse HEAD`, `cargo build --release -p tally-app`):
+- Commit / build (`git rev-parse HEAD`, `cargo build --locked --release -p tally-app`):
 - Input sources enabled:
 
 ## Safety and setup
@@ -24,10 +24,14 @@ Record the machine and the build first:
       per process, natural elapsed time, or a fixed-clock test for time cases.
       If isolation is unavailable, mark the corresponding check **blocked**.
 - [ ] Build the release binary and run it from Terminal so stderr is visible:
-      `cargo build --release -p tally-app`.
+      `cargo build --locked --release -p tally-app`.
 - [ ] Verify the list contains only throwaway tasks and that the
       `dev.tally` / `db-key` item belongs to the disposable account/VM.
 - [ ] Confirm the hotkey (`⌥Space`) is free, or note the competing app.
+- [ ] Before making or restoring a file backup, quit every Tally instance for
+      the vault and wait for exit. Preserve the encrypted DB with any remaining
+      sidecars and its matching restorable Keychain item. Never copy just
+      `tally.db` out of a running vault and assume the WAL is disposable.
 
 ## 1. Launch-to-interactive release acceptance
 
@@ -43,14 +47,18 @@ server entry as proof of pixels or input readiness.
       `./target/release/tally-app` in a terminal, ready to submit. Trace
       off for acceptance; keep any first-install or cache-warming run separate.
 - [ ] Use an external high-speed camera (e.g. 240 fps) with the keyboard and
-      the whole list area in the same shot. Record at least three launches,
-      fully quitting Tally between runs. Do not clear OS caches or change
+      the whole list area in the same shot. **Before starting**, write down
+      the exact sample count (at least three), fixture, cache conditions,
+      and every numbered launch ID for this batch. Predeclare any separate
+      warm-up, first-run, or diagnostic launches as such. Record every
+      planned launch, fully quitting Tally between runs. Do not clear OS caches or change
       system settings; report these as fresh processes with an existing store.
       For each run press Return to launch and promptly press Down once.
       Verify on the recording that the list appeared and selection visibly
       moved from the first row to the second in response to that press.
       If input is lost or the transition cannot be verified, keep that run
-      as unverified rather than silently dropping it.
+      as unverified rather than silently dropping or replacing it. Record any
+      unplanned launch separately with its reason.
 - [ ] Count from the last frame before the launch key begins moving to the
       first frame showing the resulting second-row selection on the visible
       list; divide the frame difference by the recorded frame rate. Record
@@ -60,7 +68,7 @@ server entry as proof of pixels or input readiness.
       the conservative edge when choosing frames.
 
 This conservative interval includes keyboard, launcher, display and operator
-delay. A verified upper bound below 100 ms on all three runs suffices for this
+delay. A verified upper bound below 100 ms on **every** predeclared run suffices for this
 setup; a bound at or above 100 ms does not establish an application-only miss
 but cannot pass. If a precise result is needed and the manual bound is
 inconclusive, keep acceptance blocked until an isolated external harness
@@ -161,10 +169,16 @@ is needed.
 - [ ] Launch the app. The startup window says
       **"The task database exists, but its key is missing from your keychain."**
       It must **not** create a new database or empty the list.
-- [ ] Optional: in a matching disposable install, quit, keep its synthetic
+- [ ] In a matching disposable install, quit, keep its synthetic
       key and move its entire store directory aside before relaunching.
       The message is **"A database key exists, but the database file is
-      missing."** Restore its matching synthetic store directory and relaunch.
+      missing."** The key is unchanged and no replacement DB appears.
+      Restore its matching synthetic store directory and relaunch.
+- [ ] While one disposable instance owns its vault, launch a second
+      process from Terminal. It says **"Tally is already running for this
+      database."** and tells you to use or quit the running copy. Verify
+      the first instance can still capture with the original key. Close the
+      list and repeat; ownership only ends at process shutdown.
 
 ## 6. DST change via `TZ`
 
@@ -216,21 +230,25 @@ changing it after launch does nothing.
       Tally: the same task is back, unchanged. A fixed-clock test can verify
       the time predicate but not this GUI/persistence path.
 - [ ] Separately, leave the list open and idle across a wake timestamp. Do
-      not type, click, force a refresh or relaunch. Verify whether the task
-      appears on its own. **Known missing behavior:** v0 has no wake timer
-      to refresh the idle list. Record live wake as not implemented; a
-      successful restart-time check is not evidence of live wake.
+      not type, click, force a refresh or relaunch. Verify the task appears
+      and the search and still-visible selected task do not change. For a
+      short trial, seed a synthetic task with a near-future wake in the
+      disposable fixture before launching.
+- [ ] Independently check wake after sleep/resume and after reactivating the
+      list when the deadline passed while inactive. Do not change host
+      power or clock settings to make this run.
 
-## 9. Overlay latency (five opens)
+## 9. Overlay latency (early and warmed opens)
 
 Measure the press-to-visible path, not your typing speed.
 
-- [ ] Best: record the screen with a 240 fps phone camera or a high-frame-rate
-      capture. Press `⌥Space` five times, closing the panel each time. At
-      240 fps, 50 ms is 12 frames; the panel should become visible within
-      12 frames of the key press.
-- [ ] All five opens feel immediate. Record any outlier honestly; the v0 budget
-      is **< 50 ms** for the overlay.
+- [ ] Predeclare the launch IDs and open counts for both immediate first
+      opens and warmed opens (at least five warmed opens). Include requests
+      that can beat the deferred prewarm. Record the keyboard and screen
+      together at a known high frame rate; check that the panel is visible
+      and receives the intended input. Record all samples, including
+      outliers, lost input and first-open misses. The v0 budget remains
+      strictly **<50 ms**; a 12-frame upper bound at 240 fps is 50 ms, not a pass.
 
 | Open | Approx. frames (240 fps) | Approx. ms | Notes |
 | --- | --- | --- | --- |
@@ -249,19 +267,19 @@ Measure the press-to-visible path, not your typing speed.
       typing.
 - [ ] Repeat with `Enter` (after typing a short task), three times. Focus
       returns to A every time. Note any failure.
+- [ ] With an unfinished draft from A in the panel, switch to B, then
+      reopen capture. The same draft remains in one panel, typing reaches
+      the panel, and closing returns focus to B. Test repeated requests
+      during open and close; check that no duplicate panels remain.
 
-## 11. The list-closed capture notice
+## 11. Capture with the list closed
 
 - [ ] With the list window open, close it with its close button. The process
-      stays alive (the hidden capture window keeps it running).
+      stays alive.
 - [ ] Press `⌥Space`, type `qa list closed`, and press `Enter`.
-- [ ] The panel stays open, the text is still in the field, and the notice
-      reads **"the task list is closed — reopen it to save this"**. Nothing is
-      filed and nothing is lost.
-- [ ] Quit only the test process (e.g. interrupt the foreground test launch
-      in its terminal), relaunch, and
-      confirm the list is back. (There is no in-app way to reopen the list in
-      v0; relaunching is the documented path.)
+- [ ] The panel closes after saving. Use **Tally → Show List** (`⌘1`);
+      the task appears exactly once. Independently verify reopening the list
+      from the Dock, and verify the task persists after a clean quit.
 
 ## 12. `⌥Space` when another app already owns it
 
@@ -273,6 +291,8 @@ Measure the press-to-visible path, not your typing speed.
       still opens and works with the keyboard.
 - [ ] Press `⌥Space`: the other app responds, not Tally. No Tally panel opens
       and Tally does not hang.
+- [ ] From Tally choose **Tally → Capture…** (`⌘⇧N`). The panel accepts
+      input and saves without the global shortcut.
 - [ ] Release the shortcut in the other app, quit Tally, and relaunch. The
       capture panel works again.
 
@@ -281,7 +301,7 @@ Measure the press-to-visible path, not your typing speed.
 Not part of `./scripts/check.sh`; run it on the same machine as the cold-start
 measurement.
 
-- [ ] `cargo bench -p tally-core index_build` completes and reports
+- [ ] `cargo bench --locked -p tally-core index_build` completes and reports
       `index_build_50k` under **60 ms**.
 - [ ] Record the criterion estimate:
 
@@ -303,20 +323,48 @@ row decoding, view-model refresh, window setup, or interactive startup.
       with the matching key before timing. Record fixture mix and size.
 - [ ] Apply the external <100 ms release criterion in item 1 to the unmodified
       release app with this fixture. Separately collect the phase trace, list count and expected
-      rows. Report freshness/cache conditions, the three external bounds and
-      input outcomes, plus key, open, row-load/index, view-model and GPUI
+      rows. Predeclare this batch independently. Report freshness/cache
+      conditions, every external bound and input outcome, plus vault, key,
+      open, row-load/index, view-model and GPUI
       phases. Do not compare these numbers to the index-only 60 ms gate.
 - [ ] Do not run on a real account, copy real data, use desktop automation,
       or request permission or setting changes. **Status: blocked / not run**
       until an isolated fixture and external measurement are available.
 
+## 15. Keyboard and interaction budgets
+
+- [ ] Navigate a list longer than a viewport in both directions. The
+      highlighted row stays in view; press-and-hold navigation still repeats.
+      Hold `Enter` and then `s` on separate synthetic rows. Neither command
+      affects more than one row per press. Hold `Enter` to exit search and
+      separately to submit a local capture; the resumed list must not
+      complete a task from the held key.
+- [ ] Check that `⌘V` folds a multiline title into one line without losing
+      words, Backspace deletes a family emoji or combining-mark cluster in
+      one step, and a rejected capture preserves its leading/trailing
+      whitespace for editing.
+- [ ] Predeclare input cases, sample count and fixture for the **<16 ms**
+      visible response budget. Measure from input to externally visible
+      selection, search-filter, completion and snooze changes. Use enough
+      timing resolution for conservative bounds; record unverified input
+      rather than dropping it.
+- [ ] Separately measure the **<10 ms** durable capture budget across
+      predeclared ordinary and 50k fixture captures. An external upper bound
+      from keypress to the panel closing after a verified successful save
+      suffices; an inconclusive display-bound result needs a separately
+      documented monotonic measurement from command receipt to committed
+      transaction return, excluding repaint but not the durable write.
+      Check the reopened fixture for the captured task. Do not infer either
+      budget from startup traces, feeling fast, or the index microbenchmark.
+
 ## Final gate
 
 - [ ] `./scripts/check.sh` exits 0.
-- [ ] `cargo bench -p tally-core index_build` is under 60 ms.
+- [ ] `cargo bench --locked -p tally-core index_build` is under 60 ms.
 - [ ] External launch-to-interactive bounds and verified input responses meet
       item 1; diagnostics alone cannot pass this gate.
-- [ ] Record the separate 50k encrypted startup result, five overlay timings,
+- [ ] Record the separate 50k encrypted startup result, early and warmed
+      overlay timings, visible interaction and durable commit timings,
       and all other functional results. Do not count a failed, blocked,
       deferred, or missing check as a pass.
 
@@ -324,7 +372,7 @@ row decoding, view-model refresh, window setup, or interactive startup.
 
 | Item | Pass | Evidence / notes |
 | --- | --- | --- |
-| 1. External launch-to-interactive < 100 ms, three runs | Blocked | No isolated external result |
+| 1. External launch-to-interactive < 100 ms, all predeclared runs | Blocked | No isolated external result |
 | 2. Capture from three apps | | |
 | 3. Japanese IME composition | | |
 | 4. 500-grapheme emoji title; 501 rejected | | |
@@ -332,10 +380,11 @@ row decoding, view-model refresh, window setup, or interactive startup.
 | 6. DST via `TZ` | | |
 | 7. Completion persists | | |
 | 8. Snooze visible after restart | | |
-| 8. Snooze wakes in an idle list | No | No live wake timer |
-| 9. Overlay < 50 ms, five opens | | |
+| 8. Snooze wakes idle, after resume and on activation | Blocked | Automated clock/model tests only |
+| 9. Early and warmed overlay opens < 50 ms | Blocked | No isolated external result for this build |
 | 10. Focus returns to previous app | | |
-| 11. List-closed capture notice | | |
+| 11. Capture saves with list closed and the list reopens | | |
 | 12. Hotkey already taken | | |
 | 13. Index bench < 60 ms | | |
 | 14. Production-shaped 50k encrypted startup | Blocked | No isolated external result |
+| 15. Visible interaction <16 ms and durable capture commit <10 ms | Blocked | No valid timing evidence for this build |

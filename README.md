@@ -24,7 +24,7 @@ Homebrew libraries are not required.
 ## Build and run
 
 ```sh
-cargo run -p tally-app --release
+cargo run --locked -p tally-app --release
 ```
 
 The first build compiles GPUI and the bundled SQLCipher, which takes a while.
@@ -48,11 +48,20 @@ single task-list window and registers the capture hotkey.
   SQLCipher; the plaintext never touches disk.
 - **Key:** a 32-byte generic password in your login keychain, service
   `dev.tally`, account `db-key`. Tally reads it at startup and applies it to
-  the SQLCipher connection before reading the database.
+  the SQLCipher connection before reading the database. Provisioning never
+  replaces an existing item.
+- **Lock:** `tally.db.lock` prevents another Tally process from opening this
+  vault. The file may remain after quitting; that does not mean Tally is
+  running. Do not delete or replace it to get past an already-running error.
 
-Back up both the database **and** the keychain item (or `login.keychain-db`).
-The database is useless without its key, and Tally deliberately refuses to
-paper over a mismatch.
+For a file backup, quit Tally with **⌘Q** and wait for all instances using the
+vault to exit. Back up the closed encrypted database and its **matching,
+restorable Keychain item** as a pair. Keep the database and any SQLite
+sidecars that remain together: a nonempty `-wal` can contain committed tasks
+not yet in `tally.db`. Never copy `tally.db` alone while Tally is running or
+mix sidecars from different copies. For an online backup, use a consistent
+encrypted snapshot of the SQLite files and preserve its matching key; v0
+does not supply an online backup tool. Verify recovery on an isolated copy.
 
 ## Recovering from a missing or wrong key
 
@@ -61,13 +70,18 @@ what is missing, its startup window (and stderr) says one of:
 
 | Symptom | Message | What to do |
 | --- | --- | --- |
+| Another process holds the vault | "Tally is already running for this database." | Use the existing Tally or quit it with ⌘Q, then retry. Do not remove the lock file. |
 | Database exists, keychain item does not | "The task database exists, but its key is missing from your keychain." | Restore the `dev.tally` / `db-key` item, or the whole login keychain, from a backup. If you restored `tally.db` from a backup, restore its key too. |
 | Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup with the matching key. |
 | Keychain item does not unlock the file | "The database key does not unlock the task database." | Restore the matching key. Without it the encrypted data cannot be recovered. |
 
 There is no in-app key export or re-entry screen in v0. Recovering the
-keychain item means restoring it with Keychain Access or from a keychain backup
-(Time Machine keeps `~/Library/Keychains/login.keychain-db`).
+keychain item requires a matching restorable Keychain backup. If the very
+first launch was interrupted before a database file was created, the leftover
+key looks identical to a missing database. Only if you are certain no tasks
+were ever saved should you quit Tally and remove the orphaned `dev.tally` /
+`db-key` item to retry setup. Otherwise recover the matching database rather
+than deleting its key.
 
 For recovery testing, use a disposable macOS account or VM with synthetic
 data and a separate Keychain. Do not change a real database or Keychain to
@@ -82,6 +96,7 @@ app, focused, with one field:
 
 - **Enter** files the task into the inbox (P4, admin) and closes the panel.
 - **Esc** cancels without filing.
+- **⌘V** pastes plain text, folding line breaks into spaces.
 - When the panel closes, focus returns to the app you were in.
 
 The field understands a small deterministic token grammar. Recognized tokens
@@ -102,13 +117,13 @@ Draft the migration plan /deep ^2026-12-04
 Book the dentist ~fri
 ```
 
-Titles are trimmed and limited to 500 Unicode grapheme clusters. An over-long
-or empty title is rejected with the text kept in the field, so nothing is lost.
+Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
+or failed save leaves the exact draft in the field; Tally closes the panel
+only after a successful save or when you cancel.
 
-If the task-list window has been closed, Tally cannot file a capture. The
-overlay keeps your text and says "the task list is closed — reopen it to save
-this". v0 has no command to reopen the list once it is closed; quit Tally,
-relaunch, and capture again.
+Capture still files when the task-list window is closed. Use **Tally →
+Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
+**Tally → Capture…** (**⌘⇧N**) to capture from Tally without the global shortcut.
 
 ### The list
 
@@ -122,29 +137,29 @@ relaunch, and capture again.
 
 Search is a case-insensitive substring match over titles and notes, evaluated
 against the in-memory index. The list shows open tasks (inbox, active, waiting);
-future snoozes are hidden when the list is refreshed. After expiry, a refresh
-or relaunch can show the task again; an idle window does not wake or reveal it
-automatically. Completed tasks stay in the database and event log but leave
-the open list.
+future snoozes are hidden. An open list refreshes at expiry without clearing
+its search or moving a still-visible selection. Activation also checks for
+overdue wakes. Completed tasks stay in the database and event log but leave
+the open list. Held `Enter` or `s` does not intentionally issue repeated
+commands; held navigation still moves the selection.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
 `tally: global hotkey alt+space is unavailable: …` to stderr and the list stays
-fully usable. Free the shortcut in the other app and relaunch; v0 has no
-hotkey-remapping UI.
+fully usable, including local **Capture…**. Free the shortcut in the other app
+and relaunch to restore the global hotkey; v0 has no hotkey-remapping UI.
+The Carbon hotkey does not require Accessibility permission.
 
 ## Known v0 limitations
 
 - **The <100 ms launch-to-interactive release target is not verified.** The
   in-process trace is a phase diagnostic, not an acceptance measurement. Use
   the [external launch procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance).
-- **The list cannot be reopened after its window is closed** without quitting
-  and relaunching. The capture overlay stays usable but cannot file; see above.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
-- **Input is append-and-backspace.** The overlay has no arrow-key editing,
-  selection, click-to-position, or dedicated paste binding; IME composition is
-  supported.
+- **Limited text editing.** Capture supports marked IME text, paste and
+  grapheme backspace, not a general-purpose editor with arbitrary cursor
+  movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
   or custom wake time in v0.
 
@@ -157,9 +172,9 @@ The single verification entry point is:
 ```
 
 It runs, in order: `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo nextest run --workspace --no-tests=pass`, and `cargo deny check`. It must
-exit 0 before a commit.
+`cargo clippy --locked --workspace --all-targets -- -D warnings`,
+`cargo nextest run --locked --workspace --no-tests=fail`, and
+`cargo deny --locked check`. It must exit 0 before a release.
 
 The index benchmark is deliberately **not** part of `check.sh` (it is a
 measurement, not a correctness gate). Run it on the machine whose cold start
@@ -185,14 +200,19 @@ TALLY_TRACE=1 ./target/release/tally-app
 ```
 
 ```text
-tally startup phases: key=Nms open=Nms index=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms hotkey_overlay=Nms render_entry=Nms
+tally startup phases: vault=Nms key=Nms open=Nms index=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
 ```
 
 `index` includes task loading/decoding and controller/index construction.
 `gpui_init` times `Application::new`; `gpui_ready` times `run` to its callback.
 `list_window` covers list window/options setup and may include render entry.
-`hotkey_overlay` covers hotkey registration, hidden overlay creation, and
-listener scheduling. `render_entry` is elapsed from inside `main` to entry
+`vault` covers vault path preparation and locking; `key` includes validation
+of the database path and Keychain work. `capture_setup` covers menu/hotkey
+registration and scheduling, not hidden overlay creation. The initial hidden
+panel is prewarmed after a list frame opportunity; its separate `tally capture
+prewarm` line times window setup. A capture request that arrives first can pay
+window creation on demand and must be included in early-open measurements.
+`render_entry` is elapsed from inside `main` to entry
 into the first list render. It excludes pre-main work and does not establish
 that any pixels are visible or that input responds. Fields can overlap that
 milestone; do not sum them or compare `render_entry` to the release gate.
