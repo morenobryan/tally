@@ -230,6 +230,79 @@ fn database_path() -> Result<PathBuf, StartupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{AnyWindowHandle, TestAppContext, WindowId};
+
+    fn window_ids(cx: &TestAppContext) -> Vec<WindowId> {
+        cx.windows()
+            .iter()
+            .map(AnyWindowHandle::window_id)
+            .collect()
+    }
+
+    fn list_shell() -> (TestAppContext, AnyWindowHandle) {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let app = cx.new(|_| TallyApp {
+                controller: None,
+                view_model: TaskListViewModel::new(),
+                trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+            });
+            cx.set_global(ShellState {
+                app,
+                list: None,
+                shutdown_vault: None,
+            });
+            install_menu(cx, true);
+            show_list(cx);
+        });
+        let [list] = cx.windows()[..] else {
+            panic!("the shell should start with one list window");
+        };
+        (cx, list)
+    }
+
+    #[test]
+    fn show_list_menu_action_reuses_the_active_list() {
+        let (cx, list) = list_shell();
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        assert!(cx.read(App::active_window) == Some(list));
+
+        // The GPUI test platform has no native menus. This is the app dispatch
+        // entry point that GPUI's native menu callback uses.
+        cx.update(|cx| cx.dispatch_action(&ShowList));
+
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+    }
+
+    #[test]
+    fn show_list_shortcut_reuses_the_list_receiving_the_keystroke() {
+        let (mut cx, list) = list_shell();
+        cx.simulate_keystrokes(list, "cmd-1");
+
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+        assert!(cx.read(App::active_window) == Some(list));
+    }
+
+    #[test]
+    fn show_list_menu_action_reopens_a_closed_list() {
+        let (cx, list) = list_shell();
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        assert!(cx.windows().is_empty());
+        assert!(cx.read(App::active_window).is_none());
+
+        cx.update(|cx| cx.dispatch_action(&ShowList));
+
+        let [reopened] = cx.windows()[..] else {
+            panic!("Show List should open exactly one window after close");
+        };
+        assert_ne!(reopened.window_id(), list.window_id());
+    }
 
     #[test]
     fn hotkey_wake_is_coalesced_without_losing_local_requests() {
@@ -439,7 +512,6 @@ fn install_capture(cx: &mut App, app: Entity<TallyApp>) -> Sender<CaptureEvent> 
     cx.on_action(move |_: &Capture, _| {
         let _ = local.try_send(CaptureEvent::Local);
     });
-    cx.on_action(|_: &ShowList, cx| show_list(cx));
     install_menu(cx, true);
     let requests = Arc::new(CaptureRequests::new(sender.clone()));
     let handle = register_capture_hotkey(Arc::clone(&requests));
@@ -512,6 +584,9 @@ fn install_menu(cx: &mut App, live: bool) {
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     let mut items = Vec::new();
     if live {
+        // During action dispatch GPUI temporarily takes the dispatching window
+        // out of its slot. Check the list handle after GPUI puts it back.
+        cx.on_action(|_: &ShowList, cx| cx.defer(show_list));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
