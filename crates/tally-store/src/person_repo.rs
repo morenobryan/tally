@@ -1,7 +1,8 @@
 //! People a task can be delegated to or wait on.
 //!
-//! Names are unique case-insensitively through the `persons_name_unique`
-//! expression index added by migration 2.
+//! Names are unique case-insensitively across the full Unicode range: each row
+//! stores `name_folded`, computed in Rust with [`str::to_lowercase`], and the
+//! unique index covers that column. SQLite never folds names itself.
 
 use rusqlite::{Connection, Row, params};
 
@@ -19,12 +20,18 @@ const PERSON_COLUMNS: &str = "id, name, handle, notes, created_at, updated_at";
 /// Returns [`StoreError::DuplicateName`] when a person name already exists
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO persons (id, name, handle, notes, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    let folded = person.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if person_name_taken(&tx, &folded, None)? {
+        return Err(StoreError::DuplicateName { entity: "person" });
+    }
+    tx.execute(
+        "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             person.id.to_string(),
             person.name,
+            folded,
             person.handle,
             person.notes,
             person.created_at.to_string(),
@@ -32,6 +39,7 @@ pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreErro
         ],
     )
     .map_err(|error| write_error(error, "person", "persons_name_unique"))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -43,35 +51,41 @@ pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreErro
 /// [`StoreError::DuplicateName`] when another person already holds the name
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn update_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
-    let changed = conn
+    let id = person.id.to_string();
+    let folded = person.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if person_name_taken(&tx, &folded, Some(&id))? {
+        return Err(StoreError::DuplicateName { entity: "person" });
+    }
+    let changed = tx
         .execute(
-            "UPDATE persons SET name = ?1, handle = ?2, notes = ?3, created_at = ?4, \
-             updated_at = ?5 WHERE id = ?6",
+            "UPDATE persons SET name = ?1, name_folded = ?2, handle = ?3, notes = ?4, \
+             created_at = ?5, updated_at = ?6 WHERE id = ?7",
             params![
                 person.name,
+                folded,
                 person.handle,
                 person.notes,
                 person.created_at.to_string(),
                 person.updated_at.to_string(),
-                person.id.to_string(),
+                id,
             ],
         )
         .map_err(|error| write_error(error, "person", "persons_name_unique"))?;
     if changed == 0 {
-        return Err(StoreError::NotFound {
-            id: person.id.to_string(),
-        });
+        return Err(StoreError::NotFound { id });
     }
+    tx.commit()?;
     Ok(())
 }
 
-/// Returns every person ordered by `lower(name)`, then id.
+/// Returns every person ordered by the Rust-computed folded name, then id.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
 pub fn all_persons(conn: &Connection) -> Result<Vec<Person>, StoreError> {
-    let sql = format!("SELECT {PERSON_COLUMNS} FROM persons ORDER BY lower(name), id");
+    let sql = format!("SELECT {PERSON_COLUMNS} FROM persons ORDER BY name_folded, id");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], RawPerson::from_row)?;
     let mut persons = Vec::new();
@@ -81,7 +95,24 @@ pub fn all_persons(conn: &Connection) -> Result<Vec<Person>, StoreError> {
     Ok(persons)
 }
 
-/// Maps a unique expression-index violation to [`StoreError::DuplicateName`].
+/// Checks whether another person already holds `folded`, ignoring `exclude`.
+fn person_name_taken(
+    conn: &Connection,
+    folded: &str,
+    exclude: Option<&str>,
+) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM persons WHERE name_folded = ?1 AND (?2 IS NULL OR id <> ?2)",
+        params![folded, exclude],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// Maps a unique-index violation to [`StoreError::DuplicateName`].
+///
+/// Writes pre-check the folded name first, so this is a backstop for a
+/// constraint violation that slips past that check.
 fn write_error(error: rusqlite::Error, entity: &'static str, index: &str) -> StoreError {
     if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error
         && message.contains(index)
@@ -190,6 +221,16 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_person_names_are_case_insensitive_across_unicode() {
+        let (_dir, conn) = open();
+        insert_person(&conn, &person("Élodie", 1)).unwrap();
+        assert!(matches!(
+            insert_person(&conn, &person("élodie", 2)),
+            Err(StoreError::DuplicateName { entity: "person" })
+        ));
+    }
+
+    #[test]
     fn update_person_rewrites_every_column_and_clears_options() {
         let (_dir, conn) = open();
         let mut p = Person::new("before", Some("@before".into()), ts(1)).unwrap();
@@ -217,8 +258,8 @@ mod tests {
     fn a_malformed_id_is_a_corrupt_column_error() {
         let (_dir, conn) = open();
         conn.execute(
-            "INSERT INTO persons (id, name, created_at, updated_at) \
-             VALUES ('not-a-ulid', 'x', 'now', 'now')",
+            "INSERT INTO persons (id, name, name_folded, created_at, updated_at) \
+             VALUES ('not-a-ulid', 'x', 'x', 'now', 'now')",
             [],
         )
         .unwrap();
@@ -232,8 +273,8 @@ mod tests {
     fn a_malformed_updated_timestamp_is_a_corrupt_column_error() {
         let (_dir, conn) = open();
         conn.execute(
-            "INSERT INTO persons (id, name, created_at, updated_at) \
-             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'x', \
+            "INSERT INTO persons (id, name, name_folded, created_at, updated_at) \
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'x', 'x', \
                      '2026-01-01T00:00:00Z', 'yesterday')",
             [],
         )

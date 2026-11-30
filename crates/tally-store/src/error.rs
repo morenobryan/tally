@@ -56,7 +56,7 @@ pub enum StoreError {
     },
 
     /// A write targeted a row that does not exist.
-    #[error("no task with id {id} exists")]
+    #[error("no row with id {id} exists")]
     NotFound {
         /// Identifier that was looked up.
         id: String,

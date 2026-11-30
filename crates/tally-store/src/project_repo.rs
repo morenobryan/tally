@@ -1,9 +1,9 @@
 //! Projects and their sections.
 //!
-//! Names are unique case-insensitively: `lower(name)` is unique across
-//! projects, and `lower(name)` is unique within a project for sections. Both
-//! guarantees are enforced by expression indexes in migration 2, so a stored
-//! name can never shadow another one that differs only by case.
+//! Names are unique case-insensitively across the full Unicode range: each row
+//! stores `name_folded`, computed in Rust with [`str::to_lowercase`], and the
+//! unique indexes cover that column (`projects.name_folded`, and
+//! `sections(project_id, name_folded)`). SQLite never folds names itself.
 
 use rusqlite::{Connection, Row, params};
 
@@ -24,18 +24,25 @@ const SECTION_COLUMNS: &str = "id, project_id, name, position";
 /// Returns [`StoreError::DuplicateName`] when a project name already exists
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO projects (id, name, color, archived_at, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+    let folded = project.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if project_name_taken(&tx, &folded, None)? {
+        return Err(StoreError::DuplicateName { entity: "project" });
+    }
+    tx.execute(
+        "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             project.id.to_string(),
             project.name,
+            folded,
             project.color,
             project.archived_at.map(|at| at.to_string()),
             project.created_at.to_string(),
         ],
     )
     .map_err(|error| write_error(error, "project", "projects_name_unique"))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -47,28 +54,35 @@ pub fn insert_project(conn: &Connection, project: &Project) -> Result<(), StoreE
 /// [`StoreError::DuplicateName`] when another project already holds the name
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn update_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
-    let changed = conn
+    let id = project.id.to_string();
+    let folded = project.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if project_name_taken(&tx, &folded, Some(&id))? {
+        return Err(StoreError::DuplicateName { entity: "project" });
+    }
+    let changed = tx
         .execute(
-            "UPDATE projects SET name = ?1, color = ?2, archived_at = ?3, created_at = ?4 \
-             WHERE id = ?5",
+            "UPDATE projects SET name = ?1, name_folded = ?2, color = ?3, archived_at = ?4, \
+             created_at = ?5 WHERE id = ?6",
             params![
                 project.name,
+                folded,
                 project.color,
                 project.archived_at.map(|at| at.to_string()),
                 project.created_at.to_string(),
-                project.id.to_string(),
+                id,
             ],
         )
         .map_err(|error| write_error(error, "project", "projects_name_unique"))?;
     if changed == 0 {
-        return Err(StoreError::NotFound {
-            id: project.id.to_string(),
-        });
+        return Err(StoreError::NotFound { id });
     }
+    tx.commit()?;
     Ok(())
 }
 
-/// Returns every project, archived or not, ordered by `lower(name)`, then id.
+/// Returns every project, archived or not, ordered by the Rust-computed
+/// folded name, then id.
 ///
 /// The UI decides whether archived projects are visible.
 ///
@@ -76,7 +90,7 @@ pub fn update_project(conn: &Connection, project: &Project) -> Result<(), StoreE
 ///
 /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
 pub fn all_projects(conn: &Connection) -> Result<Vec<Project>, StoreError> {
-    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY lower(name), id");
+    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name_folded, id");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], RawProject::from_row)?;
     let mut projects = Vec::new();
@@ -94,16 +108,25 @@ pub fn all_projects(conn: &Connection) -> Result<Vec<Project>, StoreError> {
 /// with the same name ignoring case, and [`StoreError::Sqlite`] for any other
 /// write failure, including a missing project.
 pub fn insert_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO sections (id, project_id, name, position) VALUES (?1, ?2, ?3, ?4)",
+    let project_id = section.project_id.to_string();
+    let folded = section.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if section_name_taken(&tx, &project_id, &folded, None)? {
+        return Err(StoreError::DuplicateName { entity: "section" });
+    }
+    tx.execute(
+        "INSERT INTO sections (id, project_id, name, name_folded, position) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             section.id.to_string(),
-            section.project_id.to_string(),
+            project_id,
             section.name,
+            folded,
             i64::from(section.position),
         ],
     )
     .map_err(|error| write_error(error, "section", "sections_name_unique"))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -116,22 +139,30 @@ pub fn insert_section(conn: &Connection, section: &Section) -> Result<(), StoreE
 /// with the name ignoring case, and [`StoreError::Sqlite`] for any other write
 /// failure.
 pub fn update_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
-    let changed = conn
+    let id = section.id.to_string();
+    let project_id = section.project_id.to_string();
+    let folded = section.name.to_lowercase();
+    let tx = conn.unchecked_transaction()?;
+    if section_name_taken(&tx, &project_id, &folded, Some(&id))? {
+        return Err(StoreError::DuplicateName { entity: "section" });
+    }
+    let changed = tx
         .execute(
-            "UPDATE sections SET project_id = ?1, name = ?2, position = ?3 WHERE id = ?4",
+            "UPDATE sections SET project_id = ?1, name = ?2, name_folded = ?3, position = ?4 \
+             WHERE id = ?5",
             params![
-                section.project_id.to_string(),
+                project_id,
                 section.name,
+                folded,
                 i64::from(section.position),
-                section.id.to_string(),
+                id,
             ],
         )
         .map_err(|error| write_error(error, "section", "sections_name_unique"))?;
     if changed == 0 {
-        return Err(StoreError::NotFound {
-            id: section.id.to_string(),
-        });
+        return Err(StoreError::NotFound { id });
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -151,7 +182,41 @@ pub fn all_sections(conn: &Connection) -> Result<Vec<Section>, StoreError> {
     Ok(sections)
 }
 
-/// Maps a unique expression-index violation to [`StoreError::DuplicateName`].
+/// Checks whether another project already holds `folded`, ignoring `exclude`.
+fn project_name_taken(
+    conn: &Connection,
+    folded: &str,
+    exclude: Option<&str>,
+) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM projects WHERE name_folded = ?1 AND (?2 IS NULL OR id <> ?2)",
+        params![folded, exclude],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// Checks whether another section in `project_id` holds `folded`, ignoring
+/// `exclude`.
+fn section_name_taken(
+    conn: &Connection,
+    project_id: &str,
+    folded: &str,
+    exclude: Option<&str>,
+) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM sections \
+         WHERE project_id = ?1 AND name_folded = ?2 AND (?3 IS NULL OR id <> ?3)",
+        params![project_id, folded, exclude],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// Maps a unique-index violation to [`StoreError::DuplicateName`].
+///
+/// Writes pre-check the folded name first, so this is a backstop for a
+/// constraint violation that slips past that check.
 fn write_error(error: rusqlite::Error, entity: &'static str, index: &str) -> StoreError {
     if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error
         && message.contains(index)
@@ -301,6 +366,42 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_project_names_are_case_insensitive_across_unicode() {
+        let (_dir, conn) = open();
+        insert_project(&conn, &project("Équipe", 1)).unwrap();
+        assert!(matches!(
+            insert_project(&conn, &project("équipe", 2)),
+            Err(StoreError::DuplicateName { entity: "project" })
+        ));
+    }
+
+    #[test]
+    fn the_folded_name_is_computed_in_rust() {
+        let (_dir, conn) = open();
+        insert_project(&conn, &project("ÉQUIPE", 1)).unwrap();
+        let (name, folded): (String, String) = conn
+            .query_row("SELECT name, name_folded FROM projects", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(name, "ÉQUIPE");
+        assert_eq!(folded, "équipe");
+    }
+
+    #[test]
+    fn renaming_a_project_to_a_taken_folded_name_is_rejected() {
+        let (_dir, conn) = open();
+        insert_project(&conn, &project("Équipe", 1)).unwrap();
+        let mut other = project("Other", 2);
+        insert_project(&conn, &other).unwrap();
+        other.name = "ÉQUIPE".into();
+        assert!(matches!(
+            update_project(&conn, &other),
+            Err(StoreError::DuplicateName { entity: "project" })
+        ));
+    }
+
+    #[test]
     fn update_project_rewrites_every_column_and_clears_options() {
         let (_dir, conn) = open();
         let mut p = project("before", 1);
@@ -328,8 +429,8 @@ mod tests {
     fn a_malformed_project_id_is_a_corrupt_column_error() {
         let (_dir, conn) = open();
         conn.execute(
-            "INSERT INTO projects (id, name, created_at) \
-             VALUES ('not-a-ulid', 'x', '2026-01-01T00:00:00Z')",
+            "INSERT INTO projects (id, name, name_folded, created_at) \
+             VALUES ('not-a-ulid', 'x', 'x', '2026-01-01T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -343,8 +444,8 @@ mod tests {
     fn a_malformed_archived_timestamp_is_a_corrupt_column_error() {
         let (_dir, conn) = open();
         conn.execute(
-            "INSERT INTO projects (id, name, archived_at, created_at) \
-             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'x', 'yesterday', \
+            "INSERT INTO projects (id, name, name_folded, archived_at, created_at) \
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'x', 'x', 'yesterday', \
                      '2026-01-01T00:00:00Z')",
             [],
         )
@@ -401,14 +502,31 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_section_names_are_case_insensitive_across_unicode() {
+        let (_dir, conn) = open();
+        let p = project("Work", 1);
+        insert_project(&conn, &p).unwrap();
+        insert_section(&conn, &Section::new(p.id, "Ops", 0).unwrap()).unwrap();
+        assert!(matches!(
+            insert_section(&conn, &Section::new(p.id, "ops", 1).unwrap()),
+            Err(StoreError::DuplicateName { entity: "section" })
+        ));
+        insert_section(&conn, &Section::new(p.id, "Équipe", 2).unwrap()).unwrap();
+        assert!(matches!(
+            insert_section(&conn, &Section::new(p.id, "équipe", 3).unwrap()),
+            Err(StoreError::DuplicateName { entity: "section" })
+        ));
+    }
+
+    #[test]
     fn the_same_section_name_is_allowed_in_another_project() {
         let (_dir, conn) = open();
         let first = project("First", 1);
         let second = project("Second", 2);
         insert_project(&conn, &first).unwrap();
         insert_project(&conn, &second).unwrap();
-        let a = Section::new(first.id, "Now", 0).unwrap();
-        let b = Section::new(second.id, "Now", 0).unwrap();
+        let a = Section::new(first.id, "Ops", 0).unwrap();
+        let b = Section::new(second.id, "ops", 0).unwrap();
         insert_section(&conn, &a).unwrap();
         insert_section(&conn, &b).unwrap();
         assert_eq!(all_sections(&conn).unwrap(), vec![a, b]);
@@ -446,8 +564,8 @@ mod tests {
         let p = project("Work", 1);
         insert_project(&conn, &p).unwrap();
         conn.execute(
-            "INSERT INTO sections (id, project_id, name, position) \
-             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', ?1, 'Now', -1)",
+            "INSERT INTO sections (id, project_id, name, name_folded, position) \
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', ?1, 'Now', 'now', -1)",
             [p.id.to_string()],
         )
         .unwrap();

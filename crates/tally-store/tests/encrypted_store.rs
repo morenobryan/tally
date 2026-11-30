@@ -532,6 +532,26 @@ fn duplicate_project_names_are_case_insensitive() {
 }
 
 #[test]
+fn duplicate_names_are_case_insensitive_across_unicode() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    store
+        .insert_project(&Project::new("Équipe", ts(1)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_project(&Project::new("équipe", ts(2)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "project" })
+    ));
+    store
+        .insert_person(&Person::new("Élodie", None, ts(3)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_person(&Person::new("élodie", None, ts(4)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "person" })
+    ));
+}
+
+#[test]
 fn sections_round_trip_in_project_order() {
     let dir = tempfile::tempdir().unwrap();
     let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();

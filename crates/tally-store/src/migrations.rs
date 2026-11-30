@@ -14,11 +14,13 @@
 //!
 //! # Version 2
 //!
-//! Adds projects, sections, persons, and key/value settings. Entity names are
-//! unique case-insensitively through expression indexes on `lower(name)`;
-//! section names are unique within their project. Tasks gain nullable
-//! `project_id` and `section_id` references. Timestamps stay RFC 3339 text,
-//! optional values stay `NULL`, and the settings table stores opaque strings.
+//! Adds projects, sections, persons, and key/value settings. Each entity row
+//! stores `name_folded`, the Unicode lowercase form computed in Rust; unique
+//! indexes on that column make names case-insensitive across the full Unicode
+//! range, and section names are unique within their project. Tasks gain
+//! nullable `project_id` and `section_id` references. Timestamps stay RFC 3339
+//! text, optional values stay `NULL`, and the settings table stores opaque
+//! strings.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
@@ -41,15 +43,15 @@ CREATE TABLE events (
 );
 ",
     r"
-CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT,
-  archived_at TEXT, created_at TEXT NOT NULL);
-CREATE UNIQUE INDEX projects_name_unique ON projects(lower(name));
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL,
+  color TEXT, archived_at TEXT, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX projects_name_unique ON projects(name_folded);
 CREATE TABLE sections (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
-  name TEXT NOT NULL, position INTEGER NOT NULL);
-CREATE UNIQUE INDEX sections_name_unique ON sections(project_id, lower(name));
-CREATE TABLE persons (id TEXT PRIMARY KEY, name TEXT NOT NULL, handle TEXT, notes TEXT,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE UNIQUE INDEX persons_name_unique ON persons(lower(name));
+  name TEXT NOT NULL, name_folded TEXT NOT NULL, position INTEGER NOT NULL);
+CREATE UNIQUE INDEX sections_name_unique ON sections(project_id, name_folded);
+CREATE TABLE persons (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL,
+  handle TEXT, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX persons_name_unique ON persons(name_folded);
 ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id);
 ALTER TABLE tasks ADD COLUMN section_id TEXT REFERENCES sections(id);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

@@ -686,7 +686,7 @@ mod tests {
         let t = Task::new("ghost", ts(1)).unwrap();
         let err = store.update(&t).unwrap_err();
         assert!(
-            matches!(&err, SinkError::Backend(message) if message.contains("no task with id")),
+            matches!(&err, SinkError::Backend(message) if message.contains("no row with id")),
             "unexpected error: {err:?}"
         );
         assert_eq!(store.all().unwrap(), Vec::new());
