@@ -1489,6 +1489,56 @@ impl DayKey {
     }
 }
 
+/// Legend shown at the bottom of the normal Day view.
+pub(crate) const DAY_FOOTER_HINTS: [&str; 9] = [
+    "a accept all",
+    "↵ accept block",
+    "↑↓ / j k block",
+    "[ ] move 15m",
+    "n new block",
+    "d delete",
+    "h held",
+    "⌘1 list",
+    "esc list",
+];
+
+/// Legend shown instead of [`DAY_FOOTER_HINTS`] while the held panel owns keys.
+pub(crate) const HELD_FOOTER_HINTS: [&str; 5] =
+    ["j k move", "s swap", "f defer", "x dismiss", "esc close"];
+
+/// Maps a keystroke to the Day action for the current focus mode.
+///
+/// `f` is the only defer key; `d` deletes a block and is deliberately unbound
+/// while the held panel is focused.
+pub(crate) fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
+    if held_focused {
+        match key {
+            "h" => Some(DayKey::HoldSelected),
+            "j" | "down" => Some(DayKey::NextHeld),
+            "k" | "up" => Some(DayKey::PrevHeld),
+            "s" => Some(DayKey::ResolveSwap),
+            "f" => Some(DayKey::ResolveDefer),
+            "x" => Some(DayKey::ResolveDismiss),
+            "escape" => Some(DayKey::Escape),
+            _ => None,
+        }
+    } else {
+        match key {
+            "a" => Some(DayKey::AcceptAll),
+            "enter" => Some(DayKey::AcceptBlock),
+            "j" | "down" => Some(DayKey::NextBlock),
+            "k" | "up" => Some(DayKey::PrevBlock),
+            "h" => Some(DayKey::HoldSelected),
+            "n" => Some(DayKey::NewBlock),
+            "[" => Some(DayKey::MoveBlockEarlier),
+            "]" => Some(DayKey::MoveBlockLater),
+            "d" => Some(DayKey::DeleteBlock),
+            "escape" => Some(DayKey::Escape),
+            _ => None,
+        }
+    }
+}
+
 /// What the view should do after a day key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DayAction {
@@ -1543,6 +1593,17 @@ pub(crate) struct DayTimeline {
     pub(crate) unplanned: Vec<DayItemRow>,
 }
 
+/// The cached cost of swapping a held task into today's plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldCost {
+    /// No block today can take the task by swapping.
+    NoFit,
+    /// A block has room without displacing planned work.
+    FitsFree,
+    /// The swap would displace this many planned minutes.
+    Displaces(u16),
+}
+
 /// One interruption waiting in the held lane, with its cached display text.
 ///
 /// Built once per [`DayViewModel::refresh`]; a frame only copies the fields.
@@ -1556,24 +1617,39 @@ pub(crate) struct HeldRow {
     pub(crate) title: String,
     /// The action the controller proposes for this item.
     pub(crate) proposed_action: ProposedAction,
-    /// Minutes the proposed swap would displace, or zero for a defer.
-    pub(crate) displaced_min: u16,
+    /// Cached cost of swapping this task into today's plan.
+    pub(crate) cost: HeldCost,
+    /// Precomputed action label, so a frame does no formatting.
+    pub(crate) action_label: &'static str,
+    /// Precomputed cost line, so a frame does no formatting.
+    pub(crate) detail_label: String,
 }
 
 impl HeldRow {
-    pub(crate) const fn action_label(&self) -> &'static str {
-        match self.proposed_action {
+    fn new(
+        id: HeldId,
+        task_id: TaskId,
+        title: String,
+        proposed_action: ProposedAction,
+        cost: HeldCost,
+    ) -> Self {
+        let action_label = match proposed_action {
             ProposedAction::Swap => "swap",
             ProposedAction::Defer => "defer",
-        }
-    }
-
-    /// One line describing what resolving the item would cost.
-    pub(crate) fn detail_label(&self) -> String {
-        match (self.proposed_action, self.displaced_min) {
-            (ProposedAction::Swap, 0) => "fits without displacing".to_owned(),
-            (ProposedAction::Swap, minutes) => format!("displaces {minutes} min"),
-            (ProposedAction::Defer, _) => "next fitting block".to_owned(),
+        };
+        let detail_label = match cost {
+            HeldCost::NoFit => "no swap fits — defer".to_owned(),
+            HeldCost::FitsFree => "fits without displacing".to_owned(),
+            HeldCost::Displaces(minutes) => format!("displaces {minutes} min"),
+        };
+        Self {
+            id,
+            task_id,
+            title,
+            proposed_action,
+            cost,
+            action_label,
+            detail_label,
         }
     }
 }
@@ -1612,8 +1688,8 @@ pub(crate) struct DayViewModel {
     pub(crate) held_focused: bool,
     /// Held item the held cursor is on.
     pub(crate) selected_held: Option<HeldId>,
-    /// The open swap preview, waiting for a confirming key.
-    pub(crate) held_preview: Option<SwapPreview>,
+    /// The open swap preview and the held item it was built for.
+    pub(crate) held_preview: Option<(HeldId, SwapPreview)>,
     /// Displaced-task labels cached alongside [`DayViewModel::held_preview`].
     pub(crate) held_preview_rows: Vec<HeldPreviewRow>,
     /// Message from the most recent failed action.
@@ -1712,29 +1788,18 @@ impl DayViewModel {
                 let title = controller
                     .get(item.task_id)
                     .map_or_else(|| "Missing task".to_owned(), |task| task.title);
-                let displaced_min = if item.proposed_action == ProposedAction::Swap {
-                    controller
-                        .hold_preview(item.id)
-                        .map_or(0, |preview| preview.freed_min)
-                } else {
-                    0
+                let cost = match controller.hold_preview(item.id) {
+                    None => HeldCost::NoFit,
+                    Some(preview) if preview.freed_min == 0 => HeldCost::FitsFree,
+                    Some(preview) => HeldCost::Displaces(preview.freed_min),
                 };
-                HeldRow {
-                    id: item.id,
-                    task_id: item.task_id,
-                    title,
-                    proposed_action: item.proposed_action,
-                    displaced_min,
-                }
+                HeldRow::new(item.id, item.task_id, title, item.proposed_action, cost)
             })
             .collect();
         self.held_count = count(self.held.len());
         self.selected_held = previous_held
             .filter(|id| self.held.iter().any(|row| row.id == *id))
             .or_else(|| self.held.first().map(|row| row.id));
-        if self.held.is_empty() {
-            self.held_focused = false;
-        }
         // The open preview describes the plan being replaced; a refresh
         // always invalidates it.
         self.held_preview = None;
@@ -1837,10 +1902,6 @@ impl DayViewModel {
             self.held_focused = false;
             return;
         }
-        if self.held.is_empty() {
-            self.notice = Some("nothing is waiting in the held lane".to_owned());
-            return;
-        }
         self.held_focused = true;
         if self.selected_held.is_none() {
             self.selected_held = self.held.first().map(|row| row.id);
@@ -1894,8 +1955,12 @@ impl DayViewModel {
             return None;
         }
         let id = self.selected_held?;
-        if self.held_preview.is_some() {
-            return self.resolve_held(HeldResolution::Swap, controller);
+        if let Some((preview_id, _)) = self.held_preview.as_ref() {
+            if *preview_id == id {
+                return self.resolve_held(HeldResolution::Swap, controller);
+            }
+            self.clear_held_preview();
+            return None;
         }
         let Some(preview) = controller.hold_preview(id) else {
             self.notice = Some("no swap fits today; defer instead".to_owned());
@@ -1917,7 +1982,7 @@ impl DayViewModel {
                     .and_then(|(_, block)| *block),
             })
             .collect();
-        self.held_preview = Some(preview);
+        self.held_preview = Some((id, preview));
         None
     }
 
@@ -1930,6 +1995,9 @@ impl DayViewModel {
         action: HeldResolution,
         controller: &mut Controller<S>,
     ) -> Option<DayAction> {
+        if !self.held_focused {
+            return None;
+        }
         let id = self.selected_held?;
         let mut notice = None;
         match controller.dispatch(Command::ResolveHeld { id, action }) {
@@ -4926,8 +4994,9 @@ mod tests {
         let row = &day_view.held[0];
         assert_eq!(row.title, "incoming");
         assert_eq!(row.proposed_action, ProposedAction::Swap);
-        assert_eq!(row.displaced_min, 60);
-        assert_eq!(row.detail_label(), "displaces 60 min");
+        assert_eq!(row.cost, HeldCost::Displaces(60));
+        assert_eq!(row.detail_label, "displaces 60 min");
+        let held_id = row.id;
 
         assert_eq!(day_view.handle(DayKey::HoldSelected, &mut controller), None);
         assert!(day_view.held_focused);
@@ -4937,7 +5006,8 @@ mod tests {
             None,
             "the first swap key only opens the preview"
         );
-        let preview = day_view.held_preview.as_ref().unwrap();
+        let (preview_id, preview) = day_view.held_preview.as_ref().unwrap();
+        assert_eq!(*preview_id, held_id);
         assert_eq!(preview.block_id, block_id);
         assert_eq!(day_view.held_preview_rows.len(), 1);
         let displaced = &day_view.held_preview_rows[0];
@@ -4959,7 +5029,7 @@ mod tests {
         );
         assert_eq!(day_view.held, Vec::new());
         assert_eq!(day_view.held_count, 0);
-        assert!(!day_view.held_focused);
+        assert!(day_view.held_focused);
         assert!(day_view.held_preview.is_none());
     }
 
@@ -5196,6 +5266,117 @@ mod tests {
     }
 
     #[test]
+    fn held_cost_reports_no_fit_free_fit_and_displacement() {
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![incoming], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::NoFit);
+        assert_eq!(day_view.held[0].detail_label, "no swap fits — defer");
+
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::FitsFree);
+        assert_eq!(day_view.held[0].detail_label, "fits without displacing");
+
+        let full = day_block(day, 540, 600, BlockKind::Deep);
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, full.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![planned, incoming], vec![full], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::Displaces(60));
+        assert_eq!(day_view.held[0].detail_label, "displaces 60 min");
+    }
+
+    #[test]
+    fn confirming_a_preview_after_the_selection_moved_does_nothing() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block_id);
+        let planned_id = planned.id;
+        let mut first = active_day_task(SECOND, "first", Kind::Deep, 30);
+        first.priority = Priority::P1;
+        let first_id = first.id;
+        let mut second = active_day_task(THIRD, "second", Kind::Deep, 30);
+        second.priority = Priority::P1;
+        let second_id = second.id;
+        let first_held = held_for(&first, ProposedAction::Swap, 10);
+        let second_held = held_for(&second, ProposedAction::Swap, 20);
+        let second_held_id = second_held.id;
+        let mut controller = day_controller_with_held(
+            vec![planned, first, second],
+            vec![block],
+            vec![first_held, second_held],
+        );
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        day_view.handle(DayKey::ResolveSwap, &mut controller);
+        assert!(day_view.held_preview.is_some());
+
+        day_view.selected_held = Some(second_held_id);
+        assert_eq!(day_view.handle(DayKey::ResolveSwap, &mut controller), None);
+
+        assert!(day_view.held_preview.is_none());
+        assert_eq!(day_view.held_count, 2);
+        assert_eq!(controller.get(first_id).unwrap().block_id, None);
+        assert_eq!(controller.get(second_id).unwrap().block_id, None);
+        assert_eq!(controller.get(planned_id).unwrap().block_id, Some(block_id));
+    }
+
+    #[test]
+    fn held_panel_can_open_empty_and_closes_before_leaving() {
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.handle(DayKey::HoldSelected, &mut controller), None);
+        assert!(day_view.held_focused);
+        assert_eq!(day_view.selected_held, None);
+        assert_eq!(day_view.handle(DayKey::NextHeld, &mut controller), None);
+        assert_eq!(day_view.selected_held, None);
+
+        assert_eq!(day_view.handle(DayKey::Escape, &mut controller), None);
+        assert!(!day_view.held_focused);
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
+    }
+
+    #[test]
+    fn held_footer_and_day_map_never_offer_d_as_defer() {
+        assert!(HELD_FOOTER_HINTS.contains(&"f defer"));
+        assert!(
+            !HELD_FOOTER_HINTS.iter().any(|hint| hint.starts_with('d')),
+            "the held legend must not advertise d"
+        );
+        assert!(DAY_FOOTER_HINTS.contains(&"d delete"));
+        assert!(
+            !DAY_FOOTER_HINTS.iter().any(|hint| hint.contains("f defer")),
+            "the normal legend must not advertise a held-only key"
+        );
+        assert_eq!(day_key_for(true, "f"), Some(DayKey::ResolveDefer));
+        assert_eq!(day_key_for(true, "d"), None);
+        assert_eq!(day_key_for(true, "s"), Some(DayKey::ResolveSwap));
+        assert_eq!(day_key_for(true, "x"), Some(DayKey::ResolveDismiss));
+        assert_eq!(day_key_for(false, "d"), Some(DayKey::DeleteBlock));
+        assert_eq!(day_key_for(false, "f"), None);
+    }
+
+    #[test]
     fn refresh_rebuilds_held_rows_and_drops_resolved_items() {
         let first = active_day_task(FIRST, "first held", Kind::Deep, 30);
         let first_id = first.id;
@@ -5218,7 +5399,7 @@ mod tests {
         assert_eq!(day_view.held, Vec::new());
         assert_eq!(day_view.held_count, 0);
         assert_eq!(day_view.selected_held, None);
-        assert!(!day_view.held_focused);
+        assert!(day_view.held_focused, "the empty panel is a real state");
         assert_eq!(controller.get(first_id).unwrap().state, State::Active);
     }
 }

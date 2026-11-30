@@ -333,7 +333,7 @@ impl TallyApp {
         let refreshed = self.view_model.refresh_for_time(controller, now);
         let day_stale = self.mode == AppMode::Day && self.day.date != controller.today();
         let delay = self.view_model.delay_until_recheck(now);
-        if refreshed || day_stale || expired {
+        if wake_requires_refresh(refreshed, day_stale, expired) {
             if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
             }
@@ -413,6 +413,14 @@ fn expire_held_now<S: TaskSink>(controller: &mut Controller<S>) -> bool {
             !error.resolved.is_empty()
         }
     }
+}
+
+/// Whether a wake step has anything to repaint.
+///
+/// An expiry sweep that resolved nothing is not a reason to rebuild the Day
+/// view (or hold its selection) on the next tick.
+const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) -> bool {
+    refreshed || day_stale || expired
 }
 
 /// Reads the stored WIP cap, falling back to the default for a missing,
@@ -500,6 +508,17 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn an_expiry_with_nothing_resolved_does_not_refresh_the_day() {
+        assert!(
+            !wake_requires_refresh(false, false, false),
+            "an empty sweep must not rebuild the Day view"
+        );
+        assert!(wake_requires_refresh(false, false, true));
+        assert!(wake_requires_refresh(true, false, false));
+        assert!(wake_requires_refresh(false, true, false));
     }
 
     #[test]

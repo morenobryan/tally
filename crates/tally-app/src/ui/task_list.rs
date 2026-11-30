@@ -23,7 +23,7 @@ use crate::ui::triage::triage_screen;
 use crate::view_model::{
     DayAction, DayKey, ManagementAction, ManagementCreated, ManagementKey, ManagementMode,
     SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
-    ViewFilter, ViewKey, management_text, route_triage_key,
+    ViewFilter, ViewKey, day_key_for, management_text, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -313,35 +313,7 @@ impl TaskListView {
     /// Sends one day key to the day view model and applies its answer.
     fn on_day_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let held_focused = self.app.read(cx).day.held_focused;
-        let key = if held_focused {
-            // While the held panel owns the keys, `d` defers rather than
-            // deleting a block. Delete stays available once the panel closes.
-            match event.keystroke.key.as_str() {
-                "h" => Some(DayKey::HoldSelected),
-                "j" | "down" => Some(DayKey::NextHeld),
-                "k" | "up" => Some(DayKey::PrevHeld),
-                "s" => Some(DayKey::ResolveSwap),
-                "d" | "f" => Some(DayKey::ResolveDefer),
-                "x" => Some(DayKey::ResolveDismiss),
-                "escape" => Some(DayKey::Escape),
-                _ => None,
-            }
-        } else {
-            match event.keystroke.key.as_str() {
-                "a" => Some(DayKey::AcceptAll),
-                "enter" => Some(DayKey::AcceptBlock),
-                "j" | "down" => Some(DayKey::NextBlock),
-                "k" | "up" => Some(DayKey::PrevBlock),
-                "h" => Some(DayKey::HoldSelected),
-                "n" => Some(DayKey::NewBlock),
-                "[" => Some(DayKey::MoveBlockEarlier),
-                "]" => Some(DayKey::MoveBlockLater),
-                "d" => Some(DayKey::DeleteBlock),
-                "escape" => Some(DayKey::Escape),
-                _ => None,
-            }
-        };
-        let Some(key) = key else {
+        let Some(key) = day_key_for(held_focused, event.keystroke.key.as_str()) else {
             return;
         };
         if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
