@@ -29,6 +29,7 @@ pub mod query;
 pub mod search;
 pub mod task;
 pub mod time;
+pub mod undo;
 pub mod wip;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -56,6 +57,7 @@ pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp};
+pub use undo::{UndoEntry, UndoId, UndoOp};
 pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, settings_key, started_count};
 
 #[cfg(any(test, feature = "test-support"))]
