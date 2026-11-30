@@ -107,6 +107,10 @@ pub enum DomainError {
     #[error("a block cannot be shrunk below the work already planned into it")]
     BlockTooSmall,
 
+    /// A block's new kind would exclude work already planned into it.
+    #[error("a block's kind cannot exclude work already planned into it")]
+    BlockKindMismatch,
+
     /// The held lane already holds its maximum number of items.
     #[error("the held lane is full")]
     HeldFull,

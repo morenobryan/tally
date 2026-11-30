@@ -1108,12 +1108,28 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Changes the selected block's kind, writing one [`EventKind::BlockChanged`].
+    ///
+    /// A block that already holds planned work cannot change to a kind that
+    /// would exclude it. Flexible blocks accept every kind, so they always
+    /// change; this mirrors the capacity rule for resizing.
     fn set_block_kind(
         &mut self,
         id: BlockId,
         kind: BlockKind,
         now: Timestamp,
     ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let mut changed = current.clone();
+        changed.kind = kind;
+        if self
+            .tasks_in_block(id)
+            .into_iter()
+            .any(|task| !planner::task_fits(task, &changed))
+        {
+            return Err(DomainError::BlockKindMismatch);
+        }
         self.update_block(id, now, |block| block.kind = kind)
     }
 
@@ -3992,6 +4008,47 @@ mod tests {
             }),
             Err(DomainError::BlockNotFound(ghost))
         );
+    }
+
+    #[test]
+    fn changing_kind_is_refused_when_planned_work_would_no_longer_fit() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut task = active_candidate("deep planned", Priority::P3, Kind::Deep);
+        task.block_id = Some(block.id);
+        task.planned_order = Some(0);
+        let task_id = task.id;
+        let mut c = controller_with_blocks(vec![task], vec![block.clone()]);
+        let events_before = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            }),
+            Err(DomainError::BlockKindMismatch)
+        );
+        assert_eq!(c.blocks(day)[0].kind, BlockKind::Deep);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: block.id,
+                flexibility: Flexibility::Flexible,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        assert_eq!(c.blocks(day)[0].kind, BlockKind::Reactive);
+        assert_eq!(c.get(task_id).unwrap().block_id, Some(block.id));
     }
 
     #[test]
