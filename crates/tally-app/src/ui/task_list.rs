@@ -11,13 +11,14 @@ use gpui::{
     ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Command, TaskId};
+use tally_core::{Command, Priority, TaskId};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::TallyApp;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
-use crate::view_model::{SidebarKind, TaskListRow, ViewAction, ViewKey};
+use crate::ui::triage::triage_screen;
+use crate::view_model::{SidebarKind, TaskListRow, TriageAction, TriageKey, ViewAction, ViewKey};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
@@ -70,10 +71,21 @@ impl TaskListView {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
+        let triage_active = self.triage_active(cx);
         if keystroke.modifiers.platform {
-            if keystroke.key.eq_ignore_ascii_case("k") {
+            if !triage_active && keystroke.key.eq_ignore_ascii_case("k") {
                 self.apply(ViewKey::CmdK, window, cx);
             }
+            return;
+        }
+        if keystroke.key == "tab" {
+            cx.stop_propagation();
+            self.toggle_triage(window, cx);
+            return;
+        }
+        if triage_active {
+            cx.stop_propagation();
+            self.on_triage_key(event, cx);
             return;
         }
 
@@ -97,6 +109,85 @@ impl TaskListView {
         } else if self.search_focused {
             self.edit_query(keystroke, cx);
         }
+    }
+
+    fn triage_active(&self, cx: &App) -> bool {
+        self.app.read(cx).triage_active
+    }
+
+    /// Sends one key to the triage model, or edits an open picker's filter.
+    fn on_triage_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let picker_open = self.app.read(cx).triage.picker.is_some();
+        if let Some(key) = triage_key(&keystroke.key, picker_open) {
+            if event.is_held || native_key_is_repeat() {
+                return;
+            }
+            self.apply_triage(key, cx);
+            return;
+        }
+        if !picker_open {
+            return;
+        }
+        let changed = self.app.update(cx, |app, _| {
+            let triage = &mut app.triage;
+            let before = triage.picker.as_ref().map(|picker| picker.query().len());
+            if keystroke.key == "backspace" {
+                triage.backspace();
+            } else if let Some(text) = keystroke.key_char.as_deref() {
+                for ch in text.chars().filter(|ch| !ch.is_control()) {
+                    triage.type_char(ch);
+                }
+            }
+            triage.picker.as_ref().map(|picker| picker.query().len()) != before
+        });
+        if changed {
+            self.notice = self.app.read(cx).triage.error().map(str::to_owned);
+            cx.notify();
+        }
+    }
+
+    fn apply_triage(&mut self, key: TriageKey, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_mut()?;
+            app.triage.handle(key, controller)
+        });
+        match action {
+            Some(TriageAction::Exit) => {
+                self.app.update(cx, |app, _| app.leave_triage());
+                self.search_focused = false;
+                self.notice = None;
+                self.reveal_selection(cx);
+            }
+            Some(TriageAction::Snooze(id)) => {
+                self.snooze(id, cx);
+                return;
+            }
+            Some(TriageAction::Changed) | None => {
+                self.notice = self.app.read(cx).triage.error().map(str::to_owned);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Switches screens. Triage always starts from a fresh inbox queue.
+    fn toggle_triage(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let active = self.app.update(cx, |app, _| {
+            app.toggle_triage();
+            app.triage_active
+        });
+        self.search_focused = false;
+        self.notice = if active {
+            self.app.read(cx).triage.error().map(str::to_owned)
+        } else {
+            None
+        };
+        if active {
+            window.focus(&self.focus);
+        } else {
+            self.reveal_selection(cx);
+        }
+        cx.notify();
     }
 
     /// Sends one interpreted key to the view model and applies its answer.
@@ -141,14 +232,22 @@ impl TaskListView {
         cx.notify();
     }
 
-    /// Snoozes `id` until tomorrow at 09:00, then rebuilds the visible list.
+    /// Snoozes `id` until tomorrow at 09:00, then rebuilds both screens.
     fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
         match self.app.update(cx, |app, _| {
             app.controller
                 .as_mut()
                 .map(|controller| controller.dispatch(Command::SnoozeTomorrow(id)))
         }) {
-            Some(Ok(_)) => self.refresh(cx),
+            Some(Ok(_)) => {
+                self.app.update(cx, |app, _| {
+                    app.refresh_rows();
+                    app.refresh_triage();
+                });
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+            }
             Some(Err(error)) => {
                 self.notice = Some(format!("could not snooze the task: {error}"));
                 cx.notify();
@@ -239,6 +338,26 @@ impl TaskListView {
     }
 }
 
+/// Maps a key name to a triage command. When a picker is open, unmodified
+/// characters are filter text and only `Enter` and `Escape` keep their meaning.
+fn triage_key(key: &str, picker_open: bool) -> Option<TriageKey> {
+    match key {
+        "enter" => Some(TriageKey::Accept),
+        "escape" => Some(TriageKey::Escape),
+        _ if picker_open => None,
+        "1" => Some(TriageKey::Priority(Priority::P1)),
+        "2" => Some(TriageKey::Priority(Priority::P2)),
+        "3" => Some(TriageKey::Priority(Priority::P3)),
+        "4" => Some(TriageKey::Priority(Priority::P4)),
+        "t" => Some(TriageKey::DueToday),
+        "n" => Some(TriageKey::Snooze),
+        "x" => Some(TriageKey::Drop),
+        "p" => Some(TriageKey::Project),
+        "s" => Some(TriageKey::Section),
+        _ => None,
+    }
+}
+
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
@@ -250,6 +369,29 @@ impl Render for TaskListView {
             }
         }
         let theme = Theme::dark();
+        if app.triage_active {
+            let notice = self.notice.clone();
+            let content = app.controller.as_ref().map_or_else(
+                || {
+                    div()
+                        .text_sm()
+                        .child("Tally is quitting")
+                        .into_any_element()
+                },
+                |controller| {
+                    triage_screen(theme, &app.triage, controller, notice.as_deref())
+                        .into_any_element()
+                },
+            );
+            return div()
+                .id("tally-triage-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.text)
+                .child(content);
+        }
         let view_model = &app.view_model;
         let rows = Rc::clone(&view_model.display_rows);
         let sidebar_items = Rc::clone(&view_model.sidebar);

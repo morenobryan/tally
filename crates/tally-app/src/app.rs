@@ -27,7 +27,7 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::TaskListViewModel;
+use crate::view_model::{TaskListViewModel, TriageViewModel};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -132,6 +132,8 @@ impl fmt::Display for StartupError {
 pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
+    pub(crate) triage: TriageViewModel,
+    pub(crate) triage_active: bool,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -199,6 +201,8 @@ impl TallyApp {
         Ok(Self {
             controller: Some(controller),
             view_model,
+            triage: TriageViewModel::new(),
+            triage_active: false,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
@@ -220,12 +224,54 @@ impl TallyApp {
         }
     }
 
+    /// Switches between the task list and the keyboard triage screen.
+    ///
+    /// Entering triage starts from a fresh inbox queue; leaving it rebuilds
+    /// the list so accepted, dropped, and snoozed tasks are reflected there.
+    pub(crate) fn toggle_triage(&mut self) {
+        if self.triage_active {
+            self.leave_triage();
+            return;
+        }
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        self.triage.refresh(controller);
+        self.triage_active = true;
+    }
+
+    /// Returns to the task list, closing any picker and rebuilding rows.
+    pub(crate) fn leave_triage(&mut self) {
+        if !self.triage_active {
+            return;
+        }
+        self.triage_active = false;
+        self.triage.picker = None;
+        if let Some(controller) = &self.controller {
+            self.view_model.refresh(controller, controller.now());
+        }
+    }
+
+    /// Rebuilds the triage queue after a snooze or a time wake.
+    pub(crate) fn refresh_triage(&mut self) {
+        if !self.triage_active {
+            return;
+        }
+        if let Some(controller) = &self.controller {
+            self.triage.refresh(controller);
+        }
+    }
+
     pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
         let Some(controller) = &self.controller else {
             return Duration::from_secs(1);
         };
         let now = controller.now();
-        if self.view_model.refresh_for_time(controller, now) {
+        let refreshed = self.view_model.refresh_for_time(controller, now);
+        if refreshed {
+            if self.triage_active {
+                self.triage.refresh(controller);
+            }
             cx.notify();
         }
         self.view_model.delay_until_recheck(now)
@@ -279,6 +325,8 @@ mod tests {
             let app = cx.new(|_| TallyApp {
                 controller: None,
                 view_model: TaskListViewModel::new(),
+                triage: TriageViewModel::new(),
+                triage_active: false,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {
