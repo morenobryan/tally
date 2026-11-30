@@ -52,9 +52,13 @@ target revision. Runtime shaders added a one-time ~350–510 ms Metal
 shader-cache fill on the first launch of each new binary; precompiled shaders
 removed that cost without changing warm startup and are the release default.
 These timings are in-process diagnostics, not the external measurement below,
-and exclude pre-main launch, presentation, and input. The warm 134–136 ms
-proxy to first render is within 200 ms, but it cannot pass this acceptance
-item; the external protocol is retained and remains pending.
+and exclude pre-main launch, presentation, and input. Warm app runs on the
+real vault measured 146, 153, 165, and 177 ms to first render (key resolution
+11–15 ms, list window 66–89 ms), all within 200 ms; the first launch of a new
+ad-hoc-signed binary instead spent 4,230 ms in Keychain access because macOS
+prompted for the key item, which is a signing/distribution issue rather than a
+startup-code one. None of these can pass this acceptance item; the external
+protocol is retained and remains pending.
 
 - [ ] In the disposable session on the target machine, set up the unmodified
       release binary with a matching synthetic encrypted store and Keychain
@@ -391,7 +395,7 @@ row decoding, view-model refresh, window setup, or interactive startup.
 
 | Item | Pass | Evidence / notes |
 | --- | --- | --- |
-| 1. External launch-to-interactive < 200 ms, all predeclared runs | Pending | Warm in-process proxy 134–136 ms (within target, not acceptance evidence); external protocol not run |
+| 1. External launch-to-interactive < 200 ms, all predeclared runs | Pending | Warm app proxy 146–177 ms (4 runs, within target, not acceptance evidence); external protocol not run |
 | 2. Capture from three apps | | |
 | 3. Japanese IME composition | | |
 | 4. 500-grapheme emoji title; 501 rejected | | |
