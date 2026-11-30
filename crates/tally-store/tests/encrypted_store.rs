@@ -12,6 +12,7 @@
     clippy::type_complexity
 )]
 
+use jiff::civil::Weekday;
 use tally_core::test_support::date;
 use tally_core::{
     Block, BlockKind, Event, EventKind, Flexibility, Kind, Person, PersonId, Priority, Project,
@@ -1334,7 +1335,15 @@ fn v2_database_migrates_to_v3_without_losing_rows() {
     assert_eq!(store.events().unwrap(), expected_events);
     assert_eq!(store.all_blocks().unwrap(), Vec::new());
     assert_eq!(store.blocks_for_date(date(2026, 1, 2)).unwrap(), Vec::new());
-    for weekday in 1..=7_i8 {
+    for weekday in [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ] {
         assert_eq!(store.template_for(weekday).unwrap(), Vec::new());
     }
     assert_eq!(store.held_items().unwrap(), Vec::new());
@@ -1393,21 +1402,55 @@ fn overlapping_blocks_are_refused_and_leave_no_row() {
 }
 
 #[test]
+fn deleting_a_populated_block_is_refused_and_keeps_its_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let block = Block::new(
+        date(2026, 12, 1),
+        540,
+        600,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        ts(1),
+    )
+    .unwrap();
+    store.insert_block(&block).unwrap();
+    let mut task = Task::new("planned", ts(1)).unwrap();
+    task.plan(Some(block.id), Some(0), ts(2));
+    store.insert(&task).unwrap();
+
+    assert!(matches!(
+        store.delete_block(block.id),
+        Err(StoreError::BlockNotEmpty)
+    ));
+    assert_eq!(store.all_blocks().unwrap(), vec![block.clone()]);
+    assert_eq!(store.tasks_in_block(block.id).unwrap(), vec![task]);
+}
+
+#[test]
 fn default_template_is_seeded_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let weekdays = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+    ];
     store.seed_default_template_if_empty().unwrap();
-    for weekday in 1..=5_i8 {
+    for weekday in weekdays {
         assert_eq!(
             store.template_for(weekday).unwrap(),
-            default_template(jiff::civil::Weekday::Monday)
+            default_template(Weekday::Monday)
         );
     }
-    assert_eq!(store.template_for(6).unwrap(), Vec::new());
-    assert_eq!(store.template_for(7).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Saturday).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Sunday).unwrap(), Vec::new());
 
     store.seed_default_template_if_empty().unwrap();
-    let total: usize = (1..=5_i8)
+    let total: usize = weekdays
+        .into_iter()
         .map(|weekday| store.template_for(weekday).unwrap().len())
         .sum();
     assert_eq!(total, 20);
@@ -1431,9 +1474,9 @@ fn block_round_trips_through_the_store_and_tasks_in_block_follow_order() {
     store.insert_block(&block).unwrap();
 
     let mut second = Task::new("second", ts(1)).unwrap();
-    second.plan(Some(block.id), Some(1), ts(2)).unwrap();
+    second.plan(Some(block.id), Some(1), ts(2));
     let mut first = Task::new("first", ts(1)).unwrap();
-    first.plan(Some(block.id), Some(0), ts(2)).unwrap();
+    first.plan(Some(block.id), Some(0), ts(2));
     let unplanned = Task::new("unplanned", ts(1)).unwrap();
     for task in [&second, &unplanned, &first] {
         store.insert(task).unwrap();

@@ -83,10 +83,6 @@ pub enum DomainError {
     #[error("a section requires a project")]
     SectionRequiresProject,
 
-    /// A planned order was set without a block to hold it.
-    #[error("a planned order requires a block")]
-    BlockOrderRequiresBlock,
-
     /// A section was assigned to a task in a different project.
     #[error("that section belongs to another project")]
     SectionProjectMismatch,

@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
@@ -272,11 +273,12 @@ impl TaskStore {
         day_repo::update_block(&self.conn, block)
     }
 
-    /// Deletes `id`, clearing the plan of every task that was in the block.
+    /// Deletes `id` when no task is planned into it.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::NotFound`] when the block does not exist and
+    /// Returns [`StoreError::BlockNotEmpty`] when a task still references the
+    /// block, [`StoreError::NotFound`] when the block does not exist, and
     /// [`StoreError::Sqlite`] when the write fails.
     pub fn delete_block(&self, id: BlockId) -> Result<(), StoreError> {
         day_repo::delete_block(&self.conn, id)
@@ -302,12 +304,12 @@ impl TaskStore {
 
     /// Returns the template rows for `weekday`, ordered by position.
     ///
-    /// Weekdays count Monday as 1 through Sunday as 7.
+    /// Weekends and weekdays with no seeded rows return an empty list.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
-    pub fn template_for(&self, weekday: i8) -> Result<Vec<TemplateBlock>, StoreError> {
+    pub fn template_for(&self, weekday: Weekday) -> Result<Vec<TemplateBlock>, StoreError> {
         day_repo::template_for(&self.conn, weekday)
     }
 
@@ -1459,7 +1461,7 @@ mod tests {
 
         let mut t = Task::new("planned", ts(1)).unwrap();
         t.activated_at = Some(ts(2));
-        t.plan(Some(b.id), Some(3), ts(3)).unwrap();
+        t.plan(Some(b.id), Some(3), ts(3));
         store.insert(&t).unwrap();
 
         assert_eq!(store.get(&t.id).unwrap(), Some(t));
@@ -1473,7 +1475,7 @@ mod tests {
         store.insert_block(&b).unwrap();
         let mut t = Task::new("planned", ts(1)).unwrap();
         t.activated_at = Some(ts(2));
-        t.plan(Some(b.id), Some(5), ts(3)).unwrap();
+        t.plan(Some(b.id), Some(5), ts(3));
         store.insert(&t).unwrap();
 
         let (block_id, planned_order, activated_at): (String, i64, String) = store
@@ -1499,13 +1501,13 @@ mod tests {
         store.insert_block(&other).unwrap();
 
         let mut second = Task::new("second", ts(1)).unwrap();
-        second.plan(Some(b.id), Some(2), ts(1)).unwrap();
+        second.plan(Some(b.id), Some(2), ts(1));
         let mut first = Task::new("first", ts(1)).unwrap();
-        first.plan(Some(b.id), Some(0), ts(1)).unwrap();
+        first.plan(Some(b.id), Some(0), ts(1));
         let mut unordered = Task::new("unordered", ts(1)).unwrap();
-        unordered.plan(Some(b.id), None, ts(1)).unwrap();
+        unordered.plan(Some(b.id), None, ts(1));
         let mut elsewhere = Task::new("elsewhere", ts(1)).unwrap();
-        elsewhere.plan(Some(other.id), Some(0), ts(1)).unwrap();
+        elsewhere.plan(Some(other.id), Some(0), ts(1));
 
         for task in [&second, &unordered, &elsewhere, &first] {
             store.insert(task).unwrap();
@@ -1530,16 +1532,16 @@ mod tests {
         store.insert_block(&old).unwrap();
         store.insert_block(&new).unwrap();
         let mut t = Task::new("planned", ts(1)).unwrap();
-        t.plan(Some(old.id), Some(0), ts(1)).unwrap();
+        t.plan(Some(old.id), Some(0), ts(1));
         store.insert(&t).unwrap();
 
         let mut moved = t.clone();
-        moved.plan(Some(new.id), Some(1), ts(2)).unwrap();
+        moved.plan(Some(new.id), Some(1), ts(2));
         store.update(&moved).unwrap();
         assert_eq!(store.get(&t.id).unwrap(), Some(moved.clone()));
 
         let mut cleared = moved.clone();
-        cleared.plan(None, None, ts(3)).unwrap();
+        cleared.plan(None, None, ts(3));
         store.update(&cleared).unwrap();
         assert_eq!(store.get(&t.id).unwrap(), Some(cleared));
     }

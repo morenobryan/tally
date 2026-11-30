@@ -67,6 +67,10 @@ pub enum StoreError {
     #[error("blocks on the same date cannot overlap")]
     BlockOverlap,
 
+    /// A block still holds planned tasks and cannot be deleted.
+    #[error("a block with planned tasks cannot be deleted")]
+    BlockNotEmpty,
+
     /// A task has a planned order but no block.
     #[error("a planned order requires a block")]
     BlockOrderRequiresBlock,

@@ -119,6 +119,7 @@ impl StartupError {
             ),
             StoreError::InvalidBlockTime
             | StoreError::BlockOverlap
+            | StoreError::BlockNotEmpty
             | StoreError::BlockOrderRequiresBlock => Self::new(
                 format!("Tally could not read its day plan: {error}."),
                 "Reload Tally. If the problem persists, restore the database from a backup.",

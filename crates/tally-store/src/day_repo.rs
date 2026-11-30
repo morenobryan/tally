@@ -9,7 +9,8 @@ use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Block, BlockId, BlockKind, Flexibility, LocalDate, TemplateBlock, Timestamp, default_template,
+    Block, BlockId, BlockKind, Flexibility, LocalDate, ProjectId, TemplateBlock, Timestamp,
+    default_template,
 };
 
 use crate::error::StoreError;
@@ -23,11 +24,13 @@ const END_OF_DAY: u16 = 1440;
 ///
 /// Returns [`StoreError::InvalidBlockTime`] when the block is not a half-open
 /// interval ending by the end of the day, [`StoreError::BlockOverlap`] when it
-/// shares a minute with an existing block on the same date, and
-/// [`StoreError::Sqlite`] for any other write failure.
+/// shares a minute with an existing block on the same date,
+/// [`StoreError::SectionProjectMismatch`] when its section does not belong to
+/// its project, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
     validate_times(block)?;
     let tx = conn.unchecked_transaction()?;
+    validate_section_owner(&tx, block)?;
     reject_overlap(&tx, block)?;
     tx.execute(
         "INSERT INTO blocks (id, date, start_min, end_min, kind, project_id, section_id, \
@@ -57,11 +60,13 @@ pub fn insert_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
 /// Returns [`StoreError::NotFound`] when the block does not exist,
 /// [`StoreError::InvalidBlockTime`] when its times are invalid,
 /// [`StoreError::BlockOverlap`] when the new times share a minute with another
-/// block on the same date, and [`StoreError::Sqlite`] for any other write
-/// failure.
+/// block on the same date, [`StoreError::SectionProjectMismatch`] when its
+/// section does not belong to its project, and [`StoreError::Sqlite`] for any
+/// other write failure.
 pub fn update_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
     validate_times(block)?;
     let tx = conn.unchecked_transaction()?;
+    validate_section_owner(&tx, block)?;
     reject_overlap(&tx, block)?;
     let changed = tx.execute(
         "UPDATE blocks SET date = ?1, start_min = ?2, end_min = ?3, kind = ?4, \
@@ -89,18 +94,23 @@ pub fn update_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
     Ok(())
 }
 
-/// Deletes `id`, clearing the plan of every task that was in the block.
+/// Deletes `id` when it holds no planned tasks.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::NotFound`] when the block does not exist and
+/// Returns [`StoreError::BlockNotEmpty`] when a task still references the
+/// block, [`StoreError::NotFound`] when the block does not exist, and
 /// [`StoreError::Sqlite`] when the write fails.
 pub fn delete_block(conn: &Connection, id: BlockId) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE tasks SET block_id = NULL, planned_order = NULL WHERE block_id = ?1",
+    let populated: i64 = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE block_id = ?1)",
         [id.to_string()],
+        |row| row.get(0),
     )?;
+    if populated != 0 {
+        return Err(StoreError::BlockNotEmpty);
+    }
     let changed = tx.execute("DELETE FROM blocks WHERE id = ?1", [id.to_string()])?;
     if changed == 0 {
         return Err(StoreError::NotFound { id: id.to_string() });
@@ -139,22 +149,20 @@ pub fn all_blocks(conn: &Connection) -> Result<Vec<Block>, StoreError> {
 
 /// Returns the template rows for `weekday`, ordered by position.
 ///
-/// Weekdays count Monday as 1 through Sunday as 7. Numbers outside that range,
-/// and weekdays with no seeded rows, return an empty list.
+/// Weekdays are a [`Weekday`], so callers cannot pass an ambiguous numeric
+/// value. Weekdays with no seeded rows, including weekends, return an empty
+/// list.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded, and
 /// [`StoreError::Sqlite`] when the query fails.
-pub fn template_for(conn: &Connection, weekday: i8) -> Result<Vec<TemplateBlock>, StoreError> {
-    if !(1..=7).contains(&weekday) {
-        return Ok(Vec::new());
-    }
+pub fn template_for(conn: &Connection, weekday: Weekday) -> Result<Vec<TemplateBlock>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT start_min, end_min, kind, flexibility, position FROM day_templates \
          WHERE weekday = ?1 ORDER BY position",
     )?;
-    let rows = stmt.query_map([weekday], |row| {
+    let rows = stmt.query_map([weekday.to_monday_one_offset()], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, i64>(1)?,
@@ -186,26 +194,25 @@ pub fn template_for(conn: &Connection, weekday: i8) -> Result<Vec<TemplateBlock>
 ///
 /// Returns [`StoreError::Sqlite`] when the count or insert fails.
 pub fn seed_default_template_if_empty(conn: &Connection) -> Result<(), StoreError> {
-    let existing: i64 =
-        conn.query_row("SELECT count(*) FROM day_templates", [], |row| row.get(0))?;
+    let tx = conn.unchecked_transaction()?;
+    let existing: i64 = tx.query_row("SELECT count(*) FROM day_templates", [], |row| row.get(0))?;
     if existing > 0 {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction()?;
     let weekdays = [
-        (1_i8, Weekday::Monday),
-        (2, Weekday::Tuesday),
-        (3, Weekday::Wednesday),
-        (4, Weekday::Thursday),
-        (5, Weekday::Friday),
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
     ];
-    for (number, weekday) in weekdays {
+    for weekday in weekdays {
         for template in default_template(weekday) {
             tx.execute(
                 "INSERT INTO day_templates (weekday, position, start_min, end_min, kind, \
                  flexibility) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    number,
+                    weekday.to_monday_one_offset(),
                     i64::from(template.position),
                     i64::from(template.start_min),
                     i64::from(template.end_min),
@@ -265,11 +272,14 @@ fn collect_blocks(
 }
 
 fn decode_block(raw: RawBlock) -> Result<Block, StoreError> {
+    let start_min = decode_u16(raw.start_min, "start_min")?;
+    let end_min = decode_u16(raw.end_min, "end_min")?;
+    validate_decoded_times(start_min, end_min)?;
     Ok(Block {
         id: raw.id.parse().map_err(|_| corrupt("id"))?,
         date: raw.date.parse().map_err(|_| corrupt("date"))?,
-        start_min: decode_u16(raw.start_min, "start_min")?,
-        end_min: decode_u16(raw.end_min, "end_min")?,
+        start_min,
+        end_min,
         kind: decode_block_kind(raw.kind)?,
         project_id: decode_optional(raw.project_id.as_deref(), "project_id")?,
         section_id: decode_optional(raw.section_id.as_deref(), "section_id")?,
@@ -280,6 +290,39 @@ fn decode_block(raw: RawBlock) -> Result<Block, StoreError> {
             .parse::<Timestamp>()
             .map_err(|_| corrupt("created_at"))?,
     })
+}
+
+/// Refuses a stored block whose times are not `start < end <= 1440`.
+const fn validate_decoded_times(start_min: u16, end_min: u16) -> Result<(), StoreError> {
+    if start_min >= end_min {
+        return Err(corrupt("start_min"));
+    }
+    if end_min > END_OF_DAY {
+        return Err(corrupt("end_min"));
+    }
+    Ok(())
+}
+
+/// Refuses a block whose section is missing or belongs to another project.
+fn validate_section_owner(conn: &Connection, block: &Block) -> Result<(), StoreError> {
+    let Some(section) = block.section_id else {
+        return Ok(());
+    };
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT project_id FROM sections WHERE id = ?1",
+            [section.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(owner) = owner else {
+        return Err(StoreError::SectionProjectMismatch);
+    };
+    let owner: ProjectId = owner.parse().map_err(|_| corrupt("project_id"))?;
+    if block.project_id != Some(owner) {
+        return Err(StoreError::SectionProjectMismatch);
+    }
+    Ok(())
 }
 
 /// Refuses a block whose times are not `start < end <= 1440`.
@@ -549,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_block_unplans_its_tasks_and_removes_it() {
+    fn deleting_a_populated_block_is_refused_and_keeps_its_tasks() {
         let (_dir, conn) = open();
         let b = block(date(2026, 12, 1), 540, 600);
         insert_block(&conn, &b).unwrap();
@@ -563,8 +606,11 @@ mod tests {
         )
         .unwrap();
 
-        delete_block(&conn, b.id).unwrap();
-        assert_eq!(all_blocks(&conn).unwrap(), Vec::new());
+        assert!(matches!(
+            delete_block(&conn, b.id),
+            Err(StoreError::BlockNotEmpty)
+        ));
+        assert_eq!(all_blocks(&conn).unwrap(), vec![b.clone()]);
         let (block_id, planned_order): (Option<String>, Option<i64>) = conn
             .query_row(
                 "SELECT block_id, planned_order FROM tasks WHERE id = ?1",
@@ -572,7 +618,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((block_id, planned_order), (None, None));
+        assert_eq!((block_id, planned_order), (Some(b.id.to_string()), Some(1)));
     }
 
     #[test]
@@ -615,17 +661,106 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_bad_block_times_is_corrupt() {
+        let (_dir, conn) = open();
+        let id = BlockId::new();
+        conn.execute(
+            "INSERT INTO blocks (id, date, start_min, end_min, kind, flexibility, created_at) \
+             VALUES (?1, '2026-12-01', 600, 600, 0, 0, '2026-01-01T00:00:00Z')",
+            [id.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            all_blocks(&conn),
+            Err(StoreError::Corrupt {
+                column: "start_min"
+            })
+        ));
+
+        conn.execute("DELETE FROM blocks", []).unwrap();
+        conn.execute(
+            "INSERT INTO blocks (id, date, start_min, end_min, kind, flexibility, created_at) \
+             VALUES (?1, '2026-12-01', 540, 1441, 0, 0, '2026-01-01T00:00:00Z')",
+            [id.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            all_blocks(&conn),
+            Err(StoreError::Corrupt { column: "end_min" })
+        ));
+    }
+
+    #[test]
+    fn a_block_section_must_belong_to_its_project() {
+        let (_dir, conn) = open();
+        let owner = Project::new("Work", ts(1)).unwrap();
+        let stranger = Project::new("Home", ts(1)).unwrap();
+        crate::project_repo::insert_project(&conn, &owner).unwrap();
+        crate::project_repo::insert_project(&conn, &stranger).unwrap();
+        let section = Section::new(owner.id, "Now", 0).unwrap();
+        crate::project_repo::insert_section(&conn, &section).unwrap();
+
+        let mut b = block(date(2026, 12, 1), 540, 600);
+        b.project_id = Some(stranger.id);
+        b.section_id = Some(section.id);
+        assert!(matches!(
+            insert_block(&conn, &b),
+            Err(StoreError::SectionProjectMismatch)
+        ));
+        assert_eq!(all_blocks(&conn).unwrap(), Vec::new());
+
+        let mut without_project = b.clone();
+        without_project.project_id = None;
+        assert!(matches!(
+            insert_block(&conn, &without_project),
+            Err(StoreError::SectionProjectMismatch)
+        ));
+        assert_eq!(all_blocks(&conn).unwrap(), Vec::new());
+
+        b.project_id = Some(owner.id);
+        insert_block(&conn, &b).unwrap();
+        let mut foreign = b.clone();
+        foreign.project_id = Some(stranger.id);
+        assert!(matches!(
+            update_block(&conn, &foreign),
+            Err(StoreError::SectionProjectMismatch)
+        ));
+        assert_eq!(all_blocks(&conn).unwrap(), vec![b]);
+    }
+
+    #[test]
+    fn a_block_section_that_does_not_exist_is_refused() {
+        let (_dir, conn) = open();
+        let mut b = block(date(2026, 12, 1), 540, 600);
+        b.section_id = Some(tally_core::SectionId::new());
+        assert!(matches!(
+            insert_block(&conn, &b),
+            Err(StoreError::SectionProjectMismatch)
+        ));
+        assert_eq!(all_blocks(&conn).unwrap(), Vec::new());
+    }
+
+    #[test]
     fn seeding_the_default_template_inserts_four_blocks_on_each_weekday() {
         let (_dir, conn) = open();
         seed_default_template_if_empty(&conn).unwrap();
 
-        for weekday in 1..=5_i8 {
+        for weekday in weekdays() {
             let rows = template_for(&conn, weekday).unwrap();
-            assert_eq!(rows, default_template(Weekday::Monday), "weekday {weekday}");
+            assert_eq!(rows, default_template(Weekday::Monday), "{weekday:?}");
         }
-        assert_eq!(template_for(&conn, 6).unwrap(), Vec::new());
-        assert_eq!(template_for(&conn, 7).unwrap(), Vec::new());
-        assert_eq!(template_for(&conn, 0).unwrap(), Vec::new());
+        assert_eq!(template_for(&conn, Weekday::Saturday).unwrap(), Vec::new());
+        assert_eq!(template_for(&conn, Weekday::Sunday).unwrap(), Vec::new());
+    }
+
+    fn weekdays() -> [Weekday; 5] {
+        [
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+        ]
     }
 
     #[test]
@@ -633,7 +768,7 @@ mod tests {
         let (_dir, conn) = open();
         seed_default_template_if_empty(&conn).unwrap();
         seed_default_template_if_empty(&conn).unwrap();
-        for weekday in 1..=5_i8 {
+        for weekday in weekdays() {
             assert_eq!(template_for(&conn, weekday).unwrap().len(), 4);
         }
 
@@ -645,7 +780,7 @@ mod tests {
         )
         .unwrap();
         seed_default_template_if_empty(&conn).unwrap();
-        let rows = template_for(&conn, 1).unwrap();
+        let rows = template_for(&conn, Weekday::Monday).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].start_min, rows[0].end_min), (60, 120));
     }
@@ -659,7 +794,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let rows = template_for(&conn, 1).unwrap();
+        let rows = template_for(&conn, Weekday::Monday).unwrap();
         let positions: Vec<_> = rows.iter().map(|row| row.position).collect();
         assert_eq!(positions, vec![0, 1, 2]);
     }
@@ -674,7 +809,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            template_for(&conn, 1),
+            template_for(&conn, Weekday::Monday),
             Err(StoreError::Corrupt { column: "kind" })
         ));
 
@@ -686,7 +821,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            template_for(&conn, 1),
+            template_for(&conn, Weekday::Monday),
             Err(StoreError::Corrupt { column: "end_min" })
         ));
     }
@@ -712,6 +847,9 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(template_for(&conn, 1).unwrap(), vec![template]);
+        assert_eq!(
+            template_for(&conn, Weekday::Monday).unwrap(),
+            vec![template]
+        );
     }
 }

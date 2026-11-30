@@ -282,34 +282,20 @@ impl Task {
     /// Plans the task into `block` at `order`, or clears its plan when `block`
     /// is [`None`].
     ///
-    /// Clearing the block clears the order as well. An order without a block is
-    /// meaningless, so it is rejected and the task is left unchanged.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::BlockOrderRequiresBlock`] when `order` is set
-    /// while `block` is [`None`].
-    pub const fn plan(
-        &mut self,
-        block: Option<BlockId>,
-        order: Option<u16>,
-        now: Timestamp,
-    ) -> Result<(), DomainError> {
-        match (block, order) {
-            (None, Some(_)) => Err(DomainError::BlockOrderRequiresBlock),
-            (None, None) => {
+    /// Clearing the block clears the order as well, even when an order is
+    /// supplied.
+    pub const fn plan(&mut self, block: Option<BlockId>, order: Option<u16>, now: Timestamp) {
+        match block {
+            None => {
                 self.block_id = None;
                 self.planned_order = None;
-                self.updated_at = now;
-                Ok(())
             }
-            (Some(block), order) => {
+            Some(block) => {
                 self.block_id = Some(block);
                 self.planned_order = order;
-                self.updated_at = now;
-                Ok(())
             }
         }
+        self.updated_at = now;
     }
 
     /// Marks the task done at `at`.
@@ -556,7 +542,7 @@ mod tests {
     fn plan_sets_the_block_and_order_together() {
         let mut task = Task::new("planned", ts(1)).unwrap();
         let block = BlockId::new();
-        task.plan(Some(block), Some(3), ts(2)).unwrap();
+        task.plan(Some(block), Some(3), ts(2));
         assert_eq!(task.block_id, Some(block));
         assert_eq!(task.planned_order, Some(3));
         assert_eq!(task.updated_at, ts(2));
@@ -565,25 +551,11 @@ mod tests {
     #[test]
     fn planning_without_a_block_clears_both() {
         let mut task = Task::new("planned", ts(1)).unwrap();
-        task.plan(Some(BlockId::new()), Some(1), ts(2)).unwrap();
-        task.plan(None, None, ts(3)).unwrap();
+        task.plan(Some(BlockId::new()), Some(1), ts(2));
+        task.plan(None, Some(4), ts(3));
         assert_eq!(task.block_id, None);
         assert_eq!(task.planned_order, None);
         assert_eq!(task.updated_at, ts(3));
-    }
-
-    #[test]
-    fn an_order_without_a_block_is_rejected_and_leaves_the_task_unchanged() {
-        let mut task = Task::new("planned", ts(1)).unwrap();
-        let block = BlockId::new();
-        task.plan(Some(block), Some(1), ts(2)).unwrap();
-        assert!(matches!(
-            task.plan(None, Some(4), ts(3)),
-            Err(DomainError::BlockOrderRequiresBlock)
-        ));
-        assert_eq!(task.block_id, Some(block));
-        assert_eq!(task.planned_order, Some(1));
-        assert_eq!(task.updated_at, ts(2));
     }
 
     #[test]
