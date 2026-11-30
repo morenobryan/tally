@@ -23,6 +23,19 @@ pub enum DomainError {
         max: usize,
     },
 
+    /// A project, section, or person name was empty after trimming.
+    #[error("a name is required")]
+    EmptyName,
+
+    /// A project, section, or person name exceeded the grapheme limit.
+    #[error("name is {graphemes} graphemes; the maximum is {max}")]
+    NameTooLong {
+        /// Number of grapheme clusters in the trimmed name.
+        graphemes: usize,
+        /// Maximum accepted grapheme clusters.
+        max: usize,
+    },
+
     /// An action was attempted in a state that does not allow it.
     #[error("cannot {action} a task in the {state:?} state")]
     InvalidTransition {

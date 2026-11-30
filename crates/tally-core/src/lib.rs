@@ -17,6 +17,7 @@
 pub mod calendar;
 pub mod capture;
 pub mod controller;
+pub mod entities;
 pub mod error;
 pub mod ids;
 pub mod index;
@@ -32,6 +33,9 @@ pub mod test_support;
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, parse_capture};
 pub use controller::{Change, Command, Controller};
+pub use entities::{
+    MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
+};
 pub use error::DomainError;
 pub use ids::TaskId;
 pub use index::TaskIndex;

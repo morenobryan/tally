@@ -10,6 +10,11 @@ use crate::time::{LocalDate, Timestamp};
 /// Maximum number of Unicode grapheme clusters allowed in a task title.
 pub const MAX_TITLE_GRAPHEMES: usize = 500;
 
+/// Counts the Unicode grapheme clusters in `text`.
+pub(crate) fn grapheme_count(text: &str) -> usize {
+    text.graphemes(true).count()
+}
+
 /// Where a task sits in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -174,7 +179,7 @@ impl Task {
         if title.is_empty() {
             return Err(DomainError::EmptyTitle);
         }
-        let graphemes = title.graphemes(true).count();
+        let graphemes = grapheme_count(title);
         if graphemes > MAX_TITLE_GRAPHEMES {
             return Err(DomainError::TitleTooLong {
                 graphemes,
