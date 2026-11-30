@@ -13,7 +13,7 @@ use jiff::ToSpan;
 use serde::Serialize;
 use serde_json::Value;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::capture::{NameResolver, Resolved, parse_capture};
 use crate::day::{Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction};
@@ -388,7 +388,22 @@ impl<S: TaskSink> Controller<S> {
             cap,
         } = seed;
         held.sort_by_key(|item| (item.arrived_at, item.id));
-        held.truncate(held::HELD_MAX);
+        // Keep every stale row for expiry cleanup, but clamp the live set. A
+        // terminal or missing-task row must never push a live row out of
+        // memory, or that live task would become plannable while still stored.
+        let live_tasks: HashSet<TaskId> = tasks
+            .iter()
+            .filter(|task| !task.is_terminal())
+            .map(|task| task.id)
+            .collect();
+        let mut live_seen = 0_usize;
+        held.retain(|item| {
+            if !live_tasks.contains(&item.task_id) {
+                return true;
+            }
+            live_seen += 1;
+            live_seen <= held::HELD_MAX
+        });
         Self {
             index: TaskIndex::new(tasks),
             projects,
@@ -1357,20 +1372,8 @@ impl<S: TaskSink> Controller<S> {
             notice = Some("the task no longer exists; removed from the held lane");
         }
 
-        let after_task = task.clone().map(|mut planned| {
-            if let Some((_, block, order)) = assignments.first() {
-                planned.plan(Some(*block), Some(*order), now);
-            }
-            planned
-        });
-        let event = self.held_resolved_event(
-            &item,
-            task.as_ref(),
-            after_task.as_ref(),
-            &unplan,
-            &assignments,
-            now,
-        );
+        let event =
+            self.held_resolved_event(&item, task.as_ref(), action, &unplan, &assignments, now);
         self.sink
             .commit_held_resolution(id, &unplan, &assignments, &event)?;
 
@@ -1396,11 +1399,22 @@ impl<S: TaskSink> Controller<S> {
         &self,
         item: &HeldItem,
         task: Option<&Task>,
-        after_task: Option<&Task>,
+        action: HeldResolution,
         unplan: &[TaskId],
         assignments: &[(TaskId, BlockId, u16)],
         now: Timestamp,
     ) -> Event {
+        let after_task = task.cloned().map(|mut planned| {
+            if let Some((_, block, order)) = assignments.first() {
+                planned.plan(Some(*block), Some(*order), now);
+            }
+            planned
+        });
+        let action = match action {
+            HeldResolution::Swap => "swap",
+            HeldResolution::Defer => "defer",
+            HeldResolution::Dismiss => "dismiss",
+        };
         let displaced: Vec<Value> = unplan
             .iter()
             .filter_map(|task_id| {
@@ -1425,13 +1439,15 @@ impl<S: TaskSink> Controller<S> {
             .collect();
         let before = serde_json::json!({
             "held_id": item.id.to_string(),
+            "action": action,
             "task": task.map_or(Value::Null, snapshot),
             "displaced": displaced,
             "assignments": Vec::<Value>::new(),
         });
         let after = serde_json::json!({
             "held_id": item.id.to_string(),
-            "task": after_task.map_or(Value::Null, snapshot),
+            "action": action,
+            "task": after_task.as_ref().map_or(Value::Null, snapshot),
             "displaced": displaced,
             "assignments": assigned,
         });

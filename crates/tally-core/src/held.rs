@@ -703,12 +703,14 @@ mod tests {
         assert_eq!(events[0].task_id, Some(incoming.id));
         let before = events[0].before.as_ref().unwrap();
         assert_eq!(before["held_id"], item.id.to_string());
+        assert_eq!(before["action"], "swap");
         assert_eq!(before["displaced"][0]["task_id"], low.id.to_string());
         assert_eq!(before["displaced"][0]["block_id"], target.id.to_string());
         assert_eq!(before["displaced"][0]["planned_order"], 0);
         assert_eq!(before["displaced"][1]["planned_order"], 1);
         let after = events[0].after.as_ref().unwrap();
         assert_eq!(after["held_id"], item.id.to_string());
+        assert_eq!(after["action"], "swap");
         assert_eq!(after["displaced"][0]["planned_order"], 0);
         assert_eq!(after["assignments"][0]["task_id"], incoming.id.to_string());
         assert_eq!(after["assignments"][0]["block_id"], target.id.to_string());
@@ -782,6 +784,10 @@ mod tests {
         );
         assert_eq!(c.get(incoming.id).unwrap().block_id, None);
         assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(
+            c.sink().events().last().unwrap().after.as_ref().unwrap()["action"],
+            "defer"
+        );
     }
 
     #[test]
@@ -799,10 +805,9 @@ mod tests {
 
         assert_eq!(c.held(), [] as [&HeldItem; 0]);
         assert_eq!(c.get(incoming.id).unwrap().block_id, None);
-        assert_eq!(
-            c.sink().events().last().unwrap().kind,
-            EventKind::HeldResolved
-        );
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::HeldResolved);
+        assert_eq!(event.after.as_ref().unwrap()["action"], "dismiss");
     }
 
     #[test]
@@ -1131,6 +1136,61 @@ mod tests {
     }
 
     #[test]
+    fn stale_seed_rows_never_push_a_live_held_row_out_of_memory() {
+        let mut terminal: Vec<Task> = (0..HELD_MAX)
+            .map(|index| active(&format!("done {index}"), Priority::P4, Kind::Admin, 15))
+            .collect();
+        let mut held: Vec<HeldItem> = terminal
+            .iter_mut()
+            .enumerate()
+            .map(|(index, task)| {
+                task.complete(ts(2)).unwrap();
+                HeldItem {
+                    id: HeldId::new(),
+                    task_id: task.id,
+                    arrived_at: ts(1 + i64::try_from(index).unwrap()),
+                    expires_at: ts(10_000),
+                    proposed_action: ProposedAction::Defer,
+                    created_at: ts(1),
+                }
+            })
+            .collect();
+        let live = active("live", Priority::P4, Kind::Deep, 30);
+        held.push(HeldItem {
+            id: HeldId::new(),
+            task_id: live.id,
+            arrived_at: ts(100),
+            expires_at: ts(10_000),
+            proposed_action: ProposedAction::Swap,
+            created_at: ts(100),
+        });
+        let mut tasks = terminal;
+        tasks.push(live.clone());
+        let block = block(DAY, 540, 600);
+        let mut c = controller(tasks, vec![block], held);
+
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].task_id, live.id);
+
+        let proposal = c.proposal(DAY);
+        assert!(
+            proposal
+                .blocks
+                .iter()
+                .all(|block| block.items.iter().all(|item| item.task_id != live.id))
+        );
+        assert!(
+            proposal
+                .unplanned
+                .iter()
+                .all(|item| item.task_id != live.id)
+        );
+        c.dispatch(Command::AcceptPlan { date: DAY }).unwrap();
+        assert_eq!(c.get(live.id).unwrap().block_id, None);
+        assert_eq!(c.held().len(), 1);
+    }
+
+    #[test]
     fn an_auto_hold_write_failure_does_not_fail_capture() {
         let mut c = controller(vec![], vec![block(DAY, 540, 600)], Vec::new());
         c.sink_mut().fail_next_held();
@@ -1143,6 +1203,7 @@ mod tests {
         assert_eq!(c.get(id).unwrap().state, State::Inbox);
         assert_eq!(c.held(), [] as [&HeldItem; 0]);
         assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        assert!(!c.sink().held_failure_armed());
         let events = c.sink().events();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::Captured);
@@ -1151,9 +1212,10 @@ mod tests {
     #[test]
     fn an_auto_hold_write_failure_does_not_fail_accept() {
         let mut c = controller(vec![], Vec::new(), Vec::new());
-        let Change::Captured(id) = c.dispatch(Command::Capture("later".into())).unwrap() else {
+        let Change::Captured(id) = c.dispatch(Command::Capture("later !p1".into())).unwrap() else {
             panic!("expected a capture");
         };
+        assert_eq!(c.held(), [] as [&HeldItem; 0], "no plan yet");
         c.dispatch(Command::CreateBlock {
             date: DAY,
             start_min: 540,
@@ -1170,9 +1232,24 @@ mod tests {
             c.dispatch(Command::Accept(id)).unwrap(),
             Change::Accepted(id)
         );
+        assert_eq!(c.get(id).unwrap().state, State::Active);
         assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        assert!(
+            !c.sink().held_failure_armed(),
+            "the injected held failure must have been consumed"
+        );
         let events = c.sink().events();
-        assert_eq!(events.last().unwrap().kind, EventKind::Triaged);
+        assert_eq!(events.len(), 3, "capture, block, and triage only");
+        assert_eq!(events[0].kind, EventKind::Captured);
+        assert_eq!(events[1].kind, EventKind::BlockCreated);
+        assert_eq!(events[2].kind, EventKind::Triaged);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != EventKind::HeldArrived),
+            "a failed held write must not leave a HeldArrived event"
+        );
     }
 
     #[test]
@@ -1202,8 +1279,15 @@ mod tests {
             Change::Updated(id)
         );
         assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        assert!(!c.sink().held_failure_armed());
         let events = c.sink().events();
         assert_eq!(events.last().unwrap().kind, EventKind::PriorityChanged);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != EventKind::HeldArrived)
+        );
     }
 
     #[test]

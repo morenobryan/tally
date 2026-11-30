@@ -182,6 +182,12 @@ impl MemSink {
         self.fail_held = Some(SinkError::Backend("injected held failure".into()));
     }
 
+    /// Returns whether a held failure is still armed.
+    #[must_use]
+    pub const fn held_failure_armed(&self) -> bool {
+        self.fail_held.is_some()
+    }
+
     /// Returns the block with `id`, or `None` when it is not stored.
     #[must_use]
     pub fn block(&self, id: BlockId) -> Option<&Block> {
