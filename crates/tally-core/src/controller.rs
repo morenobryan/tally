@@ -483,8 +483,14 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn start(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
-        if self.index.get(id).is_none() {
+        let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
+        };
+        if current.is_terminal() {
+            return Err(DomainError::InvalidTransition {
+                action: "start",
+                state: current.state,
+            });
         }
         wip::can_start(self.index.query(&all_tasks_query(now)), self.cap)?;
         self.transition(
@@ -588,7 +594,13 @@ impl<S: TaskSink> Controller<S> {
             EventKind::DueChanged,
             Change::Updated(id),
             move |task, now| {
-                task.due_on = Some(today);
+                // R17: an earlier deadline wins, so a contradictory due date is
+                // cleared rather than written behind the deadline.
+                task.due_on = if task.deadline_on.is_some_and(|deadline| deadline < today) {
+                    None
+                } else {
+                    Some(today)
+                };
                 task.updated_at = now;
                 Ok(())
             },
@@ -704,14 +716,14 @@ impl<S: TaskSink> Controller<S> {
 
     fn set_wip_cap(&mut self, value: u8, now: Timestamp) -> Result<Change, DomainError> {
         let cap = WipCap::new(value)?;
+        let key = wip::settings_key();
         let event = entity_event(
             EventKind::SettingChanged,
             now,
-            Some(Value::from(self.cap.get())),
-            Some(Value::from(cap.get())),
+            Some(serde_json::json!({ "key": key, "value": self.cap.get() })),
+            Some(serde_json::json!({ "key": key, "value": cap.get() })),
         );
-        self.sink
-            .set_setting(wip::settings_key(), &cap.get().to_string(), &event)?;
+        self.sink.set_setting(key, &cap.get().to_string(), &event)?;
         self.cap = cap;
         Ok(Change::WipCapSet(cap))
     }
@@ -1315,6 +1327,34 @@ mod tests {
     }
 
     #[test]
+    fn start_reports_a_terminal_state_before_the_cap() {
+        let mut done = started_task();
+        done.complete(ts(30)).unwrap();
+        let done_id = done.id;
+        let mut tasks = started_tasks(8);
+        tasks.push(done);
+        let mut c = Controller::new(
+            tasks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(8).unwrap(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+
+        assert_eq!(
+            c.dispatch(Command::Start(done_id)),
+            Err(DomainError::InvalidTransition {
+                action: "start",
+                state: State::Done
+            })
+        );
+        assert_eq!(c.sink().events().len(), 0);
+        assert_eq!(c.get(done_id).unwrap().state, State::Done);
+    }
+
+    #[test]
     fn wip_ignores_unstarted_and_finished_tasks() {
         let mut unstarted = Task::new("active but unstarted", ts(10)).unwrap();
         unstarted.state = State::Active;
@@ -1541,6 +1581,36 @@ mod tests {
     }
 
     #[test]
+    fn set_due_today_yields_to_an_earlier_deadline() {
+        let mut c = empty_controller();
+        let Change::Captured(overdue) = c
+            .dispatch(Command::Capture("overdue ^2026-11-24".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDueToday(overdue)).unwrap();
+        let task = c.get(overdue).unwrap();
+        assert_eq!(task.due_on, None, "an earlier deadline wins (R17)");
+        assert_eq!(task.deadline_on, Some(date(2026, 11, 24)));
+        assert_eq!(
+            c.sink().events().last().unwrap().after.as_ref().unwrap()["due_on"],
+            serde_json::Value::Null
+        );
+
+        let Change::Captured(future) = c
+            .dispatch(Command::Capture("future ^2026-12-01".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDueToday(future)).unwrap();
+        let task = c.get(future).unwrap();
+        assert_eq!(task.due_on, Some(date(2026, 11, 25)));
+        assert_eq!(task.deadline_on, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
     fn create_project_trims_the_name_and_persists_it() {
         let mut c = empty_controller();
         let id = add_project(&mut c, "  Work  ");
@@ -1736,7 +1806,15 @@ mod tests {
         );
         assert_eq!(c.wip().1, WipCap::new(1).unwrap());
         assert_eq!(c.sink().setting(settings_key()), Some("1"));
-        assert_eq!(c.sink().events()[0].kind, EventKind::SettingChanged);
+        let event = &c.sink().events()[0];
+        assert_eq!(event.kind, EventKind::SettingChanged);
+        assert_eq!(event.before.as_ref().unwrap()["key"], settings_key());
+        assert_eq!(
+            event.before.as_ref().unwrap()["value"],
+            WipCap::default().get()
+        );
+        assert_eq!(event.after.as_ref().unwrap()["key"], settings_key());
+        assert_eq!(event.after.as_ref().unwrap()["value"], 1);
 
         let Change::Captured(first) = c.dispatch(Command::Capture("first".into())).unwrap() else {
             unreachable!()
