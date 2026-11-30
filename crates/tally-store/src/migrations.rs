@@ -15,13 +15,13 @@
 //! # Version 2
 //!
 //! Adds projects, sections, persons, and key/value settings. Each entity row
-//! stores `name_folded`, the Unicode lowercase form computed in Rust; unique
-//! indexes on that column make names case-insensitive across the full Unicode
-//! range, section names are unique within their project, and a partial unique
-//! index leaves archived project names reusable. Tasks gain nullable
-//! `project_id` and `section_id` references with indexes for list filters.
-//! Timestamps stay RFC 3339 text, optional values stay `NULL`, and the settings
-//! table stores opaque strings.
+//! stores `name_folded`, the Unicode `to_lowercase` form computed in Rust (not
+//! full case folding); unique indexes on that column make names
+//! case-insensitive for the lowercase forms, section names are unique within
+//! their project, and a partial unique index leaves archived project names
+//! reusable. Tasks gain nullable `project_id` and `section_id` references with
+//! indexes for list filters. Timestamps stay RFC 3339 text, optional values
+//! stay `NULL`, and the settings table stores opaque strings.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is

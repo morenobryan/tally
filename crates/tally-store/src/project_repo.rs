@@ -1,9 +1,11 @@
 //! Projects and their sections.
 //!
-//! Names are unique case-insensitively across the full Unicode range: each row
+//! Names are unique case-insensitively across the Unicode range: each row
 //! stores `name_folded`, computed in Rust with [`str::to_lowercase`], and the
 //! unique indexes cover that column (`projects.name_folded`, and
-//! `sections(project_id, name_folded)`). SQLite never folds names itself.
+//! `sections(project_id, name_folded)`). SQLite never folds names itself. This
+//! is Unicode lowercase, not full Unicode case folding; the guarantee stops at
+//! what `to_lowercase` produces.
 
 use rusqlite::{Connection, Row, params};
 

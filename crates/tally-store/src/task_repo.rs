@@ -544,10 +544,13 @@ fn validate_task_sections(conn: &Connection, tasks: &[Task]) -> Result<(), Store
     }
     let owners = section_owners(conn)?;
     for task in tasks {
-        if let Some(section) = task.section_id
-            && owners.get(&section) != task.project_id.as_ref()
-        {
-            return Err(corrupt("section_id"));
+        if let Some(section) = task.section_id {
+            let Some(owner) = owners.get(&section) else {
+                return Err(corrupt("section_id"));
+            };
+            if task.project_id.as_ref() != Some(owner) {
+                return Err(corrupt("section_id"));
+            }
         }
     }
     Ok(())
@@ -651,8 +654,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SinkError, State, Task,
-        Timestamp,
+        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SectionId, SinkError, State,
+        Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -763,6 +766,40 @@ mod tests {
 
         assert!(matches!(
             store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_missing_section_without_a_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Both sides are absent, which the old check accepted by comparing
+        // None with None. A section that does not exist is still damage.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,section_id) \
+                 VALUES (?1,'dangling','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',?2)",
+                params![id.to_string(), SectionId::new().to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
             Err(StoreError::Corrupt {
                 column: "section_id"
             })
