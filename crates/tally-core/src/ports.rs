@@ -144,6 +144,23 @@ pub trait TaskSink {
     /// row or cannot append the event; neither change is kept.
     fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>;
 
+    /// Rewrites `task`, deletes `held` when supplied, and appends `event`, all
+    /// in one write.
+    ///
+    /// This is the terminal path: finishing or dropping a task removes any
+    /// held-lane row for it in the same transaction as the task update.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the task row cannot be found or written, or
+    /// the event cannot be appended; the held row is left intact on failure.
+    fn commit_update_unhold(
+        &mut self,
+        task: &Task,
+        held: Option<HeldId>,
+        event: &Event,
+    ) -> Result<(), SinkError>;
+
     /// Stores a new project together with its event.
     ///
     /// The same method records an archived project: the sink decides whether

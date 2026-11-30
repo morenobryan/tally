@@ -66,6 +66,19 @@ pub fn delete_held(conn: &Connection, id: HeldId) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Deletes `id` when it exists, and does nothing when it does not.
+///
+/// This is the cleanup path for a task that finished while it was held: the
+/// task update must not fail because a stale row was already gone.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the write fails.
+pub fn delete_held_if_present(conn: &Connection, id: HeldId) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM held_items WHERE id = ?1", [id.to_string()])?;
+    Ok(())
+}
+
 /// A held row before decoding, so type conversion happens outside rusqlite.
 struct RawHeld {
     id: String,

@@ -454,6 +454,21 @@ impl TaskSink for TaskStore {
         tx.commit().map_err(|error| sink_error(&error))
     }
 
+    fn commit_update_unhold(
+        &mut self,
+        task: &Task,
+        held: Option<HeldId>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        rewrite_task(&tx, task).map_err(|error| sink_error(&error))?;
+        if let Some(held) = held {
+            held_repo::delete_held_if_present(&tx, held).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
     fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         if project_exists(&tx, project.id).map_err(|error| sink_error(&error))? {
@@ -1501,6 +1516,32 @@ mod tests {
         let events = store.events().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::HeldArrived);
+    }
+
+    #[test]
+    fn commit_update_unhold_removes_the_held_row_in_the_same_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut task = active_task("finish me");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+
+        task.complete(ts(3)).unwrap();
+        TaskSink::commit_update_unhold(
+            &mut store,
+            &task,
+            Some(item.id),
+            &audit_event(EventKind::Completed, 3),
+        )
+        .unwrap();
+
+        assert_eq!(store.held_items().unwrap(), Vec::new());
+        assert_eq!(store.get(&task.id).unwrap().unwrap().state, State::Done);
+        assert_eq!(
+            store.events().unwrap().last().unwrap().kind,
+            EventKind::Completed
+        );
     }
 
     #[test]

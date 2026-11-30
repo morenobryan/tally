@@ -45,7 +45,7 @@ pub use entities::{
     MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
 };
 pub use error::DomainError;
-pub use held::{HELD_MAX, HeldResolution, SwapPreview, should_hold};
+pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_hold};
 pub use ids::TaskId;
 pub use index::TaskIndex;
 pub use planner::{

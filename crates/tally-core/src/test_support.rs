@@ -241,6 +241,20 @@ impl TaskSink for MemSink {
         Ok(())
     }
 
+    fn commit_update_unhold(
+        &mut self,
+        task: &Task,
+        held: Option<HeldId>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        self.updated.push(task.clone());
+        if let Some(held) = held {
+            self.held.retain(|item| item.id != held);
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
     fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
         if let Some(error) = self.take_entity_failure() {
             return Err(error);

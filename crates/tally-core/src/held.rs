@@ -13,9 +13,11 @@ use std::hash::BuildHasher;
 
 use jiff::ToSpan;
 use jiff::tz::TimeZone;
+use thiserror::Error;
 
-use crate::day::{Block, BlockId};
+use crate::day::{Block, BlockId, HeldId};
 use crate::entities::ProjectId;
+use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::planner::{next_fit, score_task, task_fits};
 use crate::task::{Priority, Task};
@@ -48,6 +50,17 @@ pub struct SwapPreview {
     /// Where each displaced task would fit next, in the same order as
     /// [`SwapPreview::displaced`]. [`None`] means no block today can take it.
     pub next_fit: Vec<(TaskId, Option<BlockId>)>,
+}
+
+/// Failure while expiring the held lane, with the items already resolved.
+#[derive(Debug, Error)]
+#[error("could not expire the held lane after resolving {resolved:?}: {error}")]
+pub struct ExpireHeldError {
+    /// Items resolved before the failure, oldest first.
+    pub resolved: Vec<HeldId>,
+    /// Underlying domain failure.
+    #[source]
+    pub error: DomainError,
 }
 
 /// Returns whether `task` belongs in the held lane on `today`.
@@ -472,17 +485,22 @@ mod tests {
 
     #[test]
     fn a_full_lane_does_not_fail_the_capture_that_triggered_it() {
-        let held: Vec<HeldItem> = (0..HELD_MAX)
-            .map(|index| HeldItem {
+        let waiting: Vec<Task> = (0..HELD_MAX)
+            .map(|index| active(&format!("waiting {index}"), Priority::P4, Kind::Admin, 15))
+            .collect();
+        let held: Vec<HeldItem> = waiting
+            .iter()
+            .enumerate()
+            .map(|(index, task)| HeldItem {
                 id: HeldId::new(),
-                task_id: crate::TaskId::new(),
+                task_id: task.id,
                 arrived_at: ts(1 + i64::try_from(index).unwrap()),
                 expires_at: ts(10_000),
                 proposed_action: ProposedAction::Swap,
                 created_at: ts(1),
             })
             .collect();
-        let mut c = controller(Vec::new(), vec![block(DAY, 540, 600)], held);
+        let mut c = controller(waiting, vec![block(DAY, 540, 600)], held);
 
         let Change::Captured(id) = c.dispatch(Command::Capture("urgent !p1".into())).unwrap()
         else {
@@ -683,6 +701,18 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::HeldResolved);
         assert_eq!(events[0].task_id, Some(incoming.id));
+        let before = events[0].before.as_ref().unwrap();
+        assert_eq!(before["held_id"], item.id.to_string());
+        assert_eq!(before["displaced"][0]["task_id"], low.id.to_string());
+        assert_eq!(before["displaced"][0]["block_id"], target.id.to_string());
+        assert_eq!(before["displaced"][0]["planned_order"], 0);
+        assert_eq!(before["displaced"][1]["planned_order"], 1);
+        let after = events[0].after.as_ref().unwrap();
+        assert_eq!(after["held_id"], item.id.to_string());
+        assert_eq!(after["displaced"][0]["planned_order"], 0);
+        assert_eq!(after["assignments"][0]["task_id"], incoming.id.to_string());
+        assert_eq!(after["assignments"][0]["block_id"], target.id.to_string());
+        assert_eq!(after["assignments"][0]["planned_order"], 0);
     }
 
     #[test]
@@ -907,5 +937,294 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn accept_plan_never_plans_a_held_task() {
+        let mut c = controller(Vec::new(), Vec::new(), Vec::new());
+        let Change::Captured(id) = c.dispatch(Command::Capture("urgent !p1".into())).unwrap()
+        else {
+            panic!("expected a capture");
+        };
+        let Change::BlockCreated(block_id) = c
+            .dispatch(Command::CreateBlock {
+                date: DAY,
+                start_min: 540,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected a block");
+        };
+        c.dispatch(Command::Accept(id)).unwrap();
+        assert_eq!(c.held().len(), 1);
+
+        c.dispatch(Command::AcceptBlock(block_id)).unwrap();
+        c.dispatch(Command::AcceptPlan { date: DAY }).unwrap();
+
+        assert_eq!(c.get(id).unwrap().block_id, None);
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].task_id, id);
+    }
+
+    #[test]
+    fn completing_a_held_task_frees_the_slot() {
+        let tasks: Vec<Task> = (0..6)
+            .map(|index| active(&format!("task {index}"), Priority::P4, Kind::Admin, 15))
+            .collect();
+        let mut c = controller(tasks.clone(), Vec::new(), Vec::new());
+        for task in &tasks[..5] {
+            c.dispatch(Command::Hold(task.id)).unwrap();
+        }
+        assert_eq!(
+            c.dispatch(Command::Hold(tasks[5].id)),
+            Err(DomainError::HeldFull)
+        );
+
+        c.dispatch(Command::Complete(tasks[0].id)).unwrap();
+
+        assert_eq!(c.held().len(), 4);
+        assert_eq!(c.sink().held().len(), 4);
+        assert!(matches!(
+            c.dispatch(Command::Hold(tasks[5].id)).unwrap(),
+            Change::Held(_)
+        ));
+        assert_eq!(c.held().len(), HELD_MAX);
+    }
+
+    #[test]
+    fn terminal_held_rows_are_hidden_and_do_not_use_capacity() {
+        let mut done: Vec<Task> = (0..HELD_MAX)
+            .map(|index| active(&format!("done {index}"), Priority::P4, Kind::Admin, 15))
+            .collect();
+        let held: Vec<HeldItem> = done
+            .iter_mut()
+            .enumerate()
+            .map(|(index, task)| {
+                task.complete(ts(2)).unwrap();
+                HeldItem {
+                    id: HeldId::new(),
+                    task_id: task.id,
+                    arrived_at: ts(1 + i64::try_from(index).unwrap()),
+                    expires_at: ts(10_000),
+                    proposed_action: ProposedAction::Defer,
+                    created_at: ts(1),
+                }
+            })
+            .collect();
+        let live = active("live", Priority::P4, Kind::Admin, 15);
+        let mut c = controller(
+            done.into_iter().chain([live.clone()]).collect(),
+            Vec::new(),
+            held,
+        );
+
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert!(matches!(
+            c.dispatch(Command::Hold(live.id)).unwrap(),
+            Change::Held(_)
+        ));
+        assert_eq!(c.held().len(), 1);
+    }
+
+    #[test]
+    fn dismissing_a_ghost_held_row_deletes_it() {
+        let ghost = crate::TaskId::new();
+        let item = HeldItem {
+            id: HeldId::new(),
+            task_id: ghost,
+            arrived_at: ts(1),
+            expires_at: ts(10_000),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(1),
+        };
+        let mut c = controller(Vec::new(), Vec::new(), vec![item.clone()]);
+
+        let Change::HeldResolved { id, notice } = c
+            .dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Dismiss,
+            })
+            .unwrap()
+        else {
+            panic!("expected a resolution");
+        };
+        assert_eq!(id, item.id);
+        assert!(notice.is_some());
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::HeldResolved);
+        assert_eq!(
+            event.after.as_ref().unwrap()["held_id"],
+            item.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["task"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn expiry_skips_ghost_rows_and_resolves_the_rest() {
+        let target = block(DAY, 540, 660);
+        let incoming = active("incoming", Priority::P1, Kind::Deep, 30);
+        let ghost = HeldItem {
+            id: HeldId::new(),
+            task_id: crate::TaskId::new(),
+            arrived_at: ts(1),
+            expires_at: ts(5),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(1),
+        };
+        let real = HeldItem {
+            id: HeldId::new(),
+            task_id: incoming.id,
+            arrived_at: ts(2),
+            expires_at: ts(5),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(2),
+        };
+        let mut c = controller(
+            vec![incoming.clone()],
+            vec![target.clone()],
+            vec![real.clone(), ghost.clone()],
+        );
+
+        let resolved = c.expire_held(ts(10)).unwrap();
+
+        assert_eq!(resolved, vec![ghost.id, real.id]);
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.get(incoming.id).unwrap().block_id, Some(target.id));
+    }
+
+    #[test]
+    fn seeded_held_items_are_sorted_and_clamped() {
+        let tasks: Vec<Task> = (0..6)
+            .map(|index| active(&format!("seed {index}"), Priority::P4, Kind::Admin, 15))
+            .collect();
+        let arrivals = [50, 10, 60, 20, 40, 30];
+        let held: Vec<HeldItem> = tasks
+            .iter()
+            .zip(arrivals)
+            .map(|(task, arrived)| HeldItem {
+                id: HeldId::new(),
+                task_id: task.id,
+                arrived_at: ts(arrived),
+                expires_at: ts(10_000),
+                proposed_action: ProposedAction::Defer,
+                created_at: ts(arrived),
+            })
+            .collect();
+        let c = controller(tasks, Vec::new(), held);
+
+        let arrivals: Vec<Timestamp> = c.held().iter().map(|item| item.arrived_at).collect();
+        assert_eq!(
+            arrivals,
+            vec![ts(10), ts(20), ts(30), ts(40), ts(50)],
+            "the newest row is dropped when the seed exceeds the cap"
+        );
+    }
+
+    #[test]
+    fn an_auto_hold_write_failure_does_not_fail_capture() {
+        let mut c = controller(vec![], vec![block(DAY, 540, 600)], Vec::new());
+        c.sink_mut().fail_next_held();
+
+        let Change::Captured(id) = c.dispatch(Command::Capture("urgent !p1".into())).unwrap()
+        else {
+            panic!("expected a capture");
+        };
+
+        assert_eq!(c.get(id).unwrap().state, State::Inbox);
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Captured);
+    }
+
+    #[test]
+    fn an_auto_hold_write_failure_does_not_fail_accept() {
+        let mut c = controller(vec![], Vec::new(), Vec::new());
+        let Change::Captured(id) = c.dispatch(Command::Capture("later".into())).unwrap() else {
+            panic!("expected a capture");
+        };
+        c.dispatch(Command::CreateBlock {
+            date: DAY,
+            start_min: 540,
+            end_min: 600,
+            kind: BlockKind::Deep,
+            flexibility: Flexibility::Committed,
+            project: None,
+            section: None,
+        })
+        .unwrap();
+        c.sink_mut().fail_next_held();
+
+        assert_eq!(
+            c.dispatch(Command::Accept(id)).unwrap(),
+            Change::Accepted(id)
+        );
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        let events = c.sink().events();
+        assert_eq!(events.last().unwrap().kind, EventKind::Triaged);
+    }
+
+    #[test]
+    fn an_auto_hold_write_failure_does_not_fail_a_priority_change() {
+        let mut c = controller(vec![], Vec::new(), Vec::new());
+        let Change::Captured(id) = c.dispatch(Command::Capture("later".into())).unwrap() else {
+            panic!("expected a capture");
+        };
+        c.dispatch(Command::CreateBlock {
+            date: DAY,
+            start_min: 540,
+            end_min: 600,
+            kind: BlockKind::Deep,
+            flexibility: Flexibility::Committed,
+            project: None,
+            section: None,
+        })
+        .unwrap();
+        c.sink_mut().fail_next_held();
+
+        assert_eq!(
+            c.dispatch(Command::SetPriority {
+                id,
+                priority: Priority::P1,
+            })
+            .unwrap(),
+            Change::Updated(id)
+        );
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        let events = c.sink().events();
+        assert_eq!(events.last().unwrap().kind, EventKind::PriorityChanged);
+    }
+
+    #[test]
+    fn a_failed_resolution_leaves_the_held_row_and_task_unchanged() {
+        let target = block(DAY, 540, 660);
+        let incoming = active("incoming", Priority::P1, Kind::Deep, 30);
+        let item = held_for(&incoming, ts(10_000));
+        let mut c = controller(vec![incoming.clone()], vec![target], vec![item.clone()]);
+        c.sink_mut().fail_next_held();
+
+        assert!(matches!(
+            c.dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Defer,
+            }),
+            Err(DomainError::Persistence(_))
+        ));
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].id, item.id);
+        assert_eq!(c.get(incoming.id).unwrap().block_id, None);
+        assert_eq!(c.sink().held().len(), 1);
+        assert_eq!(c.sink().events().len(), 0);
     }
 }

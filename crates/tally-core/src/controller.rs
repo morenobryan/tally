@@ -19,7 +19,7 @@ use crate::capture::{NameResolver, Resolved, parse_capture};
 use crate::day::{Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction};
 use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::error::DomainError;
-use crate::held::{self, HeldResolution, SwapPreview, should_hold};
+use crate::held::{self, ExpireHeldError, HeldResolution, SwapPreview, should_hold};
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
 use crate::planner::{self, DayProposal};
@@ -384,9 +384,11 @@ impl<S: TaskSink> Controller<S> {
             sections,
             persons,
             blocks,
-            held,
+            mut held,
             cap,
         } = seed;
+        held.sort_by_key(|item| (item.arrived_at, item.id));
+        held.truncate(held::HELD_MAX);
         Self {
             index: TaskIndex::new(tasks),
             projects,
@@ -565,9 +567,12 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Returns the held lane, oldest arrival first.
+    ///
+    /// Rows for tasks that are finished, dropped, or gone are not shown; they
+    /// do not occupy a slot and wait only for cleanup.
     #[must_use]
     pub fn held(&self) -> Vec<&HeldItem> {
-        self.held.iter().collect()
+        self.live_held().collect()
     }
 
     /// Returns the cost of swapping `id` into today's plan.
@@ -588,13 +593,14 @@ impl<S: TaskSink> Controller<S> {
     /// [`HeldResolution::Defer`].
     ///
     /// Expired items are never deleted outright: deferring plans the task when
-    /// a block has room and otherwise leaves it active and unplanned.
+    /// a block has room and otherwise leaves it active and unplanned. A row
+    /// whose task no longer exists is dismissed and skipped.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::Persistence`] when the sink rejects a resolution.
-    /// Items resolved before the failure stay resolved.
-    pub fn expire_held(&mut self, now: Timestamp) -> Result<Vec<HeldId>, DomainError> {
+    /// Returns [`ExpireHeldError::error`] when the sink rejects a resolution,
+    /// together with the ids resolved before the failure.
+    pub fn expire_held(&mut self, now: Timestamp) -> Result<Vec<HeldId>, ExpireHeldError> {
         let mut expired: Vec<HeldItem> = self
             .held
             .iter()
@@ -604,8 +610,15 @@ impl<S: TaskSink> Controller<S> {
         expired.sort_by_key(|item| (item.arrived_at, item.id));
         let mut resolved = Vec::with_capacity(expired.len());
         for item in expired {
-            self.resolve_held(item.id, HeldResolution::Defer, now)?;
-            resolved.push(item.id);
+            let action = if self.index.get(item.task_id).is_some() {
+                HeldResolution::Defer
+            } else {
+                HeldResolution::Dismiss
+            };
+            match self.resolve_held(item.id, action, now) {
+                Ok(_) => resolved.push(item.id),
+                Err(error) => return Err(ExpireHeldError { resolved, error }),
+            }
         }
         Ok(resolved)
     }
@@ -694,7 +707,30 @@ impl<S: TaskSink> Controller<S> {
         wip::started_count(self.index.query(&all_tasks_query(self.now())))
     }
 
-    /// Returns the tasks the planner may place: active, unplanned, and visible.
+    /// Returns held rows whose task still exists and is not terminal.
+    fn live_held(&self) -> impl Iterator<Item = &HeldItem> + '_ {
+        self.held.iter().filter(|item| {
+            self.index
+                .get(item.task_id)
+                .is_some_and(|task| !task.is_terminal())
+        })
+    }
+
+    /// Returns the held row for `id`, if any.
+    fn held_for_task(&self, id: TaskId) -> Option<HeldId> {
+        self.held
+            .iter()
+            .find(|item| item.task_id == id)
+            .map(|item| item.id)
+    }
+
+    /// Returns whether `id` currently has a held row.
+    fn is_held(&self, id: TaskId) -> bool {
+        self.held.iter().any(|item| item.task_id == id)
+    }
+
+    /// Returns the tasks the planner may place: active, unplanned, visible, and
+    /// not waiting in the held lane.
     fn planning_candidates(&self, now: Timestamp) -> Vec<&Task> {
         let query = Query {
             states: vec![State::Active],
@@ -703,7 +739,7 @@ impl<S: TaskSink> Controller<S> {
         self.index
             .query(&query)
             .into_iter()
-            .filter(|task| task.block_id.is_none())
+            .filter(|task| task.block_id.is_none() && !self.is_held(task.id))
             .collect()
     }
 
@@ -823,6 +859,13 @@ impl<S: TaskSink> Controller<S> {
         assignments: &[(TaskId, BlockId, u16)],
         now: Timestamp,
     ) -> Result<Change, DomainError> {
+        // A held task is never planned. The candidate set already excludes the
+        // lane; this filter is the last line of defence for direct callers.
+        let assignments: Vec<(TaskId, BlockId, u16)> = assignments
+            .iter()
+            .copied()
+            .filter(|(task_id, _, _)| !self.is_held(*task_id))
+            .collect();
         if assignments.is_empty() {
             return Ok(Change::PlanAccepted(date));
         }
@@ -846,9 +889,9 @@ impl<S: TaskSink> Controller<S> {
             })),
         );
         self.sink
-            .commit_plan(assignments, &event)
+            .commit_plan(&assignments, &event)
             .map_err(block_failure)?;
-        for (task_id, block_id, order) in assignments {
+        for (task_id, block_id, order) in &assignments {
             if let Some(mut task) = self.index.get(*task_id).cloned() {
                 task.plan(Some(*block_id), Some(*order), now);
                 self.index.upsert(task);
@@ -1201,13 +1244,13 @@ impl<S: TaskSink> Controller<S> {
             return Err(DomainError::NotUrgent);
         }
         // R5: one item per task. A repeated hold keeps the original entry.
-        if let Some(existing) = self.held.iter().find(|item| item.task_id == id) {
-            return Ok(Change::Held(existing.id));
+        if let Some(existing) = self.held_for_task(id) {
+            return Ok(Change::Held(existing));
         }
         if task.block_id.is_some() {
             return Err(DomainError::NotUrgent);
         }
-        if self.held.len() >= held::HELD_MAX {
+        if self.live_held().count() >= held::HELD_MAX {
             return Err(DomainError::HeldFull);
         }
 
@@ -1266,63 +1309,67 @@ impl<S: TaskSink> Controller<S> {
         let Some(item) = self.held.iter().find(|item| item.id == id).cloned() else {
             return Err(DomainError::HeldNotFound(id));
         };
-        let Some(task) = self.index.get(item.task_id).cloned() else {
+        let task = self.index.get(item.task_id).cloned();
+        if task.is_none() && action != HeldResolution::Dismiss {
             return Err(DomainError::NotFound(item.task_id));
-        };
+        }
         let (today, zone) = self.clock.local_calendar(now);
 
         let mut unplan: Vec<TaskId> = Vec::new();
         let mut assignments: Vec<(TaskId, BlockId, u16)> = Vec::new();
         let mut notice = None;
 
-        if task.is_terminal() {
-            if action != HeldResolution::Dismiss {
-                notice = Some("the task is already finished; nothing was planned");
+        if let Some(task) = task.as_ref() {
+            if task.is_terminal() {
+                if action != HeldResolution::Dismiss {
+                    notice = Some("the task is already finished; nothing was planned");
+                }
+            } else {
+                match action {
+                    HeldResolution::Swap => {
+                        let Some(preview) = self.swap_preview(task, today, now, &zone) else {
+                            return Err(DomainError::PlanStale);
+                        };
+                        unplan = preview
+                            .displaced
+                            .iter()
+                            .map(|(task_id, _)| *task_id)
+                            .collect();
+                        let order = self.next_order(preview.block_id, now, &unplan);
+                        assignments.push((task.id, preview.block_id, order));
+                    }
+                    HeldResolution::Defer => {
+                        let used_min = self.planned_minutes();
+                        let tomorrow = today.saturating_add(1.day());
+                        let fit = planner::next_fit(&self.blocks, task, today, &used_min)
+                            .or_else(|| planner::next_fit(&self.blocks, task, tomorrow, &used_min));
+                        if let Some((block, _)) = fit {
+                            let order = self.next_order(block, now, &[]);
+                            assignments.push((task.id, block, order));
+                        } else {
+                            notice = Some("no compatible block today or tomorrow; left unplanned");
+                        }
+                    }
+                    HeldResolution::Dismiss => {}
+                }
             }
         } else {
-            match action {
-                HeldResolution::Swap => {
-                    let Some(preview) = self.swap_preview(&task, today, now, &zone) else {
-                        return Err(DomainError::PlanStale);
-                    };
-                    unplan = preview
-                        .displaced
-                        .iter()
-                        .map(|(task_id, _)| *task_id)
-                        .collect();
-                    let order = self.next_order(preview.block_id, now, &unplan);
-                    assignments.push((task.id, preview.block_id, order));
-                }
-                HeldResolution::Defer => {
-                    let used_min = self.planned_minutes();
-                    let tomorrow = today.saturating_add(1.day());
-                    let fit = planner::next_fit(&self.blocks, &task, today, &used_min)
-                        .or_else(|| planner::next_fit(&self.blocks, &task, tomorrow, &used_min));
-                    if let Some((block, _)) = fit {
-                        let order = self.next_order(block, now, &[]);
-                        assignments.push((task.id, block, order));
-                    } else {
-                        notice = Some("no compatible block today or tomorrow; left unplanned");
-                    }
-                }
-                HeldResolution::Dismiss => {}
-            }
+            notice = Some("the task no longer exists; removed from the held lane");
         }
 
-        let after = assignments.first().map_or_else(
-            || snapshot(&task),
-            |(_, block, order)| {
-                let mut planned = task.clone();
+        let after_task = task.clone().map(|mut planned| {
+            if let Some((_, block, order)) = assignments.first() {
                 planned.plan(Some(*block), Some(*order), now);
-                snapshot(&planned)
-            },
-        );
-        let event = audit_event(
-            Some(task.id),
-            EventKind::HeldResolved,
+            }
+            planned
+        });
+        let event = self.held_resolved_event(
+            &item,
+            task.as_ref(),
+            after_task.as_ref(),
+            &unplan,
+            &assignments,
             now,
-            Some(snapshot(&task)),
-            Some(after),
         );
         self.sink
             .commit_held_resolution(id, &unplan, &assignments, &event)?;
@@ -1341,6 +1388,60 @@ impl<S: TaskSink> Controller<S> {
             }
         }
         Ok(Change::HeldResolved { id, notice })
+    }
+
+    /// Builds the held-resolution event with enough detail to reconstruct the
+    /// decision.
+    fn held_resolved_event(
+        &self,
+        item: &HeldItem,
+        task: Option<&Task>,
+        after_task: Option<&Task>,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        now: Timestamp,
+    ) -> Event {
+        let displaced: Vec<Value> = unplan
+            .iter()
+            .filter_map(|task_id| {
+                self.index.get(*task_id).map(|displaced| {
+                    serde_json::json!({
+                        "task_id": task_id.to_string(),
+                        "block_id": displaced.block_id.map(|block| block.to_string()),
+                        "planned_order": displaced.planned_order,
+                    })
+                })
+            })
+            .collect();
+        let assigned: Vec<Value> = assignments
+            .iter()
+            .map(|(task_id, block, order)| {
+                serde_json::json!({
+                    "task_id": task_id.to_string(),
+                    "block_id": block.to_string(),
+                    "planned_order": order,
+                })
+            })
+            .collect();
+        let before = serde_json::json!({
+            "held_id": item.id.to_string(),
+            "task": task.map_or(Value::Null, snapshot),
+            "displaced": displaced,
+            "assignments": Vec::<Value>::new(),
+        });
+        let after = serde_json::json!({
+            "held_id": item.id.to_string(),
+            "task": after_task.map_or(Value::Null, snapshot),
+            "displaced": displaced,
+            "assignments": assigned,
+        });
+        audit_event(
+            Some(item.task_id),
+            EventKind::HeldResolved,
+            now,
+            Some(before),
+            Some(after),
+        )
     }
 
     /// Returns the next free order in `block`, ignoring `excluded` tasks.
@@ -1504,7 +1605,18 @@ impl<S: TaskSink> Controller<S> {
         apply(&mut updated, now)?;
 
         let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
-        self.sink.commit_update(&updated, &event)?;
+        let held = if updated.is_terminal() {
+            self.held_for_task(id)
+        } else {
+            None
+        };
+        if let Some(held) = held {
+            self.sink
+                .commit_update_unhold(&updated, Some(held), &event)?;
+            self.held.retain(|item| item.id != held);
+        } else {
+            self.sink.commit_update(&updated, &event)?;
+        }
         self.index.upsert(updated);
         Ok(change)
     }
@@ -1641,6 +1753,15 @@ mod tests {
         }
 
         fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
+        fn commit_update_unhold(
+            &mut self,
+            _task: &Task,
+            _held: Option<crate::day::HeldId>,
+            _event: &Event,
+        ) -> Result<(), SinkError> {
             Err(SinkError::Backend("injected update failure".into()))
         }
 

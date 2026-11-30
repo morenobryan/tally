@@ -2238,6 +2238,15 @@ mod tests {
             Err(SinkError::Backend("injected update failure".into()))
         }
 
+        fn commit_update_unhold(
+            &mut self,
+            _task: &Task,
+            _held: Option<tally_core::HeldId>,
+            _event: &Event,
+        ) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
         fn commit_project(
             &mut self,
             project: &tally_core::Project,
@@ -3591,6 +3600,15 @@ mod tests {
 
         fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
             self.inner.commit_update(task, event)
+        }
+
+        fn commit_update_unhold(
+            &mut self,
+            task: &Task,
+            held: Option<tally_core::HeldId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_update_unhold(task, held, event)
         }
 
         fn commit_project(&mut self, _project: &Project, _event: &Event) -> Result<(), SinkError> {
