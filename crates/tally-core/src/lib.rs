@@ -17,6 +17,7 @@
 pub mod calendar;
 pub mod capture;
 pub mod controller;
+pub mod day;
 pub mod entities;
 pub mod error;
 pub mod ids;
@@ -34,6 +35,10 @@ pub mod test_support;
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
 pub use controller::{Change, Command, Controller};
+pub use day::{
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+    blocks_overlap, default_template,
+};
 pub use entities::{
     MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
 };

@@ -71,6 +71,14 @@ pub enum DomainError {
         value: u8,
     },
 
+    /// A block did not satisfy `start < end <= 1440`.
+    #[error("a block must start before it ends and end by the end of the day")]
+    InvalidBlockTime,
+
+    /// Two blocks on the same date shared a minute.
+    #[error("blocks on the same date cannot overlap")]
+    BlocksOverlap,
+
     /// A section was assigned without the project it belongs to.
     #[error("a section requires a project")]
     SectionRequiresProject,
