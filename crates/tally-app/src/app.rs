@@ -20,14 +20,14 @@ use gpui::{
 };
 use jiff::civil::Weekday;
 use tally_core::{
-    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock, WipCap,
-    settings_key,
+    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock,
+    UNDO_LIMIT, parse_stored_cap, settings_key,
 };
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
 use tally_platform::{FrontmostApp, MacKeychain};
-use tally_store::{StoreError, TaskStore, VaultLock, undo_repo};
+use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
@@ -202,7 +202,7 @@ impl TallyApp {
         // The journal is part of startup state: undo and redo work across
         // restarts, and a new command still clears the store's redo side.
         let undo_entries = store
-            .undo_entries(undo_repo::UNDO_LIMIT)
+            .undo_entries(UNDO_LIMIT)
             .map_err(|error| StartupError::from_store(&error))?;
 
         let index_started = Instant::now();
@@ -225,12 +225,13 @@ impl TallyApp {
             .held_items()
             .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
-        // than blocking startup; the default cap keeps the app usable.
-        let cap = parse_stored_cap(
-            store
-                .get_setting(settings_key())
-                .map_err(|error| StartupError::from_store(&error))?,
-        );
+        // than blocking startup; the default cap keeps the app usable. Keep
+        // whether a row existed so undo can remove it again.
+        let stored_cap = store
+            .get_setting(settings_key())
+            .map_err(|error| StartupError::from_store(&error))?;
+        let cap_persisted = stored_cap.is_some();
+        let cap = parse_stored_cap(stored_cap.as_deref());
         let mut controller = Controller::new(
             ControllerSeed {
                 undo_entries,
@@ -242,6 +243,7 @@ impl TallyApp {
                 blocks,
                 held,
                 cap,
+                cap_persisted,
             },
             store,
             Box::new(SystemClock),
@@ -553,18 +555,6 @@ const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) 
     refreshed || day_stale || expired
 }
 
-/// Reads the stored WIP cap, falling back to the default for a missing,
-/// malformed, blank, or out-of-range value.
-///
-/// Startup must not fail because a setting written by another build or edited
-/// by hand is unusable; the default cap keeps the app usable.
-fn parse_stored_cap(stored: Option<String>) -> WipCap {
-    stored
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .and_then(|value| WipCap::new(value).ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,13 +600,13 @@ mod tests {
             Some("  ".to_owned()),
         ] {
             assert_eq!(
-                parse_stored_cap(stored.clone()),
+                parse_stored_cap(stored.as_deref()),
                 WipCap::default(),
                 "stored value {stored:?} should fall back to the default"
             );
         }
-        assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
-        assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+        assert_eq!(parse_stored_cap(Some("12")).get(), 12);
+        assert_eq!(parse_stored_cap(Some(" 12 ")).get(), 12);
     }
 
     #[test]
@@ -683,6 +673,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -739,6 +730,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(saturday)),
@@ -770,6 +762,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(clock.clone()),
@@ -864,6 +857,7 @@ mod tests {
                 blocks: vec![block],
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(clock.clone()),
@@ -937,6 +931,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -975,6 +970,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -1065,6 +1061,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: vec![expired],
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(FixedClock::at(day)),

@@ -101,6 +101,8 @@ pub struct MemSink {
     fail_plan: bool,
     fail_held: Option<SinkError>,
     fail_undo: Option<SinkError>,
+    fail_push_undo: Option<SinkError>,
+    fail_block_after: Option<usize>,
 }
 
 impl MemSink {
@@ -203,6 +205,16 @@ impl MemSink {
     /// Makes the next undo/redo operation fail as a whole.
     pub fn fail_next_undo(&mut self) {
         self.fail_undo = Some(SinkError::Backend("injected undo failure".into()));
+    }
+
+    /// Makes the next journal append fail as a whole.
+    pub fn fail_next_push_undo(&mut self) {
+        self.fail_push_undo = Some(SinkError::Backend("injected journal failure".into()));
+    }
+
+    /// Lets `successes` block writes through, then fails the next one.
+    pub const fn fail_block_after(&mut self, successes: usize) {
+        self.fail_block_after = Some(successes);
     }
 
     /// Returns whether a held failure is still armed.
@@ -348,6 +360,13 @@ impl TaskSink for MemSink {
         if let Some(error) = self.take_entity_failure() {
             return Err(error);
         }
+        if let Some(remaining) = self.fail_block_after.as_mut() {
+            if *remaining == 0 {
+                self.fail_block_after = None;
+                return Err(SinkError::Backend("injected block failure".into()));
+            }
+            *remaining -= 1;
+        }
         if self
             .blocks
             .iter()
@@ -428,6 +447,9 @@ impl TaskSink for MemSink {
     }
 
     fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError> {
+        if let Some(error) = self.fail_push_undo.take() {
+            return Err(error);
+        }
         self.undo_log.retain(|stored| !stored.undone);
         let seq = self
             .undo_log
@@ -557,6 +579,7 @@ pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSin
             blocks: Vec::new(),
             held: Vec::new(),
             cap: WipCap::default(),
+            cap_persisted: false,
         },
         MemSink::default(),
         Box::new(clock),

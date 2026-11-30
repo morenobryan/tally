@@ -6,6 +6,19 @@
 //! succeeds is the in-memory index or entity list updated. A sink failure
 //! therefore leaves memory exactly as it was and returns
 //! [`DomainError::Persistence`].
+//!
+//! Journal recording is deliberately not part of that transaction (R16). A
+//! command commits its row and audit event first, then the controller appends
+//! its undo entry. If that second write fails, the command stays successful and
+//! the loss is reported on stderr; the row is correct but that one command
+//! cannot be undone. A crash between the two writes has the same outcome. The
+//! window is bounded to one journal insert and is acceptable because the task
+//! row is the user's data while the journal is a convenience.
+//!
+//! Recording compares whole before and after snapshots of every task, block,
+//! held row, and the WIP cap, so each dispatch is O(vault). That is deliberate
+//! and simple rather than clever at current scale; the QA pass measures
+//! interaction latency before anyone considers a narrower diff.
 
 use std::fmt;
 
@@ -30,7 +43,7 @@ use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
 use crate::time::{Clock, LocalDate, Timestamp};
-use crate::undo::{UndoEntry, UndoId, UndoOp};
+use crate::undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 use crate::wip::{self, WipCap};
 
 /// One user intention, ready to be applied.
@@ -428,6 +441,11 @@ pub struct ControllerSeed {
     pub held: Vec<HeldItem>,
     /// The WIP cap.
     pub cap: WipCap,
+    /// Whether [`ControllerSeed::cap`] came from a stored `wip_cap` row.
+    ///
+    /// This lets undo remove the setting again instead of writing the default
+    /// value the app synthesized when no row existed.
+    pub cap_persisted: bool,
     /// The durable undo journal, newest first as the store returns it.
     pub undo_entries: Vec<UndoEntry>,
     /// Stored default templates for all seven weekdays.
@@ -452,6 +470,7 @@ pub struct Controller<S: TaskSink> {
     blocks: Vec<Block>,
     held: Vec<HeldItem>,
     cap: WipCap,
+    cap_persisted: bool,
     undo: Vec<UndoEntry>,
     templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     sink: S,
@@ -476,11 +495,12 @@ impl<S: TaskSink> Controller<S> {
             blocks,
             mut held,
             cap,
+            cap_persisted,
             mut undo_entries,
             templates,
         } = seed;
         undo_entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
-        undo_entries.truncate(UNDO_JOURNAL_LIMIT);
+        undo_entries.truncate(UNDO_LIMIT);
         held.sort_by_key(|item| (item.arrived_at, item.id));
         // Keep every stale row for expiry cleanup, but clamp the live set. A
         // terminal or missing-task row must never push a live row out of
@@ -506,6 +526,7 @@ impl<S: TaskSink> Controller<S> {
             blocks,
             held,
             cap,
+            cap_persisted,
             undo: undo_entries,
             templates,
             sink,
@@ -525,9 +546,11 @@ impl<S: TaskSink> Controller<S> {
     /// memory moves and the error is [`DomainError::Persistence`].
     ///
     /// Every successful command that changed task, block, held-lane, or WIP cap
-    /// state records one undo entry from the exact before and after rows. Entity
-    /// creation writes no journal entry because the journal has no entity
-    /// operation; automatic rollover and held expiry do not journal either.
+    /// state records one undo entry from the exact before and after rows.
+    /// Project, section, and person creation write no journal entry because the
+    /// journal has no entity operation. [`Command::ArchiveProject`] is also not
+    /// undoable for the same reason. Automatic rollover and held expiry do not
+    /// journal either.
     ///
     /// # Errors
     ///
@@ -559,9 +582,11 @@ impl<S: TaskSink> Controller<S> {
         let now = self.now();
         let before = self.journal_snapshot(now);
         let label = cmd.undo_label();
-        let change = self.dispatch_inner(cmd, now)?;
-        self.record_undo(label, now, &before)?;
-        Ok(change)
+        let result = self.dispatch_inner(cmd, now);
+        // Record even a partial effect: re-flow can move some blocks and then
+        // fail on a later write, and those moves must remain undoable.
+        self.record_undo(label, now, &before);
+        result
     }
 
     /// Applies `cmd` at the already-sampled `now`.
@@ -891,21 +916,25 @@ impl<S: TaskSink> Controller<S> {
         self.apply_journal(entry, true)
     }
 
-    /// Redoes the newest undone journal entry.
+    /// Redoes the oldest undone journal entry.
     ///
-    /// This is the mirror of [`Controller::undo`]: forward operations, the
-    /// journal flag, and one [`EventKind::Redone`] event commit together before
-    /// memory changes.
+    /// Redo is the exact mirror of undo: if commands A then B were undone, redo
+    /// applies B and then A. This is the mirror of [`Controller::undo`]:
+    /// forward operations, the journal flag, and one [`EventKind::Redone`]
+    /// event commit together before memory changes.
     ///
     /// # Errors
     ///
     /// Returns [`DomainError::NothingToRedo`] when the redo side is empty, and
     /// [`DomainError::Persistence`] when the sink rejects the batch.
     pub fn redo(&mut self) -> Result<UndoOutcome, DomainError> {
+        // Redo reverses undo order: after A then B were undone, B must be
+        // redone before A. The oldest undone entry therefore comes next.
         let entry = self
             .undo
             .iter()
-            .find(|entry| entry.undone)
+            .filter(|entry| entry.undone)
+            .min_by_key(|entry| entry.seq)
             .cloned()
             .ok_or(DomainError::NothingToRedo)?;
         self.apply_journal(entry, false)
@@ -939,9 +968,11 @@ impl<S: TaskSink> Controller<S> {
                 "undone": undone,
             })),
         );
+        // Undo is a row-restore operation: a block name or full lane has no
+        // meaning to the caller here, so every sink failure stays Persistence.
         self.sink
             .apply_undo(entry.id, undone, &ops, &event)
-            .map_err(block_failure)?;
+            .map_err(DomainError::Persistence)?;
         self.apply_memory_ops(&ops);
         if let Some(slot) = self
             .undo
@@ -1005,7 +1036,8 @@ impl<S: TaskSink> Controller<S> {
             if let UndoOp::RestoreSetting { key, value } = op
                 && key == wip::settings_key()
             {
-                self.cap = parse_setting_cap(value.as_deref());
+                self.cap = wip::parse_stored_cap(value.as_deref());
+                self.cap_persisted = value.is_some();
             }
         }
     }
@@ -1023,20 +1055,16 @@ impl<S: TaskSink> Controller<S> {
             blocks: self.blocks.clone(),
             held: self.held.clone(),
             cap: self.cap,
+            cap_persisted: self.cap_persisted,
         }
     }
 
     /// Records one journal entry when `before` differs from the current state.
-    fn record_undo(
-        &mut self,
-        label: &'static str,
-        now: Timestamp,
-        before: &JournalSnapshot,
-    ) -> Result<(), DomainError> {
+    fn record_undo(&mut self, label: &'static str, now: Timestamp, before: &JournalSnapshot) {
         let after = self.journal_snapshot(now);
         let (undo_ops, redo_ops) = journal_ops(before, &after);
         if undo_ops.is_empty() && redo_ops.is_empty() {
-            return Ok(());
+            return;
         }
         let entry = UndoEntry {
             id: UndoId::new(),
@@ -1047,12 +1075,24 @@ impl<S: TaskSink> Controller<S> {
             redo_ops,
             undone: false,
         };
-        let stored = self.sink.push_undo(&entry).map_err(block_failure)?;
+        let stored = match self.sink.push_undo(&entry) {
+            Ok(stored) => stored,
+            Err(error) => {
+                // R16: the command is already durable, so its success must not
+                // turn into a failure because the journal write lost a race.
+                eprintln!(
+                    "tally: command \"{label}\" committed but its undo entry could not be recorded: {error}"
+                );
+                // The new command still invalidates redo for this session. A
+                // later successful push clears the store's redo rows too.
+                self.undo.retain(|candidate| !candidate.undone);
+                return;
+            }
+        };
         // A successful push clears the store's redo side; memory must match.
         self.undo.retain(|candidate| !candidate.undone);
         self.undo.insert(0, stored);
-        self.undo.truncate(UNDO_JOURNAL_LIMIT);
-        Ok(())
+        self.undo.truncate(UNDO_LIMIT);
     }
 
     /// Clears every plan that does not belong to `today`.
@@ -2233,6 +2273,7 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.set_setting(key, &cap.get().to_string(), &event)?;
         self.cap = cap;
+        self.cap_persisted = true;
         Ok(Change::WipCapSet(cap))
     }
 
@@ -2279,9 +2320,6 @@ impl<S: TaskSink> Controller<S> {
     }
 }
 
-/// Number of journal entries the controller keeps in memory and on disk.
-const UNDO_JOURNAL_LIMIT: usize = 50;
-
 /// Notice returned when a flexible block had no free slot during re-flow.
 const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
 
@@ -2291,6 +2329,7 @@ struct JournalSnapshot {
     blocks: Vec<Block>,
     held: Vec<HeldItem>,
     cap: WipCap,
+    cap_persisted: bool,
 }
 
 /// Computes the inverse and forward operation lists for one state transition.
@@ -2391,26 +2430,25 @@ fn journal_ops(before: &JournalSnapshot, after: &JournalSnapshot) -> (Vec<UndoOp
         }
     }
 
-    if before.cap != after.cap {
+    if before.cap != after.cap || before.cap_persisted != after.cap_persisted {
         undo_ops.push(UndoOp::RestoreSetting {
             key: wip::settings_key().to_owned(),
-            value: Some(before.cap.get().to_string()),
+            value: persisted_cap(before),
         });
         redo_ops.push(UndoOp::RestoreSetting {
             key: wip::settings_key().to_owned(),
-            value: Some(after.cap.get().to_string()),
+            value: persisted_cap(after),
         });
     }
 
     (undo_ops, redo_ops)
 }
 
-/// Parses a stored WIP cap, falling back to the default when unset or invalid.
-fn parse_setting_cap(value: Option<&str>) -> WipCap {
-    value
-        .and_then(|value| value.parse::<u8>().ok())
-        .and_then(|value| WipCap::new(value).ok())
-        .unwrap_or_default()
+/// Returns the setting value for `snapshot`, or [`None`] when it had no row.
+fn persisted_cap(snapshot: &JournalSnapshot) -> Option<String> {
+    snapshot
+        .cap_persisted
+        .then(|| snapshot.cap.get().to_string())
 }
 
 /// The fields [`Command::CreateBlock`] carries, grouped for the handler.
@@ -2649,6 +2687,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -2745,6 +2784,7 @@ mod tests {
                 blocks,
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(test_clock()),
@@ -2837,6 +2877,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             MemSink::default(),
             fresh_clock(),
@@ -2863,6 +2904,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             MemSink::default(),
             fresh_clock(),
@@ -3041,6 +3083,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             UpdateFails::default(),
             Box::new(clock),
@@ -3145,6 +3188,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(clock.clone()),
@@ -3251,6 +3295,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -3282,6 +3327,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -3312,6 +3358,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -3345,6 +3392,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::new(4).unwrap(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -3873,6 +3921,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -4092,6 +4141,7 @@ mod tests {
                 blocks: vec![deep],
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             UpdateFails::default(),
             Box::new(test_clock()),
@@ -5063,6 +5113,7 @@ mod tests {
                 blocks: vec![block1.clone(), block2],
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(clock.clone()),
@@ -5117,6 +5168,7 @@ mod tests {
                 blocks: vec![block1, block2],
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(clock.clone()),
@@ -5265,7 +5317,85 @@ mod tests {
     }
 
     #[test]
-    fn undoing_a_wip_cap_change_restores_the_setting() {
+    fn redo_applies_the_oldest_undone_entry_last() {
+        let day = date(2026, 11, 25);
+        let mut c = controller_with_blocks(Vec::new(), Vec::new());
+        let Change::BlockCreated(id) = c
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 540,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected a created block");
+        };
+        c.dispatch(Command::MoveBlock {
+            block: id,
+            start_min: 600,
+            end_min: 660,
+        })
+        .unwrap();
+        assert_eq!(
+            (c.blocks(day)[0].start_min, c.blocks(day)[0].end_min),
+            (600, 660)
+        );
+
+        c.undo().unwrap();
+        assert_eq!(
+            (c.blocks(day)[0].start_min, c.blocks(day)[0].end_min),
+            (540, 600),
+            "the move is undone first"
+        );
+        assert!(c.can_redo());
+        c.undo().unwrap();
+        assert!(c.blocks(day).is_empty(), "the creation is undone second");
+        assert!(!c.can_undo());
+        assert!(c.can_redo());
+
+        c.redo().unwrap();
+        assert_eq!(
+            (c.blocks(day)[0].start_min, c.blocks(day)[0].end_min),
+            (540, 600),
+            "the creation is redone first"
+        );
+        assert!(c.can_redo());
+        c.redo().unwrap();
+        assert_eq!(
+            (c.blocks(day)[0].start_min, c.blocks(day)[0].end_min),
+            (600, 660),
+            "the move is redone last"
+        );
+        assert!(!c.can_redo());
+    }
+
+    #[test]
+    fn redo_replays_capture_then_complete_in_command_order() {
+        let mut c = controller_with(vec![], test_clock());
+        let id = capture_one(&mut c, "two levels");
+        let captured = c.get(id).unwrap();
+        c.dispatch(Command::Complete(id)).unwrap();
+        let done = c.get(id).unwrap();
+
+        c.undo().unwrap();
+        c.undo().unwrap();
+        assert!(c.get(id).is_none());
+        assert!(c.can_redo());
+
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), captured, "capture is redone first");
+        assert!(c.can_redo());
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), done, "completion is redone last");
+        assert!(!c.can_redo());
+    }
+
+    #[test]
+    fn undoing_a_wip_cap_change_removes_a_row_that_did_not_exist() {
         let mut c = controller_with(vec![], test_clock());
         assert_eq!(c.wip().1, WipCap::default());
         c.dispatch(Command::SetWipCap(3)).unwrap();
@@ -5274,11 +5404,94 @@ mod tests {
 
         c.undo().unwrap();
         assert_eq!(c.wip().1, WipCap::default());
-        assert_eq!(c.sink().setting("wip_cap"), Some("8"));
+        assert_eq!(
+            c.sink().setting("wip_cap"),
+            None,
+            "undo removes the row instead of writing the default"
+        );
 
         c.redo().unwrap();
         assert_eq!(c.wip().1.get(), 3);
         assert_eq!(c.sink().setting("wip_cap"), Some("3"));
+    }
+
+    #[test]
+    fn undoing_a_wip_cap_change_restores_a_prior_stored_value() {
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(5).unwrap(),
+                cap_persisted: true,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+
+        c.dispatch(Command::SetWipCap(3)).unwrap();
+        c.undo().unwrap();
+        assert_eq!(c.wip().1.get(), 5);
+        assert_eq!(c.sink().setting("wip_cap"), Some("5"));
+    }
+
+    #[test]
+    fn a_failed_journal_write_keeps_the_command_successful() {
+        let mut c = controller_with(vec![], test_clock());
+        c.sink_mut().fail_next_push_undo();
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("still durable".into()))
+            .unwrap()
+        else {
+            panic!("expected the command to succeed");
+        };
+        let stored = c.sink().stored(id).unwrap();
+        assert_eq!(stored.title, "still durable");
+        assert_eq!(c.get(id).unwrap(), *stored);
+        assert_eq!(c.sink().events().len(), 1, "the command event landed");
+        assert!(!c.can_undo(), "no journal entry was recorded");
+        assert_eq!(c.sink().undo_entries(1).len(), 0);
+    }
+
+    #[test]
+    fn a_partial_reflow_failure_records_the_blocks_that_moved() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 600, 660, BlockKind::Deep);
+        let first = flexible_block_on(day, 720, 780, BlockKind::Admin);
+        let second = flexible_block_on(day, 900, 960, BlockKind::Reactive);
+        let mut c =
+            controller_with_blocks(Vec::new(), vec![committed, first.clone(), second.clone()]);
+        c.sink_mut().fail_block_after(1);
+
+        assert!(matches!(
+            c.dispatch(Command::ReflowDay(day)),
+            Err(DomainError::Persistence(SinkError::Backend(_)))
+        ));
+        let first_after = c.sink().block(first.id).unwrap();
+        assert_eq!(
+            (first_after.start_min, first_after.end_min),
+            (420, 480),
+            "the first move is durable"
+        );
+        assert_eq!(
+            (
+                c.sink().block(second.id).unwrap().start_min,
+                c.sink().block(second.id).unwrap().end_min
+            ),
+            (900, 960),
+            "the failed second move did not land"
+        );
+        assert!(c.can_undo(), "the partial effect was journaled");
+
+        c.undo().unwrap();
+        let restored = c.sink().block(first.id).unwrap();
+        assert_eq!((restored.start_min, restored.end_min), (720, 780));
     }
 
     #[test]
@@ -5332,6 +5545,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
                 undo_entries: journal,
                 templates: Vec::new(),
             },

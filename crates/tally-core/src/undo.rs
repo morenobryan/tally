@@ -16,6 +16,12 @@ use crate::ids::{TaskId, next_ulid};
 use crate::task::Task;
 use crate::time::Timestamp;
 
+/// Number of journal entries kept in memory and in the store.
+///
+/// The controller keeps the same newest window the store prunes to, so a
+/// restart cannot show a different undo depth than the running app.
+pub const UNDO_LIMIT: usize = 50;
+
 /// A stable, sortable identifier for one undo journal entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

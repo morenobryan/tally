@@ -8,13 +8,11 @@
 
 use rusqlite::{Connection, Row, params};
 
+pub use tally_core::UNDO_LIMIT;
 use tally_core::{Event, UndoEntry, UndoId, UndoOp};
 
 use crate::error::StoreError;
 use crate::{day_repo, event_repo, held_repo, settings_repo, task_repo};
-
-/// Number of journal entries kept across restarts.
-pub const UNDO_LIMIT: usize = 50;
 
 /// One undo journal row before its JSON payloads are decoded.
 struct RawEntry {

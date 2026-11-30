@@ -371,6 +371,7 @@ mod tests {
                 blocks,
                 held,
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(clock),

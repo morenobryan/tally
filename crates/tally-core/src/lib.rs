@@ -57,8 +57,8 @@ pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp};
-pub use undo::{UndoEntry, UndoId, UndoOp};
-pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, settings_key, started_count};
+pub use undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
+pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, parse_stored_cap, settings_key, started_count};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
