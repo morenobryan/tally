@@ -20,7 +20,8 @@ use gpui::{
 };
 use jiff::civil::Weekday;
 use tally_core::{
-    Command, Controller, ControllerSeed, SystemClock, TaskSink, TemplateBlock, WipCap, settings_key,
+    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock, WipCap,
+    settings_key,
 };
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
@@ -158,6 +159,8 @@ pub(crate) struct TallyApp {
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
     pub(crate) mode: AppMode,
+    /// The local date of the last wake, so a rollover runs exactly once per day.
+    pub(crate) last_date: LocalDate,
     /// The default templates for all seven weekdays, loaded and seeded once.
     pub(crate) templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     /// A template materialisation failure to report when the Day view opens.
@@ -239,6 +242,12 @@ impl TallyApp {
         // Index construction ends before the template's fsyncs: those are a
         // separate startup phase, not part of reading tasks.
         trace.index_ms = index_started.elapsed().as_millis();
+        // Clear any plan stored for another date before the new day's blocks
+        // exist, so yesterday's plan cannot leak into today's proposal.
+        let last_date = controller.today();
+        if let Err(error) = controller.rollover(last_date) {
+            eprintln!("tally: could not clear the previous day's plan: {error}");
+        }
         // Materialise today's template before expiry, so an overnight held item
         // can defer into the new morning blocks. A partial failure leaves the
         // blocks already created.
@@ -263,6 +272,7 @@ impl TallyApp {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            last_date,
             templates,
             template_notice,
             trace: Rc::new(RefCell::new(trace)),
@@ -383,7 +393,17 @@ impl TallyApp {
             return Duration::from_secs(1);
         };
         let now = controller.now();
-        let day_stale = self.mode == AppMode::Day && self.day.date != controller.today();
+        let today = controller.today();
+        let date_changed = self.last_date != today;
+        if date_changed {
+            self.last_date = today;
+            // The rollover runs in every mode, not only Day: a plan left from
+            // yesterday would otherwise keep the list's proposals stale.
+            if let Err(error) = controller.rollover(today) {
+                eprintln!("tally: could not clear the previous day's plan: {error}");
+            }
+        }
+        let day_stale = self.mode == AppMode::Day && self.day.date != today;
         let template_notice = if day_stale {
             let startup_notice = self.template_notice.take();
             match materialise_day(controller, &self.templates) {
@@ -397,7 +417,7 @@ impl TallyApp {
         // Expiry runs after the new day's template exists, so an overnight
         // held item can defer into the morning blocks.
         let expired = expire_held_now(controller);
-        let refreshed = self.view_model.refresh_for_time(controller, now);
+        let refreshed = self.view_model.refresh_for_time(controller, now) || date_changed;
         let delay = self.view_model.delay_until_recheck(now);
         if wake_requires_refresh(refreshed, day_stale, expired) {
             if self.mode == AppMode::Triage {
@@ -544,8 +564,9 @@ mod tests {
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
-        BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem, LocalDate,
-        Priority, ProposedAction, State, Task, TemplateBlock, Timestamp, WipCap, default_template,
+        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem,
+        LocalDate, Priority, ProposedAction, State, Task, TemplateBlock, Timestamp, WipCap,
+        default_template,
     };
 
     /// A clock a test can move while the controller holds a shared handle.
@@ -748,6 +769,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Day,
+            last_date: day1,
             templates,
             template_notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -792,6 +814,97 @@ mod tests {
     }
 
     #[test]
+    fn a_list_mode_wake_clears_a_plan_from_the_previous_day() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let mut store = TaskStore::open(&path, &[6u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let clock = MovableClock::at(day1);
+        let block = Block::new(
+            day1,
+            540,
+            660,
+            BlockKind::Admin,
+            Flexibility::Committed,
+            ts_within(day1, 8, 0),
+        )
+        .unwrap();
+        let mut task = Task::new("carried", ts_within(day1, 8, 0)).unwrap();
+        task.state = State::Active;
+        task.activated_at = Some(ts_within(day1, 8, 0));
+        task.priority = Priority::P2;
+        task.estimate_min = Some(30);
+        task.plan(Some(block.id), Some(0), ts_within(day1, 8, 0));
+        store.insert_block(&block).unwrap();
+        store.insert(&task).unwrap();
+        let task_id = task.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(clock.clone()),
+        );
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::List,
+            last_date: day1,
+            templates,
+            template_notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.refresh_rows();
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            let controller = app.controller.as_ref().unwrap();
+            let cleared = controller.get(task_id).unwrap();
+            assert_eq!(cleared.block_id, None, "a List-mode wake rolls over too");
+            assert_eq!(cleared.planned_order, None);
+            assert_eq!(app.last_date, day2);
+        });
+        cx.update(|cx| {
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            assert_eq!(
+                app.controller
+                    .as_ref()
+                    .unwrap()
+                    .get(task_id)
+                    .unwrap()
+                    .block_id,
+                None,
+                "the cleared plan is not restored by a later tick"
+            );
+        });
+    }
+
+    #[test]
     fn only_a_successful_materialisation_clears_a_stale_startup_notice() {
         let day = date(2026, 11, 25);
         let dir = tempfile::tempdir().unwrap();
@@ -818,6 +931,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            last_date: day,
             templates,
             template_notice: Some("startup template failed".to_owned()),
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -864,6 +978,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            last_date: day,
             templates,
             template_notice: Some("startup template failed".to_owned()),
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -1009,6 +1124,7 @@ mod tests {
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
+                last_date: date(2026, 11, 25),
                 templates: Vec::new(),
                 template_notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),

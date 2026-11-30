@@ -778,6 +778,57 @@ impl<S: TaskSink> Controller<S> {
         self.clock.today()
     }
 
+    /// Clears every plan that does not belong to `today`.
+    ///
+    /// A task is stale when its `block_id` names a block that no longer exists
+    /// or a block on another date. Each stale task is unplanned with one
+    /// [`EventKind::TaskPlanned`] event carrying its before and after snapshot,
+    /// and the index is updated after every write.
+    ///
+    /// Startup and every local-date change call this before materialising the
+    /// new day, so yesterday's plan never leaks into today's proposal or WIP
+    /// calculations. It is safe to call when nothing is stale: no writes and no
+    /// events happen then. The caller may repeat the call; a task already
+    /// unplanned is not touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a write. Tasks
+    /// cleared before the failure stay cleared in the store and in memory.
+    pub fn rollover(&mut self, today: LocalDate) -> Result<Vec<TaskId>, DomainError> {
+        let now = self.now();
+        let stale: Vec<Task> = self
+            .index
+            .query(&Query {
+                include_snoozed: true,
+                ..all_tasks_query(now)
+            })
+            .into_iter()
+            .filter(|task| {
+                task.block_id
+                    .is_some_and(|block| self.block_date_of(block) != Some(today))
+            })
+            .cloned()
+            .collect();
+        let mut unplanned = Vec::with_capacity(stale.len());
+        for task in stale {
+            let before = snapshot(&task);
+            let mut updated = task.clone();
+            updated.plan(None, None, now);
+            let event = audit_event(
+                Some(task.id),
+                EventKind::TaskPlanned,
+                now,
+                Some(before),
+                Some(snapshot(&updated)),
+            );
+            self.sink.commit_update(&updated, &event)?;
+            self.index.upsert(updated);
+            unplanned.push(task.id);
+        }
+        Ok(unplanned)
+    }
+
     /// Test-only read access to the sink.
     #[cfg(test)]
     pub(crate) const fn sink(&self) -> &S {
@@ -1657,8 +1708,12 @@ impl<S: TaskSink> Controller<S> {
                     HeldResolution::Defer => {
                         let used_min = self.planned_minutes();
                         let tomorrow = today.saturating_add(1.day());
-                        let fit = planner::next_fit(&self.blocks, task, today, &used_min)
-                            .or_else(|| planner::next_fit(&self.blocks, task, tomorrow, &used_min));
+                        let minute = held::minute_of_day(now, &zone);
+                        let fit =
+                            planner::next_fit(&self.blocks, task, today, &used_min, Some(minute))
+                                .or_else(|| {
+                                    planner::next_fit(&self.blocks, task, tomorrow, &used_min, None)
+                                });
                         if let Some((block, _)) = fit {
                             let order = self.next_order(block, now, &[]);
                             assignments.push((task.id, block, order));
@@ -4522,5 +4577,94 @@ mod tests {
         ] {
             assert!(!format!("{command:?}").contains(private));
         }
+    }
+
+    #[test]
+    fn rollover_clears_another_days_plan_and_reproposes_the_task() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = SharedClock::at(day1);
+        let block1 = block_on(day1, 540, 660, BlockKind::Admin);
+        let block2 = block_on(day2, 540, 660, BlockKind::Admin);
+        let mut carried = active_candidate("carried", Priority::P2, Kind::Admin);
+        carried.plan(Some(block1.id), Some(0), ts(1));
+        let sink = MemSink::seeded(vec![carried.clone()], vec![block1.clone(), block2.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![carried.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block1.clone(), block2],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        clock.advance(ts_within(day2, 0, 1), day2);
+
+        assert_eq!(c.rollover(day2), Ok(vec![carried.id]));
+
+        let task = c.get(carried.id).unwrap();
+        assert_eq!(task.block_id, None, "yesterday's block must be cleared");
+        assert_eq!(task.planned_order, None);
+        let proposal = c.proposal(day2);
+        assert!(
+            proposal
+                .blocks
+                .iter()
+                .any(|block| block.items.iter().any(|item| item.task_id == carried.id)),
+            "the carried task is proposed into today's block"
+        );
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1, "one TaskPlanned event per cleared task");
+        assert_eq!(events[0].kind, EventKind::TaskPlanned);
+        let before = events[0].before.as_ref().unwrap();
+        assert_eq!(before["block_id"], block1.id.to_string());
+        assert_eq!(before["planned_order"], 0);
+        let after = events[0].after.as_ref().unwrap();
+        assert_eq!(after["block_id"], serde_json::Value::Null);
+        assert_eq!(after["planned_order"], serde_json::Value::Null);
+
+        assert_eq!(c.rollover(day2), Ok(Vec::new()), "rollover is repeatable");
+        assert_eq!(c.sink().events().len(), 1, "nothing stale means no writes");
+    }
+
+    #[test]
+    fn a_p1_task_carried_across_the_rollover_can_enter_the_held_lane() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = SharedClock::at(day1);
+        let block1 = block_on(day1, 540, 660, BlockKind::Admin);
+        let block2 = block_on(day2, 540, 660, BlockKind::Admin);
+        let mut urgent = active_candidate("urgent", Priority::P1, Kind::Admin);
+        urgent.plan(Some(block1.id), Some(0), ts(1));
+        let sink = MemSink::seeded(vec![urgent.clone()], vec![block1.clone(), block2.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![urgent.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block1, block2],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        clock.advance(ts_within(day2, 0, 1), day2);
+
+        assert_eq!(
+            c.dispatch(Command::Hold(urgent.id)),
+            Err(DomainError::NotUrgent)
+        );
+        c.rollover(day2).unwrap();
+        assert!(matches!(
+            c.dispatch(Command::Hold(urgent.id)),
+            Ok(Change::Held(_))
+        ));
+        assert_eq!(c.held().len(), 1);
     }
 }
