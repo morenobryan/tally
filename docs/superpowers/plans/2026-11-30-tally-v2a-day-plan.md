@@ -24,7 +24,7 @@
 
 ## Decisions this plan makes
 
-1. **Default template only.** Five weekday templates are seeded on first use if none exist: deep 09:00–11:00 committed, reactive 11:00–12:00 flexible, deep 13:00–15:00 committed, admin 15:00–17:00 flexible. Template editing UI is deferred; the rows exist and are readable.
+1. **Default template only.** The four-block weekday template is seeded on first use if none exists: deep 09:00–11:00 committed, reactive 11:00–12:00 flexible, deep 13:00–15:00 committed, admin 15:00–17:00 flexible. Template editing UI is deferred; the rows exist and are readable.
 2. **Day view is a separate mode** (`⌘2`), not a replacement for the Today due-date filter. `⌘1` list, `⌘2` day, `Tab` triage.
 3. **Planner proposes; the manager accepts.** Accepting writes `tasks.block_id`/`planned_order`; nothing is scheduled until accepted. "Accept all" accepts the whole proposal for the date.
 4. **Kind fit is strict:** deep tasks only in deep blocks, reactive only in reactive, admin in admin or a flexible block. A flexible block accepts any kind.
@@ -60,7 +60,7 @@
   `pub struct Block { pub id: BlockId, pub date: LocalDate, pub start_min: u16, pub end_min: u16, pub kind: BlockKind, pub project_id: Option<ProjectId>, pub section_id: Option<SectionId>, pub flexibility: Flexibility, pub note: Option<String>, pub created_at: Timestamp }` with `pub fn new(date, start_min, end_min, kind, flexibility, now) -> Result<Self, DomainError>`, `pub fn duration_min(&self) -> u16`, `pub fn contains(&self, minute: u16) -> bool`, `pub fn set_times(&mut self, start, end) -> Result<(), DomainError>`.
   `pub fn blocks_overlap(a: &Block, b: &Block) -> bool` (same date and intervals intersect; touching endpoints do not overlap).
   `pub struct TemplateBlock { pub start_min: u16, pub end_min: u16, pub kind: BlockKind, pub flexibility: Flexibility, pub position: u16 }`.
-  `pub fn default_template(weekday: jiff::civil::Weekday) -> Vec<TemplateBlock>` returning the five fixed blocks for Mon–Fri and an empty template for Sat/Sun.
+  `pub fn default_template(weekday: jiff::civil::Weekday) -> Vec<TemplateBlock>` returning the four fixed blocks for Mon–Fri and an empty template for Sat/Sun.
   `pub struct HeldId(pub Ulid)` with `new()`; `pub enum ProposedAction { Swap, Defer }` (storage lowercase); `pub struct HeldItem { pub id: HeldId, pub task_id: TaskId, pub arrived_at: Timestamp, pub expires_at: Timestamp, pub proposed_action: ProposedAction, pub created_at: Timestamp }`.
   New errors: `InvalidBlockTime`, `BlocksOverlap`.
 
@@ -86,7 +86,7 @@ fn touching_blocks_do_not_overlap_but_intersecting_ones_do() {
 #[test]
 fn weekday_template_matches_the_ruling() {
     let t = default_template(jiff::civil::Weekday::Monday);
-    assert_eq!(t.len(), 5);
+    assert_eq!(t.len(), 4);
     assert_eq!((t[0].start_min, t[0].end_min), (540, 660));
     assert_eq!(t[0].flexibility, Flexibility::Committed);
     assert!(default_template(jiff::civil::Weekday::Saturday).is_empty());
