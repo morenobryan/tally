@@ -11,8 +11,8 @@
 )]
 
 use tally_core::{
-    Event, EventKind, Person, Project, Section, SinkError, Task, TaskId, TaskSink, Timestamp,
-    settings_key,
+    Event, EventKind, Kind, Person, Priority, Project, Section, SinkError, State, Task, TaskId,
+    TaskSink, Timestamp, settings_key,
 };
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
@@ -283,6 +283,15 @@ fn fresh_database_gets_schema_version_two() {
         )
         .unwrap();
     assert_eq!(added_columns, 2);
+    let task_indexes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
+             AND name IN ('tasks_project_id', 'tasks_section_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(task_indexes, 2);
 }
 
 #[test]
@@ -505,7 +514,24 @@ fn v1_database_migrates_to_v2_without_losing_rows() {
     let path = dir.path().join("tally.db");
     create_v1_fixture(&path);
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.all().unwrap().len(), 1);
+    let expected = Task {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        title: "synthetic v1 task".into(),
+        notes: None,
+        state: State::Inbox,
+        priority: Priority::P4,
+        kind: Kind::Admin,
+        due_on: None,
+        deadline_on: None,
+        estimate_min: None,
+        snooze_until: None,
+        started_at: None,
+        completed_at: None,
+        dropped_at: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    assert_eq!(store.all().unwrap(), vec![expected]);
     assert_eq!(store.events().unwrap().len(), 1);
     assert_eq!(store.schema_version().unwrap(), 2);
     drop(store);

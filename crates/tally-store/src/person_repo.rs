@@ -13,19 +13,31 @@ use crate::error::StoreError;
 /// All person columns, in the order [`RawPerson::from_row`] expects them.
 const PERSON_COLUMNS: &str = "id, name, handle, notes, created_at, updated_at";
 
-/// Inserts `person`.
+/// Inserts `person` and its folded name in one transaction.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::DuplicateName`] when a person name already exists
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
-    let folded = person.name.to_lowercase();
     let tx = conn.unchecked_transaction()?;
-    if person_name_taken(&tx, &folded, None)? {
+    write_person(&tx, person)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Writes `person` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::DuplicateName`] when a person name already exists
+/// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+pub(crate) fn write_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
+    let folded = person.name.to_lowercase();
+    if person_name_taken(conn, &folded, None)? {
         return Err(StoreError::DuplicateName { entity: "person" });
     }
-    tx.execute(
+    conn.execute(
         "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
@@ -38,12 +50,11 @@ pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreErro
             person.updated_at.to_string(),
         ],
     )
-    .map_err(|error| write_error(error, "person", "persons_name_unique"))?;
-    tx.commit()?;
+    .map_err(|error| write_error(error, "person", "persons.name_folded"))?;
     Ok(())
 }
 
-/// Rewrites every non-key column of `person`, clearing absent options.
+/// Rewrites every non-key column of `person` in one transaction.
 ///
 /// # Errors
 ///
@@ -51,13 +62,26 @@ pub fn insert_person(conn: &Connection, person: &Person) -> Result<(), StoreErro
 /// [`StoreError::DuplicateName`] when another person already holds the name
 /// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn update_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    rewrite_person(&tx, person)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Rewrites `person` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when no row has the person's id,
+/// [`StoreError::DuplicateName`] when another person already holds the name
+/// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+pub(crate) fn rewrite_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
     let id = person.id.to_string();
     let folded = person.name.to_lowercase();
-    let tx = conn.unchecked_transaction()?;
-    if person_name_taken(&tx, &folded, Some(&id))? {
+    if person_name_taken(conn, &folded, Some(&id))? {
         return Err(StoreError::DuplicateName { entity: "person" });
     }
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE persons SET name = ?1, name_folded = ?2, handle = ?3, notes = ?4, \
              created_at = ?5, updated_at = ?6 WHERE id = ?7",
@@ -71,11 +95,10 @@ pub fn update_person(conn: &Connection, person: &Person) -> Result<(), StoreErro
                 id,
             ],
         )
-        .map_err(|error| write_error(error, "person", "persons_name_unique"))?;
+        .map_err(|error| write_error(error, "person", "persons.name_folded"))?;
     if changed == 0 {
         return Err(StoreError::NotFound { id });
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -112,10 +135,12 @@ fn person_name_taken(
 /// Maps a unique-index violation to [`StoreError::DuplicateName`].
 ///
 /// Writes pre-check the folded name first, so this is a backstop for a
-/// constraint violation that slips past that check.
-fn write_error(error: rusqlite::Error, entity: &'static str, index: &str) -> StoreError {
-    if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error
-        && message.contains(index)
+/// constraint violation that slips past that check. SQLite reports the indexed
+/// column (`persons.name_folded`), not the index name.
+fn write_error(error: rusqlite::Error, entity: &'static str, columns: &str) -> StoreError {
+    if let rusqlite::Error::SqliteFailure(failure, Some(message)) = &error
+        && failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        && message.contains(columns)
     {
         return StoreError::DuplicateName { entity };
     }
@@ -186,6 +211,29 @@ mod tests {
 
     fn person(name: &str, millis: i64) -> Person {
         Person::new(name, None, ts(millis)).unwrap()
+    }
+
+    fn unique_failure(message: &str) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            },
+            Some(message.into()),
+        )
+    }
+
+    #[test]
+    fn unique_constraint_column_text_maps_to_duplicate_name() {
+        let error = write_error(
+            unique_failure("UNIQUE constraint failed: persons.name_folded"),
+            "person",
+            "persons.name_folded",
+        );
+        assert!(matches!(
+            error,
+            StoreError::DuplicateName { entity: "person" }
+        ));
     }
 
     #[test]

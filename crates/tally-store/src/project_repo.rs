@@ -17,19 +17,31 @@ const PROJECT_COLUMNS: &str = "id, name, color, archived_at, created_at";
 /// All section columns, in the order [`RawSection::from_row`] expects them.
 const SECTION_COLUMNS: &str = "id, project_id, name, position";
 
-/// Inserts `project`.
+/// Inserts `project` and its folded name in one transaction.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::DuplicateName`] when a project name already exists
-/// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+/// Returns [`StoreError::DuplicateName`] when an active project already has the
+/// name ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
-    let folded = project.name.to_lowercase();
     let tx = conn.unchecked_transaction()?;
-    if project_name_taken(&tx, &folded, None)? {
+    write_project(&tx, project)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Writes `project` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::DuplicateName`] when an active project already has the
+/// name ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+pub(crate) fn write_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
+    let folded = project.name.to_lowercase();
+    if project_name_taken(conn, &folded, None)? {
         return Err(StoreError::DuplicateName { entity: "project" });
     }
-    tx.execute(
+    conn.execute(
         "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -41,26 +53,38 @@ pub fn insert_project(conn: &Connection, project: &Project) -> Result<(), StoreE
             project.created_at.to_string(),
         ],
     )
-    .map_err(|error| write_error(error, "project", "projects_name_unique"))?;
-    tx.commit()?;
+    .map_err(|error| write_error(error, "project", "projects.name_folded"))?;
     Ok(())
 }
 
-/// Rewrites every non-key column of `project`, clearing absent options.
+/// Rewrites every non-key column of `project` in one transaction.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::NotFound`] when no row has the project's id,
-/// [`StoreError::DuplicateName`] when another project already holds the name
-/// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+/// [`StoreError::DuplicateName`] when another active project already holds the
+/// name ignoring case, and [`StoreError::Sqlite`] for any other write failure.
 pub fn update_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    rewrite_project(&tx, project)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Rewrites `project` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when no row has the project's id,
+/// [`StoreError::DuplicateName`] when another active project already holds the
+/// name ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+pub(crate) fn rewrite_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
     let id = project.id.to_string();
     let folded = project.name.to_lowercase();
-    let tx = conn.unchecked_transaction()?;
-    if project_name_taken(&tx, &folded, Some(&id))? {
+    if project_name_taken(conn, &folded, Some(&id))? {
         return Err(StoreError::DuplicateName { entity: "project" });
     }
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE projects SET name = ?1, name_folded = ?2, color = ?3, archived_at = ?4, \
              created_at = ?5 WHERE id = ?6",
@@ -73,11 +97,10 @@ pub fn update_project(conn: &Connection, project: &Project) -> Result<(), StoreE
                 id,
             ],
         )
-        .map_err(|error| write_error(error, "project", "projects_name_unique"))?;
+        .map_err(|error| write_error(error, "project", "projects.name_folded"))?;
     if changed == 0 {
         return Err(StoreError::NotFound { id });
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -100,7 +123,7 @@ pub fn all_projects(conn: &Connection) -> Result<Vec<Project>, StoreError> {
     Ok(projects)
 }
 
-/// Inserts `section`.
+/// Inserts `section` and its folded name in one transaction.
 ///
 /// # Errors
 ///
@@ -108,13 +131,26 @@ pub fn all_projects(conn: &Connection) -> Result<Vec<Project>, StoreError> {
 /// with the same name ignoring case, and [`StoreError::Sqlite`] for any other
 /// write failure, including a missing project.
 pub fn insert_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    write_section(&tx, section)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Writes `section` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::DuplicateName`] when the project already has a section
+/// with the same name ignoring case, and [`StoreError::Sqlite`] for any other
+/// write failure, including a missing project.
+pub(crate) fn write_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
     let project_id = section.project_id.to_string();
     let folded = section.name.to_lowercase();
-    let tx = conn.unchecked_transaction()?;
-    if section_name_taken(&tx, &project_id, &folded, None)? {
+    if section_name_taken(conn, &project_id, &folded, None)? {
         return Err(StoreError::DuplicateName { entity: "section" });
     }
-    tx.execute(
+    conn.execute(
         "INSERT INTO sections (id, project_id, name, name_folded, position) \
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
@@ -125,12 +161,11 @@ pub fn insert_section(conn: &Connection, section: &Section) -> Result<(), StoreE
             i64::from(section.position),
         ],
     )
-    .map_err(|error| write_error(error, "section", "sections_name_unique"))?;
-    tx.commit()?;
+    .map_err(|error| write_error(error, "section", "sections.name_folded"))?;
     Ok(())
 }
 
-/// Rewrites every non-key column of `section`.
+/// Rewrites every non-key column of `section` in one transaction.
 ///
 /// # Errors
 ///
@@ -139,14 +174,28 @@ pub fn insert_section(conn: &Connection, section: &Section) -> Result<(), StoreE
 /// with the name ignoring case, and [`StoreError::Sqlite`] for any other write
 /// failure.
 pub fn update_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    rewrite_section(&tx, section)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Rewrites `section` on `conn`, which must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when no row has the section's id,
+/// [`StoreError::DuplicateName`] when the target project already has a section
+/// with the name ignoring case, and [`StoreError::Sqlite`] for any other write
+/// failure.
+pub(crate) fn rewrite_section(conn: &Connection, section: &Section) -> Result<(), StoreError> {
     let id = section.id.to_string();
     let project_id = section.project_id.to_string();
     let folded = section.name.to_lowercase();
-    let tx = conn.unchecked_transaction()?;
-    if section_name_taken(&tx, &project_id, &folded, Some(&id))? {
+    if section_name_taken(conn, &project_id, &folded, Some(&id))? {
         return Err(StoreError::DuplicateName { entity: "section" });
     }
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE sections SET project_id = ?1, name = ?2, name_folded = ?3, position = ?4 \
              WHERE id = ?5",
@@ -158,11 +207,10 @@ pub fn update_section(conn: &Connection, section: &Section) -> Result<(), StoreE
                 id,
             ],
         )
-        .map_err(|error| write_error(error, "section", "sections_name_unique"))?;
+        .map_err(|error| write_error(error, "section", "sections.name_folded"))?;
     if changed == 0 {
         return Err(StoreError::NotFound { id });
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -182,14 +230,16 @@ pub fn all_sections(conn: &Connection) -> Result<Vec<Section>, StoreError> {
     Ok(sections)
 }
 
-/// Checks whether another project already holds `folded`, ignoring `exclude`.
+/// Checks whether another active project already holds `folded`, ignoring
+/// `exclude`. Archived projects do not reserve their names.
 fn project_name_taken(
     conn: &Connection,
     folded: &str,
     exclude: Option<&str>,
 ) -> Result<bool, StoreError> {
     let count: i64 = conn.query_row(
-        "SELECT count(*) FROM projects WHERE name_folded = ?1 AND (?2 IS NULL OR id <> ?2)",
+        "SELECT count(*) FROM projects \
+         WHERE name_folded = ?1 AND archived_at IS NULL AND (?2 IS NULL OR id <> ?2)",
         params![folded, exclude],
         |row| row.get(0),
     )?;
@@ -216,10 +266,13 @@ fn section_name_taken(
 /// Maps a unique-index violation to [`StoreError::DuplicateName`].
 ///
 /// Writes pre-check the folded name first, so this is a backstop for a
-/// constraint violation that slips past that check.
-fn write_error(error: rusqlite::Error, entity: &'static str, index: &str) -> StoreError {
-    if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error
-        && message.contains(index)
+/// constraint violation that slips past that check. SQLite reports the indexed
+/// columns (`projects.name_folded`, `sections.project_id,
+/// sections.name_folded`), not the index name.
+fn write_error(error: rusqlite::Error, entity: &'static str, columns: &str) -> StoreError {
+    if let rusqlite::Error::SqliteFailure(failure, Some(message)) = &error
+        && failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        && message.contains(columns)
     {
         return StoreError::DuplicateName { entity };
     }
@@ -326,6 +379,86 @@ mod tests {
         Project::new(name, ts(millis)).unwrap()
     }
 
+    fn unique_failure(message: &str) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            },
+            Some(message.into()),
+        )
+    }
+
+    #[test]
+    fn unique_constraint_column_text_maps_to_duplicate_name() {
+        let project = write_error(
+            unique_failure("UNIQUE constraint failed: projects.name_folded"),
+            "project",
+            "projects.name_folded",
+        );
+        assert!(matches!(
+            project,
+            StoreError::DuplicateName { entity: "project" }
+        ));
+
+        let section = write_error(
+            unique_failure("UNIQUE constraint failed: sections.project_id, sections.name_folded"),
+            "section",
+            "sections.name_folded",
+        );
+        assert!(matches!(
+            section,
+            StoreError::DuplicateName { entity: "section" }
+        ));
+    }
+
+    #[test]
+    fn another_unique_violation_is_not_a_duplicate_name() {
+        let error = write_error(
+            unique_failure("UNIQUE constraint failed: projects.id"),
+            "project",
+            "projects.name_folded",
+        );
+        assert!(matches!(error, StoreError::Sqlite(_)));
+    }
+
+    #[test]
+    fn a_real_project_unique_violation_maps_to_duplicate_name() {
+        let (_dir, conn) = open();
+        insert_project(&conn, &project("Work", 1)).unwrap();
+        let error = conn
+            .execute(
+                "INSERT INTO projects (id, name, name_folded, created_at) \
+                 VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'work', 'work', \
+                         '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            write_error(error, "project", "projects.name_folded"),
+            StoreError::DuplicateName { entity: "project" }
+        ));
+    }
+
+    #[test]
+    fn a_real_section_unique_violation_maps_to_duplicate_name() {
+        let (_dir, conn) = open();
+        let p = project("Work", 1);
+        insert_project(&conn, &p).unwrap();
+        insert_section(&conn, &Section::new(p.id, "Ops", 0).unwrap()).unwrap();
+        let error = conn
+            .execute(
+                "INSERT INTO sections (id, project_id, name, name_folded, position) \
+                 VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', ?1, 'ops', 'ops', 1)",
+                [p.id.to_string()],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            write_error(error, "section", "sections.name_folded"),
+            StoreError::DuplicateName { entity: "section" }
+        ));
+    }
+
     #[test]
     fn project_round_trips_every_field() {
         let (_dir, conn) = open();
@@ -397,6 +530,23 @@ mod tests {
         other.name = "ÉQUIPE".into();
         assert!(matches!(
             update_project(&conn, &other),
+            Err(StoreError::DuplicateName { entity: "project" })
+        ));
+    }
+
+    #[test]
+    fn archived_project_names_are_reusable() {
+        let (_dir, conn) = open();
+        let mut archived = project("Work", 1);
+        archived.archive(ts(2));
+        insert_project(&conn, &archived).unwrap();
+
+        let replacement = project("work", 3);
+        insert_project(&conn, &replacement).unwrap();
+        assert_eq!(all_projects(&conn).unwrap(), vec![archived, replacement]);
+
+        assert!(matches!(
+            insert_project(&conn, &project("WORK", 4)),
             Err(StoreError::DuplicateName { entity: "project" })
         ));
     }
