@@ -275,7 +275,8 @@ pub fn compare(a: &ScoredTask<'_>, b: &ScoredTask<'_>) -> Ordering {
 pub struct ProposalItem {
     /// The task being placed, or left out of the plan.
     pub task_id: TaskId,
-    /// Estimated minutes the task needs.
+    /// Estimated minutes the task needs. An explicit `Some(0)` is a
+    /// legitimate zero-minute item, not a missing estimate.
     pub minutes: u16,
     /// The strongest reasons for the task's planner position, as [`explain`]
     /// joins them.
@@ -305,7 +306,7 @@ pub struct BlockProposal {
 pub struct DayProposal {
     /// The day the proposal was built for.
     pub date: LocalDate,
-    /// Filled blocks in date, start, end, and id order.
+    /// Filled blocks for [`DayProposal::date`], in start, end, and id order.
     pub blocks: Vec<BlockProposal>,
     /// Every candidate the blocks did not take, in planner order.
     pub unplanned: Vec<ProposalItem>,
@@ -334,19 +335,23 @@ pub const fn task_fits(task: &Task, block: &Block) -> bool {
 /// candidate set already filtered (for example to [`State::Active`] tasks that
 /// are not snoozed). `today` and `now` are forwarded to [`score_task`].
 ///
-/// Blocks are visited in date, start, end, and id order. For each block the
-/// remaining compatible tasks are scored against that block and sorted by
-/// [`sort_key`]; the planner then walks that order and places each task whose
-/// estimate still fits the remaining minutes. A task whose estimate exceeds the
-/// block's whole capacity is recorded in [`BlockProposal::oversized`] and left
-/// available for a later, larger block. Tasks are placed at most once.
+/// Only blocks on `today` are filled; a block on another date is ignored.
+/// Blocks are visited in start, end, and id order. For each block the remaining
+/// compatible tasks are scored against that block and sorted by [`sort_key`];
+/// the planner then walks that order and places each task whose estimate still
+/// fits the remaining minutes. A task whose estimate exceeds the block's whole
+/// capacity is recorded in [`BlockProposal::oversized`] and left available for
+/// a later, larger block. Tasks are placed at most once, and duplicate ids in
+/// `tasks` are collapsed at entry, keeping the first occurrence.
 /// Everything not placed becomes [`DayProposal::unplanned`], ordered by
 /// [`sort_key`] with no block. Estimates are
 /// [`Task::estimate_min`] or, when absent, the kind's
-/// [`Kind::default_estimate_min`].
+/// [`Kind::default_estimate_min`]; an explicit `Some(0)` is a legitimate
+/// zero-minute item, not a missing estimate.
 ///
 /// The proposal is a pure function of its arguments. Sorting keys are total and
-/// output order never depends on the order of `tasks` or `blocks`.
+/// output order never depends on the input slice order; when the same id
+/// appears with different contents, the first occurrence wins.
 ///
 /// The WIP cap does not limit planning: it gates starting work through
 /// [`crate::wip::can_start`], not proposing it.
@@ -358,8 +363,17 @@ pub fn propose<S: BuildHasher>(
     now: Timestamp,
     project_idle_days: &HashMap<ProjectId, u32, S>,
 ) -> DayProposal {
-    let mut ordered_blocks: Vec<&Block> = blocks.iter().collect();
-    ordered_blocks.sort_by_key(|block| (block.date, block.start_min, block.end_min, block.id));
+    // One candidate per task id; the first occurrence wins.
+    let mut seen: HashSet<TaskId> = HashSet::new();
+    let candidates: Vec<&Task> = tasks
+        .iter()
+        .copied()
+        .filter(|task| seen.insert(task.id))
+        .collect();
+
+    let mut ordered_blocks: Vec<&Block> =
+        blocks.iter().filter(|block| block.date == today).collect();
+    ordered_blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
 
     let mut placed: HashSet<TaskId> = HashSet::new();
     let mut block_proposals = Vec::with_capacity(ordered_blocks.len());
@@ -369,18 +383,25 @@ pub fn propose<S: BuildHasher>(
         let mut used_min: u16 = 0;
         let mut items = Vec::new();
         let mut oversized = Vec::new();
+        let mut oversized_ids: HashSet<TaskId> = HashSet::new();
 
-        let mut candidates: Vec<ScoredTask<'_>> = tasks
+        let mut ranked: Vec<ScoredTask<'_>> = candidates
             .iter()
+            .copied()
             .filter(|task| !placed.contains(&task.id) && task_fits(task, block))
             .map(|task| score_task(task, today, Some(block), project_idle_days, now))
             .collect();
-        candidates.sort_by_key(|scored| sort_key(scored));
+        ranked.sort_by_key(|scored| sort_key(scored));
 
-        for scored in candidates {
+        for scored in ranked {
+            if placed.contains(&scored.task.id) {
+                continue;
+            }
             let minutes = estimate_min(scored.task);
             if minutes > capacity_min {
-                oversized.push((scored.task.id, minutes));
+                if oversized_ids.insert(scored.task.id) {
+                    oversized.push((scored.task.id, minutes));
+                }
                 continue;
             }
             let Some(total) = used_min.checked_add(minutes) else {
@@ -407,8 +428,9 @@ pub fn propose<S: BuildHasher>(
         });
     }
 
-    let mut unplanned_scored: Vec<ScoredTask<'_>> = tasks
+    let mut unplanned_scored: Vec<ScoredTask<'_>> = candidates
         .iter()
+        .copied()
         .filter(|task| !placed.contains(&task.id))
         .map(|task| score_task(task, today, None, project_idle_days, now))
         .collect();
@@ -432,20 +454,24 @@ pub fn propose<S: BuildHasher>(
 /// Finds the earliest block that can take `task`, with the minutes it would
 /// spend there.
 ///
-/// Blocks are considered in date, start, end, and id order; the first one whose
-/// kind accepts the task and whose remaining minutes are at least the task's
-/// estimate wins. `used_min` supplies the minutes already committed in each
-/// block; a block missing from the map is empty, and an absent estimate falls
-/// back to the kind's default. The map is the only source of occupancy, so a
-/// task's current block is accounted for by the caller that supplied the map.
+/// Only blocks on `date` are considered; a block on another date never matches,
+/// so callers pass the day's blocks. The first block in start, end, and id order
+/// whose kind accepts the task and whose remaining minutes are at least the
+/// task's estimate wins. `used_min` supplies the minutes already committed in
+/// each block; a block missing from the map is empty, and an absent estimate
+/// falls back to the kind's default. The map is the only source of occupancy,
+/// so a task's current block is accounted for by the caller that supplied the
+/// map.
 #[must_use]
 pub fn next_fit<S: BuildHasher>(
     blocks: &[Block],
     task: &Task,
+    date: LocalDate,
     used_min: &HashMap<BlockId, u16, S>,
 ) -> Option<(BlockId, u16)> {
-    let mut ordered_blocks: Vec<&Block> = blocks.iter().collect();
-    ordered_blocks.sort_by_key(|block| (block.date, block.start_min, block.end_min, block.id));
+    let mut ordered_blocks: Vec<&Block> =
+        blocks.iter().filter(|block| block.date == date).collect();
+    ordered_blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
     let minutes = estimate_min(task);
     ordered_blocks.into_iter().find_map(|block| {
         if !task_fits(task, block) {
@@ -457,6 +483,9 @@ pub fn next_fit<S: BuildHasher>(
 }
 
 /// Returns the minutes `task` is planned to take.
+///
+/// An explicit `Some(0)` counts as a zero-minute task; only `None` falls back
+/// to the kind's default.
 fn estimate_min(task: &Task) -> u16 {
     task.estimate_min
         .unwrap_or_else(|| task.kind.default_estimate_min())
@@ -1160,8 +1189,24 @@ mod tests {
     }
 
     #[test]
-    fn blocks_are_ordered_by_date_then_start() {
-        let later = Block::new(
+    fn blocks_are_ordered_by_start() {
+        let evening = block_at(900, 960, BlockKind::Deep);
+        let morning = block_at(540, 600, BlockKind::Deep);
+        let proposal = propose(
+            &[],
+            &[evening.clone(), morning.clone()],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+        );
+        let ids: Vec<_> = proposal.blocks.iter().map(|block| block.block_id).collect();
+        assert_eq!(ids, vec![morning.id, evening.id]);
+        assert_eq!(proposal.date, TODAY);
+    }
+
+    #[test]
+    fn blocks_on_other_dates_are_ignored() {
+        let tomorrow = Block::new(
             TODAY.saturating_add(1_i64.days()),
             540,
             600,
@@ -1170,18 +1215,88 @@ mod tests {
             ts(1),
         )
         .unwrap();
-        let evening = block_at(900, 960, BlockKind::Deep);
-        let morning = block_at(540, 600, BlockKind::Deep);
+        let tasks = vec![deep_task(30)];
         let proposal = propose(
-            &[],
-            &[evening.clone(), later.clone(), morning.clone()],
+            &refs(&tasks),
+            std::slice::from_ref(&tomorrow),
             TODAY,
             ts(1),
             &HashMap::new(),
         );
-        let ids: Vec<_> = proposal.blocks.iter().map(|block| block.block_id).collect();
-        assert_eq!(ids, vec![morning.id, evening.id, later.id]);
-        assert_eq!(proposal.date, TODAY);
+        assert_eq!(proposal.blocks.len(), 0);
+        assert_eq!(proposal.unplanned.len(), 1);
+        assert_eq!(proposal.unplanned[0].task_id, tasks[0].id);
+    }
+
+    #[test]
+    fn duplicate_task_ids_are_planned_once() {
+        let block = block_at(540, 600, BlockKind::Deep);
+
+        let fitting = deep_task(30);
+        let proposal = propose(
+            &[&fitting, &fitting],
+            std::slice::from_ref(&block),
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+        );
+        assert_eq!(proposal.blocks[0].items.len(), 1);
+        assert_eq!(proposal.blocks[0].used_min, 30);
+        assert_eq!(proposal.blocks[0].oversized.len(), 0);
+        assert_eq!(proposal.unplanned.len(), 0);
+
+        let large = deep_task(90);
+        let proposal = propose(
+            &[&large, &large],
+            std::slice::from_ref(&block),
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+        );
+        assert_eq!(proposal.blocks[0].items.len(), 0);
+        assert_eq!(proposal.blocks[0].oversized, vec![(large.id, 90)]);
+        assert_eq!(proposal.unplanned.len(), 1);
+    }
+
+    #[test]
+    fn a_task_that_misses_remaining_room_is_placed_in_a_later_block() {
+        let first = block_at(540, 600, BlockKind::Deep);
+        let second = Block::new(
+            TODAY,
+            600,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        let tasks = vec![
+            prioritized(deep_task(45), Priority::P1),
+            prioritized(deep_task(30), Priority::P2),
+        ];
+        let proposal = propose(
+            &refs(&tasks),
+            &[first, second],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+        );
+        assert_eq!(proposal.blocks[0].items.len(), 1);
+        assert_eq!(proposal.blocks[0].used_min, 45);
+        assert_eq!(proposal.blocks[0].oversized.len(), 0);
+        assert_eq!(proposal.blocks[1].items.len(), 1);
+        assert_eq!(proposal.blocks[1].items[0].task_id, tasks[1].id);
+        assert_eq!(proposal.unplanned.len(), 0);
+    }
+
+    #[test]
+    fn an_explicit_zero_estimate_is_a_zero_minute_item() {
+        let block = block_at(540, 560, BlockKind::Deep);
+        let tasks = vec![deep_task(0)];
+        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        assert_eq!(proposal.blocks[0].items.len(), 1);
+        assert_eq!(proposal.blocks[0].items[0].minutes, 0);
+        assert_eq!(proposal.blocks[0].used_min, 0);
     }
 
     #[test]
@@ -1284,7 +1399,12 @@ mod tests {
         let mut used_min = HashMap::new();
         used_min.insert(full.id, 60_u16);
         assert_eq!(
-            next_fit(&[open.clone(), reactive, full], &deep_task(15), &used_min),
+            next_fit(
+                &[open.clone(), reactive, full],
+                &deep_task(15),
+                TODAY,
+                &used_min
+            ),
             Some((open.id, 15))
         );
     }
@@ -1295,7 +1415,10 @@ mod tests {
         let reactive = block_at(600, 720, BlockKind::Reactive);
         let mut used_min = HashMap::new();
         used_min.insert(full.id, 50_u16);
-        assert_eq!(next_fit(&[full, reactive], &deep_task(15), &used_min), None);
+        assert_eq!(
+            next_fit(&[full, reactive], &deep_task(15), TODAY, &used_min),
+            None
+        );
     }
 
     #[test]
@@ -1303,8 +1426,36 @@ mod tests {
         let block = block_at(540, 560, BlockKind::Reactive);
         let task = task_of_kind(Kind::Reactive, None);
         assert_eq!(
-            next_fit(std::slice::from_ref(&block), &task, &HashMap::new()),
+            next_fit(std::slice::from_ref(&block), &task, TODAY, &HashMap::new()),
             Some((block.id, 15))
+        );
+    }
+
+    #[test]
+    fn next_fit_ignores_blocks_on_other_dates() {
+        let tomorrow = Block::new(
+            TODAY.saturating_add(1_i64.days()),
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        let today = block_at(540, 600, BlockKind::Deep);
+        let task = deep_task(15);
+        assert_eq!(
+            next_fit(
+                std::slice::from_ref(&tomorrow),
+                &task,
+                TODAY,
+                &HashMap::new()
+            ),
+            None
+        );
+        assert_eq!(
+            next_fit(&[tomorrow, today.clone()], &task, TODAY, &HashMap::new()),
+            Some((today.id, 15))
         );
     }
 
@@ -1313,7 +1464,7 @@ mod tests {
         let block = block_at(540, 600, BlockKind::Deep);
         let mut used_min = HashMap::new();
         used_min.insert(block.id, u16::MAX);
-        assert_eq!(next_fit(&[block], &deep_task(1), &used_min), None);
+        assert_eq!(next_fit(&[block], &deep_task(1), TODAY, &used_min), None);
     }
 
     fn proposal_task_strategy() -> impl Strategy<Value = Task> {
@@ -1505,18 +1656,28 @@ mod tests {
                 for &(_, minutes) in &block.oversized {
                     prop_assert!(minutes > block.capacity_min);
                 }
+                let mut oversized_ids: Vec<TaskId> =
+                    block.oversized.iter().map(|&(task_id, _)| task_id).collect();
+                let oversized_count = oversized_ids.len();
+                oversized_ids.sort_unstable();
+                oversized_ids.dedup();
+                prop_assert_eq!(oversized_ids.len(), oversized_count);
             }
 
-            let mut seen: Vec<TaskId> = proposal
+            let mut item_ids: Vec<TaskId> = proposal
                 .blocks
                 .iter()
                 .flat_map(|block| block.items.iter().map(|item| item.task_id))
                 .chain(proposal.unplanned.iter().map(|item| item.task_id))
                 .collect();
-            seen.sort_unstable();
+            let placed_count = item_ids.len();
+            item_ids.sort_unstable();
+            let mut unique = item_ids.clone();
+            unique.dedup();
+            prop_assert_eq!(unique.len(), placed_count);
             let mut expected: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
             expected.sort_unstable();
-            prop_assert_eq!(seen, expected);
+            prop_assert_eq!(item_ids, expected);
         }
 
         #[test]
