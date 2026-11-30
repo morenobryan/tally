@@ -36,6 +36,10 @@ pub enum DomainError {
         max: usize,
     },
 
+    /// A project or section name contained internal whitespace.
+    #[error("project and section names cannot contain spaces")]
+    NameContainsWhitespace,
+
     /// An action was attempted in a state that does not allow it.
     #[error("cannot {action} a task in the {state:?} state")]
     InvalidTransition {
@@ -44,6 +48,10 @@ pub enum DomainError {
         /// State the task was in when the action was refused.
         state: State,
     },
+
+    /// A started task was asked to snooze; it must be finished first.
+    #[error("cannot snooze a started task: complete or drop it first")]
+    SnoozeStarted,
 
     /// Snooze was asked to wake a task at or before the last recorded instant.
     #[error("snooze time {until} is not in the future")]

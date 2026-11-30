@@ -70,7 +70,7 @@ pub enum Command {
     SetDueToday(TaskId),
     /// Create a project.
     CreateProject {
-        /// Name, trimmed by the domain.
+        /// Name, trimmed by the domain; internal whitespace is refused.
         name: String,
     },
     /// Archive a project, keeping its tasks attached.
@@ -79,7 +79,7 @@ pub enum Command {
     CreateSection {
         /// Owning project.
         project: ProjectId,
-        /// Name, trimmed by the domain.
+        /// Name, trimmed by the domain; internal whitespace is refused.
         name: String,
     },
     /// Create a person.
@@ -284,12 +284,14 @@ impl<S: TaskSink> Controller<S> {
     /// Returns [`DomainError::EmptyTitle`] or [`DomainError::TitleTooLong`]
     /// when a capture does not produce a valid task,
     /// [`DomainError::InvalidTransition`] when a task cannot make the change,
+    /// [`DomainError::SnoozeStarted`] when a started task is asked to snooze,
     /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
     /// [`DomainError::SnoozeSchedule`] when the local wake time is unavailable,
     /// [`DomainError::NotFound`] when the task is not in the index,
     /// [`DomainError::WipLimit`] when starting would reach the cap,
     /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::DuplicateName`] when an entity name is invalid or taken,
+    /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
+    /// [`DomainError::DuplicateName`] when it is already used,
     /// [`DomainError::ProjectNotFound`] or [`DomainError::SectionNotFound`] when
     /// an assignment names an unknown entity,
     /// [`DomainError::ArchivedProject`] when a command targets an archived
@@ -459,6 +461,14 @@ impl<S: TaskSink> Controller<S> {
         now: Timestamp,
         until: Timestamp,
     ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        // R17: hiding started work would strand it outside the list with no
+        // reminder, so the person must complete or drop it first.
+        if current.started_at.is_some() {
+            return Err(DomainError::SnoozeStarted);
+        }
         self.transition(
             id,
             now,
@@ -1168,6 +1178,53 @@ mod tests {
         let events = c.sink().events();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].kind, EventKind::Snoozed);
+    }
+
+    #[test]
+    fn a_started_task_cannot_be_snoozed_and_keeps_its_wip_and_rows() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("started work".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::Start(id)).unwrap();
+        let wip_before = c.wip();
+        let rows_before = c.tasks(&q_at(clock.now)).len();
+        let events_before = c.sink().events().len();
+        let before = c.get(id).unwrap();
+
+        let err = c.dispatch(Command::Snooze {
+            id,
+            until: ts_within(date(2026, 11, 26), 9, 0),
+        });
+
+        assert_eq!(err, Err(DomainError::SnoozeStarted));
+        assert_eq!(c.wip(), wip_before);
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), rows_before);
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), events_before);
+    }
+
+    #[test]
+    fn create_project_and_section_reject_names_with_spaces() {
+        let mut c = empty_controller();
+        assert_eq!(
+            c.dispatch(Command::CreateProject {
+                name: "Deep Work".into(),
+            }),
+            Err(DomainError::NameContainsWhitespace)
+        );
+        let project = add_project(&mut c, "Work");
+        assert_eq!(
+            c.dispatch(Command::CreateSection {
+                project,
+                name: "In Progress".into(),
+            }),
+            Err(DomainError::NameContainsWhitespace)
+        );
+        assert_eq!(c.projects().len(), 1);
+        assert_eq!(c.sections().len(), 0);
     }
 
     #[test]
