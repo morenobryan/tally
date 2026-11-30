@@ -389,7 +389,7 @@ fn create_v2_fixture(path: &std::path::Path) {
         Option<&str>,
         Option<&str>,
         Option<&str>,
-    ); 12] = [
+    ); 16] = [
         (
             "01ARZ3NDEKTSV4RRFFQ69G5FC5",
             None,
@@ -497,6 +497,44 @@ fn create_v2_fixture(path: &std::path::Path) {
             None,
             None,
             Some(r#"{"name":"Élodie"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCA",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "assigned",
+            "2026-01-02T04:05:00Z",
+            None,
+            Some(r#"{"project_id":null,"section_id":null}"#),
+            Some(
+                r#"{"project_id":"01ARZ3NDEKTSV4RRFFQ69G5FB1","section_id":"01ARZ3NDEKTSV4RRFFQ69G5FB2"}"#,
+            ),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCB",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "prioritychanged",
+            "2026-01-04T07:05:00Z",
+            None,
+            Some(r#"{"priority":"P2"}"#),
+            Some(r#"{"priority":"P1"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCC",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "duechanged",
+            "2026-01-04T07:10:00Z",
+            None,
+            Some(r#"{"due_on":"2026-05-04"}"#),
+            Some(r#"{"due_on":"2026-05-05"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCD",
+            None,
+            "projectarchived",
+            "2026-06-01T00:00:00Z",
+            None,
+            None,
+            Some(r#"{"archived_at":"2026-06-01T00:00:00Z"}"#),
         ),
     ];
     for (id, task_id, kind, at, reason, before, after) in events {
@@ -1633,6 +1671,45 @@ fn v2_fixture_migrates_to_v3_without_losing_rows() {
             before: None,
             after: Some(serde_json::json!({"name": "Élodie"})),
         },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FCA".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
+            kind: EventKind::Assigned,
+            at: "2026-01-02T04:05:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"project_id": null, "section_id": null})),
+            after: Some(serde_json::json!({
+                "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+                "section_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+            })),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FCB".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap()),
+            kind: EventKind::PriorityChanged,
+            at: "2026-01-04T07:05:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"priority": "P2"})),
+            after: Some(serde_json::json!({"priority": "P1"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FCC".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap()),
+            kind: EventKind::DueChanged,
+            at: "2026-01-04T07:10:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"due_on": "2026-05-04"})),
+            after: Some(serde_json::json!({"due_on": "2026-05-05"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FCD".parse().unwrap(),
+            task_id: None,
+            kind: EventKind::ProjectArchived,
+            at: "2026-06-01T00:00:00Z".parse().unwrap(),
+            reason: None,
+            before: None,
+            after: Some(serde_json::json!({"archived_at": "2026-06-01T00:00:00Z"})),
+        },
     ];
     let expected_work = Project {
         id: "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap(),
@@ -1870,6 +1947,27 @@ fn default_template_is_seeded_once() {
         .map(|weekday| store.template_for(weekday).unwrap().len())
         .sum();
     assert_eq!(total, 20);
+}
+
+#[test]
+fn day_templates_seeds_on_first_read_and_returns_all_seven() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+
+    let templates = store.day_templates().unwrap();
+
+    assert_eq!(templates.len(), 7);
+    let wednesday = templates
+        .iter()
+        .find(|(weekday, _)| *weekday == Weekday::Wednesday)
+        .unwrap();
+    assert_eq!(wednesday.1, default_template(Weekday::Monday));
+    let saturday = templates
+        .iter()
+        .find(|(weekday, _)| *weekday == Weekday::Saturday)
+        .unwrap();
+    assert_eq!(saturday.1.len(), 0);
+    assert_eq!(store.day_templates().unwrap(), templates);
 }
 
 #[test]

@@ -313,6 +313,34 @@ impl TaskStore {
         day_repo::template_for(&self.conn, weekday)
     }
 
+    /// Seeds the default Monday-through-Friday template when none exists, then
+    /// returns every weekday's template, Monday through Sunday.
+    ///
+    /// Seeding is part of the read so a fresh vault can never look like a
+    /// weekend on a weekday. Existing rows are never changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when seeding fails and
+    /// [`StoreError::Corrupt`] when a stored template row cannot be decoded.
+    pub fn day_templates(&self) -> Result<Vec<(Weekday, Vec<TemplateBlock>)>, StoreError> {
+        self.seed_default_template_if_empty()?;
+        let weekdays = [
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
+        ];
+        let mut templates = Vec::with_capacity(weekdays.len());
+        for weekday in weekdays {
+            templates.push((weekday, self.template_for(weekday)?));
+        }
+        Ok(templates)
+    }
+
     /// Seeds the default Monday-through-Friday template when none exists.
     ///
     /// # Errors
