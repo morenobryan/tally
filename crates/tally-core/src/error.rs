@@ -95,6 +95,14 @@ pub enum DomainError {
     #[error("no section with id {0}")]
     SectionNotFound(crate::entities::SectionId),
 
+    /// A command named a block the controller does not know.
+    #[error("no block with id {0}")]
+    BlockNotFound(crate::day::BlockId),
+
+    /// A block still holds planned tasks and was not deleted.
+    #[error("a block with planned tasks cannot be deleted")]
+    BlockNotEmpty,
+
     /// A command tried to use an archived project.
     #[error("that project is archived")]
     ArchivedProject,

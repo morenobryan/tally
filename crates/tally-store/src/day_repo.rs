@@ -28,11 +28,18 @@ const END_OF_DAY: u16 = 1440;
 /// [`StoreError::SectionProjectMismatch`] when its section does not belong to
 /// its project, and [`StoreError::Sqlite`] for any other write failure.
 pub fn insert_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
-    validate_times(block)?;
     let tx = conn.unchecked_transaction()?;
-    validate_section_owner(&tx, block)?;
-    reject_overlap(&tx, block)?;
-    tx.execute(
+    write_block(&tx, block)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Inserts `block` on `conn`, which must already be inside a transaction.
+pub(crate) fn write_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
+    validate_times(block)?;
+    validate_section_owner(conn, block)?;
+    reject_overlap(conn, block)?;
+    conn.execute(
         "INSERT INTO blocks (id, date, start_min, end_min, kind, project_id, section_id, \
          flexibility, note, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -49,7 +56,6 @@ pub fn insert_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
             block.created_at.to_string(),
         ],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -64,11 +70,18 @@ pub fn insert_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
 /// section does not belong to its project, and [`StoreError::Sqlite`] for any
 /// other write failure.
 pub fn update_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
-    validate_times(block)?;
     let tx = conn.unchecked_transaction()?;
-    validate_section_owner(&tx, block)?;
-    reject_overlap(&tx, block)?;
-    let changed = tx.execute(
+    rewrite_block(&tx, block)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Rewrites `block` on `conn`, which must already be inside a transaction.
+pub(crate) fn rewrite_block(conn: &Connection, block: &Block) -> Result<(), StoreError> {
+    validate_times(block)?;
+    validate_section_owner(conn, block)?;
+    reject_overlap(conn, block)?;
+    let changed = conn.execute(
         "UPDATE blocks SET date = ?1, start_min = ?2, end_min = ?3, kind = ?4, \
          project_id = ?5, section_id = ?6, flexibility = ?7, note = ?8, created_at = ?9 \
          WHERE id = ?10",
@@ -90,8 +103,17 @@ pub fn update_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
             id: block.id.to_string(),
         });
     }
-    tx.commit()?;
     Ok(())
+}
+
+/// Returns whether a block row with `id` already exists.
+pub(crate) fn block_exists(conn: &Connection, id: BlockId) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM blocks WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 /// Deletes `id` when it holds no planned tasks.
@@ -103,7 +125,14 @@ pub fn update_block(conn: &Connection, block: &Block) -> Result<(), StoreError> 
 /// [`StoreError::Sqlite`] when the write fails.
 pub fn delete_block(conn: &Connection, id: BlockId) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
-    let populated: i64 = tx.query_row(
+    delete_block_in(&tx, id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Deletes `id` on `conn`, which must already be inside a transaction.
+pub(crate) fn delete_block_in(conn: &Connection, id: BlockId) -> Result<(), StoreError> {
+    let populated: i64 = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE block_id = ?1)",
         [id.to_string()],
         |row| row.get(0),
@@ -111,11 +140,10 @@ pub fn delete_block(conn: &Connection, id: BlockId) -> Result<(), StoreError> {
     if populated != 0 {
         return Err(StoreError::BlockNotEmpty);
     }
-    let changed = tx.execute("DELETE FROM blocks WHERE id = ?1", [id.to_string()])?;
+    let changed = conn.execute("DELETE FROM blocks WHERE id = ?1", [id.to_string()])?;
     if changed == 0 {
         return Err(StoreError::NotFound { id: id.to_string() });
     }
-    tx.commit()?;
     Ok(())
 }
 

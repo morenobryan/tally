@@ -75,6 +75,11 @@ pub enum StoreError {
     #[error("a planned order requires a block")]
     BlockOrderRequiresBlock,
 
+    /// A plan assigns two tasks to one slot, or lists a block's slots out of
+    /// order.
+    #[error("a plan assigns two tasks to the same block slot")]
+    BlockOrderConflict,
+
     /// A write targeted a row that does not exist.
     #[error("no row with id {id} exists")]
     NotFound {

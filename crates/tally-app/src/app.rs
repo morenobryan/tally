@@ -120,7 +120,8 @@ impl StartupError {
             StoreError::InvalidBlockTime
             | StoreError::BlockOverlap
             | StoreError::BlockNotEmpty
-            | StoreError::BlockOrderRequiresBlock => Self::new(
+            | StoreError::BlockOrderRequiresBlock
+            | StoreError::BlockOrderConflict => Self::new(
                 format!("Tally could not read its day plan: {error}."),
                 "Reload Tally. If the problem persists, restore the database from a backup.",
             ),
@@ -183,6 +184,9 @@ impl TallyApp {
         let persons = store
             .all_persons()
             .map_err(|error| StartupError::from_store(&error))?;
+        let blocks = store
+            .all_blocks()
+            .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
         // than blocking startup; the default cap keeps the app usable.
         let cap = parse_stored_cap(
@@ -195,6 +199,7 @@ impl TallyApp {
             projects,
             sections,
             persons,
+            blocks,
             cap,
             store,
             Box::new(SystemClock),

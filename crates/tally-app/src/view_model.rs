@@ -1668,6 +1668,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::new(cap).unwrap(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -1699,6 +1700,7 @@ mod tests {
         let controller = Controller::new(
             vec![in_alpha, in_beta, in_archived, loose],
             vec![alpha, beta, archived],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             WipCap::default(),
@@ -1877,6 +1879,7 @@ mod tests {
             vec![alpha],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -1914,6 +1917,7 @@ mod tests {
         third.due_on = Some(next);
         let controller = Controller::new(
             vec![first, second, third],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -2064,6 +2068,7 @@ mod tests {
             vec![alpha],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -2111,6 +2116,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -2152,6 +2158,7 @@ mod tests {
             vec![first, second, third, loose],
             vec![project],
             vec![later, now_section],
+            Vec::new(),
             Vec::new(),
             WipCap::default(),
             MemSink::default(),
@@ -2236,6 +2243,30 @@ mod tests {
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
             self.inner.set_setting(key, value, event)
         }
+
+        fn commit_plan(
+            &mut self,
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_plan(assignments, event)
+        }
+
+        fn commit_block(
+            &mut self,
+            block: &tally_core::Block,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_block(block, event)
+        }
+
+        fn delete_block(
+            &mut self,
+            id: tally_core::BlockId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_block(id, event)
+        }
     }
 
     #[test]
@@ -2276,6 +2307,7 @@ mod tests {
         let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
         let mut controller = Controller::new(
             tasks,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -2615,6 +2647,7 @@ mod tests {
             projects,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -2857,6 +2890,7 @@ mod tests {
             vec![work],
             vec![ops, admin],
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -2952,6 +2986,7 @@ mod tests {
             vec![work, other],
             vec![ops, admin, elsewhere],
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -3036,6 +3071,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -3062,6 +3098,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -3085,6 +3122,7 @@ mod tests {
         let mut controller = Controller::new(
             vec![fixture_task(FIRST, "first")],
             vec![work, workshop],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             WipCap::default(),
@@ -3176,6 +3214,7 @@ mod tests {
         let controller = Controller::new(
             Vec::new(),
             vec![project],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             WipCap::default(),
@@ -3436,6 +3475,7 @@ mod tests {
             vec![project],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             WipCap::default(),
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -3504,6 +3544,30 @@ mod tests {
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
             self.inner.set_setting(key, value, event)
         }
+
+        fn commit_plan(
+            &mut self,
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_plan(assignments, event)
+        }
+
+        fn commit_block(
+            &mut self,
+            block: &tally_core::Block,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_block(block, event)
+        }
+
+        fn delete_block(
+            &mut self,
+            id: tally_core::BlockId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_block(id, event)
+        }
     }
 
     #[test]
@@ -3513,6 +3577,7 @@ mod tests {
         let mut controller = Controller::new(
             Vec::new(),
             vec![project],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             WipCap::default(),
@@ -3540,6 +3605,7 @@ mod tests {
     #[test]
     fn a_failed_create_keeps_the_input_and_reports_the_error() {
         let mut controller = Controller::new(
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
