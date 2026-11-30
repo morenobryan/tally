@@ -412,14 +412,22 @@ impl<S: TaskSink> Controller<S> {
                 now,
                 EventKind::Completed,
                 Change::Completed(id),
-                Task::complete,
+                |task, now| {
+                    task.complete(now)?;
+                    task.plan(None, None, now);
+                    Ok(())
+                },
             ),
             Command::Drop(id) => self.transition(
                 id,
                 now,
                 EventKind::Dropped,
                 Change::Dropped(id),
-                Task::drop_task,
+                |task, now| {
+                    task.drop_task(now)?;
+                    task.plan(None, None, now);
+                    Ok(())
+                },
             ),
             Command::Snooze { id, until } => self.snooze(id, now, until),
             Command::SnoozeTomorrow(id) => {
@@ -608,6 +616,9 @@ impl<S: TaskSink> Controller<S> {
     fn planned_minutes(&self) -> HashMap<BlockId, u16> {
         let mut used: HashMap<BlockId, u16> = HashMap::new();
         for task in self.index.query(&all_tasks_query(self.now())) {
+            if task.is_terminal() {
+                continue;
+            }
             let Some(block_id) = task.block_id else {
                 continue;
             };
@@ -679,7 +690,7 @@ impl<S: TaskSink> Controller<S> {
         let mut used_min: u16 = 0;
         let mut next_order: u16 = 0;
         for task in self.index.query(&all_tasks_query(self.now())) {
-            if task.block_id != Some(block.block_id) {
+            if task.is_terminal() || task.block_id != Some(block.block_id) {
                 continue;
             }
             let minutes = task
@@ -3032,6 +3043,93 @@ mod tests {
                 block: block.id,
                 start_min: 600,
                 end_min: 660,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
+    }
+
+    #[test]
+    fn completing_a_planned_task_clears_its_block_and_frees_the_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P2, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![planned.clone(), loose.clone()], vec![block.clone()]);
+        assert_eq!(c.proposal(day).blocks[0].used_min, 45);
+
+        c.dispatch(Command::Complete(planned.id)).unwrap();
+
+        let done = c.get(planned.id).unwrap();
+        assert_eq!(done.state, State::Done);
+        assert_eq!(done.block_id, None);
+        assert_eq!(done.planned_order, None);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::Completed);
+        assert_eq!(
+            event.before.as_ref().unwrap()["block_id"],
+            block.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["block_id"],
+            serde_json::Value::Null
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks[0].used_min, 30);
+        assert_eq!(proposal.blocks[0].items[0].task_id, loose.id);
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
+    }
+
+    #[test]
+    fn dropping_a_planned_task_clears_its_block_and_frees_the_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P2, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![planned.clone(), loose.clone()], vec![block.clone()]);
+
+        c.dispatch(Command::Drop(planned.id)).unwrap();
+
+        let dropped = c.get(planned.id).unwrap();
+        assert_eq!(dropped.state, State::Dropped);
+        assert_eq!(dropped.block_id, None);
+        assert_eq!(dropped.planned_order, None);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::Dropped);
+        assert_eq!(
+            event.before.as_ref().unwrap()["block_id"],
+            block.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["block_id"],
+            serde_json::Value::Null
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks[0].used_min, 30);
+        assert_eq!(proposal.blocks[0].items[0].task_id, loose.id);
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
             })
             .unwrap(),
             Change::BlockMoved(block.id)
