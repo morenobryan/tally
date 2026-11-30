@@ -551,7 +551,9 @@ impl<S: TaskSink> Controller<S> {
     /// state records one undo entry from the exact before and after rows.
     /// Project, section, and person creation write no journal entry because the
     /// journal has no entity operation. [`Command::ArchiveProject`] is also not
-    /// undoable for the same reason. Automatic rollover and held expiry do not
+    /// undoable for the same reason. They still clear the redo side, because a
+    /// successful command invalidates redo even when it adds no entry.
+    /// Automatic rollover, held expiry, and template materialisation do not
     /// journal either.
     ///
     /// # Errors
@@ -585,9 +587,10 @@ impl<S: TaskSink> Controller<S> {
         let before = self.journal_snapshot(now);
         let label = cmd.undo_label();
         let result = self.dispatch_inner(cmd, now);
+        let succeeded = result.is_ok();
         // Record even a partial effect: re-flow can move some blocks and then
         // fail on a later write, and those moves must remain undoable.
-        self.record_undo(label, now, &before);
+        self.record_undo(label, now, &before, succeeded);
         result
     }
 
@@ -944,6 +947,12 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Applies one journal entry in the requested direction.
+    ///
+    /// Once the row batch and the journal flag commit, the day is normalised:
+    /// [`Controller::rollover`] clears a plan restored for a past date and
+    /// [`Controller::expire_held`] resolves a held row restored after its
+    /// expiry. Both are automatic and unjournaled, so an undo never leaves a
+    /// task stranded in an old block or an expired held row behind.
     fn apply_journal(
         &mut self,
         entry: UndoEntry,
@@ -984,10 +993,27 @@ impl<S: TaskSink> Controller<S> {
         {
             slot.undone = undone;
         }
+        self.normalize_after_journal(now);
         Ok(UndoOutcome {
             label: entry.label,
             undone,
         })
+    }
+
+    /// Applies the automatic day rules after an undo or redo commits.
+    ///
+    /// This is deliberately best-effort: the journal entry and its rows have
+    /// already been written, so a rollover or expiry failure must not turn a
+    /// successful undo into an error. The failure is reported on stderr and the
+    /// next wake tick retries the same automatic work.
+    fn normalize_after_journal(&mut self, now: Timestamp) {
+        let today = self.clock.local_calendar(now).0;
+        if let Err(error) = self.rollover(today) {
+            eprintln!("tally: could not roll over after undo: {error}");
+        }
+        if let Err(error) = self.expire_held(now) {
+            eprintln!("tally: could not expire held items after undo: {error}");
+        }
     }
 
     /// Applies journal operations to the in-memory state.
@@ -1063,10 +1089,24 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Records one journal entry when `before` differs from the current state.
-    fn record_undo(&mut self, label: &'static str, now: Timestamp, before: &JournalSnapshot) {
+    ///
+    /// A successful command always invalidates redo, even when it changed no
+    /// journalled row (creating or archiving an entity); the redo side is
+    /// cleared without adding an entry. A failed command with no effect leaves
+    /// redo alone.
+    fn record_undo(
+        &mut self,
+        label: &'static str,
+        now: Timestamp,
+        before: &JournalSnapshot,
+        succeeded: bool,
+    ) {
         let after = self.journal_snapshot(now);
         let (undo_ops, redo_ops) = journal_ops(before, &after);
         if undo_ops.is_empty() && redo_ops.is_empty() {
+            if succeeded {
+                self.clear_redo_side(label);
+            }
             return;
         }
         let entry = UndoEntry {
@@ -1089,12 +1129,7 @@ impl<S: TaskSink> Controller<S> {
                 // The new command still invalidates redo. Clear the in-memory
                 // side and make the same cleanup in the store best-effort; if
                 // the store also fails, a restart may still expose stale redo.
-                if let Err(clear_error) = self.sink.clear_redo() {
-                    eprintln!(
-                        "tally: command \"{label}\" could not clear the stored redo side: {clear_error}"
-                    );
-                }
-                self.undo.retain(|candidate| !candidate.undone);
+                self.clear_redo_side(label);
                 return;
             }
         };
@@ -1102,6 +1137,16 @@ impl<S: TaskSink> Controller<S> {
         self.undo.retain(|candidate| !candidate.undone);
         self.undo.insert(0, stored);
         self.undo.truncate(UNDO_LIMIT);
+    }
+
+    /// Drops the redo side in memory and best-effort in the store.
+    fn clear_redo_side(&mut self, label: &'static str) {
+        if let Err(clear_error) = self.sink.clear_redo() {
+            eprintln!(
+                "tally: command \"{label}\" could not clear the stored redo side: {clear_error}"
+            );
+        }
+        self.undo.retain(|candidate| !candidate.undone);
     }
 
     /// Clears every plan whose block is missing or dated before `today`.
@@ -1566,9 +1611,9 @@ impl<S: TaskSink> Controller<S> {
     /// [`ControllerSeed::templates`], so next-day defer works without the app
     /// supplying a template. A missing or empty template, such as a weekend's,
     /// returns an empty list. Every block is created through
-    /// [`Command::CreateBlock`], so it writes one [`EventKind::BlockCreated`]
-    /// and one journal entry; materialising from the Day view is a batch of
-    /// separate undoable commands rather than one grouped entry.
+    /// [`Command::CreateBlock`], so it writes one [`EventKind::BlockCreated`],
+    /// but the block is not journalled: materialisation is automatic, so it
+    /// must not enable undo, evict history, or clear a persisted redo side.
     ///
     /// This is the empty-day path: a date with any block is left alone. Defer
     /// uses [`Controller::materialise_day_repair`] instead so a partially
@@ -1579,7 +1624,7 @@ impl<S: TaskSink> Controller<S> {
     /// Returns the first error from creating a block. Blocks created before the
     /// failure stay in the store and in memory.
     pub fn materialise_day(&mut self, date: LocalDate) -> Result<Vec<BlockId>, DomainError> {
-        self.materialise_day_with(date, false, true)
+        self.materialise_day_with(date, false, false)
     }
 
     /// Materialises only the stored weekday template intervals missing from
@@ -1592,14 +1637,15 @@ impl<S: TaskSink> Controller<S> {
     /// when a custom block already occupies part of tomorrow.
     ///
     /// Every created block is a normal [`Command::CreateBlock`] with its own
-    /// event and journal entry.
+    /// event but no journal entry: the repair belongs to the enclosing held
+    /// resolution or automatic day open.
     ///
     /// # Errors
     ///
     /// Returns the first error from creating a block. Blocks created before the
     /// failure stay in the store and in memory.
     pub fn materialise_day_repair(&mut self, date: LocalDate) -> Result<Vec<BlockId>, DomainError> {
-        self.materialise_day_with(date, true, true)
+        self.materialise_day_with(date, true, false)
     }
 
     fn materialise_day_with(
@@ -1617,12 +1663,13 @@ impl<S: TaskSink> Controller<S> {
     /// Materialises `template` into `date` when the date has no blocks yet.
     ///
     /// Every entry becomes one block through the normal command path, so each
-    /// writes one [`EventKind::BlockCreated`] and one undo entry. Undoing a
-    /// materialised template therefore takes one undo per block; grouping them
-    /// into a single entry would hide the individual creations the command
-    /// path already records. A date that already has any block is left
-    /// untouched, which makes this safe to call whenever the Day view opens. An
-    /// empty template, such as a weekend's, creates nothing.
+    /// writes one [`EventKind::BlockCreated`], but nothing is journalled. This
+    /// is the automatic path used at startup, when the Day view opens, and
+    /// after a midnight rollover: undo does not restore a materialised
+    /// template, existing history is not evicted, and a persisted redo side
+    /// survives. A date that already has any block is left untouched, which
+    /// makes this safe to call whenever the Day view opens. An empty template,
+    /// such as a weekend's, creates nothing.
     ///
     /// # Errors
     ///
@@ -1634,7 +1681,7 @@ impl<S: TaskSink> Controller<S> {
         date: LocalDate,
         template: &[TemplateBlock],
     ) -> Result<Vec<BlockId>, DomainError> {
-        self.materialise_template_with(date, template, false, true)
+        self.materialise_template_with(date, template, false, false)
     }
 
     /// Materialises `template` with explicit repair and journaling policy.
@@ -2104,6 +2151,12 @@ impl<S: TaskSink> Controller<S> {
     /// start of the day. The materialised blocks are written without their own
     /// journal entries so the whole resolution remains one undo unit.
     ///
+    /// Defer and Swap also re-flow today's flexible blocks here, after the
+    /// resolution commits, rather than as a second command from the UI. The
+    /// re-flow writes its own block events but no journal entry, so the one
+    /// entry recorded by `dispatch` covers the held row, the tasks, and every
+    /// moved block; one undo restores the pre-resolution day.
+    ///
     /// A no-fit result still leaves tomorrow's repaired template in place: the
     /// held row is removed and the task stays unplanned with a notice. The
     /// blocks are not rolled back because they are useful on their own and a
@@ -2196,6 +2249,20 @@ impl<S: TaskSink> Controller<S> {
             if let Some(mut planned) = self.index.get(*task_id).cloned() {
                 planned.plan(Some(*block), Some(*order), now);
                 self.index.upsert(planned);
+            }
+        }
+        // A defer or swap changes the plan enough that flexible blocks should
+        // return to their earliest free slots. This runs inside the command's
+        // before/after snapshot, so one journal entry covers it. A re-flow
+        // failure does not undo the resolution that already committed.
+        if matches!(action, HeldResolution::Defer | HeldResolution::Swap) {
+            match self.reflow_day_report(today) {
+                Ok((_, true)) if notice.is_none() => notice = Some(REFLOW_NOTICE),
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("tally: could not re-flow the day: {error}");
+                    notice.get_or_insert(REFLOW_FAILED_NOTICE);
+                }
             }
         }
         Ok(Change::HeldResolved { id, notice })
@@ -2449,6 +2516,9 @@ impl<S: TaskSink> Controller<S> {
 
 /// Notice returned when a flexible block had no free slot during re-flow.
 const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
+
+/// Notice returned when a re-flow after a held resolution failed outright.
+const REFLOW_FAILED_NOTICE: &str = "the day could not be re-flowed";
 
 /// The mutable state an undo entry compares before and after a command.
 struct JournalSnapshot {
@@ -6259,7 +6329,9 @@ mod tests {
             id: HeldId::new(),
             task_id: incoming.id,
             arrived_at: ts(1),
-            expires_at: ts(10_000),
+            // Later than the test clock, so undo's automatic expiry leaves the
+            // restored held row in place for this test to observe.
+            expires_at: ts_within(date(2026, 11, 25), 23, 0),
             proposed_action: ProposedAction::Swap,
             created_at: ts(1),
         };
@@ -6362,6 +6434,167 @@ mod tests {
         assert_eq!(c.sink().block(first.id).unwrap(), &moved_first);
         assert_eq!(c.sink().block(second.id).unwrap(), &moved_second);
         assert_eq!(c.sink().block(committed.id).unwrap(), &committed);
+    }
+
+    #[test]
+    fn undoing_a_completion_that_reflows_the_template_restores_every_block() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 660, BlockKind::Deep);
+        let first = flexible_block_on(day, 660, 720, BlockKind::Reactive);
+        let committed_late = block_on(day, 780, 900, BlockKind::Deep);
+        let second = flexible_block_on(day, 900, 1020, BlockKind::Admin);
+        let mut planned = candidate_with_estimate("planned", Kind::Deep, 30);
+        planned.plan(Some(committed.id), Some(0), test_clock().now);
+        let originals = vec![committed, first, committed_late, second];
+        let mut c = controller_with_blocks(vec![planned.clone()], originals.clone());
+
+        c.dispatch(Command::Complete(planned.id)).unwrap();
+        let moved: Vec<(u16, u16)> = c
+            .blocks(day)
+            .iter()
+            .map(|block| (block.start_min, block.end_min))
+            .collect();
+        assert!(
+            moved.contains(&(420, 480)) && moved.contains(&(660, 780)),
+            "the completion reflows both flexible blocks: {moved:?}"
+        );
+
+        // The restored order briefly names a slot the other block still
+        // occupies; the batch may pass through it but must end non-overlapping.
+        c.undo().unwrap();
+        let restored: Vec<Block> = c.blocks(day).into_iter().cloned().collect();
+        assert_eq!(restored, originals);
+        for (index, block) in restored.iter().enumerate() {
+            assert!(
+                restored
+                    .iter()
+                    .skip(index.saturating_add(1))
+                    .all(|other| !blocks_overlap(block, other)),
+                "the restored day has no overlap"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_after_rollover_does_not_leave_a_task_in_a_past_block() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let block = block_on(day1, 540, 660, BlockKind::Deep);
+        let mut task = active_candidate("planned", Priority::P2, Kind::Deep);
+        task.plan(Some(block.id), Some(0), ts(1));
+        let clock = SharedClock::at(day1);
+        let sink = MemSink::seeded(vec![task.clone()], vec![block.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![task.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        c.dispatch(Command::SetPriority {
+            id: task.id,
+            priority: Priority::P3,
+        })
+        .unwrap();
+
+        clock.advance(ts_within(day2, 9, 0), day2);
+        assert_eq!(c.rollover(day2).unwrap(), vec![task.id]);
+        assert_eq!(
+            c.get(task.id).unwrap().block_id,
+            None,
+            "the rollover unplans it"
+        );
+
+        c.undo().unwrap();
+
+        let restored = c.get(task.id).unwrap();
+        assert_eq!(restored.priority, Priority::P2);
+        assert_eq!(
+            restored.block_id, None,
+            "undo's normalisation must not leave the plan in a past block"
+        );
+        assert_eq!(c.sink().stored(task.id).unwrap().block_id, None);
+    }
+
+    #[test]
+    fn undo_after_held_expiry_does_not_leave_a_stale_held_row() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 780, 900, BlockKind::Deep);
+        let task = active_candidate("urgent", Priority::P1, Kind::Deep);
+        let item = held_item(&task, ts_within(day, 8, 0), ts_within(day, 10, 0));
+        let clock = SharedClock::at(day);
+        let sink =
+            MemSink::seeded(vec![task.clone()], vec![block.clone()]).with_held(vec![item.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![task.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block.clone()],
+                held: vec![item.clone()],
+                cap: WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        c.dispatch(Command::ResolveHeld {
+            id: item.id,
+            action: HeldResolution::Dismiss,
+        })
+        .unwrap();
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+
+        // Undo runs after the row's expiry, so restoring it must not leave an
+        // expired item in the lane.
+        clock.advance(ts_within(day, 12, 0), day);
+        c.undo().unwrap();
+
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert!(
+            c.sink().held().is_empty(),
+            "no stale held row survives the undo"
+        );
+        assert_eq!(
+            c.get(task.id).unwrap().block_id,
+            Some(block.id),
+            "expiry defers the restored row into a live block"
+        );
+    }
+
+    #[test]
+    fn a_successful_entity_command_clears_the_redo_side_without_a_journal_entry() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c.dispatch(Command::Capture("first".into())).unwrap() else {
+            panic!("expected a capture");
+        };
+        c.dispatch(Command::Accept(id)).unwrap();
+        c.undo().unwrap();
+        assert!(c.can_redo());
+
+        c.dispatch(Command::CreateProject {
+            name: "Work".into(),
+        })
+        .unwrap();
+
+        assert!(!c.can_redo(), "a successful entity command clears redo");
+        assert!(matches!(c.redo(), Err(DomainError::NothingToRedo)));
+        assert!(
+            c.sink().journal().iter().all(|entry| !entry.undone),
+            "the store's redo side is cleared too"
+        );
     }
 
     #[test]

@@ -2104,8 +2104,11 @@ impl DayViewModel {
         None
     }
 
-    /// Resolves the selected held item, re-flows the day after a defer or swap,
-    /// and refreshes. Dismiss never re-flows: it changes no plan.
+    /// Resolves the selected held item and refreshes.
+    ///
+    /// The controller re-flows the day inside the same command for a defer or
+    /// swap, so the resolution and the moves are one undo entry. Dismiss never
+    /// re-flows: it changes no plan.
     ///
     /// Failures leave the item and its selection in place so the person can
     /// retry or choose a different action.
@@ -2127,22 +2130,6 @@ impl DayViewModel {
                 } = change
                 {
                     notice = Some(message.to_owned());
-                }
-                if matches!(action, HeldResolution::Defer | HeldResolution::Swap) {
-                    match controller.dispatch(Command::ReflowDay(self.date)) {
-                        Ok(Change::DayReflowed {
-                            notice: Some(message),
-                            ..
-                        }) => {
-                            notice.get_or_insert_with(|| message.to_owned());
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            notice.get_or_insert_with(|| {
-                                format!("could not re-flow the day: {error}")
-                            });
-                        }
-                    }
                 }
                 self.refresh(controller);
                 self.notice = notice;
