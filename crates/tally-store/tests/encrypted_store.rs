@@ -13,11 +13,12 @@
 )]
 
 use jiff::civil::Weekday;
-use tally_core::test_support::date;
+use tally_core::test_support::{FixedClock, date, ts_within};
 use tally_core::{
-    Block, BlockKind, Event, EventKind, Flexibility, HeldItem, Kind, Person, PersonId, Priority,
-    Project, ProposedAction, Section, SinkError, State, Task, TaskId, TaskSink, Timestamp,
-    UndoEntry, UndoId, UndoOp, default_template, settings_key,
+    Block, BlockKind, Change, Command, Controller, ControllerSeed, Event, EventKind, Flexibility,
+    HeldId, HeldItem, HeldResolution, Kind, Person, PersonId, Priority, Project, ProposedAction,
+    Section, SinkError, State, Task, TaskId, TaskSink, Timestamp, UndoEntry, UndoId, UndoOp,
+    WipCap, default_template, settings_key,
 };
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
@@ -574,10 +575,11 @@ fn create_v2_fixture(path: &std::path::Path) {
     conn.execute_batch("PRAGMA user_version = 2;").unwrap();
 }
 
-/// Builds a small v3 vault: a project and section, a block that focuses both,
-/// a task planned into that block, a held item, one template row, a WIP cap,
-/// and one audit event. Raw SQL only, against the shipped v3 DDL, so the
-/// migration test never leans on the code under test.
+/// Builds a realistic v3 vault: two projects (one archived), two sections, two
+/// people, two blocks, six tasks covering every state and every plan field,
+/// two held rows, two weekday templates, two settings, and the audit events a
+/// v3 binary wrote for all of it. Raw SQL only, against the shipped v3 DDL, so
+/// the migration test never leans on the code under test.
 fn create_v3_fixture(path: &std::path::Path) {
     use rusqlite::params;
 
@@ -591,9 +593,36 @@ fn create_v3_fixture(path: &std::path::Path) {
     )
     .unwrap();
     conn.execute(
+        "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at) \
+         VALUES (?1, 'Old', 'old', NULL, '2026-06-01T00:00:00Z', \
+         '2026-01-01T00:20:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FC1"],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO sections (id, project_id, name, name_folded, position) \
          VALUES (?1, ?2, 'Now', 'now', 0)",
         params!["01ARZ3NDEKTSV4RRFFQ69G5FB2", "01ARZ3NDEKTSV4RRFFQ69G5FB1"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sections (id, project_id, name, name_folded, position) \
+         VALUES (?1, ?2, 'Later', 'later', 1)",
+        params!["01ARZ3NDEKTSV4RRFFQ69G5FC2", "01ARZ3NDEKTSV4RRFFQ69G5FB1"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
+         VALUES (?1, 'Priya', 'priya', '@priya', NULL, '2026-01-01T00:00:00Z', \
+         '2026-01-01T00:00:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FB3"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
+         VALUES (?1, 'Élodie', 'élodie', NULL, 'design lead', '2026-01-01T00:10:00Z', \
+         '2026-01-06T12:05:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FC3"],
     )
     .unwrap();
     conn.execute(
@@ -609,6 +638,15 @@ fn create_v3_fixture(path: &std::path::Path) {
     )
     .unwrap();
     conn.execute(
+        "INSERT INTO blocks (id, date, start_min, end_min, kind, project_id, section_id, \
+         flexibility, note, created_at) \
+         VALUES (?1, '2026-12-01', 660, 720, 2, NULL, NULL, 1, NULL, \
+         '2026-12-01T06:00:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FD2"],
+    )
+    .unwrap();
+    // Planned, with every plan field set.
+    conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
          project_id, section_id, activated_at, block_id, planned_order) \
@@ -623,6 +661,69 @@ fn create_v3_fixture(path: &std::path::Path) {
         ],
     )
     .unwrap();
+    // Inbox with a future snooze and no plan.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Inbox thing', NULL, 'inbox', 4, 2, NULL, NULL, NULL, \
+         '2026-12-02T09:00:00Z', NULL, NULL, NULL, '2026-12-01T06:10:00Z', \
+         '2026-12-01T06:20:00Z', NULL, NULL, NULL, NULL, NULL)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FAW"],
+    )
+    .unwrap();
+    // Waiting, assigned to a project section, with a due date and estimate.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Waiting on Priya', NULL, 'waiting', 2, 1, '2026-12-03', NULL, 15, NULL, \
+         NULL, NULL, NULL, '2026-12-01T06:30:00Z', '2026-12-01T07:20:00Z', ?2, ?3, \
+         NULL, NULL, NULL)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FC2",
+        ],
+    )
+    .unwrap();
+    // Done, with start and completion instants.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Finished thing', NULL, 'done', 3, 2, NULL, NULL, 45, NULL, \
+         '2026-11-30T10:30:00Z', '2026-11-30T12:00:00Z', NULL, '2026-11-30T10:00:00Z', \
+         '2026-11-30T12:00:00Z', ?2, NULL, NULL, NULL, NULL)",
+        params!["01ARZ3NDEKTSV4RRFFQ69G5FAY", "01ARZ3NDEKTSV4RRFFQ69G5FB1"],
+    )
+    .unwrap();
+    // Dropped, with no project and no plan.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Dropped thing', NULL, 'dropped', 4, 0, NULL, NULL, NULL, NULL, \
+         NULL, NULL, '2026-11-30T13:00:00Z', '2026-11-30T12:30:00Z', \
+         '2026-11-30T13:00:00Z', NULL, NULL, NULL, NULL, NULL)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FAZ"],
+    )
+    .unwrap();
+    // A second planned task in the other block, with a deadline and estimate.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Second planned', NULL, 'active', 3, 2, NULL, '2026-12-04', 30, NULL, \
+         NULL, NULL, NULL, '2026-12-01T06:40:00Z', '2026-12-01T07:25:00Z', ?2, NULL, \
+         NULL, ?3, 0)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FBA",
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FD2",
+        ],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO held_items (id, task_id, arrived_at, expires_at, proposed_action, created_at) \
          VALUES (?1, ?2, '2026-12-01T08:05:00Z', '2026-12-01T08:35:00Z', 'swap', \
@@ -631,22 +732,257 @@ fn create_v3_fixture(path: &std::path::Path) {
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO day_templates (weekday, position, start_min, end_min, kind, flexibility) \
-         VALUES (1, 0, 540, 660, 0, 0)",
-        [],
+        "INSERT INTO held_items (id, task_id, arrived_at, expires_at, proposed_action, created_at) \
+         VALUES (?1, ?2, '2026-12-01T08:10:00Z', '2026-12-01T08:40:00Z', 'defer', \
+         '2026-12-01T08:10:00Z')",
+        params!["01ARZ3NDEKTSV4RRFFQ69G5FE2", "01ARZ3NDEKTSV4RRFFQ69G5FAX"],
     )
     .unwrap();
+    let templates: [(i64, i64, i64, i64, i64, i64); 6] = [
+        (1, 0, 540, 660, 0, 0),
+        (1, 1, 660, 720, 1, 1),
+        (1, 2, 780, 900, 0, 0),
+        (1, 3, 900, 1020, 2, 1),
+        (2, 0, 600, 660, 0, 0),
+        (2, 1, 660, 720, 2, 1),
+    ];
+    for (weekday, position, start_min, end_min, kind, flexibility) in templates {
+        conn.execute(
+            "INSERT INTO day_templates (weekday, position, start_min, end_min, kind, flexibility) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![weekday, position, start_min, end_min, kind, flexibility],
+        )
+        .unwrap();
+    }
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, '5')",
         [settings_key()],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO events (id, task_id, kind, at) \
-         VALUES (?1, ?2, 'captured', '2026-12-01T06:00:00Z')",
-        params!["01ARZ3NDEKTSV4RRFFQ69G5FF1", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        "INSERT INTO settings (key, value) VALUES ('theme', 'dark')",
+        [],
     )
     .unwrap();
+
+    let events: [(
+        &str,
+        Option<&str>,
+        &str,
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ); 22] = [
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FC5",
+            None,
+            "projectcreated",
+            "2026-01-01T00:00:00Z",
+            None,
+            None,
+            Some(r#"{"name":"Work"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FC6",
+            None,
+            "sectioncreated",
+            "2026-01-01T00:05:00Z",
+            None,
+            None,
+            Some(r#"{"name":"Now"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FC7",
+            None,
+            "personcreated",
+            "2026-01-01T00:10:00Z",
+            None,
+            None,
+            Some(r#"{"name":"Priya"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FC9",
+            None,
+            "personcreated",
+            "2026-01-01T00:15:00Z",
+            None,
+            None,
+            Some(r#"{"name":"Élodie"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FC8",
+            None,
+            "projectcreated",
+            "2026-01-01T00:20:00Z",
+            None,
+            None,
+            Some(r#"{"name":"Old"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCC",
+            None,
+            "projectarchived",
+            "2026-06-01T00:00:00Z",
+            None,
+            None,
+            Some(r#"{"archived_at":"2026-06-01T00:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB8",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAY"),
+            "completed",
+            "2026-11-30T12:00:00Z",
+            None,
+            Some(r#"{"state":"active"}"#),
+            Some(r#"{"state":"done","completed_at":"2026-11-30T12:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB9",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAZ"),
+            "dropped",
+            "2026-11-30T13:00:00Z",
+            None,
+            Some(r#"{"state":"active"}"#),
+            Some(r#"{"state":"dropped","dropped_at":"2026-11-30T13:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCF",
+            None,
+            "block_created",
+            "2026-12-01T05:00:00Z",
+            None,
+            None,
+            Some(r#"{"date":"2026-12-01","start_min":540,"end_min":660}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "captured",
+            "2026-12-01T06:00:00Z",
+            None,
+            None,
+            Some(r#"{"state":"inbox","priority":"P4"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FD3",
+            None,
+            "block_created",
+            "2026-12-01T06:00:00Z",
+            None,
+            None,
+            Some(r#"{"date":"2026-12-01","start_min":660,"end_min":720}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCA",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "assigned",
+            "2026-12-01T06:05:00Z",
+            None,
+            Some(r#"{"project_id":null,"section_id":null}"#),
+            Some(
+                r#"{"project_id":"01ARZ3NDEKTSV4RRFFQ69G5FB1","section_id":"01ARZ3NDEKTSV4RRFFQ69G5FB2"}"#,
+            ),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB6",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "started",
+            "2026-12-01T07:00:00Z",
+            None,
+            Some(r#"{"state":"active","started_at":null}"#),
+            Some(r#"{"state":"active","started_at":"2026-12-01T07:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB7",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "triaged",
+            "2026-12-01T07:05:00Z",
+            None,
+            Some(r#"{"state":"inbox"}"#),
+            Some(r#"{"state":"waiting"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCB",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "prioritychanged",
+            "2026-12-01T07:10:00Z",
+            None,
+            Some(r#"{"priority":"P3"}"#),
+            Some(r#"{"priority":"P2"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCD",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "duechanged",
+            "2026-12-01T07:15:00Z",
+            None,
+            Some(r#"{"due_on":null}"#),
+            Some(r#"{"due_on":"2026-12-03"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FCE",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "task_planned",
+            "2026-12-01T07:20:00Z",
+            None,
+            Some(r#"{"block_id":null,"planned_order":null}"#),
+            Some(r#"{"block_id":"01ARZ3NDEKTSV4RRFFQ69G5FD1","planned_order":0}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FF2",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FBA"),
+            "task_planned",
+            "2026-12-01T07:25:00Z",
+            None,
+            Some(r#"{"block_id":null,"planned_order":null}"#),
+            Some(r#"{"block_id":"01ARZ3NDEKTSV4RRFFQ69G5FD2","planned_order":0}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FBA",
+            None,
+            "settingchanged",
+            "2026-12-01T07:30:00Z",
+            None,
+            None,
+            Some(r#"{"key":"wip_cap","value":"5"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FD4",
+            None,
+            "settingchanged",
+            "2026-12-01T07:35:00Z",
+            None,
+            None,
+            Some(r#"{"key":"theme","value":"dark"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FE3",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "held_arrived",
+            "2026-12-01T08:05:00Z",
+            None,
+            None,
+            Some(r#"{"held_id":"01ARZ3NDEKTSV4RRFFQ69G5FE1","proposed_action":"swap"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FE4",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+            "held_arrived",
+            "2026-12-01T08:10:00Z",
+            None,
+            None,
+            Some(r#"{"held_id":"01ARZ3NDEKTSV4RRFFQ69G5FE2","proposed_action":"defer"}"#),
+        ),
+    ];
+    for (id, task_id, kind, at, reason, before, after) in events {
+        conn.execute(
+            "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, task_id, kind, at, reason, before, after],
+        )
+        .unwrap();
+    }
     conn.execute_batch("PRAGMA user_version = 3;").unwrap();
 }
 
@@ -2120,6 +2456,19 @@ fn block_round_trips_through_the_store_and_tasks_in_block_follow_order() {
     assert_eq!(store.all_blocks().unwrap(), vec![block]);
 }
 
+/// Builds an event with no reason and no snapshots.
+fn event_of(id: &str, task_id: Option<&str>, kind: EventKind, at: &str) -> Event {
+    Event {
+        id: id.parse().unwrap(),
+        task_id: task_id.map(|task_id| task_id.parse().unwrap()),
+        kind,
+        at: at.parse().unwrap(),
+        reason: None,
+        before: None,
+        after: None,
+    }
+}
+
 #[test]
 fn v3_fixture_migrates_to_v4_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
@@ -2129,29 +2478,382 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
     assert_eq!(store.schema_version().unwrap(), 4);
 
-    let expected_task = Task {
-        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
-        title: "Migrated v3 task".into(),
-        notes: None,
-        state: State::Active,
-        priority: Priority::P1,
-        kind: Kind::Deep,
-        project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
-        section_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap()),
-        block_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FD1".parse().unwrap()),
-        planned_order: Some(0),
-        due_on: Some("2026-12-02".parse().unwrap()),
-        deadline_on: None,
-        estimate_min: Some(90),
-        snooze_until: None,
-        started_at: None,
-        activated_at: Some("2026-12-01T07:00:00Z".parse().unwrap()),
-        completed_at: None,
-        dropped_at: None,
-        created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
-        updated_at: "2026-12-01T08:00:00Z".parse().unwrap(),
-    };
-    let expected_block = Block {
+    let expected_tasks = vec![
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap(),
+            title: "Finished thing".into(),
+            notes: None,
+            state: State::Done,
+            priority: Priority::P3,
+            kind: Kind::Admin,
+            project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: Some(45),
+            snooze_until: None,
+            started_at: Some("2026-11-30T10:30:00Z".parse().unwrap()),
+            activated_at: None,
+            completed_at: Some("2026-11-30T12:00:00Z".parse().unwrap()),
+            dropped_at: None,
+            created_at: "2026-11-30T10:00:00Z".parse().unwrap(),
+            updated_at: "2026-11-30T12:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            title: "Dropped thing".into(),
+            notes: None,
+            state: State::Dropped,
+            priority: Priority::P4,
+            kind: Kind::Deep,
+            project_id: None,
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: Some("2026-11-30T13:00:00Z".parse().unwrap()),
+            created_at: "2026-11-30T12:30:00Z".parse().unwrap(),
+            updated_at: "2026-11-30T13:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            title: "Migrated v3 task".into(),
+            notes: None,
+            state: State::Active,
+            priority: Priority::P1,
+            kind: Kind::Deep,
+            project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
+            section_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap()),
+            block_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FD1".parse().unwrap()),
+            planned_order: Some(0),
+            due_on: Some("2026-12-02".parse().unwrap()),
+            deadline_on: None,
+            estimate_min: Some(90),
+            snooze_until: None,
+            started_at: None,
+            activated_at: Some("2026-12-01T07:00:00Z".parse().unwrap()),
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T08:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            title: "Inbox thing".into(),
+            notes: None,
+            state: State::Inbox,
+            priority: Priority::P4,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: Some("2026-12-02T09:00:00Z".parse().unwrap()),
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-12-01T06:10:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T06:20:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
+            title: "Waiting on Priya".into(),
+            notes: None,
+            state: State::Waiting,
+            priority: Priority::P2,
+            kind: Kind::Reactive,
+            project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
+            section_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FC2".parse().unwrap()),
+            block_id: None,
+            planned_order: None,
+            due_on: Some("2026-12-03".parse().unwrap()),
+            deadline_on: None,
+            estimate_min: Some(15),
+            snooze_until: None,
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-12-01T06:30:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T07:20:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FBA".parse().unwrap(),
+            title: "Second planned".into(),
+            notes: None,
+            state: State::Active,
+            priority: Priority::P3,
+            kind: Kind::Admin,
+            project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
+            section_id: None,
+            block_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FD2".parse().unwrap()),
+            planned_order: Some(0),
+            due_on: None,
+            deadline_on: Some("2026-12-04".parse().unwrap()),
+            estimate_min: Some(30),
+            snooze_until: None,
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-12-01T06:40:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T07:25:00Z".parse().unwrap(),
+        },
+    ];
+    let expected_events = vec![
+        Event {
+            after: Some(serde_json::json!({"name": "Work"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FC5",
+                None,
+                EventKind::ProjectCreated,
+                "2026-01-01T00:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"name": "Now"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FC6",
+                None,
+                EventKind::SectionCreated,
+                "2026-01-01T00:05:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"name": "Priya"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FC7",
+                None,
+                EventKind::PersonCreated,
+                "2026-01-01T00:10:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"name": "Élodie"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FC9",
+                None,
+                EventKind::PersonCreated,
+                "2026-01-01T00:15:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"name": "Old"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FC8",
+                None,
+                EventKind::ProjectCreated,
+                "2026-01-01T00:20:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"archived_at": "2026-06-01T00:00:00Z"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCC",
+                None,
+                EventKind::ProjectArchived,
+                "2026-06-01T00:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "state": "done",
+                "completed_at": "2026-11-30T12:00:00Z"
+            })),
+            before: Some(serde_json::json!({"state": "active"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB8",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAY"),
+                EventKind::Completed,
+                "2026-11-30T12:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "state": "dropped",
+                "dropped_at": "2026-11-30T13:00:00Z"
+            })),
+            before: Some(serde_json::json!({"state": "active"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB9",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAZ"),
+                EventKind::Dropped,
+                "2026-11-30T13:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "date": "2026-12-01",
+                "start_min": 540,
+                "end_min": 660
+            })),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCF",
+                None,
+                EventKind::BlockCreated,
+                "2026-12-01T05:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"state": "inbox", "priority": "P4"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::Captured,
+                "2026-12-01T06:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "date": "2026-12-01",
+                "start_min": 660,
+                "end_min": 720
+            })),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FD3",
+                None,
+                EventKind::BlockCreated,
+                "2026-12-01T06:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+                "section_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+            })),
+            before: Some(serde_json::json!({"project_id": null, "section_id": null})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCA",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::Assigned,
+                "2026-12-01T06:05:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "state": "active",
+                "started_at": "2026-12-01T07:00:00Z"
+            })),
+            before: Some(serde_json::json!({"state": "active", "started_at": null})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB6",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::Started,
+                "2026-12-01T07:00:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"state": "waiting"})),
+            before: Some(serde_json::json!({"state": "inbox"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB7",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+                EventKind::Triaged,
+                "2026-12-01T07:05:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"priority": "P2"})),
+            before: Some(serde_json::json!({"priority": "P3"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCB",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+                EventKind::PriorityChanged,
+                "2026-12-01T07:10:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"due_on": "2026-12-03"})),
+            before: Some(serde_json::json!({"due_on": null})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCD",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+                EventKind::DueChanged,
+                "2026-12-01T07:15:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "block_id": "01ARZ3NDEKTSV4RRFFQ69G5FD1",
+                "planned_order": 0
+            })),
+            before: Some(serde_json::json!({"block_id": null, "planned_order": null})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FCE",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::TaskPlanned,
+                "2026-12-01T07:20:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "block_id": "01ARZ3NDEKTSV4RRFFQ69G5FD2",
+                "planned_order": 0
+            })),
+            before: Some(serde_json::json!({"block_id": null, "planned_order": null})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FF2",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FBA"),
+                EventKind::TaskPlanned,
+                "2026-12-01T07:25:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"key": "wip_cap", "value": "5"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FBA",
+                None,
+                EventKind::SettingChanged,
+                "2026-12-01T07:30:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"key": "theme", "value": "dark"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FD4",
+                None,
+                EventKind::SettingChanged,
+                "2026-12-01T07:35:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "held_id": "01ARZ3NDEKTSV4RRFFQ69G5FE1",
+                "proposed_action": "swap"
+            })),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FE3",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::HeldArrived,
+                "2026-12-01T08:05:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "held_id": "01ARZ3NDEKTSV4RRFFQ69G5FE2",
+                "proposed_action": "defer"
+            })),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FE4",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"),
+                EventKind::HeldArrived,
+                "2026-12-01T08:10:00Z",
+            )
+        },
+    ];
+    let expected_block_one = Block {
         id: "01ARZ3NDEKTSV4RRFFQ69G5FD1".parse().unwrap(),
         date: date(2026, 12, 1),
         start_min: 540,
@@ -2163,51 +2865,354 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
         note: Some("deep work".into()),
         created_at: "2026-12-01T05:00:00Z".parse().unwrap(),
     };
-    let expected_held = HeldItem {
-        id: "01ARZ3NDEKTSV4RRFFQ69G5FE1".parse().unwrap(),
-        task_id: expected_task.id,
-        arrived_at: "2026-12-01T08:05:00Z".parse().unwrap(),
-        expires_at: "2026-12-01T08:35:00Z".parse().unwrap(),
-        proposed_action: ProposedAction::Swap,
-        created_at: "2026-12-01T08:05:00Z".parse().unwrap(),
+    let expected_block_two = Block {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FD2".parse().unwrap(),
+        date: date(2026, 12, 1),
+        start_min: 660,
+        end_min: 720,
+        kind: BlockKind::Admin,
+        project_id: None,
+        section_id: None,
+        flexibility: Flexibility::Flexible,
+        note: None,
+        created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
     };
+    let expected_held = vec![
+        HeldItem {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FE1".parse().unwrap(),
+            task_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            arrived_at: "2026-12-01T08:05:00Z".parse().unwrap(),
+            expires_at: "2026-12-01T08:35:00Z".parse().unwrap(),
+            proposed_action: ProposedAction::Swap,
+            created_at: "2026-12-01T08:05:00Z".parse().unwrap(),
+        },
+        HeldItem {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FE2".parse().unwrap(),
+            task_id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
+            arrived_at: "2026-12-01T08:10:00Z".parse().unwrap(),
+            expires_at: "2026-12-01T08:40:00Z".parse().unwrap(),
+            proposed_action: ProposedAction::Defer,
+            created_at: "2026-12-01T08:10:00Z".parse().unwrap(),
+        },
+    ];
 
-    assert_eq!(store.all().unwrap(), vec![expected_task.clone()]);
-    assert_eq!(store.all_blocks().unwrap(), vec![expected_block.clone()]);
-    assert_eq!(store.held_items().unwrap(), vec![expected_held]);
-    assert_eq!(store.events().unwrap().len(), 1);
+    assert_eq!(store.all().unwrap(), expected_tasks);
+    assert_eq!(store.events().unwrap(), expected_events);
+    assert_eq!(
+        store.all_blocks().unwrap(),
+        vec![expected_block_one.clone(), expected_block_two.clone()]
+    );
+    assert_eq!(
+        store.blocks_for_date(date(2026, 12, 1)).unwrap(),
+        vec![expected_block_one.clone(), expected_block_two.clone()]
+    );
+    assert_eq!(store.held_items().unwrap(), expected_held);
+    assert_eq!(
+        store.tasks_in_block(expected_block_one.id).unwrap(),
+        vec![expected_tasks[2].clone()]
+    );
+    assert_eq!(
+        store.tasks_in_block(expected_block_two.id).unwrap(),
+        vec![expected_tasks[5].clone()]
+    );
+    let expected_old = Project {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap(),
+        name: "Old".into(),
+        color: None,
+        archived_at: Some("2026-06-01T00:00:00Z".parse().unwrap()),
+        created_at: "2026-01-01T00:20:00Z".parse().unwrap(),
+    };
+    let expected_work = Project {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap(),
+        name: "Work".into(),
+        color: Some("#3355ff".into()),
+        archived_at: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    let expected_now = Section {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap(),
+        project_id: expected_work.id,
+        name: "Now".into(),
+        position: 0,
+    };
+    let expected_later = Section {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FC2".parse().unwrap(),
+        project_id: expected_work.id,
+        name: "Later".into(),
+        position: 1,
+    };
+    let expected_priya = Person {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB3".parse::<PersonId>().unwrap(),
+        name: "Priya".into(),
+        handle: Some("@priya".into()),
+        notes: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    let expected_elodie = Person {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FC3".parse::<PersonId>().unwrap(),
+        name: "Élodie".into(),
+        handle: None,
+        notes: Some("design lead".into()),
+        created_at: "2026-01-01T00:10:00Z".parse().unwrap(),
+        updated_at: "2026-01-06T12:05:00Z".parse().unwrap(),
+    };
+    assert_eq!(
+        store.all_projects().unwrap(),
+        vec![expected_old.clone(), expected_work.clone()]
+    );
+    assert_eq!(
+        store.all_sections().unwrap(),
+        vec![expected_now.clone(), expected_later.clone()]
+    );
+    assert_eq!(
+        store.all_persons().unwrap(),
+        vec![expected_priya.clone(), expected_elodie.clone()]
+    );
     assert_eq!(
         store.get_setting(settings_key()).unwrap().as_deref(),
         Some("5")
     );
-    let templates = store.template_for(Weekday::Monday).unwrap();
-    assert_eq!(templates.len(), 1);
-    assert_eq!((templates[0].start_min, templates[0].end_min), (540, 660));
-    assert_eq!(store.template_for(Weekday::Tuesday).unwrap(), Vec::new());
+    assert_eq!(store.get_setting("theme").unwrap().as_deref(), Some("dark"));
+    let monday = vec![
+        tally_core::TemplateBlock {
+            start_min: 540,
+            end_min: 660,
+            kind: BlockKind::Deep,
+            flexibility: Flexibility::Committed,
+            position: 0,
+        },
+        tally_core::TemplateBlock {
+            start_min: 660,
+            end_min: 720,
+            kind: BlockKind::Reactive,
+            flexibility: Flexibility::Flexible,
+            position: 1,
+        },
+        tally_core::TemplateBlock {
+            start_min: 780,
+            end_min: 900,
+            kind: BlockKind::Deep,
+            flexibility: Flexibility::Committed,
+            position: 2,
+        },
+        tally_core::TemplateBlock {
+            start_min: 900,
+            end_min: 1020,
+            kind: BlockKind::Admin,
+            flexibility: Flexibility::Flexible,
+            position: 3,
+        },
+    ];
+    let tuesday = vec![
+        tally_core::TemplateBlock {
+            start_min: 600,
+            end_min: 660,
+            kind: BlockKind::Deep,
+            flexibility: Flexibility::Committed,
+            position: 0,
+        },
+        tally_core::TemplateBlock {
+            start_min: 660,
+            end_min: 720,
+            kind: BlockKind::Admin,
+            flexibility: Flexibility::Flexible,
+            position: 1,
+        },
+    ];
+    assert_eq!(store.template_for(Weekday::Monday).unwrap(), monday);
+    assert_eq!(store.template_for(Weekday::Tuesday).unwrap(), tuesday);
+    assert_eq!(store.template_for(Weekday::Wednesday).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Saturday).unwrap(), Vec::new());
     assert_eq!(store.undo_entries(50).unwrap(), Vec::new());
     drop(store);
 
-    // The migrated vault accepts a journal entry immediately.
-    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    // The migrated vault accepts a journal entry and applies its operations
+    // through the same methods the controller uses.
+    let mut store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    let inbox = store
+        .get(&"01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let mut dropped = inbox.clone();
+    dropped.state = State::Dropped;
+    dropped.dropped_at = Some("2026-12-02T06:00:00Z".parse().unwrap());
+    dropped.updated_at = "2026-12-02T06:00:00Z".parse().unwrap();
+    store.update(&dropped).unwrap();
     let entry = UndoEntry {
         id: UndoId::new(),
         seq: 0,
         at: ts(9),
-        label: "complete task".into(),
-        undo_ops: vec![UndoOp::RestoreTask(expected_task.clone())],
-        redo_ops: vec![UndoOp::DeleteTask(expected_task.id)],
+        label: "drop task".into(),
+        undo_ops: vec![UndoOp::RestoreTask(inbox.clone())],
+        redo_ops: vec![UndoOp::RestoreTask(dropped.clone())],
         undone: false,
     };
     let stored = store.push_undo(&entry).unwrap();
     assert_eq!(stored.seq, 1);
-    assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
+    store
+        .apply_ops_and_mark(stored.id, true, &stored.undo_ops)
+        .unwrap();
+    assert_eq!(store.get(&inbox.id).unwrap(), Some(inbox));
+    let mut undone_entry = stored.clone();
+    undone_entry.undone = true;
+    assert_eq!(store.undo_entries(10).unwrap(), vec![undone_entry.clone()]);
     drop(store);
 
+    // Reopening must not migrate again, rewrite rows, or disturb the journal.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), 4);
-    assert_eq!(reopened.all().unwrap(), vec![expected_task]);
-    assert_eq!(reopened.all_blocks().unwrap(), vec![expected_block]);
-    assert_eq!(reopened.undo_entries(10).unwrap(), vec![stored]);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
+    assert_eq!(
+        reopened.all_blocks().unwrap(),
+        vec![expected_block_one, expected_block_two]
+    );
+    assert_eq!(reopened.held_items().unwrap(), expected_held);
+    assert_eq!(
+        reopened.all_projects().unwrap(),
+        vec![expected_old, expected_work]
+    );
+    assert_eq!(
+        reopened.all_sections().unwrap(),
+        vec![expected_now, expected_later]
+    );
+    assert_eq!(
+        reopened.all_persons().unwrap(),
+        vec![expected_priya, expected_elodie]
+    );
+    assert_eq!(reopened.template_for(Weekday::Monday).unwrap(), monday);
+    assert_eq!(reopened.template_for(Weekday::Tuesday).unwrap(), tuesday);
+    assert_eq!(
+        reopened.get_setting(settings_key()).unwrap().as_deref(),
+        Some("5")
+    );
+    assert_eq!(reopened.undo_entries(10).unwrap(), vec![undone_entry]);
+    drop(reopened);
+
+    // A second reopen is still a no-op migration.
+    let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.all_blocks().unwrap().len(), 2);
+}
+
+#[test]
+fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let today = date(2026, 11, 26);
+    let tomorrow = date(2026, 11, 27);
+    let mut clock = FixedClock::at(today);
+    clock.advance(ts_within(today, 18, 0), today);
+
+    let full = Block::new(
+        today,
+        540,
+        660,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        ts_within(today, 8, 0),
+    )
+    .unwrap();
+    let mut blocker = Task::new("blocker", ts_within(today, 7, 0)).unwrap();
+    blocker.state = State::Active;
+    blocker.activated_at = Some(ts_within(today, 7, 0));
+    blocker.priority = Priority::P2;
+    blocker.kind = Kind::Deep;
+    blocker.estimate_min = Some(120);
+    blocker.plan(Some(full.id), Some(0), ts_within(today, 8, 0));
+    let mut incoming = Task::new("incoming", ts_within(today, 17, 0)).unwrap();
+    incoming.state = State::Active;
+    incoming.activated_at = Some(ts_within(today, 17, 0));
+    incoming.priority = Priority::P2;
+    incoming.kind = Kind::Deep;
+    incoming.estimate_min = Some(120);
+    let held = HeldItem {
+        id: HeldId::new(),
+        task_id: incoming.id,
+        arrived_at: ts_within(today, 17, 0),
+        expires_at: ts_within(today, 23, 0),
+        proposed_action: ProposedAction::Defer,
+        created_at: ts_within(today, 17, 0),
+    };
+
+    let store = {
+        let mut store = TaskStore::open(&path, &[7u8; 32]).unwrap();
+        store.insert_block(&full).unwrap();
+        store.insert(&blocker).unwrap();
+        store.insert(&incoming).unwrap();
+        store.insert_held(&held).unwrap();
+        store
+    };
+    let templates = vec![
+        (Weekday::Thursday, default_template(Weekday::Thursday)),
+        (Weekday::Friday, default_template(Weekday::Friday)),
+    ];
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks: vec![blocker.clone(), incoming.clone()],
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: vec![full.clone()],
+            held: vec![held.clone()],
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: Vec::new(),
+            templates,
+        },
+        store,
+        Box::new(clock),
+    );
+
+    assert_eq!(
+        controller
+            .dispatch(Command::ResolveHeld {
+                id: held.id,
+                action: HeldResolution::Defer,
+            })
+            .unwrap(),
+        Change::HeldResolved {
+            id: held.id,
+            notice: None,
+        }
+    );
+    assert_eq!(controller.blocks(tomorrow).len(), 4);
+    let morning = controller
+        .blocks(tomorrow)
+        .into_iter()
+        .find(|block| (block.start_min, block.end_min) == (540, 660))
+        .unwrap()
+        .id;
+    assert_eq!(controller.get(incoming.id).unwrap().block_id, Some(morning));
+    assert_eq!(controller.held(), [] as [&HeldItem; 0]);
+    assert!(controller.can_undo());
+
+    let outcome = controller.undo().unwrap();
+    assert_eq!(outcome.label, "resolve held item");
+    assert!(outcome.undone);
+    assert_eq!(controller.blocks(tomorrow), [] as [&Block; 0]);
+    assert_eq!(controller.blocks(today).len(), 1);
+    assert_eq!(controller.get(incoming.id).unwrap().block_id, None);
+    assert_eq!(controller.held().len(), 1);
+    assert_eq!(controller.held()[0].id, held.id);
+
+    let store = controller.into_sink();
+    assert_eq!(store.all_blocks().unwrap(), vec![full.clone()]);
+    assert_eq!(store.held_items().unwrap(), vec![held.clone()]);
+    assert_eq!(store.get(&incoming.id).unwrap().unwrap().block_id, None);
+    let journal = store.undo_entries(10).unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0].label, "resolve held item");
+    assert!(journal[0].undone);
+    drop(store);
+
+    let reopened = TaskStore::open(&path, &[7u8; 32]).unwrap();
+    assert_eq!(reopened.all_blocks().unwrap(), vec![full]);
+    assert_eq!(reopened.held_items().unwrap(), vec![held]);
+    assert_eq!(reopened.get(&incoming.id).unwrap().unwrap().block_id, None);
+    assert!(reopened.undo_entries(10).unwrap()[0].undone);
 }
 
 #[test]

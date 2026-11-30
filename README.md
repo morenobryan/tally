@@ -265,12 +265,20 @@ open. Held or repeated presses do not repeat the command.
 Undo covers task state, priority, due date, and project/section assignment;
 triage accept; capture; plan and block accept; block create, move, kind,
 flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
-Creating or archiving projects, sections, and people is not undoable. The
-journal keeps the newest **50** entries across restarts. Undoing moves one entry
-to the redo side; any new change clears redo. Undo and redo are atomic: if any
-row cannot be restored, nothing changes and the notice reports the error. Every
-successful undo or redo refreshes the list, sidebar, triage queue, and Day
-timeline.
+Creating projects, sections, or people, archiving a project, automatic held
+expiry, and the midnight rollover are not undoable: they write no journal entry,
+so **⌘Z** skips them and undoes the previous undoable command instead. An expiry
+that defers or dismisses an item on its own is automatic and therefore not
+undoable either.
+
+The journal is strictly LIFO and keeps the newest **50** entries across
+restarts. Undoing takes the newest entry and moves it to the redo side; redo
+takes the most recently undone entry first. Any new change clears the redo side.
+Undo and redo are atomic: if any row cannot be restored, nothing changes and the
+notice reports the error. Every successful undo or redo refreshes the list,
+sidebar, triage queue, and Day timeline. If a command commits but its journal
+append fails, the command stays applied and redo is still cleared, so a restart
+cannot replay a stale redo.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
 and no input-method composition is active; while you are typing, `⌘Z` belongs to
