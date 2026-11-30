@@ -139,13 +139,14 @@ results blocked.
 
 Start from a fresh disposable vault.
 
-- [ ] Create projects **Work** and **Personal**, and a section **Ops** inside
-      Work. Capture `Plan the offsite @work #ops !p2 /deep ~tomorrow`. The
-      title is `Plan the offsite`; the task is P2, deep, due tomorrow, in Work /
-      Ops. Both tokens are gone from the title.
-- [ ] Capture with the names in different case: `@WORK #OPS`. They resolve the
-      same way. Names compare case-insensitively across Unicode: create
-      **Équipe** and confirm `@équipe` resolves.
+- [ ] Create projects **Work** and **Personal**, and sections **Ops** and
+      **Legacy** inside Work. Capture
+      `Plan the offsite @work #ops !p2 /deep ~tomorrow`. The title is
+      `Plan the offsite`; the task is P2, deep, due tomorrow, in Work / Ops.
+      Both tokens are gone from the title.
+- [ ] Capture with the names in different case: `Plan @WORK #OPS`. They resolve
+      the same way. Names compare case-insensitively across Unicode: create
+      **Équipe** and confirm `Plan @équipe` resolves.
 - [ ] While Ops is still the only section with that name, capture `Plan #ops`
       with no `@project`: it resolves to Work / Ops and supplies Work.
 - [ ] Capture `Plan @personal #ops`: Work's section is rejected for Personal,
@@ -160,8 +161,9 @@ Start from a fresh disposable vault.
 - [ ] A title made only of resolved tokens (`@beta #ops`) is refused as an
       empty title; the draft stays in the field.
 - [ ] Finally archive Work here (the confirmation flow itself is checked in
-      item 6). Capture `Plan @work #ops`: both tokens stay in the title, because
-      capture never files into an archived project.
+      item 6). Capture `Plan @work #legacy`: both tokens stay in the title,
+      because capture never files into an archived project or its section.
+      **Legacy** is unique to Work, so the result does not depend on Beta.
 
 ## 4. Triage full pass
 
@@ -180,7 +182,9 @@ Start from a fresh disposable vault. Create project **Personal** with section
       `↑`/`↓` to highlight the match, and press `Enter`. The project line
       updates. Press `s`; the section picker lists only that project's
       sections. Choose Errands and confirm.
-- [ ] On a task with no project, press `s`: the notice reads
+- [ ] Press `Enter` to accept task 1. It leaves the inbox for **All**, the
+      remaining count drops to 4, and task 2 becomes current.
+- [ ] On task 2 (still unassigned), press `s`: the notice reads
       `pick a project first` and no picker opens.
 - [ ] Press `n`. The task disappears, the next task becomes current, and the
       count drops. The snoozed task is hidden from Inbox and All for about
@@ -189,57 +193,68 @@ Start from a fresh disposable vault. Create project **Personal** with section
       appear in **All**.
 - [ ] Press `Enter` on another task. It moves to **All** as active but is not
       started: the WIP meter does not change. Switching to All shows it.
-- [ ] Press `Esc` with no picker open: triage closes and the list shows the
-      remaining tasks with no stale selection. With a picker open, `Esc`
-      closes only the picker, then a second `Esc` leaves triage.
+- [ ] Press `p` to open the project picker, then press `Esc`: it closes only
+      the picker. Press `Esc` again with no picker open: triage closes and the
+      list shows the remaining tasks with no stale selection. Press `Tab` to
+      re-enter triage before the next step.
 - [ ] While triage is open, capture a new task with `⌥Space`. The queue
       refreshes and the new task is counted without leaving triage.
 - [ ] Hold each decision key (`Enter`, `1`–`4`, `t`, `p`, `s`, `n`, `x`) on
-      separate fresh inbox tasks. No held key should act on more than one
-      task; only navigation repeats.
-- [ ] Empty the inbox. The screen says `Inbox empty`, the remaining count is 0,
-      and `Tab` returns to the list.
+      separate fresh inbox tasks, capturing extra tasks as needed. No held key
+      should act on more than one task; only navigation repeats.
+- [ ] Empty the inbox, capturing extra tasks for the remaining decisions if
+      needed. The screen says `Inbox empty`, the remaining count is 0, and
+      `Tab` returns to the list.
 
 ## 5. WIP refusal at the cap
 
 Start from a fresh disposable vault.
 
-- [ ] The header shows `WIP 0 / 8`. Start one task with `Space`: it becomes
-      active, `started / cap` becomes `1 / 8`, and the task is durably changed
-      after relaunch.
-- [ ] Click the **−** button until the cap reaches **1**. Clicking **−** again
-      does nothing. With one task already started, select another open task and
-      press `Space`: the notice reports that 1 task is already started with a
-      cap of 1, and the second task's state and `started_at` do not change.
-- [ ] Select the started task in the list and press `Enter` to complete it. The
-      meter drops to 0 and `Space` on the previously refused task now succeeds.
-      Dropping is available only in triage, so completion is the list path that
-      lowers WIP.
+- [ ] Capture three tasks in this order: `accept-me`, `start-me`, and
+      `refuse-me`. All are open and in the inbox, and the header shows
+      `WIP 0 / 8`.
+- [ ] Press `Tab`; `accept-me` is oldest and current. Accept it with `Enter`,
+      then press `Tab` to return to the list. It is active but unstarted, and
+      WIP stays `0 / 8`.
+- [ ] Start `start-me` with `Space`: it becomes active, `started / cap` becomes
+      `1 / 8`, and the task is durably changed after relaunch.
+- [ ] Click the **-** button until the cap reaches **1**. Clicking **-** again
+      does nothing. With `start-me` still started, select `refuse-me` and press
+      `Space`: the notice reports that 1 task is already started with a cap of
+      1, and `refuse-me`'s state and `started_at` do not change.
+- [ ] Select `start-me` in the list and press `Enter` to complete it. The meter
+      drops to 0 and `Space` on `refuse-me` now succeeds. Dropping is available
+      only in triage, so completion is the list path that lowers WIP.
 - [ ] Click the **+** button past 32 and confirm the cap saturates at **32**.
-      Quit and relaunch: the chosen cap persists. Click **−** back to 1 and
+      Quit and relaunch: the chosen cap persists. Click **-** back to 1 and
       relaunch again; it persists at 1.
-- [ ] An accepted-but-unstarted task never counts: accept one inbox task
-      without starting it and confirm WIP stays 0. Waiting and terminal tasks
-      also never count; the automated tests cover those states directly.
+- [ ] `accept-me` was accepted before any start and never counted, and it still
+      does not count now. Waiting and terminal tasks also never count; the
+      automated tests cover those states directly.
 
 ## 6. Archive behaviour
 
 Start from a fresh disposable vault.
 
-- [ ] Create project **ArchiveMe** and capture a task `@archiveme` into it.
-      Confirm the project row and count in the sidebar.
+- [ ] Create project **ArchiveMe** and capture `File the report @archiveme`.
+      Confirm the project row and count in the sidebar, and confirm the token is
+      gone from the title.
 - [ ] Select ArchiveMe and choose **Archive** in the header. The confirmation
       explains that tasks stay under All and archiving cannot be undone. Cancel
       once and verify nothing changes, then confirm.
 - [ ] The project row disappears from the sidebar. Its task is still visible
       under **All**, with its project assignment intact. The project filter is
       cleared rather than left pointing at a hidden project.
-- [ ] Capture `@ArchiveMe` immediately. The token no longer resolves and stays
-      in the title; triage shows the task as `No project`.
+- [ ] Capture `Rename files @ArchiveMe` immediately. The task is created with
+      the whole draft as its title, the token no longer resolves, and triage
+      shows the task as `No project`.
+- [ ] Drop that rejected task in triage with `x` and press `Tab` to return to
+      the list, so the inbox is clear for the next capture.
 - [ ] Create a new project named `archiveme` (different case). It succeeds and
       appears in the sidebar; the archive requirement is name reuse.
-- [ ] Capture `@ArchiveMe` again. It now resolves to the new project and is
-      removed from the title; triage shows that project on the task.
+- [ ] Capture `Rename files @ArchiveMe` again. The token now resolves to the
+      new project and is removed from the title, which is just
+      `Rename files`; triage shows that project on the task.
 - [ ] Quit and relaunch. The archived project stays hidden, its old task stays
       under All, and the new project remains.
 

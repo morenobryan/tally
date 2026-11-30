@@ -217,7 +217,7 @@ repeated commands; held navigation still moves the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
-The default cap is **8**; the **−** and **+** buttons move it one step between
+The default cap is **8**; the **-** and **+** buttons move it one step between
 **1 and 32**, and the value is persisted as a setting across restarts. Pressing
 `Space` at the cap is refused with a notice and changes nothing. Completing a
 started task lowers the count immediately; dropping is available only in
