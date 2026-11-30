@@ -7,19 +7,33 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    Keystroke, ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Command, TaskId};
+use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::TallyApp;
+use crate::ui::management::management_modal;
+use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
-use crate::view_model::{TaskListRow, ViewAction, ViewKey};
+use crate::ui::triage::triage_screen;
+use crate::view_model::{
+    ManagementAction, ManagementCreated, ManagementKey, ManagementMode, SidebarKind, TaskListRow,
+    TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey,
+    management_text, route_triage_key,
+};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
+
+/// The project whose view is showing, named in the header.
+#[derive(Debug)]
+struct ProjectHeader {
+    id: ProjectId,
+    name: String,
+}
 
 /// The root view of the task-list window.
 #[derive(Debug)]
@@ -69,10 +83,29 @@ impl TaskListView {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
+        if self.app.read(cx).management.is_open() {
+            cx.stop_propagation();
+            self.on_management_key(event, cx);
+            return;
+        }
+        let triage_active = self.triage_active(cx);
         if keystroke.modifiers.platform {
-            if keystroke.key.eq_ignore_ascii_case("k") {
+            if !triage_active && keystroke.key.eq_ignore_ascii_case("k") {
                 self.apply(ViewKey::CmdK, window, cx);
             }
+            return;
+        }
+        if keystroke.key == "tab" {
+            cx.stop_propagation();
+            if !tab_should_toggle(event.is_held, native_key_is_repeat()) {
+                return;
+            }
+            self.toggle_triage(window, cx);
+            return;
+        }
+        if triage_active {
+            cx.stop_propagation();
+            self.on_triage_key(event, cx);
             return;
         }
 
@@ -82,6 +115,8 @@ impl TaskListView {
             "enter" => Some(ViewKey::Enter),
             "escape" => Some(ViewKey::Escape),
             "s" if !self.search_focused => Some(ViewKey::Snooze),
+            "x" if !self.search_focused => Some(ViewKey::Drop),
+            "space" if !self.search_focused => Some(ViewKey::Start),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
             _ => None,
@@ -97,6 +132,179 @@ impl TaskListView {
         }
     }
 
+    /// Sends one key to the management panel, or edits its name input.
+    fn on_management_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        // Modified keystrokes belong to the system or the app menu, not to the
+        // name field. Without this, Cmd+V appended "v" instead of pasting.
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+            return;
+        }
+        let key = match keystroke.key.as_str() {
+            "enter" => Some(ManagementKey::Enter),
+            "escape" => Some(ManagementKey::Escape),
+            "backspace" => Some(ManagementKey::Backspace),
+            _ => None,
+        };
+        if let Some(key) = key {
+            if matches!(key, ManagementKey::Enter | ManagementKey::Escape)
+                && (event.is_held || native_key_is_repeat())
+            {
+                return;
+            }
+            self.apply_management(key, cx);
+            return;
+        }
+        if self.app.read(cx).management.mode == ManagementMode::Closed {
+            return;
+        }
+        let Some(text) = management_text(
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers.platform,
+            keystroke.modifiers.control,
+            keystroke.modifiers.alt,
+        ) else {
+            return;
+        };
+        let changed = self.app.update(cx, |app, _| {
+            let before = app.management.input.len();
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                app.management.type_char(ch);
+            }
+            app.management.input.len() != before
+        });
+        if changed {
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
+    fn apply_management(&mut self, key: ManagementKey, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_mut()?;
+            app.management.handle_key(key, controller)
+        });
+        if let Some(action) = action {
+            self.finish_management(action, cx);
+        }
+        self.notice = self.app.read(cx).management.error().map(str::to_owned);
+        cx.notify();
+    }
+
+    /// Applies the side effects of a successful create or archive.
+    fn finish_management(&mut self, action: ManagementAction, cx: &mut Context<'_, Self>) {
+        self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            match action {
+                ManagementAction::Created(ManagementCreated::Project(id)) => {
+                    app.view_model.refresh(controller, controller.now());
+                    app.view_model
+                        .handle_sidebar(SidebarKind::Project(id), controller);
+                }
+                ManagementAction::Archived(id) => {
+                    if !app.view_model.clear_filter_if_project(id, controller) {
+                        app.view_model.refresh(controller, controller.now());
+                    }
+                }
+                ManagementAction::Created(_)
+                | ManagementAction::Closed
+                | ManagementAction::Cancelled => {
+                    app.view_model.refresh(controller, controller.now());
+                }
+            }
+        });
+        self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    fn triage_active(&self, cx: &App) -> bool {
+        self.app.read(cx).triage_active
+    }
+
+    /// Sends one key to the triage model, or edits an open picker's filter.
+    fn on_triage_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let picker_open = self.app.read(cx).triage.picker.is_some();
+        match route_triage_key(&keystroke.key, keystroke.key_char.as_deref(), picker_open) {
+            TriageInput::Command(key) => {
+                if event.is_held || native_key_is_repeat() {
+                    return;
+                }
+                self.apply_triage(key, cx);
+            }
+            TriageInput::Backspace => self.edit_picker(None, cx),
+            TriageInput::Text(text) => self.edit_picker(Some(text), cx),
+            TriageInput::Idle => {}
+        }
+    }
+
+    /// Edits the open picker's filter with typed text or a backspace.
+    fn edit_picker(&mut self, text: Option<&str>, cx: &mut Context<'_, Self>) {
+        let changed = self.app.update(cx, |app, _| {
+            let triage = &mut app.triage;
+            let before = triage.picker.as_ref().map(|picker| picker.query().len());
+            match text {
+                Some(text) => {
+                    for ch in text.chars().filter(|ch| !ch.is_control()) {
+                        triage.type_char(ch);
+                    }
+                }
+                None => triage.backspace(),
+            }
+            triage.picker.as_ref().map(|picker| picker.query().len()) != before
+        });
+        if changed {
+            self.notice = self.app.read(cx).triage.error().map(str::to_owned);
+            cx.notify();
+        }
+    }
+
+    fn apply_triage(&mut self, key: TriageKey, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_mut()?;
+            app.triage.handle(key, controller)
+        });
+        match action {
+            Some(TriageAction::Exit) => {
+                self.app.update(cx, |app, _| app.leave_triage());
+                self.search_focused = false;
+                self.notice = None;
+                self.reveal_selection(cx);
+            }
+            Some(TriageAction::Snooze(id)) => {
+                self.snooze(id, cx);
+                return;
+            }
+            Some(TriageAction::Changed) | None => {
+                self.notice = self.app.read(cx).triage.error().map(str::to_owned);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Switches screens. Triage always starts from a fresh inbox queue.
+    fn toggle_triage(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let active = self.app.update(cx, |app, _| {
+            app.toggle_triage();
+            app.triage_active
+        });
+        self.search_focused = false;
+        self.notice = if active {
+            self.app.read(cx).triage.error().map(str::to_owned)
+        } else {
+            None
+        };
+        if active {
+            window.focus(&self.focus);
+        } else {
+            self.reveal_selection(cx);
+        }
+        cx.notify();
+    }
+
     /// Sends one interpreted key to the view model and applies its answer.
     fn apply(&mut self, key: ViewKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         let search_focused = self.search_focused;
@@ -106,8 +314,16 @@ impl TaskListView {
                 .handle_key_in_mode(key, search_focused, controller)
         });
         match action {
-            Some(ViewAction::Complete(_)) => {
+            Some(ViewAction::Complete(_) | ViewAction::Drop(_) | ViewAction::Filter(_)) => {
                 self.refresh(cx);
+                return;
+            }
+            Some(ViewAction::Start(_)) => {
+                // The view model already rebuilt the rows after starting; the
+                // only view state left is the notice and the cursor.
+                self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
+                self.reveal_selection(cx);
+                cx.notify();
                 return;
             }
             Some(ViewAction::FocusSearch) => self.search_focused = true,
@@ -131,14 +347,22 @@ impl TaskListView {
         cx.notify();
     }
 
-    /// Snoozes `id` until tomorrow at 09:00, then rebuilds the visible list.
+    /// Snoozes `id` until tomorrow at 09:00, then rebuilds both screens.
     fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
         match self.app.update(cx, |app, _| {
             app.controller
                 .as_mut()
                 .map(|controller| controller.dispatch(Command::SnoozeTomorrow(id)))
         }) {
-            Some(Ok(_)) => self.refresh(cx),
+            Some(Ok(_)) => {
+                self.app.update(cx, |app, _| {
+                    app.refresh_rows();
+                    app.refresh_triage();
+                });
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+            }
             Some(Err(error)) => {
                 self.notice = Some(format!("could not snooze the task: {error}"));
                 cx.notify();
@@ -188,6 +412,88 @@ impl TaskListView {
         }
     }
 
+    /// Applies a sidebar click by changing the project filter and reloading.
+    pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_ref()?;
+            app.view_model.handle_sidebar(kind, controller)
+        });
+        if matches!(action, Some(ViewAction::Filter(_))) {
+            self.search_focused = false;
+            self.notice = None;
+            self.reveal_selection(cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens the management panel on the project tab.
+    pub(crate) fn open_projects(&mut self, cx: &mut Context<'_, Self>) {
+        self.app.update(cx, |app, _| app.management.open_projects());
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Opens the management panel on the people tab.
+    pub(crate) fn open_people(&mut self, cx: &mut Context<'_, Self>) {
+        self.app.update(cx, |app, _| app.management.open_people());
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Opens the section input for the project currently being viewed.
+    pub(crate) fn open_section(
+        &mut self,
+        project: tally_core::ProjectId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.app
+            .update(cx, |app, _| app.management.open_section(project));
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Asks for confirmation before archiving `project`.
+    pub(crate) fn request_archive(
+        &mut self,
+        project: tally_core::ProjectId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.app
+            .update(cx, |app, _| app.management.request_archive(project));
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Submits the management input; the keyboard `Enter` path.
+    pub(crate) fn submit_management(&mut self, cx: &mut Context<'_, Self>) {
+        self.apply_management(ManagementKey::Enter, cx);
+    }
+
+    /// Closes the panel or cancels a pending archive.
+    pub(crate) fn cancel_management(&mut self, cx: &mut Context<'_, Self>) {
+        self.apply_management(ManagementKey::Escape, cx);
+    }
+
+    /// Archives the project shown in the confirmation.
+    pub(crate) fn confirm_management_archive(&mut self, cx: &mut Context<'_, Self>) {
+        self.apply_management(ManagementKey::Enter, cx);
+    }
+
+    /// Moves the WIP cap by one step and reports a refusal in the notice.
+    fn adjust_cap(&mut self, delta: i8, cx: &mut Context<'_, Self>) {
+        let changed = self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_mut() else {
+                return false;
+            };
+            app.view_model.adjust_wip_cap(delta, controller)
+        });
+        self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
+        if changed {
+            self.reveal_selection(cx);
+        }
+        cx.notify();
+    }
+
     fn reveal_selection(&self, cx: &App) {
         let view_model = &self.app.read(cx).view_model;
         if let Some(index) = view_model
@@ -198,6 +504,12 @@ impl TaskListView {
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
     }
+}
+
+/// Tab toggles one screen per physical press; held and native repeats are
+/// ignored, like the other destructive commands.
+const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
+    !is_held && !native_repeat
 }
 
 impl Render for TaskListView {
@@ -211,59 +523,153 @@ impl Render for TaskListView {
             }
         }
         let theme = Theme::dark();
-        let view_model = &app.view_model;
-        let rows = Rc::clone(&view_model.display_rows);
-        let count = rows.len();
-        let selected = view_model.selected;
-        let query = view_model.query.clone();
-        let search_focused = self.search_focused;
-        let notice = self.notice.clone();
+        if app.triage_active {
+            let notice = self.notice.clone();
+            let content = app.controller.as_ref().map_or_else(
+                || {
+                    div()
+                        .text_sm()
+                        .child("Tally is quitting")
+                        .into_any_element()
+                },
+                |controller| {
+                    triage_screen(theme, &app.triage, controller, notice.as_deref())
+                        .into_any_element()
+                },
+            );
+            return div()
+                .id("tally-triage-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.text)
+                .child(content);
+        }
+        let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
+        let project_header = project_header(app, view_filter);
+        let management = management_element(app, theme, &entity);
+        let main = list_panel(
+            theme,
+            &app.view_model,
+            self.search_focused,
+            self.notice.as_deref(),
+            project_header.as_ref(),
+            self.scroll_handle.clone(),
+            entity.clone(),
+        );
 
         let mut root = div()
             .id("tally-root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .bg(theme.background)
             .text_color(theme.text)
-            .child(header(theme, count))
-            .child(search_bar(theme, &query, search_focused));
-
-        if let Some(message) = notice.as_deref() {
-            root = root.child(notice_banner(theme, message));
+            .child(sidebar(
+                theme,
+                &app.view_model.sidebar,
+                view_filter,
+                &entity,
+            ))
+            .child(main);
+        if let Some(modal) = management {
+            root = root.child(modal);
         }
-
-        if rows.is_empty() {
-            root = root.child(empty_state(theme, !query.trim().is_empty()));
-        } else {
-            root = root.child(
-                uniform_list("task-rows", count, move |range, _, _| {
-                    let start = range.start;
-                    rows.get(range)
-                        .unwrap_or_default()
-                        .iter()
-                        .enumerate()
-                        .map(|(offset, row)| {
-                            row_element(
-                                row,
-                                start + offset,
-                                selected == Some(row.id),
-                                theme,
-                                entity.clone(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .track_scroll(self.scroll_handle.clone())
-                .flex_1(),
-            );
-        }
-
-        root.child(footer(theme))
+        root
     }
+}
+
+/// Finds the project named by a project filter, for the header actions.
+fn project_header(app: &TallyApp, filter: ViewFilter) -> Option<ProjectHeader> {
+    let ViewFilter::Project(id) = filter else {
+        return None;
+    };
+    app.controller
+        .as_ref()
+        .and_then(|controller| {
+            controller
+                .projects()
+                .into_iter()
+                .find(|project| project.id == id)
+        })
+        .map(|project| ProjectHeader {
+            id: project.id,
+            name: project.name.clone(),
+        })
+}
+
+fn management_element(
+    app: &TallyApp,
+    theme: Theme,
+    entity: &Entity<TaskListView>,
+) -> Option<AnyElement> {
+    if !app.management.is_open() {
+        return None;
+    }
+    app.controller.as_ref().map(|controller| {
+        management_modal(theme, &app.management, controller, entity).into_any_element()
+    })
+}
+
+fn list_panel(
+    theme: Theme,
+    view_model: &TaskListViewModel,
+    search_focused: bool,
+    notice: Option<&str>,
+    project_header: Option<&ProjectHeader>,
+    scroll_handle: UniformListScrollHandle,
+    entity: Entity<TaskListView>,
+) -> gpui::Div {
+    let rows = Rc::clone(&view_model.display_rows);
+    let count = rows.len();
+    let selected = view_model.selected;
+    let query = view_model.query.clone();
+    let mut main = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(header(
+            theme,
+            count,
+            view_model.wip,
+            project_header,
+            entity.clone(),
+        ))
+        .child(search_bar(theme, &query, search_focused));
+    if let Some(message) = notice {
+        main = main.child(notice_banner(theme, message));
+    }
+    if rows.is_empty() {
+        main = main.child(empty_state(theme, !query.trim().is_empty()));
+    } else {
+        main = main.child(
+            uniform_list("task-rows", count, move |range, _, _| {
+                let start = range.start;
+                rows.get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, row)| {
+                        row_element(
+                            row,
+                            start + offset,
+                            selected == Some(row.id),
+                            theme,
+                            entity.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .track_scroll(scroll_handle)
+            .flex_1(),
+        );
+    }
+    main.child(footer(theme))
 }
 
 /// Renders one task row. Clicking it selects it; keys still do the work.
@@ -327,20 +733,126 @@ fn row_element(
         )
 }
 
-fn header(theme: Theme, count: usize) -> impl IntoElement {
+fn header(
+    theme: Theme,
+    count: usize,
+    wip: (u32, u8),
+    project: Option<&ProjectHeader>,
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
     let summary = match count {
         0 => "No open tasks".to_owned(),
         1 => "1 open task".to_owned(),
         count => format!("{count} open tasks"),
     };
+    let title = project.map_or_else(
+        || div().text_xl().child("Tally").into_any_element(),
+        |project| {
+            let id = project.id;
+            let archive_entity = entity.clone();
+            let section_entity = entity.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().text_xl().child(project.name.clone()))
+                .child(header_action(
+                    theme,
+                    "project-add-section",
+                    "Add section",
+                    move |cx| {
+                        section_entity.update(cx, |this, cx| this.open_section(id, cx));
+                    },
+                ))
+                .child(header_action(
+                    theme,
+                    "project-archive",
+                    "Archive",
+                    move |cx| {
+                        archive_entity.update(cx, |this, cx| this.request_archive(id, cx));
+                    },
+                ))
+                .into_any_element()
+        },
+    );
     div()
         .flex()
         .items_center()
         .justify_between()
         .px_4()
         .py_3()
-        .child(div().text_xl().child("Tally"))
-        .child(div().text_sm().text_color(theme.muted).child(summary))
+        .child(title)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(div().text_sm().text_color(theme.muted).child(summary))
+                .child(wip_meter(theme, wip, entity)),
+        )
+}
+
+fn header_action(
+    theme: Theme,
+    id: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .text_sm()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
+        .child(label)
+}
+
+/// The header's `started / cap` meter with single-step adjustments.
+fn wip_meter(
+    theme: Theme,
+    (started, cap): (u32, u8),
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(div().text_sm().text_color(theme.muted).child("WIP"))
+        .child(step_button(theme, "-", -1, entity.clone()))
+        .child(div().text_sm().child(format!("{started} / {cap}")))
+        .child(step_button(theme, "+", 1, entity))
+}
+
+fn step_button(
+    theme: Theme,
+    label: &'static str,
+    delta: i8,
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
+    div()
+        .id(if delta < 0 {
+            "wip-decrease"
+        } else {
+            "wip-increase"
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(20.0))
+        .h(px(20.0))
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.adjust_cap(delta, cx));
+        })
+        .child(div().text_sm().child(label))
 }
 
 fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
@@ -408,7 +920,22 @@ fn footer(theme: Theme) -> impl IntoElement {
         .text_sm()
         .text_color(theme.muted)
         .child("j / k or ↑ ↓ move")
+        .child("space start")
         .child("↵ complete")
         .child("s snooze")
+        .child("x drop")
+        .child("tab triage")
         .child("⌘K search")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_should_toggle;
+
+    #[test]
+    fn tab_toggles_only_on_a_fresh_press() {
+        assert!(tab_should_toggle(false, false));
+        assert!(!tab_should_toggle(true, false));
+        assert!(!tab_should_toggle(false, true));
+    }
 }

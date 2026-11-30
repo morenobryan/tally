@@ -3,9 +3,12 @@
 //! The GPUI view owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use tally_core::{Command, Controller, Priority, Query, State, Task, TaskId, TaskSink, Timestamp};
+use tally_core::{
+    Change, Command, Controller, DomainError, LocalDate, PersonId, Priority, Project, ProjectId,
+    Query, Section, SectionId, State, Task, TaskId, TaskSink, Timestamp,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The task states a fast list shows: everything still open.
@@ -39,11 +42,11 @@ impl core::fmt::Debug for TaskListRow {
 }
 
 impl TaskListRow {
-    fn from_task(task: &Task) -> Self {
+    fn from_task(task: &Task, project: Option<&str>, section: Option<&str>) -> Self {
         Self {
             id: task.id,
             title: task.title.clone(),
-            meta: meta_line(task),
+            meta: meta_line(task, project, section),
             priority: priority_label(task.priority),
         }
     }
@@ -62,13 +65,17 @@ pub(crate) enum ViewKey {
     CmdK,
     /// Clear the search and return focus to the list.
     Escape,
+    /// Start the selected task, counting it against the WIP cap.
+    Start,
     /// Hide the selected task until tomorrow at 09:00.
     Snooze,
+    /// Drop the selected task.
+    Drop,
 }
 
 impl ViewKey {
     pub(crate) const fn accepts_repeat(self) -> bool {
-        !matches!(self, Self::Enter | Self::Snooze)
+        !matches!(self, Self::Enter | Self::Snooze | Self::Start | Self::Drop)
     }
 }
 
@@ -81,10 +88,66 @@ pub(crate) enum ViewAction {
     FocusSearch,
     /// The search was cleared; focus belongs back on the list.
     ClearSearch,
+    /// Start the task with this id, counting it against the WIP cap.
+    Start(TaskId),
+    /// Keep only the tasks this filter selects.
+    Filter(ViewFilter),
     /// Snooze the task with this id until tomorrow at 09:00.
     Snooze(TaskId),
+    /// Drop the task with this id.
+    Drop(TaskId),
     /// Enter was pressed while searching: return focus to the list.
     FocusList,
+}
+
+/// Which tasks the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewFilter {
+    /// Every non-terminal task.
+    All,
+    /// Tasks waiting in the triage queue.
+    Inbox,
+    /// Non-terminal tasks due today or earlier; undated tasks are excluded.
+    Today,
+    /// Non-terminal tasks in one project.
+    Project(ProjectId),
+}
+
+/// One row in the sidebar, rebuilt on every refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarKind {
+    /// The triage queue.
+    Inbox,
+    /// Tasks due today or earlier.
+    Today,
+    /// Every open task, with no project filter.
+    All,
+    /// One non-archived project.
+    Project(ProjectId),
+}
+
+impl SidebarKind {
+    /// Returns the list filter this row chooses.
+    #[must_use]
+    pub(crate) const fn filter(self) -> ViewFilter {
+        match self {
+            Self::Inbox => ViewFilter::Inbox,
+            Self::Today => ViewFilter::Today,
+            Self::All => ViewFilter::All,
+            Self::Project(id) => ViewFilter::Project(id),
+        }
+    }
+}
+
+/// The label and open-task count shown for one sidebar row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SidebarItem {
+    /// What choosing this row does.
+    pub(crate) kind: SidebarKind,
+    /// Display name.
+    pub(crate) label: String,
+    /// Non-terminal tasks this row covers.
+    pub(crate) count: u32,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -97,8 +160,18 @@ pub(crate) struct TaskListViewModel {
     pub(crate) rows: Vec<TaskId>,
     /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
     pub(crate) display_rows: Rc<Vec<TaskListRow>>,
+    /// Which tasks the list currently shows.
+    pub(crate) view_filter: ViewFilter,
+    /// Tasks waiting in the triage queue.
+    pub(crate) inbox_count: u32,
+    /// Started tasks and the configured cap, for the WIP meter.
+    pub(crate) wip: (u32, u8),
+    /// Sidebar rows, rebuilt with the counts on every refresh.
+    pub(crate) sidebar: Rc<Vec<SidebarItem>>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
+    /// Local date the rows and badges were last built for.
+    refreshed_on: Option<LocalDate>,
     next_wake: Option<Timestamp>,
 }
 
@@ -119,8 +192,13 @@ impl TaskListViewModel {
             selected: None,
             rows: Vec::new(),
             display_rows: Rc::new(Vec::new()),
+            view_filter: ViewFilter::All,
+            inbox_count: 0,
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+            sidebar: Rc::new(Vec::new()),
             error: None,
             refreshed_at: None,
+            refreshed_on: None,
             next_wake: None,
         }
     }
@@ -134,24 +212,141 @@ impl TaskListViewModel {
         let previous = self.selected;
         let previous_index = previous.and_then(|id| self.rows.iter().position(|row| *row == id));
         let text = self.query.trim();
-        let query = Query {
+        let mut query = Query {
             states: OPEN_STATES.to_vec(),
             text: (!text.is_empty()).then(|| text.to_owned()),
-            include_snoozed: false,
-            now,
+            ..Query::new(now)
         };
-        let (tasks, next_wake) = controller.tasks_with_next_wake(&query);
+        match self.view_filter {
+            ViewFilter::Inbox => query.states = vec![State::Inbox],
+            ViewFilter::Project(id) => query.project = Some(id),
+            ViewFilter::All | ViewFilter::Today => {}
+        }
+        let (mut tasks, next_wake) = controller.tasks_with_next_wake(&query);
+        if self.view_filter == ViewFilter::Today {
+            // The index has no due-date filter; Today is due today or earlier,
+            // and undated work never belongs there.
+            let today = controller.today();
+            tasks.retain(|task| task.due_on.is_some_and(|due| due <= today));
+        }
+        if let ViewFilter::Project(id) = self.view_filter {
+            // Group by the project's section order, keeping the index order
+            // inside each section. Unsectioned work comes last. The sort is
+            // stable, so no second ordering key is needed.
+            let positions: HashMap<SectionId, u32> = controller
+                .sections()
+                .into_iter()
+                .filter(|section| section.project_id == id)
+                .map(|section| (section.id, section.position))
+                .collect();
+            tasks.sort_by_key(|task| {
+                task.section_id
+                    .and_then(|section| positions.get(&section).copied())
+                    .unwrap_or(u32::MAX)
+            });
+        }
+        // Resolve display names once per rebuild, never per frame.
+        let project_names: HashMap<ProjectId, String> = controller
+            .projects()
+            .into_iter()
+            .map(|project| (project.id, project.name.clone()))
+            .collect();
+        let section_names: HashMap<SectionId, String> = controller
+            .sections()
+            .into_iter()
+            .map(|section| (section.id, section.name.clone()))
+            .collect();
         self.refreshed_at = Some(now);
+        self.refreshed_on = Some(controller.today());
         self.next_wake = next_wake;
         self.rows = tasks.iter().map(|task| task.id).collect();
         self.display_rows = Rc::new(
             tasks
                 .iter()
-                .map(|task| TaskListRow::from_task(task))
+                .map(|task| {
+                    TaskListRow::from_task(
+                        task,
+                        task.project_id
+                            .and_then(|project| project_names.get(&project))
+                            .map(String::as_str),
+                        task.section_id
+                            .and_then(|section| section_names.get(&section))
+                            .map(String::as_str),
+                    )
+                })
                 .collect(),
         );
         self.selected = self.selection_after_refresh(previous, previous_index);
         self.error = None;
+        self.refresh_summaries(controller, now);
+    }
+
+    /// Recomputes the counts the sidebar and WIP meter show.
+    ///
+    /// These come from the controller, never from the list index in a widget.
+    fn refresh_summaries<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        self.inbox_count = count(controller.inbox_queue().len());
+        let (started, cap) = controller.wip();
+        self.wip = (started, cap.get());
+
+        // Counts must match what the corresponding filter renders: future
+        // snoozes are hidden in every list, so they are hidden here too.
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: false,
+            ..Query::new(now)
+        });
+        let all_count = count(open.len());
+        let today = controller.today();
+        let today_count = count(
+            open.iter()
+                .filter(|task| task.due_on.is_some_and(|due| due <= today))
+                .count(),
+        );
+        let mut project_counts: HashMap<ProjectId, u32> = HashMap::new();
+        for task in &open {
+            if let Some(project) = task.project_id {
+                let count = project_counts.entry(project).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+
+        let mut projects: Vec<_> = controller
+            .projects()
+            .into_iter()
+            .filter(|project| !project.is_archived())
+            .collect();
+        projects.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut sidebar: Vec<SidebarItem> = Vec::with_capacity(3 + projects.len());
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::Inbox,
+            label: "Inbox".to_owned(),
+            count: self.inbox_count,
+        });
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::Today,
+            label: "Today".to_owned(),
+            count: today_count,
+        });
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::All,
+            label: "All".to_owned(),
+            count: all_count,
+        });
+        for project in projects {
+            sidebar.push(SidebarItem {
+                kind: SidebarKind::Project(project.id),
+                label: project.name.clone(),
+                count: project_counts.get(&project.id).copied().unwrap_or(0),
+            });
+        }
+        self.sidebar = Rc::new(sidebar);
     }
 
     /// Checks time without rebuilding rows unless a boundary was crossed.
@@ -162,6 +357,9 @@ impl TaskListViewModel {
     ) -> bool {
         if self.refreshed_at.is_none_or(|previous| now < previous)
             || self.next_wake.is_some_and(|wake| now >= wake)
+            || self
+                .refreshed_on
+                .is_none_or(|day| day != controller.today())
         {
             let notice = self.error.take();
             self.refresh(controller, now);
@@ -197,6 +395,8 @@ impl TaskListViewModel {
                 None
             }
             ViewKey::Enter => self.complete_selected(controller),
+            ViewKey::Drop => self.drop_selected(controller),
+            ViewKey::Start => self.start_selected(controller),
             ViewKey::CmdK => Some(ViewAction::FocusSearch),
             ViewKey::Escape => {
                 self.query.clear();
@@ -249,6 +449,76 @@ impl TaskListViewModel {
         self.error.as_deref()
     }
 
+    /// Handles a click on one sidebar row by changing the list filter.
+    ///
+    /// Choosing the current filter again changes nothing. A filter change
+    /// clears the selection so a destructive key cannot act on a task the
+    /// person did not pick in the new view; the next arrow or click selects.
+    pub(crate) fn handle_sidebar<S: TaskSink>(
+        &mut self,
+        kind: SidebarKind,
+        controller: &Controller<S>,
+    ) -> Option<ViewAction> {
+        let filter = kind.filter();
+        if self.view_filter == filter {
+            return None;
+        }
+        self.view_filter = filter;
+        self.refresh(controller, controller.now());
+        self.selected = None;
+        Some(ViewAction::Filter(filter))
+    }
+
+    /// Leaves a project view when that project is no longer available.
+    ///
+    /// Returns whether the filter changed. Archiving the project currently
+    /// being shown falls back to All, where its tasks remain visible.
+    pub(crate) fn clear_filter_if_project<S: TaskSink>(
+        &mut self,
+        project: ProjectId,
+        controller: &Controller<S>,
+    ) -> bool {
+        if self.view_filter != ViewFilter::Project(project) {
+            return false;
+        }
+        self.view_filter = ViewFilter::All;
+        self.refresh(controller, controller.now());
+        self.selected = None;
+        true
+    }
+
+    /// Moves the WIP cap by `delta` steps, clamped to the supported range.
+    ///
+    /// Returns whether the cap changed. A refused write leaves the meter and
+    /// the stored setting untouched and records the error for the notice.
+    pub(crate) fn adjust_wip_cap<S: TaskSink>(
+        &mut self,
+        delta: i8,
+        controller: &mut Controller<S>,
+    ) -> bool {
+        let (_, cap) = self.wip;
+        let step = delta.unsigned_abs();
+        let target = if delta < 0 {
+            cap.saturating_sub(step)
+        } else {
+            cap.saturating_add(step)
+        }
+        .clamp(1, 32);
+        if target == cap {
+            return false;
+        }
+        match controller.dispatch(Command::SetWipCap(target)) {
+            Ok(_) => {
+                self.refresh(controller, controller.now());
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("could not change the WIP cap: {error}"));
+                false
+            }
+        }
+    }
+
     fn selection_after_refresh(
         &self,
         previous: Option<TaskId>,
@@ -271,10 +541,21 @@ impl TaskListViewModel {
             self.selected = None;
             return;
         }
-        let current = self
+        let Some(current) = self
             .selected
             .and_then(|id| self.rows.iter().position(|row| *row == id))
-            .unwrap_or(0);
+        else {
+            // Nothing is selected (a filter change clears it). The first move
+            // establishes the cursor at the near end; it must not also apply
+            // the delta and skip the first row.
+            let index = if delta < 0 {
+                self.rows.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.selected = self.rows.get(index).copied();
+            return;
+        };
         let last = self.rows.len().saturating_sub(1);
         let next = current.saturating_add_signed(delta).min(last);
         self.selected = self.rows.get(next).copied();
@@ -304,6 +585,40 @@ impl TaskListViewModel {
             }
         }
     }
+
+    fn drop_selected<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Drop(id)) {
+            Ok(_) => {
+                // Dropping lowers WIP and every sidebar count, so rebuild the
+                // list rather than only removing the row.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Drop(id))
+            }
+            Err(error) => {
+                self.error = Some(format!("could not drop the task: {error}"));
+                None
+            }
+        }
+    }
+
+    fn start_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Start(id)) {
+            Ok(_) => {
+                // Starting moves the task to Active and may reorder the list.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Start(id))
+            }
+            Err(error) => {
+                self.error = Some(format!("could not start the task: {error}"));
+                None
+            }
+        }
+    }
 }
 
 impl Default for TaskListViewModel {
@@ -312,7 +627,869 @@ impl Default for TaskListViewModel {
     }
 }
 
-const fn priority_label(priority: Priority) -> &'static str {
+/// Returns the text a management keystroke may insert.
+///
+/// The modal is not a general editor: modified keys such as `Cmd+V` and `Cmd+K`
+/// must not append their bare letter to the name. Only unmodified printable
+/// text is accepted.
+pub(crate) fn management_text(
+    key_char: Option<&str>,
+    command: bool,
+    control: bool,
+    alt: bool,
+) -> Option<&str> {
+    if command || control || alt {
+        return None;
+    }
+    key_char.filter(|text| text.chars().any(|ch| !ch.is_control()))
+}
+
+/// Which management panel is open, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementMode {
+    /// No management panel is showing.
+    Closed,
+    /// Create a project, or a section when a target project is set.
+    Projects,
+    /// List and create people.
+    People,
+}
+
+/// A project waiting for the person to confirm archiving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// Project that would be archived.
+    pub(crate) project: ProjectId,
+}
+
+/// One keystroke the management panel understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementKey {
+    /// Submit the input, or confirm a pending archive.
+    Enter,
+    /// Close the panel, or cancel a pending archive.
+    Escape,
+    /// Remove the last grapheme from the input.
+    Backspace,
+}
+
+/// An entity that a successful submit created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementCreated {
+    /// A project was created.
+    Project(ProjectId),
+    /// A section was created.
+    Section(SectionId),
+    /// A person was created.
+    Person(PersonId),
+}
+
+/// What the view should do after a management key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementAction {
+    /// An entity was created.
+    Created(ManagementCreated),
+    /// The named project was archived.
+    Archived(ProjectId),
+    /// The panel was dismissed.
+    Closed,
+    /// A pending archive was dismissed without changing anything.
+    Cancelled,
+}
+
+/// The project, section, and people modal, without any GUI types.
+///
+/// Project creation opens from the sidebar; [`open_section`](Self::open_section)
+/// narrows the same panel to one project. A failed submit leaves the panel
+/// open with the input intact so the person can correct the name.
+pub(crate) struct ManagementViewModel {
+    /// Which panel is showing.
+    pub(crate) mode: ManagementMode,
+    /// New project, section, or person name.
+    pub(crate) input: String,
+    /// Message from the most recent refusal.
+    pub(crate) error: Option<String>,
+    /// Project waiting for an archive confirmation.
+    pub(crate) confirm: Option<Confirm>,
+    target: Option<ProjectId>,
+    created: Option<ManagementCreated>,
+}
+
+impl core::fmt::Debug for ManagementViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ManagementViewModel")
+            .field("mode", &self.mode)
+            .field("confirm", &self.confirm)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ManagementViewModel {
+    /// Builds a closed panel.
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            mode: ManagementMode::Closed,
+            input: String::new(),
+            error: None,
+            confirm: None,
+            target: None,
+            created: None,
+        }
+    }
+
+    /// Opens the panel on project creation.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn projects() -> Self {
+        let mut panel = Self::new();
+        panel.open_projects();
+        panel
+    }
+
+    /// Opens the panel on the people list.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn people() -> Self {
+        let mut panel = Self::new();
+        panel.open_people();
+        panel
+    }
+
+    /// Shows the project tab with a blank new-project input.
+    pub(crate) fn open_projects(&mut self) {
+        self.mode = ManagementMode::Projects;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Shows the section input for `project`.
+    pub(crate) fn open_section(&mut self, project: ProjectId) {
+        self.open_projects();
+        self.target = Some(project);
+    }
+
+    /// Shows the people tab with a blank new-person input.
+    pub(crate) fn open_people(&mut self) {
+        self.mode = ManagementMode::People;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Closes the panel and discards the draft.
+    pub(crate) fn close(&mut self) {
+        self.mode = ManagementMode::Closed;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Returns the project a section is being added to, if any.
+    #[must_use]
+    pub(crate) const fn target(&self) -> Option<ProjectId> {
+        self.target
+    }
+
+    /// Returns whether the panel or an archive confirmation is showing.
+    #[must_use]
+    pub(crate) const fn is_open(&self) -> bool {
+        self.confirm.is_some() || !matches!(self.mode, ManagementMode::Closed)
+    }
+
+    /// Dispatches the create command for the current tab and input.
+    ///
+    /// On success the panel closes and [`created`](Self::created) names the new
+    /// entity. On failure the controller's message is shown inline and the
+    /// input is kept, so a duplicate or invalid name can be corrected.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message when the controller refuses the command.
+    pub(crate) fn submit<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Result<(), String> {
+        let (entity, command) = match self.mode {
+            ManagementMode::Closed => {
+                return Err("no management panel is open".to_owned());
+            }
+            ManagementMode::People => (
+                "person",
+                Command::CreatePerson {
+                    name: self.input.clone(),
+                    handle: None,
+                },
+            ),
+            ManagementMode::Projects => match self.target {
+                Some(project) => (
+                    "section",
+                    Command::CreateSection {
+                        project,
+                        name: self.input.clone(),
+                    },
+                ),
+                None => (
+                    "project",
+                    Command::CreateProject {
+                        name: self.input.clone(),
+                    },
+                ),
+            },
+        };
+        match controller.dispatch(command) {
+            Ok(change) => {
+                let created = match change {
+                    Change::ProjectCreated(id) => ManagementCreated::Project(id),
+                    Change::SectionCreated(id) => ManagementCreated::Section(id),
+                    Change::PersonCreated(id) => ManagementCreated::Person(id),
+                    _ => {
+                        let message = format!("unexpected change while creating a {entity}");
+                        self.error = Some(message.clone());
+                        return Err(message);
+                    }
+                };
+                self.created = Some(created);
+                self.mode = ManagementMode::Closed;
+                self.input.clear();
+                self.error = None;
+                self.target = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = create_failure(entity, &error);
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Asks for confirmation before archiving `project`.
+    pub(crate) fn request_archive(&mut self, project: ProjectId) {
+        self.confirm = Some(Confirm { project });
+        self.error = None;
+    }
+
+    /// Archives the confirmed project, keeping its tasks attached.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message and keeps the confirmation open when the
+    /// controller refuses the write.
+    pub(crate) fn archive<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Result<(), String> {
+        let Some(confirm) = self.confirm else {
+            return Err("no project is waiting to be archived".to_owned());
+        };
+        match controller.dispatch(Command::ArchiveProject(confirm.project)) {
+            Ok(_) => {
+                self.confirm = None;
+                self.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("could not archive the project: {error}");
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Handles one key and reports what the view should do next.
+    pub(crate) fn handle_key<S: TaskSink>(
+        &mut self,
+        key: ManagementKey,
+        controller: &mut Controller<S>,
+    ) -> Option<ManagementAction> {
+        match key {
+            ManagementKey::Enter => {
+                if let Some(confirm) = self.confirm {
+                    self.archive(controller)
+                        .ok()
+                        .map(|()| ManagementAction::Archived(confirm.project))
+                } else {
+                    self.submit(controller)
+                        .ok()
+                        .and_then(|()| self.created.map(ManagementAction::Created))
+                }
+            }
+            ManagementKey::Escape => {
+                if self.confirm.take().is_some() {
+                    self.error = None;
+                    Some(ManagementAction::Cancelled)
+                } else if self.mode == ManagementMode::Closed {
+                    None
+                } else {
+                    self.close();
+                    Some(ManagementAction::Closed)
+                }
+            }
+            ManagementKey::Backspace => {
+                self.backspace();
+                None
+            }
+        }
+    }
+
+    /// Appends a typed character to the input and drops a stale error.
+    pub(crate) fn type_char(&mut self, ch: char) {
+        self.input.push(ch);
+        self.error = None;
+    }
+
+    /// Removes the last grapheme from the input and drops a stale error.
+    pub(crate) fn backspace(&mut self) {
+        if let Some((offset, _)) = self.input.grapheme_indices(true).next_back() {
+            self.input.truncate(offset);
+        }
+        self.error = None;
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+impl Default for ManagementViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Formats a refused create without hiding a domain duplicate behind a
+/// persistence-wrapped generic message.
+fn create_failure(entity: &str, error: &DomainError) -> String {
+    match error {
+        DomainError::DuplicateName { .. } => error.to_string(),
+        _ => format!("could not create the {entity}: {error}"),
+    }
+}
+
+/// One keystroke the triage screen understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriageKey {
+    /// Accept the current inbox task into the active list.
+    Accept,
+    /// Drop the current inbox task.
+    Drop,
+    /// Snooze the current task until tomorrow at 09:00.
+    Snooze,
+    /// Set the current task's due date to today.
+    DueToday,
+    /// Set the current task's priority.
+    Priority(Priority),
+    /// Open the project picker.
+    Project,
+    /// Open the section picker for the task's project.
+    Section,
+    /// Move the picker highlight down one match, clamped at the last row.
+    PickerDown,
+    /// Move the picker highlight up one match, clamped at the first row.
+    PickerUp,
+    /// Close a picker, or leave triage when no picker is open.
+    Escape,
+}
+
+/// What a triage keystroke should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriageInput<'a> {
+    /// Run a triage command.
+    Command(TriageKey),
+    /// Delete the last grapheme from an open picker's filter.
+    Backspace,
+    /// Append printable text to an open picker's filter.
+    Text(&'a str),
+    /// The key means nothing in the current screen state.
+    Idle,
+}
+
+/// Routes one triage keystroke.
+///
+/// While a picker is open, printable characters always belong to its filter,
+/// even when the same character is a triage shortcut with the picker closed.
+/// `Enter`, `Escape`, `Up`, `Down`, and `Backspace` remain picker controls.
+/// Otherwise the usual triage shortcuts apply and printable text does nothing.
+pub(crate) fn route_triage_key<'a>(
+    key: &str,
+    key_char: Option<&'a str>,
+    picker_open: bool,
+) -> TriageInput<'a> {
+    if picker_open {
+        if key == "backspace" {
+            return TriageInput::Backspace;
+        }
+        if let Some(text) = key_char.filter(|text| text.chars().any(|ch| !ch.is_control())) {
+            return TriageInput::Text(text);
+        }
+        return match key {
+            "enter" => TriageInput::Command(TriageKey::Accept),
+            "escape" => TriageInput::Command(TriageKey::Escape),
+            "down" => TriageInput::Command(TriageKey::PickerDown),
+            "up" => TriageInput::Command(TriageKey::PickerUp),
+            _ => TriageInput::Idle,
+        };
+    }
+    match key {
+        "enter" => TriageInput::Command(TriageKey::Accept),
+        "escape" => TriageInput::Command(TriageKey::Escape),
+        "1" => TriageInput::Command(TriageKey::Priority(Priority::P1)),
+        "2" => TriageInput::Command(TriageKey::Priority(Priority::P2)),
+        "3" => TriageInput::Command(TriageKey::Priority(Priority::P3)),
+        "4" => TriageInput::Command(TriageKey::Priority(Priority::P4)),
+        "t" => TriageInput::Command(TriageKey::DueToday),
+        "n" => TriageInput::Command(TriageKey::Snooze),
+        "x" => TriageInput::Command(TriageKey::Drop),
+        "p" => TriageInput::Command(TriageKey::Project),
+        "s" => TriageInput::Command(TriageKey::Section),
+        _ => TriageInput::Idle,
+    }
+}
+
+/// What the view should do after a triage key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriageAction {
+    /// The current task or the queue changed.
+    Changed,
+    /// Leave triage and return to the list.
+    Exit,
+    /// Snooze the task with this id until tomorrow at 09:00.
+    Snooze(TaskId),
+}
+
+/// A keyboard-driven picker over projects or the current task's sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Picker {
+    /// Choose one non-archived project.
+    Project {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
+    /// Choose one section of the task's current project.
+    Section {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
+}
+
+impl Picker {
+    const fn project() -> Self {
+        Self::Project {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    const fn section() -> Self {
+        Self::Section {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// Returns the text typed into the filter.
+    #[must_use]
+    pub(crate) fn query(&self) -> &str {
+        match self {
+            Self::Project { query, .. } | Self::Section { query, .. } => query,
+        }
+    }
+
+    /// Returns the highlighted match index.
+    #[must_use]
+    pub(crate) const fn selected(&self) -> usize {
+        match self {
+            Self::Project { selected, .. } | Self::Section { selected, .. } => *selected,
+        }
+    }
+
+    const fn set_selected(&mut self, index: usize) {
+        match self {
+            Self::Project { selected, .. } | Self::Section { selected, .. } => {
+                *selected = index;
+            }
+        }
+    }
+
+    fn push_char(&mut self, ch: char) {
+        match self {
+            Self::Project { query, selected } | Self::Section { query, selected } => {
+                query.push(ch);
+                *selected = 0;
+            }
+        }
+    }
+
+    fn backspace(&mut self) {
+        match self {
+            Self::Project { query, selected } | Self::Section { query, selected } => {
+                if let Some((offset, _)) = query.grapheme_indices(true).next_back() {
+                    query.truncate(offset);
+                }
+                *selected = 0;
+            }
+        }
+    }
+}
+
+/// The one-task-at-a-time triage screen, without any GUI types.
+///
+/// The queue comes from [`Controller::inbox_queue`], so it is oldest first
+/// and already hides future snoozes. Commands are dispatched through the
+/// controller; a refused write leaves the current task in place and records
+/// the error for the notice.
+pub(crate) struct TriageViewModel {
+    /// Task currently on screen, if the inbox is not empty.
+    pub(crate) current: Option<TaskId>,
+    /// Tasks still waiting in the inbox, including the current one.
+    pub(crate) remaining: u32,
+    /// Open project or section picker, if any.
+    pub(crate) picker: Option<Picker>,
+    error: Option<String>,
+}
+
+impl core::fmt::Debug for TriageViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TriageViewModel")
+            .field("current", &self.current)
+            .field("remaining", &self.remaining)
+            .field("picker", &self.picker)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TriageViewModel {
+    /// Builds an empty triage view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            current: None,
+            remaining: 0,
+            picker: None,
+            error: None,
+        }
+    }
+
+    /// Rebuilds the queue from the controller and shows its oldest task.
+    ///
+    /// The task on screen is always the first task in the inbox queue. A
+    /// refresh that moves to a different task closes any open picker, which
+    /// belonged to the previous task.
+    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let queue = controller.inbox_queue();
+        let next = queue.first().map(|task| task.id);
+        if next != self.current {
+            self.picker = None;
+        }
+        self.current = next;
+        self.remaining = count(queue.len());
+        self.error = None;
+    }
+
+    /// Handles one triage key.
+    ///
+    /// Returns the action the view still has to take. Most keys change the
+    /// controller and refresh the queue here; `Snooze` is returned for the
+    /// view to dispatch through the list's existing tomorrow-09:00 path.
+    pub(crate) fn handle<S: TaskSink>(
+        &mut self,
+        key: TriageKey,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        self.error = None;
+        if self.picker.is_some() {
+            return self.handle_picker(key, controller);
+        }
+        match key {
+            TriageKey::Accept => {
+                self.apply(controller, "could not accept the task", Command::Accept)
+            }
+            TriageKey::Drop => self.apply(controller, "could not drop the task", Command::Drop),
+            TriageKey::Snooze => self.current.map(TriageAction::Snooze),
+            TriageKey::DueToday => self.apply(
+                controller,
+                "could not set the due date",
+                Command::SetDueToday,
+            ),
+            TriageKey::Priority(priority) => {
+                self.apply(controller, "could not set the priority", |id| {
+                    Command::SetPriority { id, priority }
+                })
+            }
+            TriageKey::Project => {
+                self.picker = Some(Picker::project());
+                Some(TriageAction::Changed)
+            }
+            TriageKey::Section => self.open_section_picker(controller),
+            TriageKey::PickerDown | TriageKey::PickerUp => None,
+            TriageKey::Escape => Some(TriageAction::Exit),
+        }
+    }
+
+    /// Appends a typed character to an open picker's filter.
+    pub(crate) fn type_char(&mut self, ch: char) {
+        self.error = None;
+        if let Some(picker) = self.picker.as_mut() {
+            picker.push_char(ch);
+        }
+    }
+
+    /// Removes the last grapheme from an open picker's filter.
+    pub(crate) fn backspace(&mut self) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.backspace();
+        }
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Returns a copy of the task on screen, for the rendered card.
+    #[must_use]
+    pub(crate) fn current_task<S: TaskSink>(&self, controller: &Controller<S>) -> Option<Task> {
+        self.current.and_then(|id| controller.get(id))
+    }
+
+    /// Returns the projects matching the open project picker.
+    #[must_use]
+    pub(crate) fn project_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Project> {
+        let Some(Picker::Project { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        filtered_projects(controller, query)
+    }
+
+    /// Returns the sections matching the open section picker.
+    #[must_use]
+    pub(crate) fn section_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Section> {
+        let Some(Picker::Section { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        let Some(id) = self.current else {
+            return Vec::new();
+        };
+        let Some(project) = controller.get(id).and_then(|task| task.project_id) else {
+            return Vec::new();
+        };
+        filtered_sections(controller, project, query)
+    }
+
+    fn apply<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        message: &str,
+        command: impl FnOnce(TaskId) -> Command,
+    ) -> Option<TriageAction> {
+        let id = self.current?;
+        match controller.dispatch(command(id)) {
+            Ok(_) => {
+                self.refresh(controller);
+                Some(TriageAction::Changed)
+            }
+            Err(error) => {
+                self.error = Some(format!("{message}: {error}"));
+                None
+            }
+        }
+    }
+
+    fn open_section_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Option<TriageAction> {
+        let id = self.current?;
+        let task = controller.get(id)?;
+        if task.project_id.is_none() {
+            self.error = Some("pick a project first".to_owned());
+            return None;
+        }
+        self.picker = Some(Picker::section());
+        Some(TriageAction::Changed)
+    }
+
+    fn handle_picker<S: TaskSink>(
+        &mut self,
+        key: TriageKey,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        match key {
+            TriageKey::Escape => {
+                self.picker = None;
+                Some(TriageAction::Changed)
+            }
+            TriageKey::Accept => self.confirm_picker(controller),
+            TriageKey::PickerDown => {
+                self.move_picker(controller, 1);
+                Some(TriageAction::Changed)
+            }
+            TriageKey::PickerUp => {
+                self.move_picker(controller, -1);
+                Some(TriageAction::Changed)
+            }
+            _ => None,
+        }
+    }
+
+    /// Moves the picker highlight by `delta`, clamped to the matching rows.
+    fn move_picker<S: TaskSink>(&mut self, controller: &Controller<S>, delta: isize) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let len = match picker {
+            Picker::Project { query, .. } => filtered_projects(controller, query).len(),
+            Picker::Section { query, .. } => {
+                let Some(id) = self.current else {
+                    return;
+                };
+                let Some(project) = controller.get(id).and_then(|task| task.project_id) else {
+                    return;
+                };
+                filtered_sections(controller, project, query).len()
+            }
+        };
+        let last = len.saturating_sub(1);
+        let selected = picker.selected().saturating_add_signed(delta).min(last);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_selected(selected);
+        }
+    }
+
+    fn confirm_picker<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        let picker = self.picker.clone()?;
+        let id = self.current?;
+        match picker {
+            Picker::Project { query, selected } => {
+                let chosen = {
+                    let matches = filtered_projects(controller, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|project| project.id)
+                };
+                let project = chosen?;
+                match controller.dispatch(Command::AssignProject {
+                    id,
+                    project: Some(project),
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("could not assign the project: {error}"));
+                        None
+                    }
+                }
+            }
+            Picker::Section { query, selected } => {
+                let chosen = {
+                    let project = controller.get(id).and_then(|task| task.project_id);
+                    let Some(project) = project else {
+                        self.error = Some("pick a project first".to_owned());
+                        self.picker = None;
+                        return None;
+                    };
+                    let matches = filtered_sections(controller, project, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|section| section.id)
+                };
+                let section = chosen?;
+                match controller.dispatch(Command::AssignSection {
+                    id,
+                    section: Some(section),
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("could not assign the section: {error}"));
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Default for TriageViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns non-archived projects whose names contain `query`, folded with
+/// Unicode lowercase and sorted by name.
+fn filtered_projects<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    query: &str,
+) -> Vec<&'a Project> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Project> = controller
+        .projects()
+        .into_iter()
+        .filter(|project| !project.is_archived() && project.name.to_lowercase().contains(&folded))
+        .collect();
+    matches.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
+/// Returns sections of `project` whose names contain `query`, folded with
+/// Unicode lowercase and ordered by their position in the project.
+fn filtered_sections<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    project: ProjectId,
+    query: &str,
+) -> Vec<&'a Section> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Section> = controller
+        .sections()
+        .into_iter()
+        .filter(|section| {
+            section.project_id == project && section.name.to_lowercase().contains(&folded)
+        })
+        .collect();
+    matches.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
+pub(crate) const fn priority_label(priority: Priority) -> &'static str {
     match priority {
         Priority::P1 => "P1",
         Priority::P2 => "P2",
@@ -321,26 +1498,79 @@ const fn priority_label(priority: Priority) -> &'static str {
     }
 }
 
-fn meta_line(task: &Task) -> String {
+/// Converts a collection length to the `u32` the badges use.
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn meta_line(task: &Task, project: Option<&str>, section: Option<&str>) -> String {
     let label = priority_label(task.priority);
-    match (task.due_on, task.deadline_on) {
+    let mut meta = match (task.due_on, task.deadline_on) {
         (Some(due), Some(deadline)) => format!("{label} · due {due} · by {deadline}"),
         (Some(due), None) => format!("{label} · due {due}"),
         (None, Some(deadline)) => format!("{label} · by {deadline}"),
         (None, None) => label.to_owned(),
+    };
+    if let Some(project) = project {
+        meta.push_str(" · ");
+        meta.push_str(project);
     }
+    if let Some(section) = section {
+        meta.push_str(" · ");
+        meta.push_str(section);
+    }
+    meta
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
-    use tally_core::{Event, SinkError, State, Task, TaskSink};
+    use tally_core::test_support::{
+        FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
+    };
+    use tally_core::{
+        Change, Clock, Event, LocalDate, Project, Section, SinkError, State, Task, TaskSink, WipCap,
+    };
 
     /// A stable ULID for the first fixture task.
     const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     /// A stable ULID for the second fixture task.
     const SECOND: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    /// A stable ULID for the third fixture task.
+    const THIRD: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+
+    /// A clock a test can move while the controller holds a shared handle.
+    #[derive(Debug, Clone)]
+    struct MovableClock(std::sync::Arc<std::sync::Mutex<FixedClock>>);
+
+    impl MovableClock {
+        fn at(day: LocalDate) -> Self {
+            Self(std::sync::Arc::new(std::sync::Mutex::new(FixedClock::at(
+                day,
+            ))))
+        }
+
+        fn advance(&self, to: Timestamp, day: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date: day };
+        }
+    }
+
+    impl Clock for MovableClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now
+        }
+
+        fn local_calendar(&self, _instant: Timestamp) -> (LocalDate, jiff::tz::TimeZone) {
+            (self.0.lock().unwrap().date, jiff::tz::TimeZone::UTC)
+        }
+    }
+
+    fn badge(vm: &TaskListViewModel, kind: SidebarKind) -> u32 {
+        vm.sidebar
+            .iter()
+            .find(|item| item.kind == kind)
+            .map_or(0, |item| item.count)
+    }
 
     fn now() -> tally_core::Timestamp {
         ts_within(date(2026, 11, 25), 9, 0)
@@ -350,6 +1580,8 @@ mod tests {
     fn destructive_keys_ignore_repeat_but_navigation_does_not() {
         assert!(!ViewKey::Enter.accepts_repeat());
         assert!(!ViewKey::Snooze.accepts_repeat());
+        assert!(!ViewKey::Start.accepts_repeat());
+        assert!(!ViewKey::Drop.accepts_repeat());
         assert!(ViewKey::Down.accepts_repeat());
         assert!(ViewKey::Up.accepts_repeat());
     }
@@ -421,6 +1653,547 @@ mod tests {
         vm
     }
 
+    fn vm_with_one_active_task() -> TaskListViewModel {
+        let mut task = fixture_task(FIRST, "first");
+        task.state = State::Active;
+        let controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        vm
+    }
+
+    fn controller_with_started(count: usize, cap: u8) -> Controller<MemSink> {
+        Controller::new(
+            (0..count).map(|_| started_task()).collect(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(cap).unwrap(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    /// Three projects, one archived, with one open task in each live project and
+    /// one unassigned inbox task. The "Zed" project's task is its count.
+    fn controller_with_projects() -> (Controller<MemSink>, ProjectId, ProjectId, ProjectId) {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let beta = Project::new("beta", ts(2)).unwrap();
+        let mut archived = Project::new("Zed", ts(3)).unwrap();
+        archived.archive(ts(4));
+
+        let mut in_alpha = fixture_task(FIRST, "alpha task");
+        in_alpha.project_id = Some(alpha.id);
+        in_alpha.state = State::Active;
+        let mut in_beta = fixture_task(SECOND, "beta task");
+        in_beta.project_id = Some(beta.id);
+        in_beta.state = State::Waiting;
+        let mut in_archived = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "old task");
+        in_archived.project_id = Some(archived.id);
+        in_archived.state = State::Active;
+        let loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "loose task");
+
+        let alpha_id = alpha.id;
+        let beta_id = beta.id;
+        let archived_id = archived.id;
+        let controller = Controller::new(
+            vec![in_alpha, in_beta, in_archived, loose],
+            vec![alpha, beta, archived],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, alpha_id, beta_id, archived_id)
+    }
+
+    /// Overdue, due today, later, undated, and a completed task due today.
+    fn controller_with_due_dates() -> Controller<MemSink> {
+        let day = date(2026, 11, 25);
+        let mut overdue = fixture_task(FIRST, "overdue");
+        overdue.due_on = Some(date(2026, 11, 20));
+        let mut today = fixture_task(SECOND, "today");
+        today.due_on = Some(day);
+        let mut later = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "later");
+        later.due_on = Some(date(2026, 12, 30));
+        let undated = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "undated");
+        let mut done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
+        done.due_on = Some(day);
+        done.complete(ts(20)).unwrap();
+        controller_with(
+            vec![overdue, today, later, undated, done],
+            FixedClock::at(day),
+        )
+    }
+
+    #[test]
+    fn space_starts_the_selected_task() {
+        let mut vm = vm_with_one_active_task();
+        let id = vm.rows.first().copied().unwrap();
+        vm.selected = Some(id);
+        let mut controller = controller();
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Start(id)));
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert!(task.started_at.is_some());
+    }
+
+    #[test]
+    fn a_refused_start_keeps_the_task_unstarted_and_reports_the_cap() {
+        let mut tasks = controller_with_started(8, 8);
+        let Change::Captured(id) = tasks.dispatch(Command::Capture("ninth".into())).unwrap() else {
+            unreachable!()
+        };
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&tasks, now());
+        assert_eq!(vm.selected, Some(id));
+
+        let action = vm.handle_key(ViewKey::Start, &mut tasks);
+
+        assert_eq!(action, None);
+        assert_eq!(tasks.get(id).unwrap().state, State::Inbox);
+        assert!(tasks.get(id).unwrap().started_at.is_none());
+        let message = vm.error().unwrap();
+        assert!(message.contains("cap is 8"), "unexpected notice: {message}");
+        assert_eq!(vm.wip, (8, 8));
+    }
+
+    #[test]
+    fn wip_meter_reflects_cap_and_count() {
+        let controller = controller_with_started(3, 8);
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        assert_eq!(vm.wip, (3, 8));
+    }
+
+    #[test]
+    fn the_wip_meter_buttons_change_the_cap_within_bounds() {
+        let mut controller = controller_with_started(0, 8);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        assert!(vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 9));
+        for _ in 0..40 {
+            vm.adjust_wip_cap(1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 32), "the cap saturates at 32");
+        for _ in 0..40 {
+            vm.adjust_wip_cap(-1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 1), "the cap saturates at 1");
+    }
+
+    #[test]
+    fn adjusting_the_cap_at_a_bound_changes_nothing() {
+        let mut controller = controller_with_started(0, 32);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        assert!(!vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 32));
+        assert!(vm.error().is_none());
+    }
+
+    #[test]
+    fn sidebar_lists_live_projects_by_name_with_counts_and_omits_archived_ones() {
+        let (controller, alpha, beta, archived) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let labels: Vec<&str> = vm.sidebar.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["Inbox", "Today", "All", "Alpha", "beta"]);
+        assert_eq!(vm.sidebar[0].kind, SidebarKind::Inbox);
+        assert_eq!(vm.sidebar[0].count, 1);
+        assert_eq!(vm.sidebar[1].kind, SidebarKind::Today);
+        assert_eq!(vm.sidebar[2].kind, SidebarKind::All);
+        assert_eq!(vm.sidebar[2].count, 4, "every non-terminal task");
+        assert_eq!(vm.sidebar[3].kind, SidebarKind::Project(alpha));
+        assert_eq!(vm.sidebar[3].count, 1);
+        assert_eq!(vm.sidebar[4].kind, SidebarKind::Project(beta));
+        assert_eq!(vm.sidebar[4].count, 1);
+        assert!(
+            !vm.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(archived))
+        );
+        assert_eq!(vm.inbox_count, 1);
+    }
+
+    #[test]
+    fn inbox_count_covers_the_triage_queue() {
+        let (controller, _, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let inbox = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Inbox)
+            .unwrap();
+        assert_eq!(vm.inbox_count, 1);
+        assert_eq!(inbox.count, 1);
+    }
+
+    #[test]
+    fn today_counts_tasks_due_today_or_earlier_and_still_open() {
+        let controller = controller_with_due_dates();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let row = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap();
+        assert_eq!(row.count, 2);
+    }
+
+    #[test]
+    fn sidebar_badges_match_the_visible_rows_when_work_is_snoozed() {
+        let day = date(2026, 11, 25);
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut hidden = fixture_task(FIRST, "hidden today");
+        hidden.project_id = Some(alpha_id);
+        hidden.due_on = Some(day);
+        hidden
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let mut visible = fixture_task(SECOND, "visible today");
+        visible.project_id = Some(alpha_id);
+        visible.due_on = Some(day);
+        let controller = Controller::new(
+            vec![hidden, visible],
+            vec![alpha],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let all = badge(&vm, SidebarKind::All);
+        let today = badge(&vm, SidebarKind::Today);
+        let project = badge(&vm, SidebarKind::Project(alpha_id));
+        assert_eq!(all, 1, "the snoozed task is not visible under All");
+        assert_eq!(today, 1, "the snoozed task is not visible under Today");
+        assert_eq!(project, 1, "the snoozed task is not visible in its project");
+
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), today);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), project);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+    }
+
+    #[test]
+    fn today_rolls_over_at_local_midnight() {
+        let day = date(2026, 11, 25);
+        let next = date(2026, 11, 26);
+        let clock = MovableClock::at(day);
+        let mut first = fixture_task(FIRST, "due first day");
+        first.due_on = Some(day);
+        let mut second = fixture_task(SECOND, "due second day");
+        second.due_on = Some(next);
+        let mut third = fixture_task(THIRD, "also due second day");
+        third.due_on = Some(next);
+        let controller = Controller::new(
+            vec![first, second, third],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts_within(day, 9, 0));
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+        assert_eq!(badge(&vm, SidebarKind::Today), 1);
+        assert!(
+            !vm.refresh_for_time(&controller, ts_within(day, 12, 0)),
+            "the same local day needs no rebuild"
+        );
+
+        clock.advance(ts_within(next, 9, 0), next);
+
+        assert!(
+            vm.refresh_for_time(&controller, ts_within(next, 9, 0)),
+            "a new local date must rebuild the list"
+        );
+        assert_eq!(vm.view_filter, ViewFilter::Today);
+        assert_eq!(
+            vm.rows,
+            [
+                FIRST.parse().unwrap(),
+                SECOND.parse().unwrap(),
+                THIRD.parse().unwrap()
+            ],
+            "the first task is now overdue and the next day's tasks join Today"
+        );
+        assert_eq!(badge(&vm, SidebarKind::Today), 3);
+        assert_eq!(badge(&vm, SidebarKind::All), 3);
+    }
+
+    #[test]
+    fn inbox_row_shows_only_tasks_waiting_to_be_triaged() {
+        let (controller, _, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        let loose: TaskId = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
+        let count = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Inbox)
+            .unwrap()
+            .count;
+
+        let action = vm.handle_sidebar(SidebarKind::Inbox, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Inbox)));
+        assert_eq!(vm.view_filter, ViewFilter::Inbox);
+        assert_eq!(vm.rows, [loose]);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), count);
+    }
+
+    #[test]
+    fn today_row_shows_overdue_and_due_today_but_not_later_or_undated() {
+        let controller = controller_with_due_dates();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        let today_count = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap()
+            .count;
+
+        let action = vm.handle_sidebar(SidebarKind::Today, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Today)));
+        assert_eq!(vm.view_filter, ViewFilter::Today);
+        assert_eq!(
+            vm.rows,
+            [FIRST.parse().unwrap(), SECOND.parse().unwrap()],
+            "overdue first, then due today; later, undated, and done stay out"
+        );
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), today_count);
+
+        let action = vm.handle_sidebar(SidebarKind::All, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::All)));
+        assert_eq!(vm.view_filter, ViewFilter::All);
+        assert_eq!(vm.rows.len(), 4, "the four non-terminal tasks");
+    }
+
+    #[test]
+    fn choosing_a_project_filters_the_rows_and_choosing_all_clears_it() {
+        let (controller, alpha, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.rows.len(), 4);
+
+        let action = vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Project(alpha))));
+        assert_eq!(vm.view_filter, ViewFilter::Project(alpha));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+
+        let action = vm.handle_sidebar(SidebarKind::All, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::All)));
+        assert_eq!(vm.view_filter, ViewFilter::All);
+        assert_eq!(vm.rows.len(), 4);
+        assert_eq!(
+            vm.handle_sidebar(SidebarKind::All, &controller),
+            None,
+            "re-choosing the current view is a no-op"
+        );
+    }
+
+    #[test]
+    fn switching_filters_clears_the_selection() {
+        let (mut controller, alpha, beta, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+
+        // The old task is still in All, but a view change drops the cursor so a
+        // stray Enter cannot act on something the person did not pick here.
+        vm.handle_sidebar(SidebarKind::All, &controller);
+        assert_eq!(vm.selected, None);
+
+        vm.handle_sidebar(SidebarKind::Project(beta), &controller);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+        assert_eq!(vm.selected, None);
+
+        // The next arrow re-establishes a selection inside the new view.
+        vm.handle_key(ViewKey::Down, &mut controller);
+        assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+    }
+
+    #[test]
+    fn a_move_after_a_filter_change_lands_on_the_near_row_not_the_second_one() {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut first = fixture_task(FIRST, "first alpha");
+        first.project_id = Some(alpha_id);
+        let mut second = fixture_task(SECOND, "second alpha");
+        second.project_id = Some(alpha_id);
+        let mut loose = fixture_task(THIRD, "loose");
+        loose.state = State::Waiting;
+        let mut controller = Controller::new(
+            vec![first, second, loose],
+            vec![alpha],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(vm.selected, None);
+
+        // Up from no selection lands on the last row. Down then applies a
+        // delta from there, but neither may skip the near row on first press.
+        vm.handle_key(ViewKey::Up, &mut controller);
+        assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+
+        vm.selected = None;
+        vm.handle_key(ViewKey::Down, &mut controller);
+        assert_eq!(
+            vm.selected,
+            Some(FIRST.parse().unwrap()),
+            "Down must establish the cursor on the first row"
+        );
+
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(FIRST.parse().unwrap())));
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().state,
+            State::Done
+        );
+        assert_eq!(
+            controller.get(SECOND.parse().unwrap()).unwrap().state,
+            State::Inbox,
+            "Enter must not act on the row below"
+        );
+    }
+
+    #[test]
+    fn x_drops_a_started_active_task_and_lowers_wip() {
+        let task = started_task();
+        let id = task.id;
+        let mut controller = Controller::new(
+            vec![task],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.wip, (1, 8));
+
+        let action = vm.handle_key(ViewKey::Drop, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Drop(id)));
+        assert_eq!(controller.get(id).unwrap().state, State::Dropped);
+        assert_eq!(vm.wip, (0, 8));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+    }
+
+    #[test]
+    fn project_rows_show_section_names_and_follow_section_position() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let later = Section::new(project_id, "Later", 1).unwrap();
+        let now_section = Section::new(project_id, "Now", 0).unwrap();
+        let mut first = fixture_task(FIRST, "first");
+        first
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut second = fixture_task(SECOND, "second");
+        second
+            .assign_section(Some(now_section.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut third = fixture_task(THIRD, "third");
+        third
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "loose");
+        loose.project_id = Some(project_id);
+        let controller = Controller::new(
+            vec![first, second, third, loose],
+            vec![project],
+            vec![later, now_section],
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        vm.handle_sidebar(SidebarKind::Project(project_id), &controller);
+
+        assert_eq!(
+            vm.rows,
+            [
+                SECOND.parse().unwrap(),
+                FIRST.parse().unwrap(),
+                THIRD.parse().unwrap(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            ],
+            "Now, then Later in existing order, then leftover work"
+        );
+        let meta = |id: &str| {
+            vm.display_rows
+                .iter()
+                .find(|row| row.id == id.parse().unwrap())
+                .map(|row| row.meta.clone())
+                .unwrap()
+        };
+        assert_eq!(meta(SECOND), "P4 · Work · Now");
+        assert_eq!(meta(FIRST), "P4 · Work · Later");
+        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4 · Work");
+    }
+
+    #[test]
+    fn management_input_ignores_command_control_and_alt_keystrokes() {
+        assert_eq!(management_text(Some("v"), true, false, false), None);
+        assert_eq!(management_text(Some("k"), false, true, false), None);
+        assert_eq!(management_text(Some("n"), false, false, true), None);
+        assert_eq!(management_text(Some("v"), false, false, false), Some("v"));
+        assert_eq!(management_text(Some("\u{7}"), false, false, false), None);
+        assert_eq!(management_text(None, false, false, false), None);
+    }
+
     /// A sink whose updates fail, to exercise the command error path.
     #[derive(Debug, Default)]
     struct UpdateFails {
@@ -434,6 +2207,34 @@ mod tests {
 
         fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
             Err(SinkError::Backend("injected update failure".into()))
+        }
+
+        fn commit_project(
+            &mut self,
+            project: &tally_core::Project,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_project(project, event)
+        }
+
+        fn commit_section(
+            &mut self,
+            section: &tally_core::Section,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
         }
     }
 
@@ -475,6 +2276,10 @@ mod tests {
         let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
         let mut controller = Controller::new(
             tasks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            tally_core::WipCap::default(),
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -794,5 +2599,983 @@ mod tests {
         let mut vm = TaskListViewModel::new();
         vm.backspace();
         assert_eq!(vm.query, "");
+    }
+
+    // Triage screen.
+
+    fn triage_with<S: TaskSink>(controller: &Controller<S>) -> TriageViewModel {
+        let mut triage = TriageViewModel::new();
+        triage.refresh(controller);
+        triage
+    }
+
+    fn triage_project_controller(projects: Vec<Project>) -> Controller<MemSink> {
+        Controller::new(
+            vec![fixture_task(FIRST, "first")],
+            projects,
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    #[test]
+    fn accept_advances_to_the_next_inbox_task() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        assert_eq!(first, FIRST.parse().unwrap());
+
+        let action = triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        assert_eq!(controller.get(first).unwrap().state, State::Active);
+        assert_ne!(triage.current, Some(first));
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn drop_advances_without_accepting() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        let action = triage.handle(TriageKey::Drop, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        let dropped = controller.get(first).unwrap();
+        assert_eq!(dropped.state, State::Dropped);
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_routes_printable_shortcut_letters_to_the_filter() {
+        let personal = Project::new("Personal", ts(1)).unwrap();
+        let work = Project::new("Work", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, personal]);
+        let mut triage = triage_with(&controller);
+        assert_eq!(
+            triage.handle(TriageKey::Project, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        // `p`, `s`, and `n` are triage shortcuts with no picker, but they are
+        // ordinary filter text while the project picker is open.
+        assert_eq!(
+            route_triage_key("p", Some("p"), false),
+            TriageInput::Command(TriageKey::Project)
+        );
+        let mut typed = String::new();
+        for ch in "personal".chars() {
+            let key = ch.to_string();
+            let key_char = ch.to_string();
+            match route_triage_key(&key, Some(&key_char), true) {
+                TriageInput::Text(text) => {
+                    typed.push_str(text);
+                    for typed_char in text.chars() {
+                        triage.type_char(typed_char);
+                    }
+                }
+                other => panic!("expected picker text for {ch:?}, got {other:?}"),
+            }
+        }
+
+        assert_eq!(typed, "personal");
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Personal"]);
+    }
+
+    #[test]
+    fn picker_filters_projects_case_insensitively() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let home = Project::new("Home", ts(2)).unwrap();
+        let work_id = work.id;
+        let mut controller = triage_project_controller(vec![work, home]);
+        let mut triage = triage_with(&controller);
+        assert_eq!(
+            triage.handle(TriageKey::Project, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(matches!(triage.picker, Some(Picker::Project { .. })));
+
+        triage.type_char('w');
+        triage.type_char('o');
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Work"]);
+
+        let action = triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        assert!(triage.picker.is_none());
+        let task = controller.get(FIRST.parse().unwrap()).unwrap();
+        assert_eq!(task.project_id, Some(work_id));
+        assert_eq!(
+            task.state,
+            State::Inbox,
+            "Enter in the picker must not accept the task"
+        );
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_down_selects_the_next_match_and_enter_assigns_it() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let workshop_id = workshop.id;
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        assert_eq!(
+            triage.project_matches(&controller).len(),
+            2,
+            "both names contain the query"
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerDown, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(workshop_id)
+        );
+    }
+
+    #[test]
+    fn picker_up_at_the_top_stays_on_the_first_match() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerUp, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            1,
+            "down stops at the last match"
+        );
+
+        triage.handle(TriageKey::PickerUp, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+    }
+
+    #[test]
+    fn changing_the_picker_query_resets_the_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        triage.type_char('s');
+
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "a longer query restarts at the first match"
+        );
+        triage.backspace();
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "backspace also restarts at the first match"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_picker_without_assigning() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let home = Project::new("Home", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, home]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None,
+            "Esc must not assign the highlighted project"
+        );
+    }
+
+    #[test]
+    fn section_picker_down_selects_the_next_section() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let work_id = work.id;
+        let ops = Section::new(work_id, "Ops", 0).unwrap();
+        let admin = Section::new(work_id, "Admin", 1).unwrap();
+        let admin_id = admin.id;
+        let mut task = fixture_task(FIRST, "first");
+        task.project_id = Some(work_id);
+        let mut controller = Controller::new(
+            vec![task],
+            vec![work],
+            vec![ops, admin],
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Section, &mut controller);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().section_id,
+            Some(admin_id)
+        );
+    }
+
+    #[test]
+    fn picker_navigation_is_ignored_without_a_picker() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::PickerDown, &mut controller), None);
+        assert_eq!(triage.handle(TriageKey::PickerUp, &mut controller), None);
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn project_picker_omits_archived_projects() {
+        let live = Project::new("Live", ts(1)).unwrap();
+        let mut archived = Project::new("Archive", ts(2)).unwrap();
+        archived.archive(ts(3));
+        let mut controller = triage_project_controller(vec![live, archived]);
+        let mut triage = triage_with(&controller);
+
+        triage.handle(TriageKey::Project, &mut controller);
+
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Live"]);
+    }
+
+    #[test]
+    fn escape_closes_the_picker_then_leaves_triage() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        triage.handle(TriageKey::Project, &mut controller);
+        assert!(triage.picker.is_some());
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.current, Some(first));
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Exit)
+        );
+    }
+
+    #[test]
+    fn section_picker_without_a_project_asks_for_a_project_first() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+
+        let action = triage.handle(TriageKey::Section, &mut controller);
+
+        assert_eq!(action, None);
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.error(), Some("pick a project first"));
+    }
+
+    #[test]
+    fn section_picker_lists_only_the_current_project_s_sections() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let other = Project::new("Other", ts(2)).unwrap();
+        let work_id = work.id;
+        let ops = Section::new(work_id, "Ops", 0).unwrap();
+        let ops_id = ops.id;
+        let admin = Section::new(work_id, "Admin", 1).unwrap();
+        let elsewhere = Section::new(other.id, "Review", 0).unwrap();
+        let mut task = fixture_task(FIRST, "first");
+        task.project_id = Some(work_id);
+        let mut controller = Controller::new(
+            vec![task],
+            vec![work, other],
+            vec![ops, admin, elsewhere],
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Section, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        let names: Vec<&str> = triage
+            .section_matches(&controller)
+            .iter()
+            .map(|section| section.name.as_str())
+            .collect();
+        assert_eq!(names, ["Ops", "Admin"], "only this project's sections");
+
+        triage.type_char('o');
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().section_id,
+            Some(ops_id)
+        );
+    }
+
+    #[test]
+    fn priority_and_due_today_change_one_field_without_advancing() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(
+            triage.handle(TriageKey::Priority(Priority::P2), &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(controller.get(first).unwrap().priority, Priority::P2);
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 2);
+
+        assert_eq!(
+            triage.handle(TriageKey::DueToday, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(
+            controller.get(first).unwrap().due_on,
+            Some(date(2026, 11, 25))
+        );
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn snooze_asks_the_view_to_snooze_and_then_the_queue_advances() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(
+            triage.handle(TriageKey::Snooze, &mut controller),
+            Some(TriageAction::Snooze(first))
+        );
+        assert_eq!(
+            controller.get(first).unwrap().snooze_until,
+            None,
+            "the view model must not dispatch snooze"
+        );
+
+        controller.dispatch(Command::SnoozeTomorrow(first)).unwrap();
+        triage.refresh(&controller);
+
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn a_failed_triage_command_keeps_the_task_and_reports_the_error() {
+        let mut controller = Controller::new(
+            vec![fixture_task(FIRST, "first")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Accept, &mut controller), None);
+
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 1);
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        let message = triage.error().unwrap();
+        assert!(
+            message.contains("could not accept"),
+            "unexpected: {message}"
+        );
+    }
+
+    #[test]
+    fn a_failed_drop_keeps_the_task_and_does_not_advance() {
+        let mut controller = Controller::new(
+            vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Drop, &mut controller), None);
+
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 2);
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        let message = triage.error().unwrap();
+        assert!(message.contains("could not drop"), "unexpected: {message}");
+    }
+
+    #[test]
+    fn a_failed_picker_assign_keeps_the_picker_and_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = Controller::new(
+            vec![fixture_task(FIRST, "first")],
+            vec![work, workshop],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(triage.handle(TriageKey::Accept, &mut controller), None);
+
+        assert!(triage.picker.is_some(), "the picker stays open");
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None
+        );
+        let message = triage.error().unwrap();
+        assert!(
+            message.contains("could not assign the project"),
+            "unexpected: {message}"
+        );
+    }
+
+    #[test]
+    fn triage_starts_at_the_oldest_visible_inbox_task() {
+        let mut newer = fixture_task(FIRST, "newer");
+        newer.created_at = ts(20);
+        let mut hidden = fixture_task(SECOND, "hidden");
+        hidden
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let mut oldest = fixture_task(THIRD, "oldest");
+        oldest.created_at = ts(5);
+        let controller = controller_with(
+            vec![newer, hidden, oldest],
+            FixedClock::at(date(2026, 11, 25)),
+        );
+
+        let triage = triage_with(&controller);
+
+        assert_eq!(triage.current, Some(THIRD.parse().unwrap()));
+        assert_eq!(triage.remaining, 2, "the future snooze is hidden");
+    }
+
+    #[test]
+    fn project_picker_folds_unicode_case() {
+        let project = Project::new("Équipe", ts(1)).unwrap();
+        let mut controller = triage_project_controller(vec![project]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+
+        for ch in "éq".chars() {
+            triage.type_char(ch);
+        }
+
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Équipe"]);
+    }
+
+    #[test]
+    fn empty_triage_has_no_current_task() {
+        let controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+
+        let triage = triage_with(&controller);
+
+        assert_eq!(triage.current, None);
+        assert_eq!(triage.remaining, 0);
+    }
+
+    // Management modal.
+
+    fn management_controller() -> Controller<MemSink> {
+        controller_with(Vec::new(), FixedClock::at(date(2026, 11, 25)))
+    }
+
+    fn controller_with_project(name: &str) -> (Controller<MemSink>, ProjectId) {
+        let project = Project::new(name, ts(1)).unwrap();
+        let id = project.id;
+        let controller = Controller::new(
+            Vec::new(),
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, id)
+    }
+
+    #[test]
+    fn creating_a_project_adds_it_to_the_sidebar_and_selects_it() {
+        let mut controller = management_controller();
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let project = controller
+            .projects()
+            .into_iter()
+            .find(|project| project.name == "Work")
+            .map(|project| project.id)
+            .unwrap();
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Project(project))
+        );
+        list.refresh(&controller, now());
+        assert!(
+            list.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(project))
+        );
+        assert_eq!(
+            list.handle_sidebar(SidebarKind::Project(project), &controller),
+            Some(ViewAction::Filter(ViewFilter::Project(project)))
+        );
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+    }
+
+    #[test]
+    fn duplicate_project_name_shows_an_error_and_keeps_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("already exists"),
+            "expected the duplicate-name message, got {error}"
+        );
+        let inline = management.error().unwrap();
+        assert!(
+            inline.contains("already exists"),
+            "expected the duplicate-name message inline, got {inline}"
+        );
+        assert_eq!(management.input, "work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 1);
+    }
+
+    #[test]
+    fn editing_the_management_input_clears_the_inline_error() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.type_char('s');
+
+        assert!(
+            management.error().is_none(),
+            "typing must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "works");
+
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.backspace();
+
+        assert!(
+            management.error().is_none(),
+            "backspace must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "wor");
+    }
+
+    #[test]
+    fn empty_and_oversized_names_surface_the_controller_error_and_keep_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "   ".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("a name is required"), "unexpected: {error}");
+        assert_eq!(management.input, "   ");
+        assert_eq!(management.mode, ManagementMode::Projects);
+
+        management.input = "é".repeat(101);
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("maximum is 100"),
+            "unexpected oversized-name message: {error}"
+        );
+        assert_eq!(management.input, "é".repeat(101));
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
+    }
+
+    #[test]
+    fn creating_a_section_targets_the_filtered_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+
+        management.open_section(project);
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        management.input = "Ops".into();
+        management.submit(&mut controller).unwrap();
+
+        let section = controller
+            .sections()
+            .into_iter()
+            .find(|section| section.name == "Ops")
+            .unwrap();
+        assert_eq!(section.project_id, project);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Section(section.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_section(project);
+        management.input = "ops".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "ops");
+        assert_eq!(controller.sections().len(), 1);
+    }
+
+    #[test]
+    fn a_section_for_an_archived_project_reports_the_domain_error_inline() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+        management.open_section(project);
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        management.input = "Ops".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("archived"),
+            "expected the ArchivedProject message, got {error}"
+        );
+        assert!(management.error().unwrap().contains("archived"));
+        assert_eq!(management.input, "Ops");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        assert_eq!(controller.sections().len(), 0);
+    }
+
+    #[test]
+    fn creating_a_person_lists_it_and_rejects_a_duplicate() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::people();
+        management.input = "Priya".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let person = controller
+            .persons()
+            .into_iter()
+            .find(|person| person.name == "Priya")
+            .unwrap();
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Person(person.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        management.input = "priya".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "priya");
+        assert_eq!(controller.persons().len(), 1);
+    }
+
+    #[test]
+    fn enter_submits_and_escape_closes_the_management_modal() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let action = management.handle_key(ManagementKey::Enter, &mut controller);
+
+        assert!(matches!(
+            action,
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Closed)
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(management.input, "");
+    }
+
+    #[test]
+    fn typing_and_backspace_edit_the_input_by_grapheme() {
+        let mut management = ManagementViewModel::projects();
+        management.type_char('a');
+        management.type_char('b');
+        assert_eq!(management.input, "ab");
+
+        management.handle_key(ManagementKey::Backspace, &mut management_controller());
+        assert_eq!(management.input, "a");
+
+        management.input = "a👨‍👩‍👧‍👦".into();
+        management.backspace();
+        assert_eq!(
+            management.input, "a",
+            "backspace must delete the whole grapheme"
+        );
+    }
+
+    #[test]
+    fn archiving_needs_confirmation_and_keeps_the_project_tasks() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut task = fixture_task(FIRST, "still here");
+        task.project_id = Some(project_id);
+        let mut controller = Controller::new(
+            vec![task],
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Cancelled)
+        );
+        assert!(management.confirm.is_none());
+        assert!(!controller.projects()[0].is_archived());
+
+        management.request_archive(project_id);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Archived(project_id))
+        );
+        assert!(management.confirm.is_none());
+        assert!(controller.projects()[0].is_archived());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(project_id),
+            "archiving must not detach the project's tasks"
+        );
+    }
+
+    /// A sink whose project writes fail, to exercise the archive error path.
+    #[derive(Debug, Default)]
+    struct ProjectWriteFails {
+        inner: MemSink,
+    }
+
+    impl TaskSink for ProjectWriteFails {
+        fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_insert(task, event)
+        }
+
+        fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_update(task, event)
+        }
+
+        fn commit_project(&mut self, _project: &Project, _event: &Event) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected project failure".into()))
+        }
+
+        fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
+    }
+
+    #[test]
+    fn a_failed_archive_keeps_the_confirmation_and_reports_the_error() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut controller = Controller::new(
+            Vec::new(),
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            None
+        );
+
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+        assert!(management.error().unwrap().contains("could not archive"));
+        assert!(!controller.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn a_failed_create_keeps_the_input_and_reports_the_error() {
+        let mut controller = Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("could not create the project"),
+            "unexpected: {error}"
+        );
+        assert_eq!(management.input, "Work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
+    }
+
+    #[test]
+    fn archiving_clears_a_filter_pointing_at_that_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        list.handle_sidebar(SidebarKind::Project(project), &controller);
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        assert!(list.clear_filter_if_project(project, &controller));
+
+        assert_eq!(list.view_filter, ViewFilter::All);
+        assert!(!list.clear_filter_if_project(project, &controller));
     }
 }

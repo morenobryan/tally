@@ -55,10 +55,21 @@ pub enum StoreError {
         column: &'static str,
     },
 
+    /// A task's section does not exist or belongs to a different project.
+    #[error("a task's section does not belong to its project")]
+    SectionProjectMismatch,
+
     /// A write targeted a row that does not exist.
-    #[error("no task with id {id} exists")]
+    #[error("no row with id {id} exists")]
     NotFound {
         /// Identifier that was looked up.
         id: String,
+    },
+
+    /// A name that must be unique is already taken by another row.
+    #[error("a {entity} with that name already exists")]
+    DuplicateName {
+        /// Entity kind, such as `"project"`, `"section"`, or `"person"`.
+        entity: &'static str,
     },
 }

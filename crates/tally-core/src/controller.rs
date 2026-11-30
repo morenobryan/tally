@@ -1,24 +1,27 @@
 //! The command controller: the one seam between input and durable state.
 //!
 //! Every UI action funnels through [`Controller::dispatch`]. A command is
-//! applied to a copy of the task, and the task plus its audit event are
+//! applied to a copy of the entity, and that entity plus its audit event are
 //! committed to the [`TaskSink`] in one atomic write (R24). Only after that
-//! succeeds is the in-memory [`TaskIndex`] updated. A sink failure therefore
-//! leaves the index exactly as it was and returns
+//! succeeds is the in-memory index or entity list updated. A sink failure
+//! therefore leaves memory exactly as it was and returns
 //! [`DomainError::Persistence`].
 
 use std::fmt;
 
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::capture::parse_capture;
+use crate::capture::{NameResolver, Resolved, parse_capture};
+use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
 use crate::ports::{Event, EventKind, TaskSink};
 use crate::query::Query;
-use crate::task::Task;
+use crate::task::{Priority, State, Task};
 use crate::time::{Clock, LocalDate, Timestamp};
+use crate::wip::{self, WipCap};
 
 /// One user intention, ready to be applied.
 #[derive(Clone, PartialEq, Eq)]
@@ -38,6 +41,56 @@ pub enum Command {
     },
     /// Hide the task until tomorrow at 09:00 in the local calendar.
     SnoozeTomorrow(TaskId),
+    /// Accept an inbox task into the active list, without starting it.
+    Accept(TaskId),
+    /// Explicitly start a task, recording the instant work began.
+    Start(TaskId),
+    /// Move the task to a project, or out of every project.
+    AssignProject {
+        /// Task to reassign.
+        id: TaskId,
+        /// Destination project, or [`None`] to clear it.
+        project: Option<ProjectId>,
+    },
+    /// Move the task into a section of its current project, or clear it.
+    AssignSection {
+        /// Task to reassign.
+        id: TaskId,
+        /// Destination section, or [`None`] to clear it.
+        section: Option<SectionId>,
+    },
+    /// Change the task's urgency and importance.
+    SetPriority {
+        /// Task to change.
+        id: TaskId,
+        /// New priority.
+        priority: Priority,
+    },
+    /// Set the task's due date to today in the local calendar.
+    SetDueToday(TaskId),
+    /// Create a project.
+    CreateProject {
+        /// Name, trimmed by the domain; internal whitespace is refused.
+        name: String,
+    },
+    /// Archive a project, keeping its tasks attached.
+    ArchiveProject(ProjectId),
+    /// Create a section inside a project.
+    CreateSection {
+        /// Owning project.
+        project: ProjectId,
+        /// Name, trimmed by the domain; internal whitespace is refused.
+        name: String,
+    },
+    /// Create a person.
+    CreatePerson {
+        /// Name, trimmed by the domain.
+        name: String,
+        /// Optional handle, such as `@priya`.
+        handle: Option<String>,
+    },
+    /// Change and persist the WIP cap.
+    SetWipCap(u8),
 }
 
 impl fmt::Debug for Command {
@@ -52,6 +105,32 @@ impl fmt::Debug for Command {
                 .field("until", until)
                 .finish(),
             Self::SnoozeTomorrow(id) => f.debug_tuple("SnoozeTomorrow").field(id).finish(),
+            Self::Accept(id) => f.debug_tuple("Accept").field(id).finish(),
+            Self::Start(id) => f.debug_tuple("Start").field(id).finish(),
+            Self::AssignProject { id, project } => f
+                .debug_struct("AssignProject")
+                .field("id", id)
+                .field("project", project)
+                .finish(),
+            Self::AssignSection { id, section } => f
+                .debug_struct("AssignSection")
+                .field("id", id)
+                .field("section", section)
+                .finish(),
+            Self::SetPriority { id, priority } => f
+                .debug_struct("SetPriority")
+                .field("id", id)
+                .field("priority", priority)
+                .finish(),
+            Self::SetDueToday(id) => f.debug_tuple("SetDueToday").field(id).finish(),
+            Self::CreateProject { .. } => f.write_str("CreateProject(<redacted>)"),
+            Self::ArchiveProject(id) => f.debug_tuple("ArchiveProject").field(id).finish(),
+            Self::CreateSection { project, .. } => f
+                .debug_struct("CreateSection")
+                .field("project", project)
+                .finish_non_exhaustive(),
+            Self::CreatePerson { .. } => f.write_str("CreatePerson(<redacted>)"),
+            Self::SetWipCap(cap) => f.debug_tuple("SetWipCap").field(cap).finish(),
         }
     }
 }
@@ -67,11 +146,94 @@ pub enum Change {
     Dropped(TaskId),
     /// A task was hidden until a later instant.
     Snoozed(TaskId),
+    /// A task left the inbox for the active list.
+    Accepted(TaskId),
+    /// A task was explicitly started.
+    Started(TaskId),
+    /// A task's fields were changed.
+    Updated(TaskId),
+    /// A new project exists.
+    ProjectCreated(ProjectId),
+    /// A project was archived.
+    ProjectArchived(ProjectId),
+    /// A new section exists.
+    SectionCreated(SectionId),
+    /// A new person exists.
+    PersonCreated(PersonId),
+    /// The WIP cap changed.
+    WipCapSet(WipCap),
+}
+
+/// Resolves `@` and `#` names from the controller's own entity lists.
+///
+/// Names are folded with [`str::to_lowercase`], matching the store. Archived
+/// projects, and sections owned by them, resolve as absent.
+struct IndexResolver<'a> {
+    projects: &'a [Project],
+    sections: &'a [Section],
+}
+
+impl IndexResolver<'_> {
+    fn active_project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects
+            .iter()
+            .find(|project| project.id == id && !project.is_archived())
+    }
+}
+
+impl NameResolver for IndexResolver<'_> {
+    fn project(&self, name: &str) -> Resolved<ProjectId> {
+        let folded = name.to_lowercase();
+        unique(
+            self.projects
+                .iter()
+                .filter(|project| !project.is_archived() && project.name.to_lowercase() == folded)
+                .map(|project| project.id),
+        )
+    }
+
+    fn section(&self, name: &str, project: Option<ProjectId>) -> Resolved<SectionId> {
+        let folded = name.to_lowercase();
+        unique(
+            self.sections
+                .iter()
+                .filter(|section| {
+                    section.name.to_lowercase() == folded
+                        && project.is_none_or(|wanted| section.project_id == wanted)
+                        && self.active_project(section.project_id).is_some()
+                })
+                .map(|section| section.id),
+        )
+    }
+
+    fn section_project(&self, id: SectionId) -> Option<ProjectId> {
+        self.sections
+            .iter()
+            .find(|section| section.id == id)
+            .map(|section| section.project_id)
+            .filter(|project| self.active_project(*project).is_some())
+    }
+}
+
+/// Turns an iterator of matches into a [`Resolved`], flagging duplicates.
+fn unique<T: Copy>(mut matches: impl Iterator<Item = T>) -> Resolved<T> {
+    let Some(first) = matches.next() else {
+        return Resolved::NotFound;
+    };
+    if matches.next().is_some() {
+        Resolved::Ambiguous
+    } else {
+        Resolved::Unique(first)
+    }
 }
 
 /// Applies commands to the domain and persists them before the index moves.
 pub struct Controller<S: TaskSink> {
     index: TaskIndex,
+    projects: Vec<Project>,
+    sections: Vec<Section>,
+    persons: Vec<Person>,
+    cap: WipCap,
     sink: S,
     clock: Box<dyn Clock>,
 }
@@ -83,11 +245,24 @@ impl<S: TaskSink> fmt::Debug for Controller<S> {
 }
 
 impl<S: TaskSink> Controller<S> {
-    /// Builds a controller whose index starts from `tasks`.
+    /// Builds a controller whose state starts from `tasks`, the entity lists,
+    /// and the WIP `cap`.
     #[must_use]
-    pub fn new(tasks: Vec<Task>, sink: S, clock: Box<dyn Clock>) -> Self {
+    pub fn new(
+        tasks: Vec<Task>,
+        projects: Vec<Project>,
+        sections: Vec<Section>,
+        persons: Vec<Person>,
+        cap: WipCap,
+        sink: S,
+        clock: Box<dyn Clock>,
+    ) -> Self {
         Self {
             index: TaskIndex::new(tasks),
+            projects,
+            sections,
+            persons,
+            cap,
             sink,
             clock,
         }
@@ -100,19 +275,28 @@ impl<S: TaskSink> Controller<S> {
 
     /// Applies `cmd`, durably, and reports what changed.
     ///
-    /// The task and its event are committed to the sink in one atomic write
-    /// before the index is updated. On a sink failure the index is untouched
-    /// and the error is [`DomainError::Persistence`].
+    /// The change and its event are committed to the sink in one atomic write
+    /// before any in-memory state is updated. On a sink failure nothing in
+    /// memory moves and the error is [`DomainError::Persistence`].
     ///
     /// # Errors
     ///
     /// Returns [`DomainError::EmptyTitle`] or [`DomainError::TitleTooLong`]
     /// when a capture does not produce a valid task,
     /// [`DomainError::InvalidTransition`] when a task cannot make the change,
+    /// [`DomainError::SnoozeStarted`] when a started task is asked to snooze,
     /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
     /// [`DomainError::SnoozeSchedule`] when the local wake time is unavailable,
-    /// [`DomainError::NotFound`] when the task is not in the index, and
-    /// [`DomainError::Persistence`] when the sink fails.
+    /// [`DomainError::NotFound`] when the task is not in the index,
+    /// [`DomainError::WipLimit`] when starting would reach the cap,
+    /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
+    /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
+    /// [`DomainError::DuplicateName`] when it is already used,
+    /// [`DomainError::ProjectNotFound`] or [`DomainError::SectionNotFound`] when
+    /// an assignment names an unknown entity,
+    /// [`DomainError::ArchivedProject`] when a command targets an archived
+    /// project, [`DomainError::SectionProjectMismatch`] when a section belongs
+    /// to another project, and [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
         match cmd {
@@ -141,6 +325,17 @@ impl<S: TaskSink> Controller<S> {
                     .timestamp();
                 self.snooze(id, now, until)
             }
+            Command::Accept(id) => self.accept(id, now),
+            Command::Start(id) => self.start(id, now),
+            Command::AssignProject { id, project } => self.assign_project(id, project, now),
+            Command::AssignSection { id, section } => self.assign_section(id, section, now),
+            Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
+            Command::SetDueToday(id) => self.set_due_today(id, now),
+            Command::CreateProject { name } => self.create_project(&name, now),
+            Command::ArchiveProject(id) => self.archive_project(id, now),
+            Command::CreateSection { project, name } => self.create_section(project, &name, now),
+            Command::CreatePerson { name, handle } => self.create_person(&name, handle, now),
+            Command::SetWipCap(value) => self.set_wip_cap(value, now),
         }
     }
 
@@ -160,6 +355,46 @@ impl<S: TaskSink> Controller<S> {
     #[must_use]
     pub fn tasks_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
         self.index.query_with_next_wake(q)
+    }
+
+    /// Returns the inbox tasks, oldest first, hiding future snoozes.
+    #[must_use]
+    pub fn inbox_queue(&self) -> Vec<&Task> {
+        self.index.inbox_queue(self.now())
+    }
+
+    /// Returns every project, archived or not, in load order.
+    #[must_use]
+    pub fn projects(&self) -> Vec<&Project> {
+        self.projects.iter().collect()
+    }
+
+    /// Returns every section, including sections of archived projects.
+    #[must_use]
+    pub fn sections(&self) -> Vec<&Section> {
+        self.sections.iter().collect()
+    }
+
+    /// Returns every person, in load order.
+    #[must_use]
+    pub fn persons(&self) -> Vec<&Person> {
+        self.persons.iter().collect()
+    }
+
+    /// Returns the number of started active tasks and the configured cap.
+    #[must_use]
+    pub fn wip(&self) -> (u32, WipCap) {
+        (self.started_count(), self.cap)
+    }
+
+    /// Replaces the entity lists the capture resolver reads from.
+    ///
+    /// The controller is normally seeded through [`Controller::new`]; this
+    /// exists so a reloaded vault can refresh the resolver without replaying
+    /// commands. Persons are unaffected because capture does not resolve them.
+    pub fn set_resolver_source(&mut self, projects: Vec<Project>, sections: Vec<Section>) {
+        self.projects = projects;
+        self.sections = sections;
     }
 
     /// Returns the current instant from the injected clock.
@@ -186,12 +421,24 @@ impl<S: TaskSink> Controller<S> {
         &mut self.sink
     }
 
+    fn started_count(&self) -> u32 {
+        wip::started_count(self.index.query(&all_tasks_query(self.now())))
+    }
+
     fn capture(&mut self, input: &str, now: Timestamp) -> Result<Change, DomainError> {
-        let draft = parse_capture(input, self.clock.local_calendar(now).0)?.draft;
+        let today = self.clock.local_calendar(now).0;
+        let draft = {
+            let resolver = IndexResolver {
+                projects: &self.projects,
+                sections: &self.sections,
+            };
+            parse_capture(input, today, &resolver)?.draft
+        };
 
         let mut task = Task::new(&draft.title, now)?;
         task.priority = draft.priority;
         task.kind = draft.kind;
+        task.assign_section(draft.section_id, draft.project_id, now)?;
         task.due_on = draft.due_on;
         task.deadline_on = draft.deadline_on;
 
@@ -214,6 +461,14 @@ impl<S: TaskSink> Controller<S> {
         now: Timestamp,
         until: Timestamp,
     ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        // R17: hiding started work would strand it outside the list with no
+        // reminder, so the person must complete or drop it first.
+        if current.started_at.is_some() {
+            return Err(DomainError::SnoozeStarted);
+        }
         self.transition(
             id,
             now,
@@ -221,6 +476,282 @@ impl<S: TaskSink> Controller<S> {
             Change::Snoozed(id),
             |task, now| task.snooze(now, until),
         )
+    }
+
+    fn accept(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        self.transition(
+            id,
+            now,
+            EventKind::Triaged,
+            Change::Accepted(id),
+            |task, now| {
+                if task.state != State::Inbox {
+                    return Err(DomainError::InvalidTransition {
+                        action: "accept",
+                        state: task.state,
+                    });
+                }
+                task.state = State::Active;
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    fn start(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        if current.is_terminal() {
+            return Err(DomainError::InvalidTransition {
+                action: "start",
+                state: current.state,
+            });
+        }
+        wip::can_start(self.index.query(&all_tasks_query(now)), self.cap)?;
+        self.transition(
+            id,
+            now,
+            EventKind::Started,
+            Change::Started(id),
+            |task, now| {
+                if task.is_terminal() {
+                    return Err(DomainError::InvalidTransition {
+                        action: "start",
+                        state: task.state,
+                    });
+                }
+                task.state = State::Active;
+                task.started_at.get_or_insert(now);
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    fn assign_project(
+        &mut self,
+        id: TaskId,
+        project: Option<ProjectId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        if self.index.get(id).is_none() {
+            return Err(DomainError::NotFound(id));
+        }
+        if let Some(project_id) = project {
+            self.require_active_project(project_id)?;
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::Assigned,
+            Change::Updated(id),
+            move |task, now| task.assign_project(project, now),
+        )
+    }
+
+    fn assign_section(
+        &mut self,
+        id: TaskId,
+        section: Option<SectionId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        let project = current.project_id;
+        if let Some(section_id) = section {
+            let Some(found) = self
+                .sections
+                .iter()
+                .find(|candidate| candidate.id == section_id)
+            else {
+                return Err(DomainError::SectionNotFound(section_id));
+            };
+            let owner = found.project_id;
+            self.require_active_project(owner)?;
+            if project != Some(owner) {
+                return Err(DomainError::SectionProjectMismatch);
+            }
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::Assigned,
+            Change::Updated(id),
+            move |task, now| task.assign_section(section, project, now),
+        )
+    }
+
+    fn set_priority(
+        &mut self,
+        id: TaskId,
+        priority: Priority,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.transition(
+            id,
+            now,
+            EventKind::PriorityChanged,
+            Change::Updated(id),
+            move |task, now| {
+                task.priority = priority;
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    fn set_due_today(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        let today = self.clock.local_calendar(now).0;
+        self.transition(
+            id,
+            now,
+            EventKind::DueChanged,
+            Change::Updated(id),
+            move |task, now| {
+                // R17: an earlier deadline wins, so a contradictory due date is
+                // cleared rather than written behind the deadline.
+                task.due_on = if task.deadline_on.is_some_and(|deadline| deadline < today) {
+                    None
+                } else {
+                    Some(today)
+                };
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    fn create_project(&mut self, name: &str, now: Timestamp) -> Result<Change, DomainError> {
+        let project = Project::new(name, now)?;
+        let folded = project.name.to_lowercase();
+        if self
+            .projects
+            .iter()
+            .any(|other| !other.is_archived() && other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "project" });
+        }
+        let event = entity_event(
+            EventKind::ProjectCreated,
+            now,
+            None,
+            Some(entity_snapshot(&project)),
+        );
+        self.sink.commit_project(&project, &event)?;
+        let id = project.id;
+        self.projects.push(project);
+        Ok(Change::ProjectCreated(id))
+    }
+
+    fn archive_project(&mut self, id: ProjectId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(current) = self.projects.iter().find(|project| project.id == id) else {
+            return Err(DomainError::ProjectNotFound(id));
+        };
+        if current.is_archived() {
+            return Ok(Change::ProjectArchived(id));
+        }
+        let before = entity_snapshot(current);
+        let mut archived = current.clone();
+        archived.archive(now);
+        let event = entity_event(
+            EventKind::ProjectArchived,
+            now,
+            Some(before),
+            Some(entity_snapshot(&archived)),
+        );
+        self.sink.commit_project(&archived, &event)?;
+        if let Some(slot) = self.projects.iter_mut().find(|project| project.id == id) {
+            *slot = archived;
+        }
+        Ok(Change::ProjectArchived(id))
+    }
+
+    fn create_section(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.require_active_project(project)?;
+        let position = self
+            .sections
+            .iter()
+            .filter(|section| section.project_id == project)
+            .map(|section| section.position)
+            .max()
+            .map_or(0, |highest| highest.saturating_add(1));
+        let section = Section::new(project, name, position)?;
+        let folded = section.name.to_lowercase();
+        if self
+            .sections
+            .iter()
+            .any(|other| other.project_id == project && other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "section" });
+        }
+        let event = entity_event(
+            EventKind::SectionCreated,
+            now,
+            None,
+            Some(entity_snapshot(&section)),
+        );
+        self.sink.commit_section(&section, &event)?;
+        let id = section.id;
+        self.sections.push(section);
+        Ok(Change::SectionCreated(id))
+    }
+
+    fn create_person(
+        &mut self,
+        name: &str,
+        handle: Option<String>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let person = Person::new(name, handle, now)?;
+        let folded = person.name.to_lowercase();
+        if self
+            .persons
+            .iter()
+            .any(|other| other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "person" });
+        }
+        let event = entity_event(
+            EventKind::PersonCreated,
+            now,
+            None,
+            Some(entity_snapshot(&person)),
+        );
+        self.sink.commit_person(&person, &event)?;
+        let id = person.id;
+        self.persons.push(person);
+        Ok(Change::PersonCreated(id))
+    }
+
+    fn set_wip_cap(&mut self, value: u8, now: Timestamp) -> Result<Change, DomainError> {
+        let cap = WipCap::new(value)?;
+        let key = wip::settings_key();
+        let event = entity_event(
+            EventKind::SettingChanged,
+            now,
+            Some(serde_json::json!({ "key": key, "value": self.cap.get() })),
+            Some(serde_json::json!({ "key": key, "value": cap.get() })),
+        );
+        self.sink.set_setting(key, &cap.get().to_string(), &event)?;
+        self.cap = cap;
+        Ok(Change::WipCapSet(cap))
+    }
+
+    fn require_active_project(&self, id: ProjectId) -> Result<&Project, DomainError> {
+        let Some(project) = self.projects.iter().find(|project| project.id == id) else {
+            return Err(DomainError::ProjectNotFound(id));
+        };
+        if project.is_archived() {
+            return Err(DomainError::ArchivedProject);
+        }
+        Ok(project)
     }
 
     fn transition(
@@ -245,6 +776,19 @@ impl<S: TaskSink> Controller<S> {
     }
 }
 
+/// An unfiltered query at `now` that includes snoozed tasks, so the WIP count
+/// sees started work that is temporarily hidden.
+const fn all_tasks_query(now: Timestamp) -> Query {
+    Query {
+        states: Vec::new(),
+        text: None,
+        include_snoozed: true,
+        now,
+        project: None,
+        section: None,
+    }
+}
+
 /// Builds one audit entry, with a fresh monotonic id.
 fn audit_event(
     task_id: Option<TaskId>,
@@ -264,19 +808,64 @@ fn audit_event(
     }
 }
 
+/// Builds an audit entry for an entity that is not a task.
+fn entity_event(
+    kind: EventKind,
+    at: Timestamp,
+    before: Option<Value>,
+    after: Option<Value>,
+) -> Event {
+    audit_event(None, kind, at, before, after)
+}
+
 /// Snapshots `task` for the audit log. A snapshot is diagnostic only, so a
 /// serialization failure degrades to JSON null instead of failing the command.
 fn snapshot(task: &Task) -> Value {
     serde_json::to_value(task).unwrap_or(Value::Null)
 }
 
+/// Snapshots a project, section, or person for the audit log.
+fn entity_snapshot<T: Serialize>(entity: &T) -> Value {
+    serde_json::to_value(entity).unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use jiff::tz::TimeZone;
+
     use crate::ports::{Event, SinkError, TaskSink};
     use crate::test_support::*;
+    use crate::time::{Clock, LocalDate, Timestamp};
     use crate::{
-        Change, Command, Controller, DomainError, EventKind, Priority, Query, State, Task, TaskId,
+        Change, Command, Controller, DomainError, EventKind, Person, Priority, Project, ProjectId,
+        Query, Section, SectionId, State, Task, TaskId, WipCap, settings_key,
     };
+
+    /// A fake clock whose instant can be moved while a controller borrows it.
+    #[derive(Debug, Clone)]
+    struct SharedClock(Arc<Mutex<FixedClock>>);
+
+    impl SharedClock {
+        fn at(date: LocalDate) -> Self {
+            Self(Arc::new(Mutex::new(FixedClock::at(date))))
+        }
+
+        fn advance(&self, to: Timestamp, date: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date };
+        }
+    }
+
+    impl Clock for SharedClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now_utc()
+        }
+
+        fn local_calendar(&self, instant: Timestamp) -> (LocalDate, TimeZone) {
+            self.0.lock().unwrap().local_calendar(instant)
+        }
+    }
 
     /// A sink whose task writes succeed but whose updates always fail.
     #[derive(Debug, Default)]
@@ -298,6 +887,80 @@ mod tests {
         fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
             Err(SinkError::Backend("injected update failure".into()))
         }
+
+        fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_project(project, event)
+        }
+
+        fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
+    }
+
+    fn test_clock() -> FixedClock {
+        FixedClock::at(date(2026, 11, 25))
+    }
+
+    fn empty_controller() -> Controller<MemSink> {
+        Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        )
+    }
+
+    fn one_inbox_task() -> (Controller<MemSink>, TaskId) {
+        let mut controller = empty_controller();
+        let Change::Captured(id) = controller
+            .dispatch(Command::Capture("triage me".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        (controller, id)
+    }
+
+    fn add_project(controller: &mut Controller<MemSink>, name: &str) -> ProjectId {
+        let Change::ProjectCreated(id) = controller
+            .dispatch(Command::CreateProject { name: name.into() })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        id
+    }
+
+    fn add_section(
+        controller: &mut Controller<MemSink>,
+        project: ProjectId,
+        name: &str,
+    ) -> SectionId {
+        let Change::SectionCreated(id) = controller
+            .dispatch(Command::CreateSection {
+                project,
+                name: name.into(),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        id
+    }
+
+    fn started_tasks(count: usize) -> Vec<Task> {
+        (0..count).map(|_| started_task()).collect()
     }
 
     #[test]
@@ -331,7 +994,12 @@ mod tests {
             text: Some(private.to_owned()),
             ..q_at(clock.now)
         };
-        let parse = crate::parse_capture(&format!("title @{private}"), clock.date).unwrap();
+        let parse = crate::parse_capture(
+            &format!("title @{private}"),
+            clock.date,
+            &crate::test_support::FakeResolver::empty(),
+        )
+        .unwrap();
         let event = &c.sink().events()[0];
         for output in [
             command_debug,
@@ -370,7 +1038,15 @@ mod tests {
             }
         }
         let fresh_clock = || Box::new(MidnightClock(AtomicUsize::new(0)));
-        let mut controller = Controller::new(Vec::new(), MemSink::default(), fresh_clock());
+        let mut controller = Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            fresh_clock(),
+        );
         let Change::Captured(id) = controller
             .dispatch(Command::Capture("local ~today".into()))
             .unwrap()
@@ -382,7 +1058,15 @@ mod tests {
         assert_eq!(task.created_at, instant);
         assert_eq!(task.due_on, Some(date(2026, 3, 7)));
 
-        let mut controller = Controller::new(vec![task], MemSink::default(), fresh_clock());
+        let mut controller = Controller::new(
+            vec![task],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            fresh_clock(),
+        );
         assert_eq!(
             controller.dispatch(Command::SnoozeTomorrow(id)).unwrap(),
             Change::Snoozed(id)
@@ -497,9 +1181,64 @@ mod tests {
     }
 
     #[test]
+    fn a_started_task_cannot_be_snoozed_and_keeps_its_wip_and_rows() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("started work".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::Start(id)).unwrap();
+        let wip_before = c.wip();
+        let rows_before = c.tasks(&q_at(clock.now)).len();
+        let events_before = c.sink().events().len();
+        let before = c.get(id).unwrap();
+
+        let err = c.dispatch(Command::Snooze {
+            id,
+            until: ts_within(date(2026, 11, 26), 9, 0),
+        });
+
+        assert_eq!(err, Err(DomainError::SnoozeStarted));
+        assert_eq!(c.wip(), wip_before);
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), rows_before);
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), events_before);
+    }
+
+    #[test]
+    fn create_project_and_section_reject_names_with_spaces() {
+        let mut c = empty_controller();
+        assert_eq!(
+            c.dispatch(Command::CreateProject {
+                name: "Deep Work".into(),
+            }),
+            Err(DomainError::NameContainsWhitespace)
+        );
+        let project = add_project(&mut c, "Work");
+        assert_eq!(
+            c.dispatch(Command::CreateSection {
+                project,
+                name: "In Progress".into(),
+            }),
+            Err(DomainError::NameContainsWhitespace)
+        );
+        assert_eq!(c.projects().len(), 1);
+        assert_eq!(c.sections().len(), 0);
+    }
+
+    #[test]
     fn a_failed_update_leaves_the_index_and_the_event_log_untouched() {
         let clock = FixedClock::at(date(2026, 11, 25));
-        let mut c = Controller::new(vec![], UpdateFails::default(), Box::new(clock));
+        let mut c = Controller::new(
+            vec![],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(clock),
+        );
         let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
             unreachable!()
         };
@@ -584,5 +1323,812 @@ mod tests {
     fn today_delegates_to_the_injected_clock() {
         let c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
         assert_eq!(c.today(), date(2026, 11, 25));
+    }
+
+    #[test]
+    fn inbox_queue_is_oldest_first_and_hides_future_snoozes() {
+        let clock = SharedClock::at(date(2026, 11, 25));
+        let mut c = Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+
+        let Change::Captured(_) = c.dispatch(Command::Capture("oldest".into())).unwrap() else {
+            panic!("expected capture");
+        };
+
+        clock.advance(ts_within(date(2026, 11, 26), 9, 0), date(2026, 11, 26));
+        let Change::Captured(snoozed) = c.dispatch(Command::Capture("snoozed".into())).unwrap()
+        else {
+            panic!("expected capture");
+        };
+
+        clock.advance(ts_within(date(2026, 11, 27), 9, 0), date(2026, 11, 27));
+        let Change::Captured(_) = c.dispatch(Command::Capture("newest".into())).unwrap() else {
+            panic!("expected capture");
+        };
+
+        c.dispatch(Command::Snooze {
+            id: snoozed,
+            until: ts_within(date(2026, 11, 28), 9, 0),
+        })
+        .unwrap();
+
+        let titles: Vec<&str> = c
+            .inbox_queue()
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["oldest", "newest"]);
+
+        clock.advance(ts_within(date(2026, 11, 28), 9, 0), date(2026, 11, 28));
+        let titles: Vec<&str> = c
+            .inbox_queue()
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["oldest", "snoozed", "newest"]);
+    }
+
+    #[test]
+    fn accept_moves_inbox_to_active_without_starting() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(
+            c.dispatch(Command::Accept(id)).unwrap(),
+            Change::Accepted(id)
+        );
+
+        let task = c.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert_eq!(task.started_at, None);
+        assert_eq!(task.updated_at, test_clock().now);
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, EventKind::Triaged);
+        assert_eq!(events[1].before.as_ref().unwrap()["state"], "inbox");
+        assert_eq!(events[1].after.as_ref().unwrap()["state"], "active");
+    }
+
+    #[test]
+    fn accept_rejects_a_task_that_is_not_in_the_inbox() {
+        let (mut c, id) = one_inbox_task();
+        c.dispatch(Command::Accept(id)).unwrap();
+        let before = c.get(id).unwrap();
+
+        let err = c.dispatch(Command::Accept(id));
+        assert!(matches!(
+            err,
+            Err(DomainError::InvalidTransition {
+                action: "accept",
+                ..
+            })
+        ));
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), 2);
+    }
+
+    #[test]
+    fn start_activates_and_records_the_first_start() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(c.dispatch(Command::Start(id)).unwrap(), Change::Started(id));
+
+        let task = c.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert_eq!(task.started_at, Some(test_clock().now));
+        assert_eq!(task.updated_at, test_clock().now);
+        assert_eq!(c.sink().events()[1].kind, EventKind::Started);
+        assert_eq!(c.wip(), (1, WipCap::default()));
+    }
+
+    #[test]
+    fn start_at_cap_writes_nothing() {
+        let mut c = Controller::new(
+            started_tasks(8),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(8).unwrap(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        let Change::Captured(id) = c.dispatch(Command::Capture("next".into())).unwrap() else {
+            unreachable!()
+        };
+        let before = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+
+        assert!(matches!(
+            c.dispatch(Command::Start(id)),
+            Err(DomainError::WipLimit { cap: 8, started: 8 })
+        ));
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), events_before);
+    }
+
+    #[test]
+    fn start_below_the_cap_is_allowed() {
+        let mut c = Controller::new(
+            started_tasks(7),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(8).unwrap(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        let Change::Captured(id) = c.dispatch(Command::Capture("next".into())).unwrap() else {
+            unreachable!()
+        };
+
+        assert_eq!(c.dispatch(Command::Start(id)).unwrap(), Change::Started(id));
+        assert_eq!(c.wip(), (8, WipCap::new(8).unwrap()));
+    }
+
+    #[test]
+    fn start_reports_a_terminal_state_before_the_cap() {
+        let mut done = started_task();
+        done.complete(ts(30)).unwrap();
+        let done_id = done.id;
+        let mut tasks = started_tasks(8);
+        tasks.push(done);
+        let mut c = Controller::new(
+            tasks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(8).unwrap(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+
+        assert_eq!(
+            c.dispatch(Command::Start(done_id)),
+            Err(DomainError::InvalidTransition {
+                action: "start",
+                state: State::Done
+            })
+        );
+        assert_eq!(c.sink().events().len(), 0);
+        assert_eq!(c.get(done_id).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn wip_ignores_unstarted_and_finished_tasks() {
+        let mut unstarted = Task::new("active but unstarted", ts(10)).unwrap();
+        unstarted.state = State::Active;
+        let mut done = started_task();
+        done.complete(ts(30)).unwrap();
+        let c = Controller::new(
+            vec![started_task(), started_task(), unstarted, done],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(4).unwrap(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        assert_eq!(c.wip(), (2, WipCap::new(4).unwrap()));
+    }
+
+    #[test]
+    fn section_from_another_project_is_rejected() {
+        let mut c = empty_controller();
+        let alpha = add_project(&mut c, "Alpha");
+        let beta = add_project(&mut c, "Beta");
+        let alpha_ops = add_section(&mut c, alpha, "Ops");
+        let beta_ops = add_section(&mut c, beta, "Ops");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(alpha),
+        })
+        .unwrap();
+        let before = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::AssignSection {
+                id,
+                section: Some(beta_ops)
+            }),
+            Err(DomainError::SectionProjectMismatch)
+        );
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        c.dispatch(Command::AssignSection {
+            id,
+            section: Some(alpha_ops),
+        })
+        .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(task.project_id, Some(alpha));
+        assert_eq!(task.section_id, Some(alpha_ops));
+    }
+
+    #[test]
+    fn assigning_a_section_needs_the_task_in_that_project() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let section = add_section(&mut c, project, "Ops");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+
+        assert_eq!(
+            c.dispatch(Command::AssignSection {
+                id,
+                section: Some(section)
+            }),
+            Err(DomainError::SectionProjectMismatch)
+        );
+        assert_eq!(c.get(id).unwrap().project_id, None);
+    }
+
+    #[test]
+    fn assigning_an_unknown_section_is_reported() {
+        let (mut c, id) = one_inbox_task();
+        let ghost = SectionId::new();
+        assert_eq!(
+            c.dispatch(Command::AssignSection {
+                id,
+                section: Some(ghost)
+            }),
+            Err(DomainError::SectionNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn clearing_a_section_keeps_the_project() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let section = add_section(&mut c, project, "Ops");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(project),
+        })
+        .unwrap();
+        c.dispatch(Command::AssignSection {
+            id,
+            section: Some(section),
+        })
+        .unwrap();
+
+        c.dispatch(Command::AssignSection { id, section: None })
+            .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(task.project_id, Some(project));
+        assert_eq!(task.section_id, None);
+    }
+
+    #[test]
+    fn assign_project_clears_the_section_and_archived_projects_are_refused() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        let home = add_project(&mut c, "Home");
+        let ops = add_section(&mut c, work, "Ops");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(work),
+        })
+        .unwrap();
+        c.dispatch(Command::AssignSection {
+            id,
+            section: Some(ops),
+        })
+        .unwrap();
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(home),
+        })
+        .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(task.project_id, Some(home));
+        assert_eq!(task.section_id, None);
+
+        c.dispatch(Command::ArchiveProject(home)).unwrap();
+        let before = c.get(id).unwrap();
+        assert_eq!(
+            c.dispatch(Command::AssignProject {
+                id,
+                project: Some(home)
+            }),
+            Err(DomainError::ArchivedProject)
+        );
+        assert_eq!(c.get(id).unwrap(), before);
+    }
+
+    #[test]
+    fn assigning_a_project_that_does_not_exist_is_reported() {
+        let (mut c, id) = one_inbox_task();
+        let ghost = ProjectId::new();
+        assert_eq!(
+            c.dispatch(Command::AssignProject {
+                id,
+                project: Some(ghost)
+            }),
+            Err(DomainError::ProjectNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn clearing_the_project_clears_the_section() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let section = add_section(&mut c, project, "Ops");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(project),
+        })
+        .unwrap();
+        c.dispatch(Command::AssignSection {
+            id,
+            section: Some(section),
+        })
+        .unwrap();
+
+        c.dispatch(Command::AssignProject { id, project: None })
+            .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(task.project_id, None);
+        assert_eq!(task.section_id, None);
+    }
+
+    #[test]
+    fn set_priority_persists_a_priority_changed_event() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(
+            c.dispatch(Command::SetPriority {
+                id,
+                priority: Priority::P1
+            })
+            .unwrap(),
+            Change::Updated(id)
+        );
+        assert_eq!(c.get(id).unwrap().priority, Priority::P1);
+        assert_eq!(c.sink().stored(id).unwrap().priority, Priority::P1);
+
+        let events = c.sink().events();
+        assert_eq!(events[1].kind, EventKind::PriorityChanged);
+        assert_eq!(events[1].before.as_ref().unwrap()["priority"], "P4");
+        assert_eq!(events[1].after.as_ref().unwrap()["priority"], "P1");
+    }
+
+    #[test]
+    fn set_due_today_uses_the_same_local_calendar_as_the_command_instant() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(
+            c.dispatch(Command::SetDueToday(id)).unwrap(),
+            Change::Updated(id)
+        );
+        let task = c.get(id).unwrap();
+        assert_eq!(task.due_on, Some(date(2026, 11, 25)));
+        assert_eq!(task.updated_at, test_clock().now);
+        assert_eq!(c.sink().events()[1].kind, EventKind::DueChanged);
+    }
+
+    #[test]
+    fn set_due_today_yields_to_an_earlier_deadline() {
+        let mut c = empty_controller();
+        let Change::Captured(overdue) = c
+            .dispatch(Command::Capture("overdue ^2026-11-24".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDueToday(overdue)).unwrap();
+        let task = c.get(overdue).unwrap();
+        assert_eq!(task.due_on, None, "an earlier deadline wins (R17)");
+        assert_eq!(task.deadline_on, Some(date(2026, 11, 24)));
+        assert_eq!(
+            c.sink().events().last().unwrap().after.as_ref().unwrap()["due_on"],
+            serde_json::Value::Null
+        );
+
+        let Change::Captured(future) = c
+            .dispatch(Command::Capture("future ^2026-12-01".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDueToday(future)).unwrap();
+        let task = c.get(future).unwrap();
+        assert_eq!(task.due_on, Some(date(2026, 11, 25)));
+        assert_eq!(task.deadline_on, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
+    fn create_project_trims_the_name_and_persists_it() {
+        let mut c = empty_controller();
+        let id = add_project(&mut c, "  Work  ");
+        let projects = c.projects();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "Work");
+        assert_eq!(projects[0].id, id);
+        assert_eq!(c.sink().projects()[0].name, "Work");
+        assert_eq!(c.sink().events()[0].kind, EventKind::ProjectCreated);
+        assert_eq!(c.sink().events()[0].task_id, None);
+    }
+
+    #[test]
+    fn project_names_are_unique_ignoring_case_but_archived_names_are_reusable() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        assert_eq!(
+            c.dispatch(Command::CreateProject {
+                name: "wOrK".into()
+            }),
+            Err(DomainError::DuplicateName { entity: "project" })
+        );
+
+        c.dispatch(Command::ArchiveProject(work)).unwrap();
+        let replacement = add_project(&mut c, "work");
+        assert_ne!(replacement, work);
+        assert_eq!(c.projects().len(), 2);
+    }
+
+    #[test]
+    fn create_project_rejects_blank_and_overlong_names() {
+        let mut c = empty_controller();
+        assert_eq!(
+            c.dispatch(Command::CreateProject { name: "   ".into() }),
+            Err(DomainError::EmptyName)
+        );
+        assert!(matches!(
+            c.dispatch(Command::CreateProject {
+                name: "é".repeat(101)
+            }),
+            Err(DomainError::NameTooLong { .. })
+        ));
+        assert_eq!(c.projects().len(), 0);
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn create_section_requires_an_active_project_and_a_unique_name() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let first = add_section(&mut c, project, "Now");
+        let second = add_section(&mut c, project, "Later");
+        let sections = c.sections();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].position, 0);
+        assert_eq!(sections[1].position, 1);
+        assert_eq!(sections[0].id, first);
+        assert_eq!(sections[1].id, second);
+
+        assert_eq!(
+            c.dispatch(Command::CreateSection {
+                project,
+                name: "nOW".into()
+            }),
+            Err(DomainError::DuplicateName { entity: "section" })
+        );
+
+        let ghost = ProjectId::new();
+        assert_eq!(
+            c.dispatch(Command::CreateSection {
+                project: ghost,
+                name: "Now".into()
+            }),
+            Err(DomainError::ProjectNotFound(ghost))
+        );
+
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+        assert_eq!(
+            c.dispatch(Command::CreateSection {
+                project,
+                name: "Now".into()
+            }),
+            Err(DomainError::ArchivedProject)
+        );
+    }
+
+    #[test]
+    fn the_same_section_name_is_allowed_in_another_project() {
+        let mut c = empty_controller();
+        let alpha = add_project(&mut c, "Alpha");
+        let beta = add_project(&mut c, "Beta");
+        add_section(&mut c, alpha, "Ops");
+        add_section(&mut c, beta, "ops");
+        assert_eq!(c.sections().len(), 2);
+    }
+
+    #[test]
+    fn create_person_persists_the_handle_and_rejects_duplicates() {
+        let mut c = empty_controller();
+        let Change::PersonCreated(id) = c
+            .dispatch(Command::CreatePerson {
+                name: "  Priya  ".into(),
+                handle: Some("@priya".into()),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let persons = c.persons();
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].id, id);
+        assert_eq!(persons[0].name, "Priya");
+        assert_eq!(persons[0].handle.as_deref(), Some("@priya"));
+        assert_eq!(c.sink().persons()[0].name, "Priya");
+        assert_eq!(c.sink().events()[0].kind, EventKind::PersonCreated);
+
+        assert_eq!(
+            c.dispatch(Command::CreatePerson {
+                name: "PRIYA".into(),
+                handle: None
+            }),
+            Err(DomainError::DuplicateName { entity: "person" })
+        );
+        assert_eq!(c.persons().len(), 1);
+    }
+
+    #[test]
+    fn archive_project_marks_it_archived_and_keeps_tasks_attached() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(project),
+        })
+        .unwrap();
+
+        assert_eq!(
+            c.dispatch(Command::ArchiveProject(project)).unwrap(),
+            Change::ProjectArchived(project)
+        );
+        assert_eq!(c.projects()[0].archived_at, Some(test_clock().now));
+        assert_eq!(c.get(id).unwrap().project_id, Some(project));
+        assert_eq!(
+            c.sink().projects().last().unwrap().archived_at,
+            Some(test_clock().now)
+        );
+
+        let events = c.sink().events();
+        assert_eq!(events.last().unwrap().kind, EventKind::ProjectArchived);
+        assert!(events.last().unwrap().before.is_some());
+        assert!(events.last().unwrap().after.is_some());
+    }
+
+    #[test]
+    fn archiving_an_unknown_or_already_archived_project_is_safe() {
+        let mut c = empty_controller();
+        let ghost = ProjectId::new();
+        assert_eq!(
+            c.dispatch(Command::ArchiveProject(ghost)),
+            Err(DomainError::ProjectNotFound(ghost))
+        );
+
+        let project = add_project(&mut c, "Work");
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+        let events = c.sink().events().len();
+        assert_eq!(
+            c.dispatch(Command::ArchiveProject(project)).unwrap(),
+            Change::ProjectArchived(project)
+        );
+        assert_eq!(c.sink().events().len(), events);
+        assert_eq!(c.projects()[0].archived_at, Some(test_clock().now));
+    }
+
+    #[test]
+    fn set_wip_cap_validates_persists_and_takes_effect_immediately() {
+        let mut c = empty_controller();
+        assert_eq!(
+            c.dispatch(Command::SetWipCap(0)),
+            Err(DomainError::WipCapOutOfRange { value: 0 })
+        );
+        assert_eq!(
+            c.dispatch(Command::SetWipCap(33)),
+            Err(DomainError::WipCapOutOfRange { value: 33 })
+        );
+        assert_eq!(c.sink().events().len(), 0);
+
+        assert_eq!(
+            c.dispatch(Command::SetWipCap(1)).unwrap(),
+            Change::WipCapSet(WipCap::new(1).unwrap())
+        );
+        assert_eq!(c.wip().1, WipCap::new(1).unwrap());
+        assert_eq!(c.sink().setting(settings_key()), Some("1"));
+        let event = &c.sink().events()[0];
+        assert_eq!(event.kind, EventKind::SettingChanged);
+        assert_eq!(event.before.as_ref().unwrap()["key"], settings_key());
+        assert_eq!(
+            event.before.as_ref().unwrap()["value"],
+            WipCap::default().get()
+        );
+        assert_eq!(event.after.as_ref().unwrap()["key"], settings_key());
+        assert_eq!(event.after.as_ref().unwrap()["value"], 1);
+
+        let Change::Captured(first) = c.dispatch(Command::Capture("first".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::Start(first)).unwrap();
+        let Change::Captured(second) = c.dispatch(Command::Capture("second".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(matches!(
+            c.dispatch(Command::Start(second)),
+            Err(DomainError::WipLimit { cap: 1, started: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_failed_entity_write_leaves_the_controller_lists_unchanged() {
+        let mut c = empty_controller();
+        c.sink_mut().fail_next_entity();
+        assert!(matches!(
+            c.dispatch(Command::CreateProject {
+                name: "Work".into()
+            }),
+            Err(DomainError::Persistence(_))
+        ));
+        assert_eq!(c.projects().len(), 0);
+        assert_eq!(c.sink().events().len(), 0);
+
+        c.sink_mut().fail_next_entity();
+        assert!(matches!(
+            c.dispatch(Command::SetWipCap(3)),
+            Err(DomainError::Persistence(_))
+        ));
+        assert_eq!(c.wip().1, WipCap::default());
+        assert_eq!(c.sink().setting(settings_key()), None);
+    }
+
+    #[test]
+    fn capture_resolves_project_and_section_names_from_the_controller() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let section = add_section(&mut c, project, "Ops");
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("plan @WORK #oPs".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "plan");
+        assert_eq!(task.project_id, Some(project));
+        assert_eq!(task.section_id, Some(section));
+    }
+
+    #[test]
+    fn capture_keeps_unknown_and_ambiguous_names_in_the_title() {
+        let mut c = empty_controller();
+        let Change::Captured(unknown) = c.dispatch(Command::Capture("mail @ghost".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(c.get(unknown).unwrap().title, "mail @ghost");
+        assert_eq!(c.get(unknown).unwrap().project_id, None);
+
+        let mut ambiguous = Controller::new(
+            Vec::new(),
+            vec![
+                Project::new("Work", ts(1)).unwrap(),
+                Project::new("work", ts(1)).unwrap(),
+            ],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        let Change::Captured(id) = ambiguous
+            .dispatch(Command::Capture("plan @work".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(ambiguous.get(id).unwrap().title, "plan @work");
+        assert_eq!(ambiguous.get(id).unwrap().project_id, None);
+    }
+
+    #[test]
+    fn capture_ignores_archived_projects_and_their_sections() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        add_section(&mut c, project, "Ops");
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("plan @work #ops".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "plan @work #ops");
+        assert_eq!(task.project_id, None);
+        assert_eq!(task.section_id, None);
+    }
+
+    #[test]
+    fn set_resolver_source_replaces_the_entities_capture_resolves() {
+        let mut c = empty_controller();
+        let project = Project::new("Work", ts(1)).unwrap();
+        let section = Section::new(project.id, "Ops", 0).unwrap();
+        c.set_resolver_source(vec![project.clone()], vec![section.clone()]);
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("plan @work #ops".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.project_id, Some(project.id));
+        assert_eq!(task.section_id, Some(section.id));
+    }
+
+    #[test]
+    fn new_task_commands_on_an_unknown_task_are_not_found() {
+        let mut c = empty_controller();
+        let ghost = TaskId::new();
+        for command in [
+            Command::Accept(ghost),
+            Command::Start(ghost),
+            Command::AssignProject {
+                id: ghost,
+                project: None,
+            },
+            Command::AssignSection {
+                id: ghost,
+                section: None,
+            },
+            Command::SetPriority {
+                id: ghost,
+                priority: Priority::P2,
+            },
+            Command::SetDueToday(ghost),
+        ] {
+            assert_eq!(
+                c.dispatch(command),
+                Err(DomainError::NotFound(ghost)),
+                "command should report the unknown task"
+            );
+        }
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn routine_debug_redacts_entity_names() {
+        let private = "PRIVATE_TALLY_CANARY";
+        for command in [
+            Command::CreateProject {
+                name: private.into(),
+            },
+            Command::CreateSection {
+                project: ProjectId::new(),
+                name: private.into(),
+            },
+            Command::CreatePerson {
+                name: private.into(),
+                handle: Some(private.into()),
+            },
+        ] {
+            assert!(!format!("{command:?}").contains(private));
+        }
     }
 }

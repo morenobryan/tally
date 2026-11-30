@@ -2,13 +2,16 @@
 
 use jiff::tz::TimeZone;
 
+use crate::capture::{NameResolver, Resolved};
 use crate::controller::Controller;
+use crate::entities::{Person, Project, ProjectId, Section, SectionId};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
 pub use crate::time::FixedClock;
 use crate::time::{LocalDate, Timestamp};
+use crate::wip::WipCap;
 
 /// Builds a calendar date from its year, month, and day.
 #[must_use]
@@ -46,12 +49,7 @@ pub fn ts_within(date: LocalDate, hour: i8, minute: i8) -> Timestamp {
 /// Builds an unfiltered query at `now` that hides future snoozes.
 #[must_use]
 pub const fn q_at(now: Timestamp) -> Query {
-    Query {
-        states: Vec::new(),
-        text: None,
-        include_snoozed: false,
-        now,
-    }
+    Query::new(now)
 }
 
 /// Returns the documented ordering key for `task`.
@@ -88,8 +86,13 @@ const fn state_rank(state: State) -> u8 {
 pub struct MemSink {
     inserted: Vec<Task>,
     updated: Vec<Task>,
+    projects: Vec<Project>,
+    sections: Vec<Section>,
+    persons: Vec<Person>,
+    settings: Vec<(String, String)>,
     events: Vec<Event>,
     fail_insert: bool,
+    fail_entity: bool,
 }
 
 impl MemSink {
@@ -111,9 +114,50 @@ impl MemSink {
         &self.events
     }
 
+    /// Returns every entity write the sink has seen, newest last.
+    #[must_use]
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    /// Returns every section write the sink has seen, newest last.
+    #[must_use]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// Returns every person write the sink has seen, newest last.
+    #[must_use]
+    pub fn persons(&self) -> &[Person] {
+        &self.persons
+    }
+
+    /// Returns the last value written for `key`, or `None` when unset.
+    #[must_use]
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        self.settings
+            .iter()
+            .rev()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// Makes the next [`TaskSink::commit_insert`] fail as a whole.
     pub const fn fail_next_insert(&mut self) {
         self.fail_insert = true;
+    }
+
+    /// Makes the next entity or setting write fail as a whole.
+    pub const fn fail_next_entity(&mut self) {
+        self.fail_entity = true;
+    }
+
+    fn take_entity_failure(&mut self) -> Option<SinkError> {
+        if self.fail_entity {
+            self.fail_entity = false;
+            return Some(SinkError::Backend("injected entity failure".into()));
+        }
+        None
     }
 }
 
@@ -133,12 +177,72 @@ impl TaskSink for MemSink {
         self.events.push(event.clone());
         Ok(())
     }
+
+    fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.projects.push(project.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.sections.push(section.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.persons.push(person.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.settings.push((key.to_owned(), value.to_owned()));
+        self.events.push(event.clone());
+        Ok(())
+    }
+}
+
+/// Builds an active task that has already been started.
+///
+/// # Panics
+///
+/// Panics only if the fixed test title is rejected, which cannot happen.
+#[must_use]
+#[allow(clippy::expect_used)]
+pub fn started_task() -> Task {
+    let mut task = Task::new("started task", ts(10)).expect("the fixed test title is valid");
+    task.state = State::Active;
+    task.started_at = Some(ts(20));
+    task
 }
 
 /// Builds a controller over `tasks` with an in-memory sink and `clock`.
+///
+/// The entity lists start empty and the WIP cap is the default.
 #[must_use]
 pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
-    Controller::new(tasks, MemSink::default(), Box::new(clock))
+    Controller::new(
+        tasks,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        WipCap::default(),
+        MemSink::default(),
+        Box::new(clock),
+    )
 }
 
 /// Builds an inbox task whose priority is `p` counted from zero: 0 is
@@ -159,4 +263,148 @@ pub fn task_with_priority(p: u8) -> Task {
     let mut task = Task::new("task", ts(10)).expect("the fixed test title is valid");
     task.priority = priority;
     task
+}
+
+/// An in-memory [`NameResolver`] for capture tests.
+///
+/// Names are folded with [`str::to_lowercase`], matching the store's
+/// `name_folded` columns. [`FakeResolver::with`] registers one project and one
+/// section; [`FakeResolver::ambiguous_section`] registers two projects that
+/// share a section name.
+#[derive(Debug, Clone)]
+pub struct FakeResolver {
+    /// Identifier of the project registered by [`FakeResolver::with`].
+    pub project_id: ProjectId,
+    /// Identifier of the section registered by [`FakeResolver::with`].
+    pub section_id: SectionId,
+    projects: Vec<(String, ProjectId)>,
+    archived_projects: Vec<ProjectId>,
+    sections: Vec<(String, SectionId, ProjectId)>,
+}
+
+impl Default for FakeResolver {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl FakeResolver {
+    /// Builds a resolver that knows no names.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            project_id: ProjectId::new(),
+            section_id: SectionId::new(),
+            projects: Vec::new(),
+            archived_projects: Vec::new(),
+            sections: Vec::new(),
+        }
+    }
+
+    /// Builds a resolver with one project named `project` containing one
+    /// section named `section`.
+    #[must_use]
+    pub fn with(project: &str, section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let project_id = resolver.add_project(project);
+        let section_id = resolver.add_section(section, project_id);
+        resolver.project_id = project_id;
+        resolver.section_id = section_id;
+        resolver
+    }
+
+    /// Builds a resolver where `section` belongs to two projects, named
+    /// `Alpha` and `Beta`, so an unscoped lookup is ambiguous.
+    #[must_use]
+    pub fn ambiguous_section(section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let alpha = resolver.add_project("Alpha");
+        let beta = resolver.add_project("Beta");
+        resolver.add_section(section, alpha);
+        resolver.add_section(section, beta);
+        resolver
+    }
+
+    /// Builds a resolver whose only project is archived.
+    ///
+    /// The project and its section are registered but hidden, so both resolve
+    /// as absent and the section reports no owner.
+    #[must_use]
+    pub fn with_archived_project(project: &str, section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let project_id = resolver.add_archived_project(project);
+        let section_id = resolver.add_section(section, project_id);
+        resolver.project_id = project_id;
+        resolver.section_id = section_id;
+        resolver
+    }
+
+    /// Registers a project and returns its identifier.
+    pub fn add_project(&mut self, name: &str) -> ProjectId {
+        let id = ProjectId::new();
+        self.projects.push((name.to_lowercase(), id));
+        id
+    }
+
+    /// Registers an archived project and returns its identifier.
+    ///
+    /// Its sections remain registered but resolve as absent, matching R7.
+    pub fn add_archived_project(&mut self, name: &str) -> ProjectId {
+        let id = self.add_project(name);
+        self.archived_projects.push(id);
+        id
+    }
+
+    /// Registers a section under `project` and returns its identifier.
+    pub fn add_section(&mut self, name: &str, project: ProjectId) -> SectionId {
+        let id = SectionId::new();
+        self.sections.push((name.to_lowercase(), id, project));
+        id
+    }
+}
+
+impl NameResolver for FakeResolver {
+    fn project(&self, name: &str) -> Resolved<ProjectId> {
+        let folded = name.to_lowercase();
+        let mut matches = self
+            .projects
+            .iter()
+            .filter(|(candidate, id)| candidate == &folded && !self.archived_projects.contains(id))
+            .map(|(_, id)| *id);
+        unique(&mut matches)
+    }
+
+    fn section(&self, name: &str, project: Option<ProjectId>) -> Resolved<SectionId> {
+        let folded = name.to_lowercase();
+        let mut matches = self
+            .sections
+            .iter()
+            .filter(|(candidate, _, owner)| {
+                candidate == &folded
+                    && project.is_none_or(|wanted| *owner == wanted)
+                    && !self.archived_projects.contains(owner)
+            })
+            .map(|(_, id, _)| *id);
+        unique(&mut matches)
+    }
+
+    fn section_project(&self, id: SectionId) -> Option<ProjectId> {
+        self.sections
+            .iter()
+            .find(|(_, candidate, _)| *candidate == id)
+            .map(|(_, _, project)| *project)
+            .filter(|project| !self.archived_projects.contains(project))
+    }
+}
+
+/// Turns an iterator of matches into a [`Resolved`], flagging duplicates.
+fn unique<T: Copy>(matches: &mut impl Iterator<Item = T>) -> Resolved<T> {
+    let Some(first) = matches.next() else {
+        return Resolved::NotFound;
+    };
+    if matches.next().is_some() {
+        Resolved::Ambiguous
+    } else {
+        Resolved::Unique(first)
+    }
 }

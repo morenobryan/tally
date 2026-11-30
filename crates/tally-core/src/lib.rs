@@ -17,6 +17,7 @@
 pub mod calendar;
 pub mod capture;
 pub mod controller;
+pub mod entities;
 pub mod error;
 pub mod ids;
 pub mod index;
@@ -25,13 +26,17 @@ pub mod query;
 pub mod search;
 pub mod task;
 pub mod time;
+pub mod wip;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
-pub use capture::{CaptureDraft, CaptureParse, parse_capture};
+pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
 pub use controller::{Change, Command, Controller};
+pub use entities::{
+    MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
+};
 pub use error::DomainError;
 pub use ids::TaskId;
 pub use index::TaskIndex;
@@ -39,6 +44,7 @@ pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp};
+pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, settings_key, started_count};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;

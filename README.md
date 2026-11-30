@@ -1,9 +1,12 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains the **v0 fast list**: capture a task from
-anywhere with a global hotkey, see it in one list, scan it, complete it, snooze
-it, and search it. There are no accounts, no sync, and no network calls.
+slices; this repository contains **v1 triage**: capture a task from anywhere
+with a global hotkey, drain the inbox one task at a time, organise work into
+projects and sections, keep a visible WIP limit, and still complete, snooze and
+search the fast list from v0. There are no accounts, no sync, and no network
+calls. Vaults created by v0 are upgraded automatically to schema v2 (see
+[Upgrading from v0](#upgrading-from-v0)).
 
 ## Requirements
 
@@ -52,7 +55,7 @@ cargo run --locked -p tally-app --release --features runtime-shaders
 ```
 
 A debug build works too, but use the release binary for
-[startup acceptance](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance).
+[startup acceptance](docs/qa/v1-checklist.md#2-v0-startup-and-latency-gates).
 
 On first launch Tally creates its database and a random 256-bit key. It opens a
 single task-list window and registers the capture hotkey.
@@ -76,8 +79,24 @@ restorable Keychain item** as a pair. Keep the database and any SQLite
 sidecars that remain together: a nonempty `-wal` can contain committed tasks
 not yet in `tally.db`. Never copy `tally.db` alone while Tally is running or
 mix sidecars from different copies. For an online backup, use a consistent
-encrypted snapshot of the SQLite files and preserve its matching key; v0
+encrypted snapshot of the SQLite files and preserve its matching key; Tally
 does not supply an online backup tool. Verify recovery on an isolated copy.
+
+## Upgrading from v0
+
+v1 uses **schema version 2**. On the first v1 launch against a v0 vault, Tally
+adds the `projects`, `sections`, `persons`, and `settings` tables and the
+nullable `project_id` and `section_id` columns on tasks. The upgrade runs in a
+transaction before any data is loaded, then records version 2, so a crash leaves
+the old database intact. Every existing task and event is preserved; migrated
+tasks start with no project or section. Reopening a v2 vault does nothing.
+
+The migration only adds storage. It does not rewrite task rows or events, and it
+cannot be reversed by an older Tally: a v0 binary refuses a newer schema instead
+of damaging it. Back up the closed vault and its matching Keychain item before
+the first v1 launch if the data matters. The
+[v1 checklist](docs/qa/v1-checklist.md#1-migrate-a-copy-of-a-v0-vault) covers a
+rehearsal on a copy.
 
 ## Recovering from a missing or wrong key
 
@@ -91,7 +110,7 @@ what is missing, its startup window (and stderr) says one of:
 | Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup with the matching key. |
 | Keychain item does not unlock the file | "The database key does not unlock the task database." | Restore the matching key. Without it the encrypted data cannot be recovered. |
 
-There is no in-app key export or re-entry screen in v0. Recovering the
+There is no in-app key export or re-entry screen in v1. Recovering the
 keychain item requires a matching restorable Keychain backup. If the very
 first launch was interrupted before a database file was created, the leftover
 key looks identical to a missing database. Only if you are certain no tasks
@@ -110,7 +129,8 @@ simulate a failure. See the [recovery checklist](docs/qa/v0-checklist.md#5-wrong
 Press **⌥Space** (`Option`+`Space`). A borderless panel opens over the current
 app, focused, with one field:
 
-- **Enter** files the task into the inbox (P4, admin) and closes the panel.
+- **Enter** files the task into the inbox (P4, admin, unless a token says
+  otherwise) and closes the panel.
 - **Esc** cancels without filing.
 - **⌘V** pastes plain text, folding line breaks into spaces.
 - When the panel closes, focus returns to the app you were in.
@@ -122,6 +142,8 @@ are removed from the title; anything else stays in the title, word for word.
 | --- | --- |
 | `!p1` … `!p4` | priority |
 | `/deep`, `/reactive`, `/admin` | kind of work |
+| `@work` | project, matched by name |
+| `#ops` | section, matched by name |
 | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
 
@@ -129,9 +151,21 @@ Examples:
 
 ```text
 Reply to Priya !p2 ~tomorrow
-Draft the migration plan /deep ^2026-12-04
+Draft the migration plan /deep ^2026-12-04 @work #planning
 Book the dentist ~fri
 ```
+
+Project and section names match case-insensitively using Unicode
+`to_lowercase` (not full Unicode case folding), and a `#section` is resolved
+within the `@project` token when one is present. Project and section names may
+not contain internal whitespace, so `@deep-work` is addressable while
+`@deep work` is not a name; person names may contain spaces. The last token of
+each kind wins. Tally never creates a project or section from capture. A name
+that matches nothing, matches more than one entity, or belongs to an archived
+project stays in the title word for word, so the task is still filed with its
+text intact and no entity is guessed. A `#section` with no project works only
+when its name is unique across all active projects; the task takes the
+section's owning project.
 
 Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
 or failed save leaves the exact draft in the field; Tally closes the panel
@@ -141,45 +175,118 @@ Capture still files when the task-list window is closed. Use **Tally →
 Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
 **Tally → Capture…** (**⌘⇧N**) to capture from Tally without the global shortcut.
 
+### Projects, sections, and people
+
+The sidebar lists **Inbox**, **Today**, **All**, then every active project with
+its open-task count. Selecting a row filters the list for real. **+** creates a
+project; **People** opens the people list. Both open the same small management
+panel: type a name and press `Enter`, or `Esc` to close.
+
+- A project selected in the sidebar shows **Add section** and **Archive** in the
+  list header. Sections are created inside that project and keep creation order.
+- Names are trimmed, 1–100 Unicode grapheme clusters, and compared using
+  Unicode `to_lowercase`, which is not full Unicode case folding. Project and
+  section names may not contain internal whitespace; person names may contain
+  spaces. Project and person names are unique across the vault; section names
+  are unique only within their project. A duplicate, empty, too-long, or
+  spaced project/section name leaves the panel open with the typed text and an
+  inline message.
+- **Archive, never delete.** Archiving asks for confirmation. The project
+  disappears from the sidebar, its existing tasks remain visible under **All**,
+  and the name becomes available again for a new project. There is no
+  unarchive. Capture and assignment refuse an archived project's name.
+- People are records in v1; the panel creates and lists names. Tasks are not
+  delegated to them yet.
+
 ### The list
 
 | Key | Action |
 | --- | --- |
 | `j` / `↓`, `k` / `↑` | move the selection |
 | `Enter` | complete the selected task |
+| `Space` | start the selected task |
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
+| `x` | drop the selected task |
+| `Tab` | open the triage screen |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
 
 Search is a case-insensitive substring match over titles and notes, evaluated
-against the in-memory index. The list shows open tasks (inbox, active, waiting);
-future snoozes are hidden. An open list refreshes at expiry without clearing
-its search or moving a still-visible selection. Activation also checks for
-overdue wakes. Completed tasks stay in the database and event log but leave
-the open list. Held `Enter` or `s` does not intentionally issue repeated
-commands; held navigation still moves the selection.
+against the in-memory index. Every view shows open tasks (inbox, active,
+waiting); **Inbox** narrows to untriaged tasks, **Today** to tasks due today or
+earlier (undated tasks are excluded), **All** to every open task, and a project
+row to that project. Future snoozes are hidden everywhere, and with an empty
+search each sidebar badge counts exactly the rows its filter shows. An open
+list refreshes at expiry and at local midnight without clearing its search or
+moving a still-visible selection. Completed tasks stay in the database and event log but
+leave the open list. Held `Enter`, `s`, `Space`, or `x` does not intentionally issue
+repeated commands; held navigation still moves the selection.
+
+The header's **WIP** meter shows `started / cap`. Only tasks that are both
+**active** and **started** count; waiting, unstarted, and finished tasks do not.
+The default cap is **8**; the **-** and **+** buttons move it one step between
+**1 and 32**, and the value is persisted as a setting across restarts. Pressing
+`Space` at the cap is refused with a notice and changes nothing. Completing or
+dropping a started task lowers the count immediately. A started task cannot be
+snoozed: `s` reports that it must be completed or dropped first, so `x` is its
+exit from the list.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
 `tally: global hotkey alt+space is unavailable: …` to stderr and the list stays
 fully usable, including local **Capture…**. Free the shortcut in the other app
-and relaunch to restore the global hotkey; v0 has no hotkey-remapping UI.
+and relaunch to restore the global hotkey; v1 has no hotkey-remapping UI.
 The Carbon hotkey does not require Accessibility permission.
 
-## Known v0 limitations
+### Triage
+
+`Tab` opens the triage screen; `Tab` again returns to the list. Triage shows one
+inbox task at a time, oldest first, and hides future snoozes. The header counts
+what remains. Decisions are durable before the next task appears.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | accept: move the task from inbox to active, without starting it |
+| `1` … `4` | set priority P1 … P4 |
+| `t` | set the due date to today |
+| `p` | open the project picker |
+| `s` | open the section picker for the task's project |
+| `n` | snooze until tomorrow at 09:00 local time |
+| `x` | drop the task |
+| `Esc` | close an open picker, or leave triage when none is open |
+| `↑` / `↓` | move the picker highlight |
+| typing, `Backspace` | filter the open picker |
+
+The project picker lists active projects. The section picker lists the current
+task's project's sections and asks you to pick a project first when the task has
+none. While a picker is open, printable characters edit its filter first —
+including `p`, `s`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts only
+when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓` move the
+highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
+including P4, and does not count against WIP. Dropping, accepting, or snoozing
+removes the task from the queue and shows the next one.
+
+## Known v1 limitations
 
 - **The revised <200 ms launch-to-interactive target is not yet externally
   measured.** A warm in-process proxy is 134–136 ms to first render, within the
   target but not acceptance evidence. See
   [startup cost](#startup-cost-and-acceptance); the external checklist
   procedure remains the release acceptance method.
+- **No undo and no skip.** Triage decisions are immediate and durable; the queue
+  is oldest-first only, with no hold or defer.
+- **The management panel creates and archives; it does not edit.** From the UI
+  there is no project rename, colour picker, section reorder, person rename, or
+  unarchive. Those values exist in storage and core but are not exposed yet.
+- **People are not attached to tasks.** Capture's `/to:person` token remains
+  reserved and stays in the title.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
 - **Limited text editing.** Capture supports marked IME text, paste and
   grapheme backspace, not a general-purpose editor with arbitrary cursor
   movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
-  or custom wake time in v0.
+  or custom wake time in v1.
 
 ## Startup cost and acceptance
 
@@ -200,7 +307,8 @@ first task-list render at 134–136 ms. That proxy is within 200 ms, but it
 excludes pre-main launch, presentation, and input, so it is not
 launch-to-interactive evidence. The [external launch
 procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance)
-remains the release acceptance method and has not been run for this build.
+remains the release acceptance method and has not been run for this build; the
+v1 checklist carries the same gate forward.
 
 ## Tests, lints, and benchmarks
 
@@ -226,8 +334,8 @@ cargo bench -p tally-core index_build
 `index_build` builds 50,000 tasks with `Task::new` inside the bench (no fixture
 data is committed) and reports the time for `TaskIndex::new` alone. The v0
 microbenchmark target is under 60 ms; it excludes store open, task reads and
-decoding, view-model refresh, and UI. The [50k encrypted fixture check](docs/qa/v0-checklist.md#14-production-shaped-50k-encrypted-startup)
-is separate.
+decoding, view-model refresh, and UI. The [50k encrypted fixture check](docs/qa/v1-checklist.md#2-v0-startup-and-latency-gates)
+is separate; its detailed procedure is in the v0 checklist.
 
 ### Startup phase diagnostic
 
@@ -263,19 +371,23 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release is in
-[`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md).
+[`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md). The
+[v0 checklist](docs/qa/v0-checklist.md) is kept as the historical v0 record and
+still holds the detailed procedures for the v0 gates that carry forward.
 
-## v0 scope boundary
+## v1 scope boundary
 
-This slice is the fast list, not the full product described in the design.
-Deliberately **not** here yet:
+This slice adds triage, projects, sections, people records, and the WIP cap on
+top of the fast list. Deliberately **not** here yet:
 
-- Projects, sections, people, and delegation.
-- The day planner, calendar blocks, the held lane, and WIP limits.
+- Delegation of tasks to people, and any per-person workload.
+- The day planner, calendar blocks, and the held lane.
 - Recurring tasks, reminders, notifications, and launch at login.
-- Undo, task editing (title/notes/priority after capture), and drag reordering.
+- Undo and post-capture editing outside triage (title, notes, priority, due
+  date), plus drag reordering. Project and section assignment exists only in
+  triage.
 - The read-only MCP server, the Unix socket, and diagnostics.
 - Sync, accounts, sharing, and any network I/O.
 
-`@project`, `#section`, and `/to:person` are reserved by the capture grammar for
-later slices; today they stay in the title rather than being applied.
+Capture resolves `@project` and `#section`; `/to:person` is reserved and stays
+in the title.

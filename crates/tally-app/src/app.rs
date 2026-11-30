@@ -18,7 +18,7 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock};
+use tally_core::{Command, Controller, SystemClock, TaskSink, WipCap, settings_key};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -27,7 +27,7 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::TaskListViewModel;
+use crate::view_model::{ManagementViewModel, TaskListViewModel, TriageViewModel};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -108,6 +108,15 @@ impl StartupError {
                 format!("Tally could not read its database: {error}"),
                 "Restore the database from a backup and relaunch Tally.",
             ),
+            StoreError::DuplicateName { entity } => Self::new(
+                format!("Tally could not save the {entity}: that name is already in use."),
+                "Choose a different name and try again.",
+            ),
+            StoreError::SectionProjectMismatch => Self::new(
+                format!("Tally could not save a task: {error}."),
+                "Reload Tally and choose a section inside the task's project. If the \
+                 problem persists, restore the database from a backup.",
+            ),
         }
     }
 }
@@ -123,6 +132,9 @@ impl fmt::Display for StartupError {
 pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
+    pub(crate) triage: TriageViewModel,
+    pub(crate) management: ManagementViewModel,
+    pub(crate) triage_active: bool,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -155,7 +167,31 @@ impl TallyApp {
         let tasks = store
             .all()
             .map_err(|error| StartupError::from_store(&error))?;
-        let controller = Controller::new(tasks, store, Box::new(SystemClock));
+        let projects = store
+            .all_projects()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let sections = store
+            .all_sections()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let persons = store
+            .all_persons()
+            .map_err(|error| StartupError::from_store(&error))?;
+        // A stored value this build cannot parse is treated as unset rather
+        // than blocking startup; the default cap keeps the app usable.
+        let cap = parse_stored_cap(
+            store
+                .get_setting(settings_key())
+                .map_err(|error| StartupError::from_store(&error))?,
+        );
+        let controller = Controller::new(
+            tasks,
+            projects,
+            sections,
+            persons,
+            cap,
+            store,
+            Box::new(SystemClock),
+        );
         trace.index_ms = index_started.elapsed().as_millis();
 
         let view_model_started = Instant::now();
@@ -165,17 +201,25 @@ impl TallyApp {
         Ok(Self {
             controller: Some(controller),
             view_model,
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            triage_active: false,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
 
     pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
-        self.controller
+        let controller = self
+            .controller
             .as_mut()
-            .ok_or_else(|| "Tally is quitting".to_owned())?
-            .dispatch(Command::Capture(text.to_owned()))
-            .map_err(|error| format!("could not capture the task: {error}"))?;
-        self.refresh_rows();
+            .ok_or_else(|| "Tally is quitting".to_owned())?;
+        capture_into(
+            controller,
+            &mut self.view_model,
+            &mut self.triage,
+            self.triage_active,
+            text,
+        )?;
         cx.notify();
         Ok(())
     }
@@ -186,12 +230,54 @@ impl TallyApp {
         }
     }
 
+    /// Switches between the task list and the keyboard triage screen.
+    ///
+    /// Entering triage starts from a fresh inbox queue; leaving it rebuilds
+    /// the list so accepted, dropped, and snoozed tasks are reflected there.
+    pub(crate) fn toggle_triage(&mut self) {
+        if self.triage_active {
+            self.leave_triage();
+            return;
+        }
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        self.triage.refresh(controller);
+        self.triage_active = true;
+    }
+
+    /// Returns to the task list, closing any picker and rebuilding rows.
+    pub(crate) fn leave_triage(&mut self) {
+        if !self.triage_active {
+            return;
+        }
+        self.triage_active = false;
+        self.triage.picker = None;
+        if let Some(controller) = &self.controller {
+            self.view_model.refresh(controller, controller.now());
+        }
+    }
+
+    /// Rebuilds the triage queue after a snooze or a time wake.
+    pub(crate) fn refresh_triage(&mut self) {
+        if !self.triage_active {
+            return;
+        }
+        if let Some(controller) = &self.controller {
+            self.triage.refresh(controller);
+        }
+    }
+
     pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
         let Some(controller) = &self.controller else {
             return Duration::from_secs(1);
         };
         let now = controller.now();
-        if self.view_model.refresh_for_time(controller, now) {
+        let refreshed = self.view_model.refresh_for_time(controller, now);
+        if refreshed {
+            if self.triage_active {
+                self.triage.refresh(controller);
+            }
             cx.notify();
         }
         self.view_model.delay_until_recheck(now)
@@ -204,6 +290,27 @@ impl TallyApp {
         }
         Some(vault)
     }
+}
+
+/// Captures through any controller and refreshes every visible screen.
+///
+/// Extracted from [`TallyApp::capture`] so the triage-visible refresh can be
+/// tested with an in-memory sink.
+fn capture_into<S: TaskSink>(
+    controller: &mut Controller<S>,
+    view_model: &mut TaskListViewModel,
+    triage: &mut TriageViewModel,
+    triage_active: bool,
+    text: &str,
+) -> Result<(), String> {
+    controller
+        .dispatch(Command::Capture(text.to_owned()))
+        .map_err(|error| format!("could not capture the task: {error}"))?;
+    view_model.refresh(controller, controller.now());
+    if triage_active {
+        triage.refresh(controller);
+    }
+    Ok(())
 }
 
 /// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
@@ -227,10 +334,71 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
+/// Reads the stored WIP cap, falling back to the default for a missing,
+/// malformed, blank, or out-of-range value.
+///
+/// Startup must not fail because a setting written by another build or edited
+/// by hand is unusable; the default cap keeps the app usable.
+fn parse_stored_cap(stored: Option<String>) -> WipCap {
+    stored
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .and_then(|value| WipCap::new(value).ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
+    use tally_core::test_support::{FixedClock, controller_with, date};
+
+    #[test]
+    fn stored_cap_parsing_falls_back_for_missing_malformed_or_out_of_range_values() {
+        for stored in [
+            None,
+            Some("0".to_owned()),
+            Some("33".to_owned()),
+            Some("abc".to_owned()),
+            Some("  ".to_owned()),
+        ] {
+            assert_eq!(
+                parse_stored_cap(stored.clone()),
+                WipCap::default(),
+                "stored value {stored:?} should fall back to the default"
+            );
+        }
+        assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
+        assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+    }
+
+    #[test]
+    fn capture_while_triage_is_active_refreshes_an_empty_queue() {
+        let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let mut view_model = TaskListViewModel::new();
+        let mut triage = TriageViewModel::new();
+        view_model.refresh(&controller, controller.now());
+        triage.refresh(&controller);
+        assert_eq!(triage.current, None);
+        assert_eq!(triage.remaining, 0);
+
+        capture_into(
+            &mut controller,
+            &mut view_model,
+            &mut triage,
+            true,
+            "new task",
+        )
+        .unwrap();
+
+        let id = controller
+            .inbox_queue()
+            .first()
+            .map(|task| task.id)
+            .unwrap();
+        assert_eq!(triage.current, Some(id));
+        assert_eq!(triage.remaining, 1);
+        assert_eq!(view_model.rows, [id]);
+    }
 
     fn window_ids(cx: &TestAppContext) -> Vec<WindowId> {
         cx.windows()
@@ -245,6 +413,9 @@ mod tests {
             let app = cx.new(|_| TallyApp {
                 controller: None,
                 view_model: TaskListViewModel::new(),
+                triage: TriageViewModel::new(),
+                management: ManagementViewModel::new(),
+                triage_active: false,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {

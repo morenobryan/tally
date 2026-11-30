@@ -7,16 +7,248 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::type_complexity
 )]
 
-use tally_core::{Event, EventKind, SinkError, Task, TaskId, TaskSink, Timestamp};
+use tally_core::{
+    Event, EventKind, Kind, Person, Priority, Project, Section, SinkError, State, Task, TaskId,
+    TaskSink, Timestamp, settings_key,
+};
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
 };
 
 fn ts(millis: i64) -> Timestamp {
     Timestamp::from_millisecond(millis).unwrap()
+}
+
+/// Raw version-1 schema, copied here on purpose: a migration test must build
+/// the old shape from the historical DDL, not from the code being migrated
+/// (R9). This helper never touches a user database.
+const V1_SCHEMA: &str = "
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
+  state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
+  due_on TEXT, deadline_on TEXT, estimate_min INTEGER, snooze_until TEXT,
+  started_at TEXT, completed_at TEXT, dropped_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX tasks_state ON tasks(state);
+CREATE INDEX tasks_due ON tasks(due_on);
+CREATE TABLE events (
+  id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
+  reason TEXT, before_json TEXT, after_json TEXT
+);
+";
+
+/// Opens a keyed version-1 (v0) database with the historical schema and no rows.
+fn create_v0_database(path: &std::path::Path) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let key = "04".repeat(32);
+    conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+        .unwrap();
+    conn.execute_batch(V1_SCHEMA).unwrap();
+    conn
+}
+
+/// Builds the minimal one-task, one-event v0 fixture.
+fn create_v0_fixture(path: &std::path::Path) {
+    let conn = create_v0_database(path);
+    conn.execute_batch(
+        "INSERT INTO tasks (id, title, state, priority, kind, created_at, updated_at)
+           VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'synthetic v1 task', 'inbox', 4, 2,
+                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+         INSERT INTO events (id, task_id, kind, at)
+           VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAW', '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                   'captured', '2026-01-01T00:00:00Z');
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+}
+
+/// Builds a realistic v0 vault: varied task states, Unicode notes, a snooze, an
+/// unstarted waiting task, and only the four event kinds that v0 could write
+/// (`captured`, `completed`, `dropped`, `snoozed`). Raw SQL only, so the
+/// fixture cannot lean on the code under test. Newer `started`, `triaged`, and
+/// entity events belong to the v2 round-trip test.
+fn create_v0_rich_fixture(path: &std::path::Path) {
+    use rusqlite::params;
+
+    let conn = create_v0_database(path);
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "Plan the 日本語 offsite 🎌",
+            "Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é",
+            "inbox",
+            2,
+            0,
+            "2026-05-01",
+            "2026-05-03",
+            90,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-02T03:04:05Z",
+            "2026-01-02T03:04:06Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "Waiting on Priya",
+            None::<String>,
+            "active",
+            1,
+            1,
+            None::<String>,
+            None::<String>,
+            15,
+            "2026-06-01T09:00:00Z",
+            "2026-01-03T08:00:00Z",
+            None::<String>,
+            None::<String>,
+            "2026-01-03T07:00:00Z",
+            "2026-01-03T08:30:00Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+            "Waiting, not started",
+            None::<String>,
+            "waiting",
+            3,
+            2,
+            "2026-05-04",
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-04T09:00:00Z",
+            "2026-01-04T09:00:00Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+            "Finished thing",
+            None::<String>,
+            "done",
+            4,
+            2,
+            None::<String>,
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            "2026-01-05T10:30:00Z",
+            "2026-01-05T12:00:00Z",
+            None::<String>,
+            "2026-01-05T10:00:00Z",
+            "2026-01-05T12:00:00Z",
+        ],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+            "Dropped thing",
+            None::<String>,
+            "dropped",
+            3,
+            1,
+            None::<String>,
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-06T11:00:00Z",
+            "2026-01-06T10:00:00Z",
+            "2026-01-06T11:00:00Z",
+        ],
+    )
+    .unwrap();
+
+    let events: [(
+        &str,
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ); 4] = [
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "captured",
+            "2026-01-02T03:04:05Z",
+            None,
+            None,
+            Some(r#"{"state":"inbox","priority":"P4"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "snoozed",
+            "2026-01-03T08:30:00Z",
+            Some("until later"),
+            Some(r#"{"snooze_until":null}"#),
+            Some(r#"{"snooze_until":"2026-06-01T09:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+            "completed",
+            "2026-01-05T12:00:00Z",
+            None,
+            Some(r#"{"state":"active"}"#),
+            Some(r#"{"state":"done","completed_at":"2026-01-05T12:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB5",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+            "dropped",
+            "2026-01-06T11:00:00Z",
+            None,
+            Some(r#"{"state":"waiting"}"#),
+            Some(r#"{"state":"dropped","dropped_at":"2026-01-06T11:00:00Z"}"#),
+        ),
+    ];
+    for (id, task_id, kind, at, reason, before, after) in events {
+        conn.execute(
+            "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, task_id, kind, at, reason, before, after],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("PRAGMA user_version = 1;").unwrap();
 }
 
 struct UntouchableProvider;
@@ -221,23 +453,41 @@ fn unwritable_location_is_a_clean_error() {
 }
 
 #[test]
-fn fresh_database_gets_schema_version_one() {
+fn fresh_database_gets_schema_version_two() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[4u8; 32]).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
-             AND name IN ('tasks', 'events')",
+             AND name IN ('tasks', 'events', 'projects', 'sections', 'persons', 'settings')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 2);
+    assert_eq!(tables, 6);
+    let added_columns: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('tasks') \
+             WHERE name IN ('project_id', 'section_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(added_columns, 2);
+    let task_indexes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
+             AND name IN ('tasks_project_id', 'tasks_section_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(task_indexes, 2);
 }
 
 #[test]
@@ -264,7 +514,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 }
 
 #[test]
@@ -280,7 +530,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 1
+            supported: 2
         })
     ));
 }
@@ -452,4 +702,412 @@ fn debug_output_never_contains_the_database_key() {
         !rendered.contains(&"ab".repeat(32)),
         "Debug leaked the key: {rendered}"
     );
+}
+
+#[test]
+fn v0_database_migrates_to_v2_without_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v0_fixture(&path);
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    let expected = Task {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        title: "synthetic v1 task".into(),
+        notes: None,
+        state: State::Inbox,
+        priority: Priority::P4,
+        kind: Kind::Admin,
+        project_id: None,
+        section_id: None,
+        due_on: None,
+        deadline_on: None,
+        estimate_min: None,
+        snooze_until: None,
+        started_at: None,
+        completed_at: None,
+        dropped_at: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    assert_eq!(store.all().unwrap(), vec![expected]);
+    assert_eq!(store.events().unwrap().len(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
+    drop(store);
+    assert_eq!(
+        TaskStore::open(&path, &[4u8; 32])
+            .unwrap()
+            .schema_version()
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn v0_fixture_with_events_and_snoozes_survives_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v0_rich_fixture(&path);
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+
+    let expected_tasks = vec![
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            title: "Plan the 日本語 offsite 🎌".into(),
+            notes: Some("Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é".into()),
+            state: State::Inbox,
+            priority: Priority::P2,
+            kind: Kind::Deep,
+            project_id: None,
+            section_id: None,
+            due_on: Some("2026-05-01".parse().unwrap()),
+            deadline_on: Some("2026-05-03".parse().unwrap()),
+            estimate_min: Some(90),
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            updated_at: "2026-01-02T03:04:06Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            title: "Waiting on Priya".into(),
+            notes: None,
+            state: State::Active,
+            priority: Priority::P1,
+            kind: Kind::Reactive,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: Some(15),
+            snooze_until: Some("2026-06-01T09:00:00Z".parse().unwrap()),
+            started_at: Some("2026-01-03T08:00:00Z".parse().unwrap()),
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
+            title: "Waiting, not started".into(),
+            notes: None,
+            state: State::Waiting,
+            priority: Priority::P3,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            due_on: Some("2026-05-04".parse().unwrap()),
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-04T09:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-04T09:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap(),
+            title: "Finished thing".into(),
+            notes: None,
+            state: State::Done,
+            priority: Priority::P4,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: Some("2026-01-05T10:30:00Z".parse().unwrap()),
+            completed_at: Some("2026-01-05T12:00:00Z".parse().unwrap()),
+            dropped_at: None,
+            created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            title: "Dropped thing".into(),
+            notes: None,
+            state: State::Dropped,
+            priority: Priority::P3,
+            kind: Kind::Reactive,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: Some("2026-01-06T11:00:00Z".parse().unwrap()),
+            created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
+        },
+    ];
+    let expected_events = vec![
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB0".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
+            kind: EventKind::Captured,
+            at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            reason: None,
+            before: None,
+            after: Some(serde_json::json!({"state": "inbox", "priority": "P4"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap()),
+            kind: EventKind::Snoozed,
+            at: "2026-01-03T08:30:00Z".parse().unwrap(),
+            reason: Some("until later".into()),
+            before: Some(serde_json::json!({"snooze_until": null})),
+            after: Some(serde_json::json!({"snooze_until": "2026-06-01T09:00:00Z"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB4".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap()),
+            kind: EventKind::Completed,
+            at: "2026-01-05T12:00:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"state": "active"})),
+            after: Some(
+                serde_json::json!({"state": "done", "completed_at": "2026-01-05T12:00:00Z"}),
+            ),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB5".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap()),
+            kind: EventKind::Dropped,
+            at: "2026-01-06T11:00:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"state": "waiting"})),
+            after: Some(
+                serde_json::json!({"state": "dropped", "dropped_at": "2026-01-06T11:00:00Z"}),
+            ),
+        },
+    ];
+
+    assert_eq!(store.all().unwrap(), expected_tasks);
+    assert_eq!(store.events().unwrap(), expected_events);
+    assert_eq!(store.schema_version().unwrap(), 2);
+    for task in store.all().unwrap() {
+        assert_eq!(task.project_id, None);
+        assert_eq!(task.section_id, None);
+    }
+
+    // New v2 entities are writable and readable immediately after migration.
+    let project = Project::new("Migrated-日本語-Project", ts(1_800_000_000_000)).unwrap();
+    let section = Section::new(project.id, "Now", 0).unwrap();
+    let person = Person::new("Priya", Some("@priya".into()), ts(1_800_000_001_000)).unwrap();
+    store.insert_project(&project).unwrap();
+    store.insert_section(&section).unwrap();
+    store.insert_person(&person).unwrap();
+    store.set_setting(settings_key(), "8").unwrap();
+    assert_eq!(store.all_projects().unwrap(), vec![project.clone()]);
+    assert_eq!(store.all_sections().unwrap(), vec![section.clone()]);
+    assert_eq!(store.all_persons().unwrap(), vec![person.clone()]);
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("8")
+    );
+    drop(store);
+
+    // Reopening must not migrate again, duplicate anything, or lose rows.
+    let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 2);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
+    assert_eq!(reopened.all_projects().unwrap(), vec![project]);
+    assert_eq!(reopened.all_sections().unwrap(), vec![section]);
+    assert_eq!(reopened.all_persons().unwrap(), vec![person]);
+    assert_eq!(
+        reopened.get_setting(settings_key()).unwrap().as_deref(),
+        Some("8")
+    );
+}
+
+#[test]
+fn v2_event_kinds_and_entity_events_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let event = |kind: EventKind, at: i64, task_id: Option<TaskId>| Event {
+        id: TaskId::new().into(),
+        task_id,
+        kind,
+        at: ts(at),
+        reason: None,
+        before: Some(serde_json::json!({"state": "before"})),
+        after: Some(serde_json::json!({"state": "after"})),
+    };
+
+    let mut task = Task::new("v2 events", ts(1)).unwrap();
+    TaskSink::commit_insert(
+        &mut store,
+        &task,
+        &event(EventKind::Captured, 1, Some(task.id)),
+    )
+    .unwrap();
+    task.state = State::Active;
+    task.started_at = Some(ts(2));
+    TaskSink::commit_update(
+        &mut store,
+        &task,
+        &event(EventKind::Started, 2, Some(task.id)),
+    )
+    .unwrap();
+    task.state = State::Waiting;
+    TaskSink::commit_update(
+        &mut store,
+        &task,
+        &event(EventKind::Triaged, 3, Some(task.id)),
+    )
+    .unwrap();
+
+    let project = Project::new("Events", ts(3)).unwrap();
+    let section = Section::new(project.id, "Later", 0).unwrap();
+    let person = Person::new("Priya Patel", Some("@priya".into()), ts(4)).unwrap();
+    TaskSink::commit_project(
+        &mut store,
+        &project,
+        &event(EventKind::ProjectCreated, 4, None),
+    )
+    .unwrap();
+    TaskSink::commit_section(
+        &mut store,
+        &section,
+        &event(EventKind::SectionCreated, 5, None),
+    )
+    .unwrap();
+    TaskSink::commit_person(
+        &mut store,
+        &person,
+        &event(EventKind::PersonCreated, 6, None),
+    )
+    .unwrap();
+    TaskSink::set_setting(
+        &mut store,
+        settings_key(),
+        "9",
+        &event(EventKind::SettingChanged, 7, None),
+    )
+    .unwrap();
+
+    let events = store.events().unwrap();
+    let kinds: Vec<EventKind> = events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::Captured,
+            EventKind::Started,
+            EventKind::Triaged,
+            EventKind::ProjectCreated,
+            EventKind::SectionCreated,
+            EventKind::PersonCreated,
+            EventKind::SettingChanged,
+        ]
+    );
+    assert_eq!(events[1].task_id, Some(task.id));
+    assert_eq!(events[1].kind, EventKind::Started);
+    assert_eq!(events[1].after, Some(serde_json::json!({"state": "after"})));
+    assert_eq!(events[5].kind, EventKind::PersonCreated);
+    assert_eq!(store.all_projects().unwrap(), vec![project]);
+    assert_eq!(store.all_sections().unwrap(), vec![section]);
+    assert_eq!(store.all_persons().unwrap(), vec![person]);
+}
+
+#[test]
+fn duplicate_project_names_are_case_insensitive() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    store
+        .insert_project(&Project::new("Work", ts(1)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_project(&Project::new("work", ts(2)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "project" })
+    ));
+}
+
+#[test]
+fn duplicate_names_are_case_insensitive_across_unicode() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    store
+        .insert_project(&Project::new("Équipe", ts(1)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_project(&Project::new("équipe", ts(2)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "project" })
+    ));
+    store
+        .insert_person(&Person::new("Élodie", None, ts(3)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_person(&Person::new("élodie", None, ts(4)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "person" })
+    ));
+}
+
+#[test]
+fn sections_round_trip_in_project_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let first = Project::new("Alpha", ts(1)).unwrap();
+    let second = Project::new("Beta", ts(2)).unwrap();
+    store.insert_project(&first).unwrap();
+    store.insert_project(&second).unwrap();
+
+    let later = Section::new(first.id, "Later", 2).unwrap();
+    let second_project = Section::new(second.id, "Only", 0).unwrap();
+    let now = Section::new(first.id, "Now", 1).unwrap();
+    for section in [&later, &second_project, &now] {
+        store.insert_section(section).unwrap();
+    }
+
+    assert_eq!(
+        store.all_sections().unwrap(),
+        vec![now, later, second_project]
+    );
+}
+
+#[test]
+fn settings_round_trip_through_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    assert_eq!(store.get_setting(settings_key()).unwrap(), None);
+    store.set_setting(settings_key(), "6").unwrap();
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("6")
+    );
+    store.set_setting(settings_key(), "10").unwrap();
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("10")
+    );
+    store.set_setting("theme", "dark").unwrap();
+    assert_eq!(store.get_setting("theme").unwrap().as_deref(), Some("dark"));
+}
+
+#[test]
+fn person_and_project_updates_are_visible_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let mut project = Project::new("Work", ts(1)).unwrap();
+    store.insert_project(&project).unwrap();
+    project.rename("  Work-2026  ").unwrap();
+    project.color = Some("#336699".into());
+    project.archive(ts(2));
+    store.update_project(&project).unwrap();
+    assert_eq!(store.all_projects().unwrap(), vec![project]);
+
+    let mut person = Person::new("Priya", Some("@priya".into()), ts(3)).unwrap();
+    store.insert_person(&person).unwrap();
+    person.notes = Some("design lead".into());
+    person.rename("Priya Patel", ts(4)).unwrap();
+    store.update_person(&person).unwrap();
+    assert_eq!(store.all_persons().unwrap(), vec![person]);
 }

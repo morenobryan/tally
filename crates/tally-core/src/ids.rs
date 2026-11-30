@@ -10,6 +10,15 @@ use ulid::{DecodeError, Generator, Ulid};
 /// Process-wide generator so ids stay monotonically increasing within a session.
 static GENERATOR: Mutex<Generator> = Mutex::new(Generator::new());
 
+/// Generates the next process-wide monotonic identifier.
+pub(crate) fn next_ulid() -> Ulid {
+    GENERATOR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .generate()
+        .unwrap_or_else(|_| Ulid::generate())
+}
+
 /// A stable, sortable identifier for a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -19,12 +28,7 @@ impl TaskId {
     /// Generates a new identifier, monotonic within this process session.
     #[must_use]
     pub fn new() -> Self {
-        let ulid = GENERATOR
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .generate()
-            .unwrap_or_else(|_| Ulid::generate());
-        Self(ulid)
+        Self(next_ulid())
     }
 }
 

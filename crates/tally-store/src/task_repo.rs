@@ -6,21 +6,27 @@
 //! [`StoreError::Corrupt`] rather than defaulted, so a damaged row is never
 //! silently rewritten.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Event, Kind, LocalDate, Priority, SinkError, State, Task, TaskId, TaskSink, Timestamp,
+    Event, Kind, LocalDate, Person, Priority, Project, ProjectId, Section, SectionId, SinkError,
+    State, Task, TaskId, TaskSink, Timestamp,
 };
 
 use crate::error::StoreError;
 use crate::event_repo;
+use crate::person_repo;
+use crate::project_repo;
+use crate::settings_repo;
 use crate::vault::VaultLock;
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
-     estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at";
+     estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+     project_id, section_id";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -91,14 +97,19 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when the task's section does not belong to its project.
     pub fn get(&self, id: &TaskId) -> Result<Option<Task>, StoreError> {
         let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1");
         let raw = self
             .conn
             .query_row(&sql, [id.to_string()], RawTask::from_row)
             .optional()?;
-        raw.map(decode_task).transpose()
+        let Some(task) = raw.map(decode_task).transpose()? else {
+            return Ok(None);
+        };
+        validate_task_sections(&self.conn, std::slice::from_ref(&task))?;
+        Ok(Some(task))
     }
 
     /// Returns every task ordered chronologically by creation instant, then id.
@@ -109,7 +120,8 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when a task's section does not belong to its project.
     pub fn all(&self) -> Result<Vec<Task>, StoreError> {
         let sql = format!("SELECT {TASK_COLUMNS} FROM tasks");
         let mut stmt = self.conn.prepare(&sql)?;
@@ -118,8 +130,20 @@ impl TaskStore {
         for row in rows {
             tasks.push(decode_task(row?)?);
         }
+        validate_task_sections(&self.conn, &tasks)?;
         tasks.sort_by_key(|task| (task.created_at, task.id));
         Ok(tasks)
+    }
+
+    /// Returns the schema version stored in `PRAGMA user_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the pragma cannot be read.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
     /// Returns the event log, newest last, in insertion order.
@@ -131,6 +155,114 @@ impl TaskStore {
         event_repo::read_all(&self.conn)
     }
 
+    /// Inserts `project` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the name is taken ignoring
+    /// case, and [`StoreError::Sqlite`] for any other write failure.
+    pub fn insert_project(&self, project: &Project) -> Result<(), StoreError> {
+        project_repo::insert_project(&self.conn, project)
+    }
+
+    /// Rewrites every non-key column of `project`, clearing absent options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the project does not exist and
+    /// [`StoreError::DuplicateName`] when another project holds the name.
+    pub fn update_project(&self, project: &Project) -> Result<(), StoreError> {
+        project_repo::update_project(&self.conn, project)
+    }
+
+    /// Returns every project, archived or not, ordered case-insensitively by
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_projects(&self) -> Result<Vec<Project>, StoreError> {
+        project_repo::all_projects(&self.conn)
+    }
+
+    /// Inserts `section` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the project already has a
+    /// section with the name ignoring case, and [`StoreError::Sqlite`] for any
+    /// other write failure, including a missing project.
+    pub fn insert_section(&self, section: &Section) -> Result<(), StoreError> {
+        project_repo::insert_section(&self.conn, section)
+    }
+
+    /// Rewrites every non-key column of `section`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the section does not exist and
+    /// [`StoreError::DuplicateName`] when the project already has a section
+    /// with the name ignoring case.
+    pub fn update_section(&self, section: &Section) -> Result<(), StoreError> {
+        project_repo::update_section(&self.conn, section)
+    }
+
+    /// Returns every section ordered by project id, then position, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_sections(&self) -> Result<Vec<Section>, StoreError> {
+        project_repo::all_sections(&self.conn)
+    }
+
+    /// Inserts `person` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the name is taken ignoring
+    /// case, and [`StoreError::Sqlite`] for any other write failure.
+    pub fn insert_person(&self, person: &Person) -> Result<(), StoreError> {
+        person_repo::insert_person(&self.conn, person)
+    }
+
+    /// Rewrites every non-key column of `person`, clearing absent options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the person does not exist and
+    /// [`StoreError::DuplicateName`] when another person holds the name.
+    pub fn update_person(&self, person: &Person) -> Result<(), StoreError> {
+        person_repo::update_person(&self.conn, person)
+    }
+
+    /// Returns every person ordered case-insensitively by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_persons(&self) -> Result<Vec<Person>, StoreError> {
+        person_repo::all_persons(&self.conn)
+    }
+
+    /// Returns the stored value for `key`, or `None` when it is unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the row cannot be read.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        settings_repo::get_setting(&self.conn, key)
+    }
+
+    /// Stores `value` under `key`, replacing any current value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the write fails.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        settings_repo::set_setting(&self.conn, key, value)
+    }
+
     /// Inserts `task` without an audit event.
     ///
     /// The [`TaskSink`] port should be used for command-driven writes, where
@@ -139,7 +271,7 @@ impl TaskStore {
     /// # Errors
     ///
     /// Returns [`SinkError::Backend`] when the row cannot be written, including
-    /// a duplicate id.
+    /// a duplicate id or a section that does not belong to the task's project.
     pub fn insert(&mut self, task: &Task) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         write_task(&tx, task).map_err(|error| sink_error(&error))?;
@@ -153,7 +285,8 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// Returns [`SinkError::Backend`] when the row cannot be found or written.
+    /// Returns [`SinkError::Backend`] when the row cannot be found or written,
+    /// including a section that does not belong to the task's project.
     pub fn update(&mut self, task: &Task) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         rewrite_task(&tx, task).map_err(|error| sink_error(&error))?;
@@ -192,18 +325,85 @@ impl TaskSink for TaskStore {
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }
+
+    fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        if project_exists(&tx, project.id).map_err(|error| sink_error(&error))? {
+            project_repo::rewrite_project(&tx, project).map_err(|error| sink_error(&error))?;
+        } else {
+            project_repo::write_project(&tx, project).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        project_repo::write_section(&tx, section).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        person_repo::write_person(&tx, person).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        settings_repo::set_setting(&tx, key, value).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+}
+
+/// Returns whether a project row with `id` already exists.
+fn project_exists(conn: &Connection, id: ProjectId) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM projects WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 fn sink_error(error: impl std::fmt::Display) -> SinkError {
     SinkError::Backend(error.to_string())
 }
 
+/// Refuses to write `task` when its section is missing or belongs to another
+/// project, so the read-side invariant is never the first line of defence.
+fn validate_task_section_owner(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    let Some(section) = task.section_id else {
+        return Ok(());
+    };
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT project_id FROM sections WHERE id = ?1",
+            [section.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(owner) = owner else {
+        return Err(StoreError::SectionProjectMismatch);
+    };
+    let owner: ProjectId = owner.parse().map_err(|_| corrupt("project_id"))?;
+    if task.project_id != Some(owner) {
+        return Err(StoreError::SectionProjectMismatch);
+    }
+    Ok(())
+}
+
 /// Inserts `task` on `conn`, which must already be inside a transaction.
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    validate_task_section_owner(conn, task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
-         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             task.id.to_string(),
             task.title,
@@ -220,6 +420,8 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.dropped_at.map(|at| at.to_string()),
             task.created_at.to_string(),
             task.updated_at.to_string(),
+            task.project_id.map(|id| id.to_string()),
+            task.section_id.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -228,10 +430,12 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 /// Rewrites every non-key column of `task` on `conn`, which must already be
 /// inside a transaction.
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    validate_task_section_owner(conn, task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
-         completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14 WHERE id = ?15",
+         completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
+         project_id = ?15, section_id = ?16 WHERE id = ?17",
         params![
             task.title,
             task.notes,
@@ -247,6 +451,8 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.dropped_at.map(|at| at.to_string()),
             task.created_at.to_string(),
             task.updated_at.to_string(),
+            task.project_id.map(|id| id.to_string()),
+            task.section_id.map(|id| id.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -275,6 +481,8 @@ struct RawTask {
     dropped_at: Option<String>,
     created_at: String,
     updated_at: String,
+    project_id: Option<String>,
+    section_id: Option<String>,
 }
 
 impl RawTask {
@@ -295,6 +503,8 @@ impl RawTask {
             dropped_at: row.get(12)?,
             created_at: row.get(13)?,
             updated_at: row.get(14)?,
+            project_id: row.get(15)?,
+            section_id: row.get(16)?,
         })
     }
 }
@@ -307,6 +517,8 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         state: decode_state(&raw.state)?,
         priority: decode_priority(raw.priority)?,
         kind: decode_kind(raw.kind)?,
+        project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
+        section_id: decode_id(raw.section_id.as_deref(), "section_id")?,
         due_on: decode_date(raw.due_on.as_deref(), "due_on")?,
         deadline_on: decode_date(raw.deadline_on.as_deref(), "deadline_on")?,
         estimate_min: decode_estimate(raw.estimate_min)?,
@@ -317,6 +529,50 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })
+}
+
+/// Reads every task row's section owner, then checks that each task's
+/// `section_id`, when set, belongs to the task's `project_id`.
+///
+/// The section-to-project map is read once for the whole batch, so reading
+/// tasks never runs a query per row. A section that is missing, owned by
+/// another project, or set without a project is reported as corrupt in
+/// `section_id`.
+fn validate_task_sections(conn: &Connection, tasks: &[Task]) -> Result<(), StoreError> {
+    if tasks.iter().all(|task| task.section_id.is_none()) {
+        return Ok(());
+    }
+    let owners = section_owners(conn)?;
+    for task in tasks {
+        if let Some(section) = task.section_id {
+            let Some(owner) = owners.get(&section) else {
+                return Err(corrupt("section_id"));
+            };
+            if task.project_id.as_ref() != Some(owner) {
+                return Err(corrupt("section_id"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns the owning project for every section, in one query.
+///
+/// A row whose ids do not decode cannot match any task's parsed `section_id`,
+/// so it is skipped here; reading sections reports that corruption directly.
+fn section_owners(conn: &Connection) -> Result<HashMap<SectionId, ProjectId>, StoreError> {
+    let mut stmt = conn.prepare("SELECT id, project_id FROM sections")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut owners = HashMap::new();
+    for row in rows {
+        let (id, project_id) = row?;
+        if let (Ok(id), Ok(project_id)) = (id.parse(), project_id.parse()) {
+            owners.insert(id, project_id);
+        }
+    }
+    Ok(owners)
 }
 
 fn decode_state(value: &str) -> Result<State, StoreError> {
@@ -356,6 +612,15 @@ fn decode_date(value: Option<&str>, column: &'static str) -> Result<Option<Local
         .transpose()
 }
 
+fn decode_id<T>(value: Option<&str>, column: &'static str) -> Result<Option<T>, StoreError>
+where
+    T: std::str::FromStr,
+{
+    value
+        .map(|text| text.parse().map_err(|_| corrupt(column)))
+        .transpose()
+}
+
 fn decode_timestamp(
     value: Option<&str>,
     column: &'static str,
@@ -388,7 +653,10 @@ mod tests {
     use super::*;
 
     use tally_core::test_support::date;
-    use tally_core::{Event, EventKind, Kind, Priority, SinkError, State, Task, Timestamp};
+    use tally_core::{
+        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SectionId, SinkError, State,
+        Task, Timestamp,
+    };
 
     use crate::error::StoreError;
 
@@ -415,6 +683,246 @@ mod tests {
         t.notes = Some("line one\nline two".into());
         store.insert(&t).unwrap();
         assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+    }
+
+    #[test]
+    fn round_trips_project_and_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("assigned", ts(1)).unwrap();
+        t.assign_section(Some(section.id), Some(project.id), ts(2))
+            .unwrap();
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn a_section_from_another_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let owner = Project::new("Work", ts(1)).unwrap();
+        let stranger = Project::new("Home", ts(1)).unwrap();
+        store.insert_project(&owner).unwrap();
+        store.insert_project(&stranger).unwrap();
+        let section = Section::new(owner.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        // Simulate damage: write the bad pairing behind the validated path.
+        let mut t = Task::new("mismatch", ts(1)).unwrap();
+        t.project_id = Some(stranger.id);
+        t.section_id = Some(section.id);
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,project_id,section_id) \
+                 VALUES (?1,'mismatch','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',?2,?3)",
+                params![
+                    t.id.to_string(),
+                    stranger.id.to_string(),
+                    section.id.to_string()
+                ],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_section_without_a_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        // Simulate damage: write the bad pairing behind the validated path.
+        let t = Task::new("orphan", ts(1)).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,section_id) \
+                 VALUES (?1,'orphan','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',?2)",
+                params![t.id.to_string(), section.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_missing_section_without_a_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Both sides are absent, which the old check accepted by comparing
+        // None with None. A section that does not exist is still damage.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,section_id) \
+                 VALUES (?1,'dangling','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',?2)",
+                params![id.to_string(), SectionId::new().to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn inserting_a_section_without_a_project_is_refused_and_leaves_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("orphan", ts(1)).unwrap();
+        t.section_id = Some(section.id);
+        let err = store.insert(&t).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("does not belong")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.all().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn inserting_a_cross_project_section_is_refused_and_leaves_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let owner = Project::new("Work", ts(1)).unwrap();
+        let stranger = Project::new("Home", ts(1)).unwrap();
+        store.insert_project(&owner).unwrap();
+        store.insert_project(&stranger).unwrap();
+        let section = Section::new(owner.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("mismatch", ts(1)).unwrap();
+        t.project_id = Some(stranger.id);
+        t.section_id = Some(section.id);
+        let err = store.insert(&t).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("does not belong")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.all().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn updating_to_a_foreign_section_is_refused_and_keeps_the_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let owner = Project::new("Work", ts(1)).unwrap();
+        let stranger = Project::new("Home", ts(1)).unwrap();
+        store.insert_project(&owner).unwrap();
+        store.insert_project(&stranger).unwrap();
+        let section = Section::new(owner.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("before", ts(1)).unwrap();
+        t.project_id = Some(owner.id);
+        store.insert(&t).unwrap();
+
+        let mut bad = t.clone();
+        bad.project_id = Some(stranger.id);
+        bad.section_id = Some(section.id);
+        let err = store.update(&bad).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("does not belong")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.get(&t.id).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn a_malformed_project_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Simulate damage: bypass the foreign key so a non-ULID id can land.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,project_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "project_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_section_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Simulate damage: bypass the foreign key so a non-ULID id can land.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,section_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
     }
 
     #[test]
@@ -461,17 +969,121 @@ mod tests {
         assert!(reopened.events().unwrap().is_empty(), "event survived");
     }
 
+    #[test]
+    fn entity_sink_methods_commit_rows_and_events_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let event = |kind: EventKind, at: i64| Event {
+            id: tally_core::TaskId::new().into(),
+            task_id: None,
+            kind,
+            at: ts(at),
+            reason: None,
+            before: None,
+            after: None,
+        };
+
+        let project = Project::new("Work", ts(1)).unwrap();
+        let mut archived = project.clone();
+        archived.archive(ts(2));
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        let person = tally_core::Person::new("Priya", Some("@priya".into()), ts(3)).unwrap();
+
+        TaskSink::commit_project(&mut store, &project, &event(EventKind::ProjectCreated, 1))
+            .unwrap();
+        TaskSink::commit_project(&mut store, &archived, &event(EventKind::ProjectArchived, 2))
+            .unwrap();
+        TaskSink::commit_section(&mut store, &section, &event(EventKind::SectionCreated, 3))
+            .unwrap();
+        TaskSink::commit_person(&mut store, &person, &event(EventKind::PersonCreated, 4)).unwrap();
+        TaskSink::set_setting(
+            &mut store,
+            tally_core::settings_key(),
+            "5",
+            &event(EventKind::SettingChanged, 5),
+        )
+        .unwrap();
+
+        assert_eq!(store.all_projects().unwrap(), vec![archived]);
+        assert_eq!(store.all_sections().unwrap(), vec![section]);
+        assert_eq!(store.all_persons().unwrap(), vec![person]);
+        assert_eq!(
+            store
+                .get_setting(tally_core::settings_key())
+                .unwrap()
+                .as_deref(),
+            Some("5")
+        );
+        let kinds: Vec<EventKind> = store
+            .events()
+            .unwrap()
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                EventKind::ProjectCreated,
+                EventKind::ProjectArchived,
+                EventKind::SectionCreated,
+                EventKind::PersonCreated,
+                EventKind::SettingChanged,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_entity_commit_leaves_no_row_or_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let section = Section::new(ProjectId::new(), "Orphan", 0).unwrap();
+        let event = Event {
+            id: tally_core::TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::SectionCreated,
+            at: ts(1),
+            reason: None,
+            before: None,
+            after: None,
+        };
+
+        assert!(TaskSink::commit_section(&mut store, &section, &event).is_err());
+        assert_eq!(store.all_sections().unwrap().len(), 0);
+        assert_eq!(store.events().unwrap().len(), 0);
+    }
+
     proptest! {
         #[test]
-        fn store_round_trip_is_lossless(title in "\\S{1,80}") {
+        fn store_round_trip_is_lossless(title in "\\S{1,80}", assignment in 0u8..3) {
             let dir = tempfile::tempdir().unwrap();
             let mut store = TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap();
             let mut t = Task::new(&title, ts(1)).unwrap();
             t.notes = Some(title.clone());
+            match assignment {
+                // Project only.
+                1 => {
+                    let project = Project::new("Work", ts(1)).unwrap();
+                    store.insert_project(&project).unwrap();
+                    t.assign_project(Some(project.id), ts(2)).unwrap();
+                }
+                // Project and section.
+                2 => {
+                    let project = Project::new("Work", ts(1)).unwrap();
+                    store.insert_project(&project).unwrap();
+                    let section = Section::new(project.id, "Now", 0).unwrap();
+                    store.insert_section(&section).unwrap();
+                    t.assign_section(Some(section.id), Some(project.id), ts(2))
+                        .unwrap();
+                }
+                // Neither.
+                _ => {}
+            }
             store.insert(&t).unwrap();
             let stored = store.get(&t.id).unwrap().unwrap();
             prop_assert_eq!(stored.title, t.title);
             prop_assert_eq!(stored.notes.as_deref(), Some(title.as_str()));
+            prop_assert_eq!(stored.project_id, t.project_id);
+            prop_assert_eq!(stored.section_id, t.section_id);
         }
     }
 
@@ -521,11 +1133,17 @@ mod tests {
     fn update_rewrites_every_mutable_column_and_clears_options() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
         let mut t = Task::new("before", ts(1)).unwrap();
         t.notes = Some("note".into());
         t.state = State::Active;
         t.priority = Priority::P1;
         t.kind = Kind::Deep;
+        t.project_id = Some(project.id);
+        t.section_id = Some(section.id);
         t.due_on = Some(date(2026, 1, 2));
         t.deadline_on = Some(date(2026, 2, 3));
         t.estimate_min = Some(45);
@@ -542,6 +1160,8 @@ mod tests {
         changed.state = State::Waiting;
         changed.priority = Priority::P4;
         changed.kind = Kind::Admin;
+        changed.project_id = None;
+        changed.section_id = None;
         changed.due_on = None;
         changed.deadline_on = None;
         changed.estimate_min = None;
@@ -563,7 +1183,7 @@ mod tests {
         let t = Task::new("ghost", ts(1)).unwrap();
         let err = store.update(&t).unwrap_err();
         assert!(
-            matches!(&err, SinkError::Backend(message) if message.contains("no task with id")),
+            matches!(&err, SinkError::Backend(message) if message.contains("no row with id")),
             "unexpected error: {err:?}"
         );
         assert_eq!(store.all().unwrap(), Vec::new());

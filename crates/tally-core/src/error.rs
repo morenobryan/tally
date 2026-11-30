@@ -23,6 +23,23 @@ pub enum DomainError {
         max: usize,
     },
 
+    /// A project, section, or person name was empty after trimming.
+    #[error("a name is required")]
+    EmptyName,
+
+    /// A project, section, or person name exceeded the grapheme limit.
+    #[error("name is {graphemes} graphemes; the maximum is {max}")]
+    NameTooLong {
+        /// Number of grapheme clusters in the trimmed name.
+        graphemes: usize,
+        /// Maximum accepted grapheme clusters.
+        max: usize,
+    },
+
+    /// A project or section name contained internal whitespace.
+    #[error("project and section names cannot contain spaces")]
+    NameContainsWhitespace,
+
     /// An action was attempted in a state that does not allow it.
     #[error("cannot {action} a task in the {state:?} state")]
     InvalidTransition {
@@ -31,6 +48,10 @@ pub enum DomainError {
         /// State the task was in when the action was refused.
         state: State,
     },
+
+    /// A started task was asked to snooze; it must be finished first.
+    #[error("cannot snooze a started task: complete or drop it first")]
+    SnoozeStarted,
 
     /// Snooze was asked to wake a task at or before the last recorded instant.
     #[error("snooze time {until} is not in the future")]
@@ -42,6 +63,49 @@ pub enum DomainError {
     /// Tomorrow's local wake-up could not be represented.
     #[error("could not work out tomorrow's local snooze time")]
     SnoozeSchedule,
+
+    /// A WIP cap outside the supported range was requested.
+    #[error("WIP cap {value} is outside 1..=32")]
+    WipCapOutOfRange {
+        /// Rejected cap.
+        value: u8,
+    },
+
+    /// A section was assigned without the project it belongs to.
+    #[error("a section requires a project")]
+    SectionRequiresProject,
+
+    /// A section was assigned to a task in a different project.
+    #[error("that section belongs to another project")]
+    SectionProjectMismatch,
+
+    /// A command named a project the controller does not know.
+    #[error("no project with id {0}")]
+    ProjectNotFound(crate::entities::ProjectId),
+
+    /// A command named a section the controller does not know.
+    #[error("no section with id {0}")]
+    SectionNotFound(crate::entities::SectionId),
+
+    /// A command tried to use an archived project.
+    #[error("that project is archived")]
+    ArchivedProject,
+
+    /// A name that must be unique is already taken.
+    #[error("a {entity} with that name already exists")]
+    DuplicateName {
+        /// Entity kind, such as `"project"`, `"section"`, or `"person"`.
+        entity: &'static str,
+    },
+
+    /// Starting another task would reach or exceed the WIP cap.
+    #[error("cannot start another task: {started} already started, cap is {cap}")]
+    WipLimit {
+        /// Configured cap.
+        cap: u8,
+        /// Number of active, started tasks.
+        started: u32,
+    },
 
     /// A command named a task the controller does not know.
     #[error("no task with id {0}")]
