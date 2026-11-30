@@ -29,7 +29,7 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::{ManagementViewModel, TaskListViewModel, TriageViewModel};
+use crate::view_model::{DayViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -137,14 +137,26 @@ impl fmt::Display for StartupError {
     }
 }
 
+/// Which screen the main window is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppMode {
+    /// The task list.
+    List,
+    /// The day plan.
+    Day,
+    /// The one-task-at-a-time triage queue.
+    Triage,
+}
+
 /// App-owned state, loaded before the event loop and shared by both windows.
 #[derive(Debug)]
 pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
+    pub(crate) day: DayViewModel,
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
-    pub(crate) triage_active: bool,
+    pub(crate) mode: AppMode,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -221,9 +233,10 @@ impl TallyApp {
         Ok(Self {
             controller: Some(controller),
             view_model,
+            day: DayViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
-            triage_active: false,
+            mode: AppMode::List,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
@@ -236,8 +249,9 @@ impl TallyApp {
         capture_into(
             controller,
             &mut self.view_model,
+            &mut self.day,
             &mut self.triage,
-            self.triage_active,
+            self.mode,
             text,
         )?;
         cx.notify();
@@ -250,12 +264,26 @@ impl TallyApp {
         }
     }
 
-    /// Switches between the task list and the keyboard triage screen.
+    /// Shows the list, rebuilding its rows.
+    pub(crate) fn show_list(&mut self) {
+        self.mode = AppMode::List;
+        self.refresh_rows();
+    }
+
+    /// Shows the day plan, rebuilding its timeline from the controller.
+    pub(crate) fn show_day(&mut self) {
+        if let Some(controller) = &self.controller {
+            self.day.refresh(controller);
+        }
+        self.mode = AppMode::Day;
+    }
+
+    /// Switches between the keyboard triage screen and the previous list.
     ///
     /// Entering triage starts from a fresh inbox queue; leaving it rebuilds
     /// the list so accepted, dropped, and snoozed tasks are reflected there.
     pub(crate) fn toggle_triage(&mut self) {
-        if self.triage_active {
+        if self.mode == AppMode::Triage {
             self.leave_triage();
             return;
         }
@@ -263,24 +291,22 @@ impl TallyApp {
             return;
         };
         self.triage.refresh(controller);
-        self.triage_active = true;
+        self.mode = AppMode::Triage;
     }
 
     /// Returns to the task list, closing any picker and rebuilding rows.
     pub(crate) fn leave_triage(&mut self) {
-        if !self.triage_active {
+        if self.mode != AppMode::Triage {
             return;
         }
-        self.triage_active = false;
+        self.mode = AppMode::List;
         self.triage.picker = None;
-        if let Some(controller) = &self.controller {
-            self.view_model.refresh(controller, controller.now());
-        }
+        self.refresh_rows();
     }
 
     /// Rebuilds the triage queue after a snooze or a time wake.
     pub(crate) fn refresh_triage(&mut self) {
-        if !self.triage_active {
+        if self.mode != AppMode::Triage {
             return;
         }
         if let Some(controller) = &self.controller {
@@ -294,9 +320,13 @@ impl TallyApp {
         };
         let now = controller.now();
         let refreshed = self.view_model.refresh_for_time(controller, now);
-        if refreshed {
-            if self.triage_active {
+        let day_stale = self.mode == AppMode::Day && self.day.date != controller.today();
+        if refreshed || day_stale {
+            if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
+            }
+            if self.mode == AppMode::Day {
+                self.day.refresh(controller);
             }
             cx.notify();
         }
@@ -319,16 +349,19 @@ impl TallyApp {
 fn capture_into<S: TaskSink>(
     controller: &mut Controller<S>,
     view_model: &mut TaskListViewModel,
+    day: &mut DayViewModel,
     triage: &mut TriageViewModel,
-    triage_active: bool,
+    mode: AppMode,
     text: &str,
 ) -> Result<(), String> {
     controller
         .dispatch(Command::Capture(text.to_owned()))
         .map_err(|error| format!("could not capture the task: {error}"))?;
     view_model.refresh(controller, controller.now());
-    if triage_active {
-        triage.refresh(controller);
+    match mode {
+        AppMode::Day => day.refresh(controller),
+        AppMode::Triage => triage.refresh(controller),
+        AppMode::List => {}
     }
     Ok(())
 }
@@ -395,6 +428,7 @@ mod tests {
     fn capture_while_triage_is_active_refreshes_an_empty_queue() {
         let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
         let mut view_model = TaskListViewModel::new();
+        let mut day = DayViewModel::new();
         let mut triage = TriageViewModel::new();
         view_model.refresh(&controller, controller.now());
         triage.refresh(&controller);
@@ -404,8 +438,9 @@ mod tests {
         capture_into(
             &mut controller,
             &mut view_model,
+            &mut day,
             &mut triage,
-            true,
+            AppMode::Triage,
             "new task",
         )
         .unwrap();
@@ -433,9 +468,10 @@ mod tests {
             let app = cx.new(|_| TallyApp {
                 controller: None,
                 view_model: TaskListViewModel::new(),
+                day: DayViewModel::new(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
-                triage_active: false,
+                mode: AppMode::List,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {
@@ -475,6 +511,23 @@ mod tests {
 
         assert_eq!(window_ids(&cx), [list.window_id()]);
         assert!(cx.read(App::active_window) == Some(list));
+    }
+
+    #[test]
+    fn cmd_2_opens_the_day_and_cmd_1_returns_to_the_list() {
+        let (mut cx, list) = list_shell();
+        cx.simulate_keystrokes(list, "cmd-2");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Day
+        );
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+
+        cx.simulate_keystrokes(list, "cmd-1");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::List
+        );
     }
 
     #[test]
@@ -532,6 +585,8 @@ actions!(
     [
         #[derive(Eq)]
         ShowList,
+        #[derive(Eq)]
+        ShowDay,
         #[derive(Eq)]
         Capture,
         #[derive(Eq)]
@@ -626,10 +681,21 @@ fn activate_existing_list(cx: &mut App) -> bool {
 }
 
 fn show_list(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, _| app.show_list());
+    open_list(cx, app);
+}
+
+fn show_day(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, _| app.show_day());
+    open_list(cx, app);
+}
+
+fn open_list(cx: &mut App, app: Entity<TallyApp>) {
     if activate_existing_list(cx) {
         return;
     }
-    let app = cx.global::<ShellState>().app.clone();
     app.update(cx, TallyApp::check_wakes);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -778,12 +844,15 @@ fn install_menu(cx: &mut App, live: bool) {
         // During action dispatch GPUI temporarily takes the dispatching window
         // out of its slot. Check the list handle after GPUI puts it back.
         cx.on_action(|_: &ShowList, cx| cx.defer(show_list));
+        cx.on_action(|_: &ShowDay, cx| cx.defer(show_day));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
+            KeyBinding::new("cmd-2", ShowDay, None),
         ]);
         items.extend([
             MenuItem::action("Show List", ShowList),
+            MenuItem::action("Show Day", ShowDay),
             MenuItem::action("Capture…", Capture),
             MenuItem::separator(),
         ]);

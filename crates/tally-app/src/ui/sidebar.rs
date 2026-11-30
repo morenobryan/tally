@@ -6,6 +6,7 @@
 
 use super::task_list::TaskListView;
 use super::theme::Theme;
+use crate::app::AppMode;
 use crate::view_model::{SidebarItem, SidebarKind, ViewFilter};
 use gpui::{App, ClickEvent, Entity, ParentElement, Stateful, Styled, Window, div, prelude::*, px};
 
@@ -19,12 +20,13 @@ pub(crate) fn sidebar(
     theme: Theme,
     items: &[SidebarItem],
     filter: ViewFilter,
+    mode: AppMode,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     let mut fixed_rows = Vec::new();
     let mut project_rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let active = item.kind.filter() == filter;
+        let active = mode == AppMode::List && item.kind.filter() == filter;
         let row = sidebar_row(theme, item, index, active, entity);
         if matches!(item.kind, SidebarKind::Project(_)) {
             project_rows.push(row);
@@ -44,9 +46,33 @@ pub(crate) fn sidebar(
         .bg(theme.panel)
         .py_2()
         .overflow_y_scroll()
+        .child(day_row(theme, mode, entity))
         .children(fixed_rows)
         .child(projects_heading(theme, entity))
         .children(project_rows)
+}
+
+/// The fixed Day row above the list filters. Clicking it opens `⌘2`.
+fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Stateful<gpui::Div> {
+    let active = mode == AppMode::Day;
+    let entity = entity.clone();
+    div()
+        .id("sidebar-day")
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .h(px(ROW_HEIGHT))
+        .mx_2()
+        .px_3()
+        .cursor_pointer()
+        .when(active, |this| this.bg(theme.selected))
+        .when(!active, |this| this.hover(move |this| this.bg(theme.hover)))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, TaskListView::open_day);
+        })
+        .child(div().text_sm().child("Day"))
+        .child(div().text_sm().text_color(theme.muted).child("⌘2"))
 }
 
 /// The heading above the project rows, with create and people entry points.

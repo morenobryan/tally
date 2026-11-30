@@ -6,8 +6,9 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use tally_core::{
-    Change, Command, Controller, DomainError, LocalDate, PersonId, Priority, Project, ProjectId,
-    Query, Section, SectionId, State, Task, TaskId, TaskSink, Timestamp,
+    Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
+    LocalDate, PersonId, Priority, Project, ProjectId, Query, Section, SectionId, State, Task,
+    TaskId, TaskSink, Timestamp,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -1444,6 +1445,425 @@ impl Default for TriageViewModel {
     }
 }
 
+/// One keystroke the day view understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DayKey {
+    /// Accept the whole proposal for the day.
+    AcceptAll,
+    /// Accept the proposal for the selected block.
+    AcceptBlock,
+    /// Move the block selection down one row.
+    NextBlock,
+    /// Move the block selection up one row.
+    PrevBlock,
+    /// Create the default afternoon block.
+    NewBlock,
+    /// Move the selected block fifteen minutes earlier.
+    MoveBlockEarlier,
+    /// Move the selected block fifteen minutes later.
+    MoveBlockLater,
+    /// Delete the selected block when it holds no planned work.
+    DeleteBlock,
+    /// Return to the list.
+    Escape,
+}
+
+impl DayKey {
+    pub(crate) const fn accepts_repeat(self) -> bool {
+        matches!(self, Self::NextBlock | Self::PrevBlock)
+    }
+}
+
+/// What the view should do after a day key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DayAction {
+    /// The plan or a block changed, and the view should repaint.
+    Changed,
+    /// Return to the task list.
+    Leave,
+}
+
+/// One task row inside a block or the unplanned column.
+///
+/// Built once per [`DayViewModel::refresh`]; a frame only copies cached text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DayItemRow {
+    /// Task this row represents.
+    pub(crate) task_id: TaskId,
+    /// Title, copied once per refresh.
+    pub(crate) title: String,
+    /// Estimated minutes the task needs.
+    pub(crate) minutes: u16,
+    /// Planner explanation; empty for work that is already planned.
+    pub(crate) explanation: String,
+    /// Whether this row is a proposal rather than accepted work.
+    pub(crate) proposed: bool,
+}
+
+/// One block on the day's timeline, with cached rows and usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DayBlockRow {
+    /// Block this row represents.
+    pub(crate) id: BlockId,
+    /// First minute of the block, counted from local midnight.
+    pub(crate) start_min: u16,
+    /// One past the last minute of the block.
+    pub(crate) end_min: u16,
+    /// Display label such as `09:00–11:00 · Deep · Committed`.
+    pub(crate) label: String,
+    /// Minutes already committed to the block.
+    pub(crate) used_min: u16,
+    /// The block's whole length in minutes.
+    pub(crate) capacity_min: u16,
+    /// Planned work followed by the proposal's items, in plan order.
+    pub(crate) items: Vec<DayItemRow>,
+}
+
+/// The cached day timeline: blocks, their rows, and the work left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DayTimeline {
+    /// Blocks on the day, in start order.
+    pub(crate) blocks: Vec<DayBlockRow>,
+    /// Candidate work no block could take, in planner order.
+    pub(crate) unplanned: Vec<DayItemRow>,
+}
+
+/// The day plan screen, without any GUI types.
+///
+/// [`refresh`](Self::refresh) reads the controller once and caches every string
+/// the timeline paints. Rendering then walks that cache, so a frame never scans
+/// the controller or clones a task.
+#[derive(Debug)]
+pub(crate) struct DayViewModel {
+    /// Day this plan covers.
+    pub(crate) date: LocalDate,
+    /// Current planner proposal for [`DayViewModel::date`].
+    pub(crate) proposal: DayProposal,
+    /// Block the keyboard cursor is on, when the day has blocks.
+    pub(crate) selected_block: Option<BlockId>,
+    /// Interruptions waiting in the held lane.
+    pub(crate) held_count: u32,
+    /// Message from the most recent failed action.
+    pub(crate) notice: Option<String>,
+    /// Rows and labels cached for rendering.
+    pub(crate) timeline: DayTimeline,
+    /// Started task count and cap, for the footer meter.
+    pub(crate) wip: (u32, u8),
+}
+
+impl DayViewModel {
+    /// Builds an empty day view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            date: LocalDate::MAX,
+            proposal: DayProposal {
+                date: LocalDate::MAX,
+                blocks: Vec::new(),
+                unplanned: Vec::new(),
+            },
+            selected_block: None,
+            held_count: 0,
+            notice: None,
+            timeline: DayTimeline::default(),
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+        }
+    }
+
+    /// Rebuilds the proposal and cached timeline, preserving the selection.
+    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let day = controller.today();
+        let proposal = controller.proposal(day);
+        let blocks = controller.blocks(day);
+        let previous = self.selected_block;
+        let previous_index = previous.and_then(|id| blocks.iter().position(|block| block.id == id));
+
+        let mut rows = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            let proposed = proposal
+                .blocks
+                .iter()
+                .find(|candidate| candidate.block_id == block.id);
+            let (used_min, capacity_min) = proposed.map_or_else(
+                || (0, block.duration_min()),
+                |candidate| (candidate.used_min, candidate.capacity_min),
+            );
+            let mut items = Vec::new();
+            for task in controller.tasks_in_block(block.id) {
+                items.push(item_from_task(task));
+            }
+            if let Some(proposed) = proposed {
+                items.extend(
+                    proposed
+                        .items
+                        .iter()
+                        .map(|item| item_from_proposal(item, controller)),
+                );
+            }
+            rows.push(DayBlockRow {
+                id: block.id,
+                start_min: block.start_min,
+                end_min: block.end_min,
+                label: block_label(block),
+                used_min,
+                capacity_min,
+                items,
+            });
+        }
+        let unplanned = proposal
+            .unplanned
+            .iter()
+            .map(|item| item_from_proposal(item, controller))
+            .collect();
+        self.selected_block = selection_after_refresh(previous, previous_index, &rows);
+        self.proposal = proposal;
+        self.timeline = DayTimeline {
+            blocks: rows,
+            unplanned,
+        };
+        self.date = day;
+        self.held_count = count(controller.held().len());
+        let (started, cap) = controller.wip();
+        self.wip = (started, cap.get());
+        self.notice = None;
+    }
+
+    /// Handles one day key.
+    ///
+    /// Successful writes refresh the cached timeline here. A refusal leaves the
+    /// controller untouched and records the message in
+    /// [`notice`](Self::notice).
+    pub(crate) fn handle<S: TaskSink>(
+        &mut self,
+        key: DayKey,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        self.notice = None;
+        match key {
+            DayKey::NextBlock => {
+                self.move_selection(1);
+                None
+            }
+            DayKey::PrevBlock => {
+                self.move_selection(-1);
+                None
+            }
+            DayKey::Escape => Some(DayAction::Leave),
+            DayKey::AcceptAll => self.apply(
+                controller,
+                "could not accept the plan",
+                Command::AcceptPlan { date: self.date },
+            ),
+            DayKey::AcceptBlock => {
+                let block = self.selected_block?;
+                self.apply(
+                    controller,
+                    "could not accept the block",
+                    Command::AcceptBlock(block),
+                )
+            }
+            DayKey::NewBlock => self.create_default_block(controller),
+            DayKey::MoveBlockEarlier => self.move_selected(controller, -15),
+            DayKey::MoveBlockLater => self.move_selected(controller, 15),
+            DayKey::DeleteBlock => {
+                let block = self.selected_block?;
+                self.apply(
+                    controller,
+                    "could not delete the block",
+                    Command::DeleteBlock(block),
+                )
+            }
+        }
+    }
+
+    /// Moves the block selection by `delta`, clamped to the timeline.
+    fn move_selection(&mut self, delta: isize) {
+        if self.timeline.blocks.is_empty() {
+            self.selected_block = None;
+            return;
+        }
+        let Some(current) = self
+            .selected_block
+            .and_then(|id| self.timeline.blocks.iter().position(|row| row.id == id))
+        else {
+            let index = if delta < 0 {
+                self.timeline.blocks.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.selected_block = self.timeline.blocks.get(index).map(|row| row.id);
+            return;
+        };
+        let last = self.timeline.blocks.len().saturating_sub(1);
+        let next = current.saturating_add_signed(delta).min(last);
+        self.selected_block = self.timeline.blocks.get(next).map(|row| row.id);
+    }
+
+    fn apply<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        message: &str,
+        command: Command,
+    ) -> Option<DayAction> {
+        match controller.dispatch(command) {
+            Ok(_) => {
+                self.refresh(controller);
+                Some(DayAction::Changed)
+            }
+            Err(error) => {
+                self.notice = Some(format!("{message}: {error}"));
+                None
+            }
+        }
+    }
+
+    fn create_default_block<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let created = controller.dispatch(Command::CreateBlock {
+            date: self.date,
+            start_min: 16 * 60,
+            end_min: 17 * 60,
+            kind: BlockKind::Admin,
+            flexibility: Flexibility::Flexible,
+            project: None,
+            section: None,
+        });
+        match created {
+            Ok(Change::BlockCreated(id)) => {
+                self.refresh(controller);
+                self.selected_block = Some(id);
+                Some(DayAction::Changed)
+            }
+            Ok(_) => {
+                self.refresh(controller);
+                Some(DayAction::Changed)
+            }
+            Err(error) => {
+                self.notice = Some(format!("could not create the block: {error}"));
+                None
+            }
+        }
+    }
+
+    /// Shifts the selected block by `delta` minutes, clamped to the day.
+    fn move_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        delta: i32,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let (start, end) = self
+            .timeline
+            .blocks
+            .iter()
+            .find(|row| row.id == block)
+            .map(|row| (row.start_min, row.end_min))?;
+        let magnitude = 15_u16;
+        let shift = if delta < 0 {
+            -i32::from(start.min(magnitude))
+        } else {
+            i32::from((1440 - end).min(magnitude))
+        };
+        if shift == 0 {
+            return None;
+        }
+        let start_min = u16::try_from(i32::from(start) + shift).ok()?;
+        let end_min = u16::try_from(i32::from(end) + shift).ok()?;
+        self.apply(
+            controller,
+            "could not move the block",
+            Command::MoveBlock {
+                block,
+                start_min,
+                end_min,
+            },
+        )
+    }
+}
+
+impl Default for DayViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Resolves the block selection after a refresh.
+fn selection_after_refresh(
+    previous: Option<BlockId>,
+    previous_index: Option<usize>,
+    rows: &[DayBlockRow],
+) -> Option<BlockId> {
+    if rows.is_empty() {
+        return None;
+    }
+    if let Some(id) = previous.filter(|id| rows.iter().any(|row| row.id == *id)) {
+        return Some(id);
+    }
+    let index = previous_index
+        .unwrap_or(0)
+        .min(rows.len().saturating_sub(1));
+    rows.get(index).map(|row| row.id)
+}
+
+fn item_from_task(task: &Task) -> DayItemRow {
+    DayItemRow {
+        task_id: task.id,
+        title: task.title.clone(),
+        minutes: task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min()),
+        explanation: String::new(),
+        proposed: false,
+    }
+}
+
+fn item_from_proposal<S: TaskSink>(
+    item: &tally_core::ProposalItem,
+    controller: &Controller<S>,
+) -> DayItemRow {
+    let title = controller
+        .get(item.task_id)
+        .map_or_else(|| "Missing task".to_owned(), |task| task.title);
+    DayItemRow {
+        task_id: item.task_id,
+        title,
+        minutes: item.minutes,
+        explanation: item.explanation.clone(),
+        proposed: true,
+    }
+}
+
+fn block_label(block: &Block) -> String {
+    format!(
+        "{}–{} · {} · {}",
+        clock_time(block.start_min),
+        clock_time(block.end_min),
+        block_kind_label(block.kind),
+        flexibility_label(block.flexibility),
+    )
+}
+
+fn clock_time(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+const fn block_kind_label(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => "Deep",
+        BlockKind::Reactive => "Reactive",
+        BlockKind::Admin => "Admin",
+    }
+}
+
+const fn flexibility_label(flexibility: Flexibility) -> &'static str {
+    match flexibility {
+        Flexibility::Committed => "Committed",
+        Flexibility::Flexible => "Flexible",
+    }
+}
+
 /// Returns non-archived projects whose names contain `query`, folded with
 /// Unicode lowercase and sorted by name.
 fn filtered_projects<'a, S: TaskSink>(
@@ -1529,8 +1949,9 @@ mod tests {
         FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
     };
     use tally_core::{
-        Change, Clock, ControllerSeed, Event, LocalDate, Project, Section, SinkError, State, Task,
-        TaskSink, WipCap,
+        Block, BlockKind, Change, Clock, ControllerSeed, Event, Flexibility, HeldId, HeldItem,
+        Kind, LocalDate, Project, ProposedAction, Section, SinkError, State, Task, TaskSink,
+        WipCap,
     };
 
     /// A stable ULID for the first fixture task.
@@ -3754,5 +4175,357 @@ mod tests {
 
         assert_eq!(list.view_filter, ViewFilter::All);
         assert!(!list.clear_filter_if_project(project, &controller));
+    }
+
+    // Day view.
+
+    fn day_block(day: LocalDate, start: u16, end: u16, kind: BlockKind) -> Block {
+        Block::new(day, start, end, kind, Flexibility::Committed, ts(1)).unwrap()
+    }
+
+    fn day_controller(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
+        day_controller_with_held(tasks, blocks, Vec::new())
+    }
+
+    fn day_controller_with_held(
+        tasks: Vec<Task>,
+        blocks: Vec<Block>,
+        held: Vec<HeldItem>,
+    ) -> Controller<MemSink> {
+        let sink = MemSink::seeded(tasks.clone(), blocks.clone()).with_held(held.clone());
+        Controller::new(
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held,
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    fn active_day_task(id: &str, title: &str, kind: Kind, minutes: u16) -> Task {
+        let mut task = fixture_task(id, title);
+        task.state = State::Active;
+        task.kind = kind;
+        task.estimate_min = Some(minutes);
+        task
+    }
+
+    #[test]
+    fn accept_all_moves_every_proposed_task_into_its_block() {
+        let day = date(2026, 11, 25);
+        let deep = day_block(day, 540, 600, BlockKind::Deep);
+        let admin = day_block(day, 660, 720, BlockKind::Admin);
+        let deep_task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin_task = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_task_id = deep_task.id;
+        let admin_task_id = admin_task.id;
+        let mut controller = day_controller(vec![deep_task, admin_task], vec![deep, admin]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.proposal.blocks.len(), 2);
+        assert_eq!(day_view.proposal.blocks[0].items.len(), 1);
+        assert_eq!(day_view.proposal.blocks[1].items.len(), 1);
+
+        let action = day_view.handle(DayKey::AcceptAll, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        let planned_deep = controller.get(deep_task_id).unwrap();
+        let planned_admin = controller.get(admin_task_id).unwrap();
+        assert_eq!(
+            planned_deep.block_id,
+            Some(day_view.proposal.blocks[0].block_id)
+        );
+        assert_eq!(
+            planned_admin.block_id,
+            Some(day_view.proposal.blocks[1].block_id)
+        );
+        assert!(
+            day_view
+                .proposal
+                .blocks
+                .iter()
+                .all(|block| block.items.is_empty())
+        );
+        let titles: Vec<&str> = day_view
+            .timeline
+            .blocks
+            .iter()
+            .flat_map(|block| block.items.iter())
+            .map(|item| item.title.as_str())
+            .collect();
+        assert_eq!(titles, ["deep task", "admin task"]);
+    }
+
+    #[test]
+    fn day_view_refreshes_after_accept_and_preserves_selection() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let second = day_block(day, 660, 720, BlockKind::Deep);
+        let second_id = second.id;
+        let task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let mut controller = day_controller(vec![task], vec![first, second]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(second_id);
+
+        let action = day_view.handle(DayKey::AcceptAll, &mut controller);
+
+        assert_eq!(
+            action,
+            Some(DayAction::Changed),
+            "notice: {:?}",
+            day_view.notice
+        );
+        assert_eq!(day_view.selected_block, Some(second_id));
+        assert_eq!(controller.blocks(day).len(), 2);
+        assert_eq!(day_view.timeline.blocks[1].id, second_id);
+        assert!(
+            day_view
+                .timeline
+                .blocks
+                .iter()
+                .flat_map(|block| block.items.iter())
+                .any(|item| item.title == "deep task")
+        );
+    }
+
+    #[test]
+    fn timeline_caches_titles_explanations_usage_and_unplanned_work() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let too_big = active_day_task(FIRST, "too big", Kind::Deep, 90);
+        let controller = day_controller(vec![too_big], vec![block]);
+        let mut day_view = DayViewModel::new();
+
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.date, day);
+        assert_eq!(day_view.timeline.blocks.len(), 1);
+        let row = &day_view.timeline.blocks[0];
+        assert_eq!((row.start_min, row.end_min), (540, 600));
+        assert_eq!(row.capacity_min, 60);
+        assert_eq!(row.used_min, 0);
+        assert_eq!(row.items.len(), 0);
+        assert_eq!(day_view.timeline.unplanned.len(), 1);
+        let item = &day_view.timeline.unplanned[0];
+        assert_eq!(item.title, "too big");
+        assert_eq!(item.minutes, 90);
+        assert!(
+            !item.explanation.is_empty(),
+            "unplanned rows explain why they are out"
+        );
+    }
+
+    #[test]
+    fn accept_block_plans_only_the_selected_block() {
+        let day = date(2026, 11, 25);
+        let deep = day_block(day, 540, 600, BlockKind::Deep);
+        let admin = day_block(day, 660, 720, BlockKind::Admin);
+        let deep_id = deep.id;
+        let deep_task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin_task = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_task_id = deep_task.id;
+        let admin_task_id = admin_task.id;
+        let mut controller = day_controller(vec![deep_task, admin_task], vec![deep, admin]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(deep_id);
+
+        let action = day_view.handle(DayKey::AcceptBlock, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        assert_eq!(
+            controller.get(deep_task_id).unwrap().block_id,
+            Some(deep_id)
+        );
+        assert_eq!(controller.get(admin_task_id).unwrap().block_id, None);
+    }
+
+    #[test]
+    fn new_block_uses_the_afternoon_default_and_selects_it() {
+        let day = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.selected_block, None);
+
+        let action = day_view.handle(DayKey::NewBlock, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        let blocks = controller.blocks(day);
+        assert_eq!(blocks.len(), 1);
+        let created = blocks[0];
+        assert_eq!((created.start_min, created.end_min), (16 * 60, 17 * 60));
+        assert_eq!(created.kind, BlockKind::Admin);
+        assert_eq!(created.flexibility, Flexibility::Flexible);
+        assert_eq!(created.project_id, None);
+        assert_eq!(day_view.selected_block, Some(created.id));
+        assert_eq!(day_view.timeline.blocks[0].id, created.id);
+    }
+
+    #[test]
+    fn block_moves_shift_in_quarter_hours_and_clamp_to_the_day() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let mut controller = day_controller(Vec::new(), vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::MoveBlockEarlier, &mut controller),
+            Some(DayAction::Changed)
+        );
+        let moved = controller.blocks(day)[0];
+        assert_eq!((moved.start_min, moved.end_min), (525, 585));
+
+        assert_eq!(
+            day_view.handle(DayKey::MoveBlockLater, &mut controller),
+            Some(DayAction::Changed)
+        );
+        let moved = controller.blocks(day)[0];
+        assert_eq!((moved.start_min, moved.end_min), (540, 600));
+
+        let edge = day_block(day, 1425, 1440, BlockKind::Admin);
+        let edge_id = edge.id;
+        let mut edge_controller = day_controller(Vec::new(), vec![edge]);
+        let mut edge_view = DayViewModel::new();
+        edge_view.refresh(&edge_controller);
+        edge_view.selected_block = Some(edge_id);
+        assert_eq!(
+            edge_view.handle(DayKey::MoveBlockLater, &mut edge_controller),
+            None,
+            "a block ending at midnight cannot move later"
+        );
+        assert_eq!(
+            edge_view.handle(DayKey::MoveBlockEarlier, &mut edge_controller),
+            Some(DayAction::Changed)
+        );
+        let moved = edge_controller.blocks(day)[0];
+        assert_eq!((moved.start_min, moved.end_min), (1410, 1425));
+    }
+
+    #[test]
+    fn an_overlapping_move_is_refused_and_reported() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let first_id = first.id;
+        let second = day_block(day, 620, 680, BlockKind::Deep);
+        let mut controller = day_controller(Vec::new(), vec![first, second]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(first_id);
+        day_view.handle(DayKey::MoveBlockLater, &mut controller);
+        assert_eq!(controller.blocks(day)[0].start_min, 555);
+
+        assert_eq!(
+            day_view.handle(DayKey::MoveBlockLater, &mut controller),
+            None
+        );
+
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(notice.contains("cannot overlap"), "unexpected: {notice}");
+        assert_eq!(controller.blocks(day)[0].start_min, 555);
+    }
+
+    #[test]
+    fn deleting_an_empty_block_works_but_a_populated_one_is_refused() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::AcceptBlock, &mut controller);
+
+        assert_eq!(day_view.handle(DayKey::DeleteBlock, &mut controller), None);
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(notice.contains("planned tasks"), "unexpected: {notice}");
+        assert_eq!(controller.blocks(day).len(), 1);
+
+        let Change::BlockCreated(empty_id) = controller
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 780,
+                end_min: 840,
+                kind: BlockKind::Admin,
+                flexibility: Flexibility::Flexible,
+                project: None,
+                section: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(empty_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert!(day_view.notice.is_none());
+        assert_eq!(controller.blocks(day).len(), 1);
+    }
+
+    #[test]
+    fn selection_wraps_within_the_timeline() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let second = day_block(day, 660, 720, BlockKind::Deep);
+        let first_id = first.id;
+        let second_id = second.id;
+        let mut controller = day_controller(Vec::new(), vec![first, second]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.selected_block, Some(first_id));
+        day_view.handle(DayKey::NextBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(second_id));
+        day_view.handle(DayKey::NextBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(second_id));
+        day_view.handle(DayKey::PrevBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(first_id));
+        day_view.handle(DayKey::PrevBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(first_id));
+    }
+
+    #[test]
+    fn held_count_comes_from_the_controller() {
+        let day = date(2026, 11, 25);
+        let task = active_day_task(FIRST, "held task", Kind::Deep, 30);
+        let held = HeldItem {
+            id: HeldId::new(),
+            task_id: task.id,
+            arrived_at: ts(10),
+            expires_at: ts_within(day, 17, 0),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(10),
+        };
+        let controller = day_controller_with_held(vec![task], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.held_count, 1);
+    }
+
+    #[test]
+    fn escape_asks_the_view_to_leave_the_day() {
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
     }
 }
