@@ -15,8 +15,9 @@ use tally_core::{Command, TaskId};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::TallyApp;
+use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
-use crate::view_model::{TaskListRow, ViewAction, ViewKey};
+use crate::view_model::{SidebarKind, TaskListRow, ViewAction, ViewKey};
 
 /// Height of every row; the virtualized list measures the first one.
 const ROW_HEIGHT: f32 = 40.0;
@@ -82,6 +83,7 @@ impl TaskListView {
             "enter" => Some(ViewKey::Enter),
             "escape" => Some(ViewKey::Escape),
             "s" if !self.search_focused => Some(ViewKey::Snooze),
+            "space" if !self.search_focused => Some(ViewKey::Start),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
             _ => None,
@@ -106,8 +108,16 @@ impl TaskListView {
                 .handle_key_in_mode(key, search_focused, controller)
         });
         match action {
-            Some(ViewAction::Complete(_)) => {
+            Some(ViewAction::Complete(_) | ViewAction::FilterProject(_)) => {
                 self.refresh(cx);
+                return;
+            }
+            Some(ViewAction::Start(_)) => {
+                // The view model already rebuilt the rows after starting; the
+                // only view state left is the notice and the cursor.
+                self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
+                self.reveal_selection(cx);
+                cx.notify();
                 return;
             }
             Some(ViewAction::FocusSearch) => self.search_focused = true,
@@ -188,6 +198,35 @@ impl TaskListView {
         }
     }
 
+    /// Applies a sidebar click by changing the project filter and reloading.
+    pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_ref()?;
+            app.view_model.handle_sidebar(kind, controller)
+        });
+        if matches!(action, Some(ViewAction::FilterProject(_))) {
+            self.search_focused = false;
+            self.notice = None;
+            self.reveal_selection(cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves the WIP cap by one step and reports a refusal in the notice.
+    fn adjust_cap(&mut self, delta: i8, cx: &mut Context<'_, Self>) {
+        let changed = self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_mut() else {
+                return false;
+            };
+            app.view_model.adjust_wip_cap(delta, controller)
+        });
+        self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
+        if changed {
+            self.reveal_selection(cx);
+        }
+        cx.notify();
+    }
+
     fn reveal_selection(&self, cx: &App) {
         let view_model = &self.app.read(cx).view_model;
         if let Some(index) = view_model
@@ -213,6 +252,9 @@ impl Render for TaskListView {
         let theme = Theme::dark();
         let view_model = &app.view_model;
         let rows = Rc::clone(&view_model.display_rows);
+        let sidebar_items = Rc::clone(&view_model.sidebar);
+        let project_filter = view_model.project_filter;
+        let wip = view_model.wip;
         let count = rows.len();
         let selected = view_model.selected;
         let query = view_model.query.clone();
@@ -220,26 +262,22 @@ impl Render for TaskListView {
         let notice = self.notice.clone();
         let entity = cx.entity();
 
-        let mut root = div()
-            .id("tally-root")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key_down))
+        let mut main = div()
             .flex()
             .flex_col()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.text)
-            .child(header(theme, count))
+            .flex_1()
+            .min_w_0()
+            .child(header(theme, count, wip, entity.clone()))
             .child(search_bar(theme, &query, search_focused));
 
         if let Some(message) = notice.as_deref() {
-            root = root.child(notice_banner(theme, message));
+            main = main.child(notice_banner(theme, message));
         }
 
         if rows.is_empty() {
-            root = root.child(empty_state(theme, !query.trim().is_empty()));
+            main = main.child(empty_state(theme, !query.trim().is_empty()));
         } else {
-            root = root.child(
+            main = main.child(
                 uniform_list("task-rows", count, move |range, _, _| {
                     let start = range.start;
                     rows.get(range)
@@ -262,7 +300,19 @@ impl Render for TaskListView {
             );
         }
 
-        root.child(footer(theme))
+        main = main.child(footer(theme));
+
+        div()
+            .id("tally-root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .flex()
+            .flex_row()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(sidebar(theme, &sidebar_items, project_filter, &cx.entity()))
+            .child(main)
     }
 }
 
@@ -327,7 +377,12 @@ fn row_element(
         )
 }
 
-fn header(theme: Theme, count: usize) -> impl IntoElement {
+fn header(
+    theme: Theme,
+    count: usize,
+    wip: (u32, u8),
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
     let summary = match count {
         0 => "No open tasks".to_owned(),
         1 => "1 open task".to_owned(),
@@ -340,7 +395,57 @@ fn header(theme: Theme, count: usize) -> impl IntoElement {
         .px_4()
         .py_3()
         .child(div().text_xl().child("Tally"))
-        .child(div().text_sm().text_color(theme.muted).child(summary))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(div().text_sm().text_color(theme.muted).child(summary))
+                .child(wip_meter(theme, wip, entity)),
+        )
+}
+
+/// The header's `started / cap` meter with single-step adjustments.
+fn wip_meter(
+    theme: Theme,
+    (started, cap): (u32, u8),
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(div().text_sm().text_color(theme.muted).child("WIP"))
+        .child(step_button(theme, "-", -1, entity.clone()))
+        .child(div().text_sm().child(format!("{started} / {cap}")))
+        .child(step_button(theme, "+", 1, entity))
+}
+
+fn step_button(
+    theme: Theme,
+    label: &'static str,
+    delta: i8,
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
+    div()
+        .id(if delta < 0 {
+            "wip-decrease"
+        } else {
+            "wip-increase"
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(20.0))
+        .h(px(20.0))
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.adjust_cap(delta, cx));
+        })
+        .child(div().text_sm().child(label))
 }
 
 fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
@@ -408,6 +513,7 @@ fn footer(theme: Theme) -> impl IntoElement {
         .text_sm()
         .text_color(theme.muted)
         .child("j / k or ↑ ↓ move")
+        .child("space start")
         .child("↵ complete")
         .child("s snooze")
         .child("⌘K search")

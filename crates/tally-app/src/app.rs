@@ -18,7 +18,7 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock, WipCap};
+use tally_core::{Command, Controller, SystemClock, WipCap, settings_key};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -164,12 +164,29 @@ impl TallyApp {
         let tasks = store
             .all()
             .map_err(|error| StartupError::from_store(&error))?;
+        let projects = store
+            .all_projects()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let sections = store
+            .all_sections()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let persons = store
+            .all_persons()
+            .map_err(|error| StartupError::from_store(&error))?;
+        // A stored value this build cannot parse is treated as unset rather
+        // than blocking startup; the default cap keeps the app usable.
+        let cap = store
+            .get_setting(settings_key())
+            .map_err(|error| StartupError::from_store(&error))?
+            .and_then(|value| value.trim().parse::<u8>().ok())
+            .and_then(|value| WipCap::new(value).ok())
+            .unwrap_or_default();
         let controller = Controller::new(
             tasks,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            projects,
+            sections,
+            persons,
+            cap,
             store,
             Box::new(SystemClock),
         );

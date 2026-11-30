@@ -1,6 +1,7 @@
 //! GPUI widgets. Business decisions live in the view model, not here.
 
 mod capture_overlay;
+mod sidebar;
 mod task_list;
 mod theme;
 

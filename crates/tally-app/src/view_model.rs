@@ -3,9 +3,11 @@
 //! The GPUI view owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use tally_core::{Command, Controller, Priority, Query, State, Task, TaskId, TaskSink, Timestamp};
+use tally_core::{
+    Command, Controller, Priority, ProjectId, Query, State, Task, TaskId, TaskSink, Timestamp,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The task states a fast list shows: everything still open.
@@ -62,13 +64,15 @@ pub(crate) enum ViewKey {
     CmdK,
     /// Clear the search and return focus to the list.
     Escape,
+    /// Start the selected task, counting it against the WIP cap.
+    Start,
     /// Hide the selected task until tomorrow at 09:00.
     Snooze,
 }
 
 impl ViewKey {
     pub(crate) const fn accepts_repeat(self) -> bool {
-        !matches!(self, Self::Enter | Self::Snooze)
+        !matches!(self, Self::Enter | Self::Snooze | Self::Start)
     }
 }
 
@@ -81,10 +85,38 @@ pub(crate) enum ViewAction {
     FocusSearch,
     /// The search was cleared; focus belongs back on the list.
     ClearSearch,
+    /// Start the task with this id, counting it against the WIP cap.
+    Start(TaskId),
+    /// Keep only tasks in this project, or every project for [`None`].
+    FilterProject(Option<ProjectId>),
     /// Snooze the task with this id until tomorrow at 09:00.
     Snooze(TaskId),
     /// Enter was pressed while searching: return focus to the list.
     FocusList,
+}
+
+/// One row in the sidebar, rebuilt on every refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarKind {
+    /// The triage queue.
+    Inbox,
+    /// Tasks due today or earlier.
+    Today,
+    /// Every open task, with no project filter.
+    All,
+    /// One non-archived project.
+    Project(ProjectId),
+}
+
+/// The label and open-task count shown for one sidebar row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SidebarItem {
+    /// What choosing this row does.
+    pub(crate) kind: SidebarKind,
+    /// Display name.
+    pub(crate) label: String,
+    /// Non-terminal tasks this row covers.
+    pub(crate) count: u32,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -97,6 +129,14 @@ pub(crate) struct TaskListViewModel {
     pub(crate) rows: Vec<TaskId>,
     /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
     pub(crate) display_rows: Rc<Vec<TaskListRow>>,
+    /// Project the list is narrowed to, or [`None`] for every project.
+    pub(crate) project_filter: Option<ProjectId>,
+    /// Tasks waiting in the triage queue.
+    pub(crate) inbox_count: u32,
+    /// Started tasks and the configured cap, for the WIP meter.
+    pub(crate) wip: (u32, u8),
+    /// Sidebar rows, rebuilt with the counts on every refresh.
+    pub(crate) sidebar: Rc<Vec<SidebarItem>>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
     next_wake: Option<Timestamp>,
@@ -119,6 +159,10 @@ impl TaskListViewModel {
             selected: None,
             rows: Vec::new(),
             display_rows: Rc::new(Vec::new()),
+            project_filter: None,
+            inbox_count: 0,
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+            sidebar: Rc::new(Vec::new()),
             error: None,
             refreshed_at: None,
             next_wake: None,
@@ -137,6 +181,7 @@ impl TaskListViewModel {
         let query = Query {
             states: OPEN_STATES.to_vec(),
             text: (!text.is_empty()).then(|| text.to_owned()),
+            project: self.project_filter,
             ..Query::new(now)
         };
         let (tasks, next_wake) = controller.tasks_with_next_wake(&query);
@@ -151,6 +196,75 @@ impl TaskListViewModel {
         );
         self.selected = self.selection_after_refresh(previous, previous_index);
         self.error = None;
+        self.refresh_summaries(controller, now);
+    }
+
+    /// Recomputes the counts the sidebar and WIP meter show.
+    ///
+    /// These come from the controller, never from the list index in a widget.
+    fn refresh_summaries<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        self.inbox_count = count(controller.inbox_queue().len());
+        let (started, cap) = controller.wip();
+        self.wip = (started, cap.get());
+
+        // Index project counts include snoozed work, so the sidebar matches the
+        // controller's project counts rather than only what is visible now.
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: true,
+            ..Query::new(now)
+        });
+        let all_count = count(open.len());
+        let today = controller.today();
+        let today_count = count(
+            open.iter()
+                .filter(|task| task.due_on.is_some_and(|due| due <= today))
+                .count(),
+        );
+        let mut project_counts: HashMap<ProjectId, u32> = HashMap::new();
+        for task in &open {
+            if let Some(project) = task.project_id {
+                let count = project_counts.entry(project).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+
+        let mut projects: Vec<_> = controller
+            .projects()
+            .into_iter()
+            .filter(|project| !project.is_archived())
+            .collect();
+        projects.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut sidebar: Vec<SidebarItem> = Vec::with_capacity(3 + projects.len());
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::Inbox,
+            label: "Inbox".to_owned(),
+            count: self.inbox_count,
+        });
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::Today,
+            label: "Today".to_owned(),
+            count: today_count,
+        });
+        sidebar.push(SidebarItem {
+            kind: SidebarKind::All,
+            label: "All".to_owned(),
+            count: all_count,
+        });
+        for project in projects {
+            sidebar.push(SidebarItem {
+                kind: SidebarKind::Project(project.id),
+                label: project.name.clone(),
+                count: project_counts.get(&project.id).copied().unwrap_or(0),
+            });
+        }
+        self.sidebar = Rc::new(sidebar);
     }
 
     /// Checks time without rebuilding rows unless a boundary was crossed.
@@ -196,6 +310,7 @@ impl TaskListViewModel {
                 None
             }
             ViewKey::Enter => self.complete_selected(controller),
+            ViewKey::Start => self.start_selected(controller),
             ViewKey::CmdK => Some(ViewAction::FocusSearch),
             ViewKey::Escape => {
                 self.query.clear();
@@ -246,6 +361,59 @@ impl TaskListViewModel {
     #[must_use]
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Handles a click on one sidebar row by changing the project filter.
+    ///
+    /// Inbox, Today, and All have no project filter; only project rows narrow
+    /// the list in v1. Choosing the current view again changes nothing.
+    pub(crate) fn handle_sidebar<S: TaskSink>(
+        &mut self,
+        kind: SidebarKind,
+        controller: &Controller<S>,
+    ) -> Option<ViewAction> {
+        let project = match kind {
+            SidebarKind::Project(id) => Some(id),
+            SidebarKind::Inbox | SidebarKind::Today | SidebarKind::All => None,
+        };
+        if self.project_filter == project {
+            return None;
+        }
+        self.project_filter = project;
+        self.refresh(controller, controller.now());
+        Some(ViewAction::FilterProject(project))
+    }
+
+    /// Moves the WIP cap by `delta` steps, clamped to the supported range.
+    ///
+    /// Returns whether the cap changed. A refused write leaves the meter and
+    /// the stored setting untouched and records the error for the notice.
+    pub(crate) fn adjust_wip_cap<S: TaskSink>(
+        &mut self,
+        delta: i8,
+        controller: &mut Controller<S>,
+    ) -> bool {
+        let (_, cap) = self.wip;
+        let step = delta.unsigned_abs();
+        let target = if delta < 0 {
+            cap.saturating_sub(step)
+        } else {
+            cap.saturating_add(step)
+        }
+        .clamp(1, 32);
+        if target == cap {
+            return false;
+        }
+        match controller.dispatch(Command::SetWipCap(target)) {
+            Ok(_) => {
+                self.refresh(controller, controller.now());
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("could not change the WIP cap: {error}"));
+                false
+            }
+        }
     }
 
     fn selection_after_refresh(
@@ -303,6 +471,24 @@ impl TaskListViewModel {
             }
         }
     }
+
+    fn start_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Start(id)) {
+            Ok(_) => {
+                // Starting moves the task to Active and may reorder the list.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Start(id))
+            }
+            Err(error) => {
+                self.error = Some(format!("could not start the task: {error}"));
+                None
+            }
+        }
+    }
 }
 
 impl Default for TaskListViewModel {
@@ -320,6 +506,11 @@ const fn priority_label(priority: Priority) -> &'static str {
     }
 }
 
+/// Converts a collection length to the `u32` the badges use.
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 fn meta_line(task: &Task) -> String {
     let label = priority_label(task.priority);
     match (task.due_on, task.deadline_on) {
@@ -333,8 +524,10 @@ fn meta_line(task: &Task) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
-    use tally_core::{Event, SinkError, State, Task, TaskSink};
+    use tally_core::test_support::{
+        FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
+    };
+    use tally_core::{Change, Event, Project, SinkError, State, Task, TaskSink, WipCap};
 
     /// A stable ULID for the first fixture task.
     const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -349,6 +542,7 @@ mod tests {
     fn destructive_keys_ignore_repeat_but_navigation_does_not() {
         assert!(!ViewKey::Enter.accepts_repeat());
         assert!(!ViewKey::Snooze.accepts_repeat());
+        assert!(!ViewKey::Start.accepts_repeat());
         assert!(ViewKey::Down.accepts_repeat());
         assert!(ViewKey::Up.accepts_repeat());
     }
@@ -418,6 +612,227 @@ mod tests {
         let mut vm = TaskListViewModel::new();
         vm.refresh(&controller, now());
         vm
+    }
+
+    fn vm_with_one_active_task() -> TaskListViewModel {
+        let mut task = fixture_task(FIRST, "first");
+        task.state = State::Active;
+        let controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        vm
+    }
+
+    fn controller_with_started(count: usize, cap: u8) -> Controller<MemSink> {
+        Controller::new(
+            (0..count).map(|_| started_task()).collect(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::new(cap).unwrap(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    /// Three projects, one archived, with one open task in each live project and
+    /// one unassigned inbox task. The "Zed" project's task is its count.
+    fn controller_with_projects() -> (Controller<MemSink>, ProjectId, ProjectId, ProjectId) {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let beta = Project::new("beta", ts(2)).unwrap();
+        let mut archived = Project::new("Zed", ts(3)).unwrap();
+        archived.archive(ts(4));
+
+        let mut in_alpha = fixture_task(FIRST, "alpha task");
+        in_alpha.project_id = Some(alpha.id);
+        in_alpha.state = State::Active;
+        let mut in_beta = fixture_task(SECOND, "beta task");
+        in_beta.project_id = Some(beta.id);
+        in_beta.state = State::Waiting;
+        let mut in_archived = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "old task");
+        in_archived.project_id = Some(archived.id);
+        in_archived.state = State::Active;
+        let loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "loose task");
+
+        let alpha_id = alpha.id;
+        let beta_id = beta.id;
+        let archived_id = archived.id;
+        let controller = Controller::new(
+            vec![in_alpha, in_beta, in_archived, loose],
+            vec![alpha, beta, archived],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, alpha_id, beta_id, archived_id)
+    }
+
+    #[test]
+    fn space_starts_the_selected_task() {
+        let mut vm = vm_with_one_active_task();
+        let id = vm.rows.first().copied().unwrap();
+        vm.selected = Some(id);
+        let mut controller = controller();
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Start(id)));
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert!(task.started_at.is_some());
+    }
+
+    #[test]
+    fn a_refused_start_keeps_the_task_unstarted_and_reports_the_cap() {
+        let mut tasks = controller_with_started(8, 8);
+        let Change::Captured(id) = tasks.dispatch(Command::Capture("ninth".into())).unwrap() else {
+            unreachable!()
+        };
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&tasks, now());
+        assert_eq!(vm.selected, Some(id));
+
+        let action = vm.handle_key(ViewKey::Start, &mut tasks);
+
+        assert_eq!(action, None);
+        assert_eq!(tasks.get(id).unwrap().state, State::Inbox);
+        assert!(tasks.get(id).unwrap().started_at.is_none());
+        let message = vm.error().unwrap();
+        assert!(message.contains("cap is 8"), "unexpected notice: {message}");
+        assert_eq!(vm.wip, (8, 8));
+    }
+
+    #[test]
+    fn wip_meter_reflects_cap_and_count() {
+        let controller = controller_with_started(3, 8);
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        assert_eq!(vm.wip, (3, 8));
+    }
+
+    #[test]
+    fn the_wip_meter_buttons_change_the_cap_within_bounds() {
+        let mut controller = controller_with_started(0, 8);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        assert!(vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 9));
+        for _ in 0..40 {
+            vm.adjust_wip_cap(1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 32), "the cap saturates at 32");
+        for _ in 0..40 {
+            vm.adjust_wip_cap(-1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 1), "the cap saturates at 1");
+    }
+
+    #[test]
+    fn adjusting_the_cap_at_a_bound_changes_nothing() {
+        let mut controller = controller_with_started(0, 32);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        assert!(!vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 32));
+        assert!(vm.error().is_none());
+    }
+
+    #[test]
+    fn sidebar_lists_live_projects_by_name_with_counts_and_omits_archived_ones() {
+        let (controller, alpha, beta, archived) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let labels: Vec<&str> = vm.sidebar.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["Inbox", "Today", "All", "Alpha", "beta"]);
+        assert_eq!(vm.sidebar[0].kind, SidebarKind::Inbox);
+        assert_eq!(vm.sidebar[0].count, 1);
+        assert_eq!(vm.sidebar[1].kind, SidebarKind::Today);
+        assert_eq!(vm.sidebar[2].kind, SidebarKind::All);
+        assert_eq!(vm.sidebar[2].count, 4, "every non-terminal task");
+        assert_eq!(vm.sidebar[3].kind, SidebarKind::Project(alpha));
+        assert_eq!(vm.sidebar[3].count, 1);
+        assert_eq!(vm.sidebar[4].kind, SidebarKind::Project(beta));
+        assert_eq!(vm.sidebar[4].count, 1);
+        assert!(
+            !vm.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(archived))
+        );
+        assert_eq!(vm.inbox_count, 1);
+    }
+
+    #[test]
+    fn inbox_count_covers_the_triage_queue() {
+        let (controller, _, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let inbox = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Inbox)
+            .unwrap();
+        assert_eq!(vm.inbox_count, 1);
+        assert_eq!(inbox.count, 1);
+    }
+
+    #[test]
+    fn today_counts_tasks_due_today_or_earlier_and_still_open() {
+        let day = date(2026, 11, 25);
+        let mut overdue = fixture_task(FIRST, "overdue");
+        overdue.due_on = Some(date(2026, 11, 20));
+        let mut today = fixture_task(SECOND, "today");
+        today.due_on = Some(day);
+        let mut later = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "later");
+        later.due_on = Some(date(2026, 12, 30));
+        let mut done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
+        done.due_on = Some(day);
+        done.complete(ts(20)).unwrap();
+        let controller = controller_with(vec![overdue, today, later, done], FixedClock::at(day));
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let row = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap();
+        assert_eq!(row.count, 2);
+    }
+
+    #[test]
+    fn choosing_a_project_filters_the_rows_and_choosing_all_clears_it() {
+        let (controller, alpha, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.rows.len(), 4);
+
+        let action = vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
+
+        assert_eq!(action, Some(ViewAction::FilterProject(Some(alpha))));
+        assert_eq!(vm.project_filter, Some(alpha));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+
+        let action = vm.handle_sidebar(SidebarKind::All, &controller);
+
+        assert_eq!(action, Some(ViewAction::FilterProject(None)));
+        assert_eq!(vm.project_filter, None);
+        assert_eq!(vm.rows.len(), 4);
+        assert_eq!(
+            vm.handle_sidebar(SidebarKind::All, &controller),
+            None,
+            "re-choosing the current view is a no-op"
+        );
     }
 
     /// A sink whose updates fail, to exercise the command error path.
