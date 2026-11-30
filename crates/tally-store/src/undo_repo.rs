@@ -221,6 +221,39 @@ pub fn apply_ops_and_mark(
     Ok(())
 }
 
+/// Applies `ops`, sets `id`'s `undone` flag, and appends `event` in one
+/// transaction.
+///
+/// This is the controller's undo/redo path: the row changes, the journal move,
+/// and the audit event land together or not at all. A missing journal entry or
+/// a failing event write rolls the whole batch back.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when the entry does not exist, any error an
+/// operation reports, or [`StoreError::Sqlite`] when the flag or event write
+/// fails; nothing is kept.
+pub fn apply_ops_mark_and_event(
+    conn: &mut Connection,
+    id: UndoId,
+    undone: bool,
+    ops: &[UndoOp],
+    event: &Event,
+) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    apply_ops_in(&tx, ops)?;
+    let changed = tx.execute(
+        "UPDATE undo_log SET undone = ?1 WHERE id = ?2",
+        params![i64::from(undone), id.to_string()],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound { id: id.to_string() });
+    }
+    event_repo::append(&tx, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// One predicate selecting a phase of [`apply_ops_in`].
 type Phase = fn(&UndoOp) -> bool;
 
@@ -786,6 +819,58 @@ mod tests {
 
         assert!(matches!(result, Err(StoreError::NotFound { .. })));
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
+    }
+
+    #[test]
+    fn apply_ops_mark_and_event_commits_rows_flag_and_event_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("undone", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+        let pushed = store.push_undo(&entry("complete task")).unwrap();
+        let event = Event {
+            id: TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::Undone,
+            at: ts(2),
+            reason: None,
+            before: None,
+            after: None,
+        };
+
+        store
+            .apply_ops_mark_and_event(pushed.id, true, &[UndoOp::DeleteTask(task.id)], &event)
+            .unwrap();
+
+        assert_eq!(store.get(&task.id).unwrap(), None);
+        assert!(store.undo_entries(10).unwrap()[0].undone);
+        assert_eq!(store.events().unwrap(), vec![event]);
+    }
+
+    #[test]
+    fn apply_ops_mark_and_event_rolls_back_when_the_event_is_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("kept", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+        let pushed = store.push_undo(&entry("complete task")).unwrap();
+        let event = Event {
+            id: TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::Undone,
+            at: ts(2),
+            reason: None,
+            before: None,
+            after: None,
+        };
+        store.append(&event).unwrap();
+
+        let result =
+            store.apply_ops_mark_and_event(pushed.id, true, &[UndoOp::DeleteTask(task.id)], &event);
+
+        assert!(result.is_err());
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+        assert!(!store.undo_entries(10).unwrap()[0].undone);
     }
 
     #[test]

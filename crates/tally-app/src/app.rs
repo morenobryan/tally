@@ -27,7 +27,7 @@ use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
 use tally_platform::{FrontmostApp, MacKeychain};
-use tally_store::{StoreError, TaskStore, VaultLock};
+use tally_store::{StoreError, TaskStore, VaultLock, undo_repo};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
@@ -199,6 +199,11 @@ impl TallyApp {
         let templates = store
             .day_templates()
             .map_err(|error| StartupError::from_store(&error))?;
+        // The journal is part of startup state: undo and redo work across
+        // restarts, and a new command still clears the store's redo side.
+        let undo_entries = store
+            .undo_entries(undo_repo::UNDO_LIMIT)
+            .map_err(|error| StartupError::from_store(&error))?;
 
         let index_started = Instant::now();
         let tasks = store
@@ -228,6 +233,8 @@ impl TallyApp {
         );
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries,
+                templates: templates.clone(),
                 tasks,
                 projects,
                 sections,
@@ -667,6 +674,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -721,6 +730,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -750,6 +761,8 @@ mod tests {
         let clock = MovableClock::at(day1);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -842,6 +855,8 @@ mod tests {
         let task_id = task.id;
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -913,6 +928,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -949,6 +966,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1037,6 +1056,8 @@ mod tests {
         let sink = MemSink::seeded(vec![task.clone()], Vec::new()).with_held(vec![expired.clone()]);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),

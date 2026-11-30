@@ -12,6 +12,7 @@ use crate::query::Query;
 use crate::task::{Priority, State, Task};
 pub use crate::time::FixedClock;
 use crate::time::{LocalDate, Timestamp};
+use crate::undo::{UndoEntry, UndoId, UndoOp};
 use crate::wip::WipCap;
 
 /// Builds a calendar date from its year, month, and day.
@@ -94,10 +95,12 @@ pub struct MemSink {
     held: Vec<HeldItem>,
     settings: Vec<(String, String)>,
     events: Vec<Event>,
+    undo_log: Vec<UndoEntry>,
     fail_insert: bool,
     fail_entity: bool,
     fail_plan: bool,
     fail_held: Option<SinkError>,
+    fail_undo: Option<SinkError>,
 }
 
 impl MemSink {
@@ -177,9 +180,29 @@ impl MemSink {
         &self.held
     }
 
+    /// Returns the journal newest first, as a reloaded store would.
+    #[must_use]
+    pub fn undo_entries(&self, limit: usize) -> Vec<UndoEntry> {
+        let mut entries = self.undo_log.clone();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
+        entries.truncate(limit);
+        entries
+    }
+
+    /// Returns the journal in insertion order.
+    #[must_use]
+    pub fn journal(&self) -> &[UndoEntry] {
+        &self.undo_log
+    }
+
     /// Makes the next held write fail as a whole.
     pub fn fail_next_held(&mut self) {
         self.fail_held = Some(SinkError::Backend("injected held failure".into()));
+    }
+
+    /// Makes the next undo/redo operation fail as a whole.
+    pub fn fail_next_undo(&mut self) {
+        self.fail_undo = Some(SinkError::Backend("injected undo failure".into()));
     }
 
     /// Returns whether a held failure is still armed.
@@ -403,6 +426,105 @@ impl TaskSink for MemSink {
         self.events.push(event.clone());
         Ok(())
     }
+
+    fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError> {
+        self.undo_log.retain(|stored| !stored.undone);
+        let seq = self
+            .undo_log
+            .iter()
+            .map(|stored| stored.seq)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let stored = UndoEntry {
+            seq,
+            ..entry.clone()
+        };
+        self.undo_log.push(stored.clone());
+        self.undo_log
+            .sort_by_key(|candidate| std::cmp::Reverse(candidate.seq));
+        self.undo_log.truncate(50);
+        Ok(stored)
+    }
+
+    fn commit_undo(&mut self, entry: &UndoEntry, event: &Event) -> Result<UndoEntry, SinkError> {
+        let stored = self.push_undo(entry)?;
+        self.events.push(event.clone());
+        Ok(stored)
+    }
+
+    fn apply_undo(
+        &mut self,
+        id: UndoId,
+        undone: bool,
+        ops: &[UndoOp],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        if let Some(error) = self.fail_undo.take() {
+            return Err(error);
+        }
+        if !self.undo_log.iter().any(|entry| entry.id == id) {
+            return Err(SinkError::Backend(format!("no undo entry with id {id}")));
+        }
+        apply_mem_ops(self, ops);
+        if let Some(entry) = self.undo_log.iter_mut().find(|entry| entry.id == id) {
+            entry.undone = undone;
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+}
+
+/// Applies `ops` to a [`MemSink`] in the store's phase order.
+fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) {
+    for op in ops {
+        if let UndoOp::DeleteTask(id) = op {
+            sink.inserted.retain(|task| task.id != *id);
+            sink.updated.retain(|task| task.id != *id);
+            sink.held.retain(|item| item.task_id != *id);
+        }
+    }
+    for op in ops {
+        if let UndoOp::DeleteBlock(id) = op {
+            sink.blocks.retain(|block| block.id != *id);
+        }
+    }
+    for op in ops {
+        if let UndoOp::DeleteHeld(id) = op {
+            sink.held.retain(|item| item.id != *id);
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreBlock(block) = op {
+            if let Some(slot) = sink.blocks.iter_mut().find(|other| other.id == block.id) {
+                *slot = block.clone();
+            } else {
+                sink.blocks.push(block.clone());
+            }
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreTask(task) = op {
+            sink.updated.push(task.clone());
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreHeld(item) = op {
+            if let Some(slot) = sink.held.iter_mut().find(|other| other.id == item.id) {
+                *slot = item.clone();
+            } else {
+                sink.held.push(item.clone());
+            }
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreSetting { key, value } = op {
+            match value {
+                Some(value) => sink.settings.push((key.clone(), value.clone())),
+                None => sink.settings.retain(|(stored, _)| stored != key),
+            }
+        }
+    }
 }
 
 /// Builds an active task that has already been started.
@@ -426,6 +548,8 @@ pub fn started_task() -> Task {
 pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
     Controller::new(
         ControllerSeed {
+            undo_entries: Vec::new(),
+            templates: Vec::new(),
             tasks,
             projects: Vec::new(),
             sections: Vec::new(),

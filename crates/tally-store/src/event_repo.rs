@@ -117,6 +117,8 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "block_deleted" => Ok(EventKind::BlockDeleted),
         "held_arrived" => Ok(EventKind::HeldArrived),
         "held_resolved" => Ok(EventKind::HeldResolved),
+        "undone" => Ok(EventKind::Undone),
+        "redone" => Ok(EventKind::Redone),
         _ => Err(corrupt("kind")),
     }
 }
@@ -154,6 +156,8 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::BlockDeleted => "block_deleted",
         EventKind::HeldArrived => "held_arrived",
         EventKind::HeldResolved => "held_resolved",
+        EventKind::Undone => "undone",
+        EventKind::Redone => "redone",
     }
 }
 

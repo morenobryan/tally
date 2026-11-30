@@ -16,6 +16,7 @@ use crate::entities::{Person, Project, Section};
 use crate::ids::TaskId;
 use crate::task::Task;
 use crate::time::Timestamp;
+use crate::undo::{UndoEntry, UndoId, UndoOp};
 
 /// Something that went wrong while persisting a change.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -89,6 +90,10 @@ pub enum EventKind {
     /// A held item was resolved.
     #[serde(rename = "held_resolved")]
     HeldResolved,
+    /// An undo journal entry was undone.
+    Undone,
+    /// An undo journal entry was redone.
+    Redone,
 }
 
 /// One entry in the append-only audit log.
@@ -265,6 +270,47 @@ pub trait TaskSink {
         assignments: &[(TaskId, BlockId, u16)],
         event: &Event,
     ) -> Result<(), SinkError>;
+
+    /// Appends `entry` to the undo journal as the newest entry.
+    ///
+    /// The store assigns the sequence, clears every entry on the redo side,
+    /// and prunes the journal to its newest rows, all in one transaction. The
+    /// returned entry carries the assigned sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the journal cannot be written; no entry is
+    /// kept in that case.
+    fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError>;
+
+    /// Appends `entry` and `event` as one transaction.
+    ///
+    /// This is the recording path for an undo or redo: the journal row and the
+    /// `Undone`/`Redone` audit event land together or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the journal or event cannot be written;
+    /// nothing is kept.
+    fn commit_undo(&mut self, entry: &UndoEntry, event: &Event) -> Result<UndoEntry, SinkError>;
+
+    /// Applies `ops`, flips `id` to `undone`, and appends `event` in one write.
+    ///
+    /// The batch runs in the store's documented phase order. A missing journal
+    /// entry or any failing operation leaves the rows, the flag, and the event
+    /// untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the entry is missing, an operation fails, or
+    /// the event cannot be appended.
+    fn apply_undo(
+        &mut self,
+        id: UndoId,
+        undone: bool,
+        ops: &[UndoOp],
+        event: &Event,
+    ) -> Result<(), SinkError>;
 }
 
 #[cfg(test)]
@@ -308,6 +354,17 @@ mod tests {
             (EventKind::SettingChanged, "settingchanged"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
+        }
+    }
+
+    #[test]
+    fn undo_event_kinds_serialize_lowercase() {
+        for (kind, stored) in [(EventKind::Undone, "undone"), (EventKind::Redone, "redone")] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
+            assert_eq!(
+                serde_json::from_value::<EventKind>(json!(stored)).unwrap(),
+                kind
+            );
         }
     }
 

@@ -10,6 +10,7 @@
 use std::fmt;
 
 use jiff::ToSpan;
+use jiff::civil::Weekday;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,6 +30,7 @@ use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
 use crate::time::{Clock, LocalDate, Timestamp};
+use crate::undo::{UndoEntry, UndoId, UndoOp};
 use crate::wip::{self, WipCap};
 
 /// One user intention, ready to be applied.
@@ -254,6 +256,40 @@ impl fmt::Debug for Command {
     }
 }
 
+impl Command {
+    /// Returns the label recorded with this command's undo entry.
+    const fn undo_label(&self) -> &'static str {
+        match self {
+            Self::Capture(_) => "capture task",
+            Self::Complete(_) => "complete task",
+            Self::Drop(_) => "drop task",
+            Self::Snooze { .. } | Self::SnoozeTomorrow(_) => "snooze task",
+            Self::Accept(_) => "accept task",
+            Self::Start(_) => "start task",
+            Self::AssignProject { .. } => "assign project",
+            Self::AssignSection { .. } => "assign section",
+            Self::SetPriority { .. } => "set priority",
+            Self::SetDueToday(_) => "set due date",
+            Self::Hold(_) => "hold task",
+            Self::ResolveHeld { .. } => "resolve held item",
+            Self::AcceptPlan { .. } => "accept plan",
+            Self::AcceptBlock(_) => "accept block",
+            Self::UnplanTask(_) => "unplan task",
+            Self::CreateBlock { .. } => "create block",
+            Self::MoveBlock { .. } => "move block",
+            Self::SetBlockKind { .. } => "set block kind",
+            Self::SetBlockFlexibility { .. } => "set block flexibility",
+            Self::DeleteBlock(_) => "delete block",
+            Self::ReflowDay(_) => "reflow day",
+            Self::CreateProject { .. } => "create project",
+            Self::ArchiveProject(_) => "archive project",
+            Self::CreateSection { .. } => "create section",
+            Self::CreatePerson { .. } => "create person",
+            Self::SetWipCap(_) => "set WIP cap",
+        }
+    }
+}
+
 /// What actually changed, for the caller to repaint with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
@@ -392,6 +428,19 @@ pub struct ControllerSeed {
     pub held: Vec<HeldItem>,
     /// The WIP cap.
     pub cap: WipCap,
+    /// The durable undo journal, newest first as the store returns it.
+    pub undo_entries: Vec<UndoEntry>,
+    /// Stored default templates for all seven weekdays.
+    pub templates: Vec<(Weekday, Vec<TemplateBlock>)>,
+}
+
+/// What an undo or redo applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoOutcome {
+    /// Human-readable label of the journal entry.
+    pub label: String,
+    /// `true` when the entry was undone, `false` when it was redone.
+    pub undone: bool,
 }
 
 /// Applies commands to the domain and persists them before the index moves.
@@ -403,6 +452,8 @@ pub struct Controller<S: TaskSink> {
     blocks: Vec<Block>,
     held: Vec<HeldItem>,
     cap: WipCap,
+    undo: Vec<UndoEntry>,
+    templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     sink: S,
     clock: Box<dyn Clock>,
 }
@@ -425,7 +476,11 @@ impl<S: TaskSink> Controller<S> {
             blocks,
             mut held,
             cap,
+            mut undo_entries,
+            templates,
         } = seed;
+        undo_entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
+        undo_entries.truncate(UNDO_JOURNAL_LIMIT);
         held.sort_by_key(|item| (item.arrived_at, item.id));
         // Keep every stale row for expiry cleanup, but clamp the live set. A
         // terminal or missing-task row must never push a live row out of
@@ -451,6 +506,8 @@ impl<S: TaskSink> Controller<S> {
             blocks,
             held,
             cap,
+            undo: undo_entries,
+            templates,
             sink,
             clock,
         }
@@ -466,6 +523,11 @@ impl<S: TaskSink> Controller<S> {
     /// The change and its event are committed to the sink in one atomic write
     /// before any in-memory state is updated. On a sink failure nothing in
     /// memory moves and the error is [`DomainError::Persistence`].
+    ///
+    /// Every successful command that changed task, block, held-lane, or WIP cap
+    /// state records one undo entry from the exact before and after rows. Entity
+    /// creation writes no journal entry because the journal has no entity
+    /// operation; automatic rollover and held expiry do not journal either.
     ///
     /// # Errors
     ///
@@ -495,6 +557,15 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
+        let before = self.journal_snapshot(now);
+        let label = cmd.undo_label();
+        let change = self.dispatch_inner(cmd, now)?;
+        self.record_undo(label, now, &before)?;
+        Ok(change)
+    }
+
+    /// Applies `cmd` at the already-sampled `now`.
+    fn dispatch_inner(&mut self, cmd: Command, now: Timestamp) -> Result<Change, DomainError> {
         match cmd {
             Command::Capture(input) => self.capture(&input, now),
             Command::Complete(id) => {
@@ -641,6 +712,15 @@ impl<S: TaskSink> Controller<S> {
         self.persons.iter().collect()
     }
 
+    /// Returns the stored default template for `weekday`, if one was seeded.
+    #[must_use]
+    pub fn template(&self, weekday: Weekday) -> Option<&[TemplateBlock]> {
+        self.templates
+            .iter()
+            .find(|(day, _)| *day == weekday)
+            .map(|(_, blocks)| blocks.as_slice())
+    }
+
     /// Returns the blocks on `date`, ordered by start, end, then id.
     #[must_use]
     pub fn blocks(&self, date: LocalDate) -> Vec<&Block> {
@@ -776,6 +856,203 @@ impl<S: TaskSink> Controller<S> {
     #[must_use]
     pub fn today(&self) -> LocalDate {
         self.clock.today()
+    }
+
+    /// Returns whether an entry can be undone.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.undo.iter().any(|entry| !entry.undone)
+    }
+
+    /// Returns whether an undone entry can be redone.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.undo.iter().any(|entry| entry.undone)
+    }
+
+    /// Undoes the newest journal entry.
+    ///
+    /// The inverse operations, the journal flag, and one [`EventKind::Undone`]
+    /// event are committed in one write. In-memory state changes only after
+    /// that write succeeds, so a failure leaves every row and the redo side
+    /// exactly as they were.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NothingToUndo`] when the undo side is empty, and
+    /// [`DomainError::Persistence`] when the sink rejects the batch.
+    pub fn undo(&mut self) -> Result<UndoOutcome, DomainError> {
+        let entry = self
+            .undo
+            .iter()
+            .find(|entry| !entry.undone)
+            .cloned()
+            .ok_or(DomainError::NothingToUndo)?;
+        self.apply_journal(entry, true)
+    }
+
+    /// Redoes the newest undone journal entry.
+    ///
+    /// This is the mirror of [`Controller::undo`]: forward operations, the
+    /// journal flag, and one [`EventKind::Redone`] event commit together before
+    /// memory changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NothingToRedo`] when the redo side is empty, and
+    /// [`DomainError::Persistence`] when the sink rejects the batch.
+    pub fn redo(&mut self) -> Result<UndoOutcome, DomainError> {
+        let entry = self
+            .undo
+            .iter()
+            .find(|entry| entry.undone)
+            .cloned()
+            .ok_or(DomainError::NothingToRedo)?;
+        self.apply_journal(entry, false)
+    }
+
+    /// Applies one journal entry in the requested direction.
+    fn apply_journal(
+        &mut self,
+        entry: UndoEntry,
+        undone: bool,
+    ) -> Result<UndoOutcome, DomainError> {
+        let now = self.now();
+        let ops = if undone {
+            entry.undo_ops.clone()
+        } else {
+            entry.redo_ops.clone()
+        };
+        let kind = if undone {
+            EventKind::Undone
+        } else {
+            EventKind::Redone
+        };
+        let event = audit_event(
+            None,
+            kind,
+            now,
+            None,
+            Some(serde_json::json!({
+                "entry_id": entry.id.to_string(),
+                "label": entry.label,
+                "undone": undone,
+            })),
+        );
+        self.sink
+            .apply_undo(entry.id, undone, &ops, &event)
+            .map_err(block_failure)?;
+        self.apply_memory_ops(&ops);
+        if let Some(slot) = self
+            .undo
+            .iter_mut()
+            .find(|candidate| candidate.id == entry.id)
+        {
+            slot.undone = undone;
+        }
+        Ok(UndoOutcome {
+            label: entry.label,
+            undone,
+        })
+    }
+
+    /// Applies journal operations to the in-memory state.
+    ///
+    /// The order mirrors the store's phases. Only the memory that a command can
+    /// read is touched: the task index, blocks, the held lane, and the WIP cap.
+    fn apply_memory_ops(&mut self, ops: &[UndoOp]) {
+        for op in ops {
+            if let UndoOp::DeleteTask(id) = op {
+                self.index.remove(*id);
+                self.held.retain(|item| item.task_id != *id);
+            }
+        }
+        for op in ops {
+            if let UndoOp::DeleteBlock(id) = op {
+                self.blocks.retain(|block| block.id != *id);
+            }
+        }
+        for op in ops {
+            if let UndoOp::DeleteHeld(id) = op {
+                self.held.retain(|item| item.id != *id);
+            }
+        }
+        for op in ops {
+            if let UndoOp::RestoreBlock(block) = op {
+                if let Some(slot) = self.blocks.iter_mut().find(|other| other.id == block.id) {
+                    *slot = block.clone();
+                } else {
+                    self.blocks.push(block.clone());
+                }
+            }
+        }
+        for op in ops {
+            if let UndoOp::RestoreTask(task) = op {
+                self.index.upsert(task.clone());
+            }
+        }
+        for op in ops {
+            if let UndoOp::RestoreHeld(item) = op {
+                if let Some(slot) = self.held.iter_mut().find(|other| other.id == item.id) {
+                    *slot = item.clone();
+                } else {
+                    self.held.push(item.clone());
+                }
+            }
+        }
+        self.held.sort_by_key(|item| (item.arrived_at, item.id));
+        for op in ops {
+            if let UndoOp::RestoreSetting { key, value } = op
+                && key == wip::settings_key()
+            {
+                self.cap = parse_setting_cap(value.as_deref());
+            }
+        }
+    }
+
+    /// Captures the mutable state an undo entry compares before and after.
+    fn journal_snapshot(&self, now: Timestamp) -> JournalSnapshot {
+        let tasks = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .map(|task| (task.id, task.clone()))
+            .collect();
+        JournalSnapshot {
+            tasks,
+            blocks: self.blocks.clone(),
+            held: self.held.clone(),
+            cap: self.cap,
+        }
+    }
+
+    /// Records one journal entry when `before` differs from the current state.
+    fn record_undo(
+        &mut self,
+        label: &'static str,
+        now: Timestamp,
+        before: &JournalSnapshot,
+    ) -> Result<(), DomainError> {
+        let after = self.journal_snapshot(now);
+        let (undo_ops, redo_ops) = journal_ops(before, &after);
+        if undo_ops.is_empty() && redo_ops.is_empty() {
+            return Ok(());
+        }
+        let entry = UndoEntry {
+            id: UndoId::new(),
+            seq: 0,
+            at: now,
+            label: label.to_owned(),
+            undo_ops,
+            redo_ops,
+            undone: false,
+        };
+        let stored = self.sink.push_undo(&entry).map_err(block_failure)?;
+        // A successful push clears the store's redo side; memory must match.
+        self.undo.retain(|candidate| !candidate.undone);
+        self.undo.insert(0, stored);
+        self.undo.truncate(UNDO_JOURNAL_LIMIT);
+        Ok(())
     }
 
     /// Clears every plan that does not belong to `today`.
@@ -1232,9 +1509,12 @@ impl<S: TaskSink> Controller<S> {
     /// Materialises `template` into `date` when the date has no blocks yet.
     ///
     /// Every entry becomes one block through the normal command path, so each
-    /// writes one [`EventKind::BlockCreated`]. A date that already has any block
-    /// is left untouched, which makes this safe to call whenever the Day view
-    /// opens. An empty template, such as a weekend's, creates nothing.
+    /// writes one [`EventKind::BlockCreated`] and one undo entry. Undoing a
+    /// materialised template therefore takes one undo per block; grouping them
+    /// into a single entry would hide the individual creations the command
+    /// path already records. A date that already has any block is left
+    /// untouched, which makes this safe to call whenever the Day view opens. An
+    /// empty template, such as a weekend's, creates nothing.
     ///
     /// # Errors
     ///
@@ -1999,8 +2279,139 @@ impl<S: TaskSink> Controller<S> {
     }
 }
 
+/// Number of journal entries the controller keeps in memory and on disk.
+const UNDO_JOURNAL_LIMIT: usize = 50;
+
 /// Notice returned when a flexible block had no free slot during re-flow.
 const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
+
+/// The mutable state an undo entry compares before and after a command.
+struct JournalSnapshot {
+    tasks: HashMap<TaskId, Task>,
+    blocks: Vec<Block>,
+    held: Vec<HeldItem>,
+    cap: WipCap,
+}
+
+/// Computes the inverse and forward operation lists for one state transition.
+///
+/// Every row is compared by full struct equality, so a restore carries the
+/// exact timestamps and plan fields the command replaced. Tasks and blocks that
+/// appeared get a delete on the undo side and a restore on redo; rows that
+/// disappeared get the reverse. The store applies each list in phase order, so
+/// listing a task before its block is harmless.
+fn journal_ops(before: &JournalSnapshot, after: &JournalSnapshot) -> (Vec<UndoOp>, Vec<UndoOp>) {
+    let mut undo_ops = Vec::new();
+    let mut redo_ops = Vec::new();
+
+    let mut task_ids: Vec<TaskId> = before
+        .tasks
+        .keys()
+        .chain(after.tasks.keys())
+        .copied()
+        .collect();
+    task_ids.sort_unstable();
+    task_ids.dedup();
+    for id in task_ids {
+        match (before.tasks.get(&id), after.tasks.get(&id)) {
+            (Some(old), Some(new)) if old != new => {
+                undo_ops.push(UndoOp::RestoreTask(old.clone()));
+                redo_ops.push(UndoOp::RestoreTask(new.clone()));
+            }
+            (Some(old), None) => {
+                undo_ops.push(UndoOp::RestoreTask(old.clone()));
+                redo_ops.push(UndoOp::DeleteTask(id));
+            }
+            (None, Some(new)) => {
+                undo_ops.push(UndoOp::DeleteTask(id));
+                redo_ops.push(UndoOp::RestoreTask(new.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    let before_blocks: HashMap<BlockId, &Block> = before
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
+    let after_blocks: HashMap<BlockId, &Block> =
+        after.blocks.iter().map(|block| (block.id, block)).collect();
+    let mut block_ids: Vec<BlockId> = before_blocks
+        .keys()
+        .chain(after_blocks.keys())
+        .copied()
+        .collect();
+    block_ids.sort_unstable();
+    block_ids.dedup();
+    for id in block_ids {
+        match (before_blocks.get(&id), after_blocks.get(&id)) {
+            (Some(old), Some(new)) if old != new => {
+                undo_ops.push(UndoOp::RestoreBlock((*old).clone()));
+                redo_ops.push(UndoOp::RestoreBlock((*new).clone()));
+            }
+            (Some(old), None) => {
+                undo_ops.push(UndoOp::RestoreBlock((*old).clone()));
+                redo_ops.push(UndoOp::DeleteBlock(id));
+            }
+            (None, Some(new)) => {
+                undo_ops.push(UndoOp::DeleteBlock(id));
+                redo_ops.push(UndoOp::RestoreBlock((*new).clone()));
+            }
+            _ => {}
+        }
+    }
+
+    let before_held: HashMap<HeldId, &HeldItem> =
+        before.held.iter().map(|item| (item.id, item)).collect();
+    let after_held: HashMap<HeldId, &HeldItem> =
+        after.held.iter().map(|item| (item.id, item)).collect();
+    let mut held_ids: Vec<HeldId> = before_held
+        .keys()
+        .chain(after_held.keys())
+        .copied()
+        .collect();
+    held_ids.sort_unstable();
+    held_ids.dedup();
+    for id in held_ids {
+        match (before_held.get(&id), after_held.get(&id)) {
+            (Some(old), Some(new)) if old != new => {
+                undo_ops.push(UndoOp::RestoreHeld((*old).clone()));
+                redo_ops.push(UndoOp::RestoreHeld((*new).clone()));
+            }
+            (Some(old), None) => {
+                undo_ops.push(UndoOp::RestoreHeld((*old).clone()));
+                redo_ops.push(UndoOp::DeleteHeld(id));
+            }
+            (None, Some(new)) => {
+                undo_ops.push(UndoOp::DeleteHeld(id));
+                redo_ops.push(UndoOp::RestoreHeld((*new).clone()));
+            }
+            _ => {}
+        }
+    }
+
+    if before.cap != after.cap {
+        undo_ops.push(UndoOp::RestoreSetting {
+            key: wip::settings_key().to_owned(),
+            value: Some(before.cap.get().to_string()),
+        });
+        redo_ops.push(UndoOp::RestoreSetting {
+            key: wip::settings_key().to_owned(),
+            value: Some(after.cap.get().to_string()),
+        });
+    }
+
+    (undo_ops, redo_ops)
+}
+
+/// Parses a stored WIP cap, falling back to the default when unset or invalid.
+fn parse_setting_cap(value: Option<&str>) -> WipCap {
+    value
+        .and_then(|value| value.parse::<u8>().ok())
+        .and_then(|value| WipCap::new(value).ok())
+        .unwrap_or_default()
+}
 
 /// The fields [`Command::CreateBlock`] carries, grouped for the handler.
 #[derive(Clone, Copy)]
@@ -2089,7 +2500,8 @@ mod tests {
     use crate::{
         Block, BlockId, BlockKind, Change, Command, Controller, ControllerSeed, DomainError,
         EventKind, Flexibility, Kind, Person, Priority, Project, ProjectId, Query, Section,
-        SectionId, State, Task, TaskId, WipCap, blocks_overlap, settings_key,
+        SectionId, State, Task, TaskId, UndoEntry, UndoId, UndoOp, WipCap, blocks_overlap,
+        settings_key,
     };
     use proptest::prelude::*;
 
@@ -2197,6 +2609,28 @@ mod tests {
             self.inner
                 .commit_held_resolution(id, unplan, assignments, event)
         }
+
+        fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError> {
+            self.inner.push_undo(entry)
+        }
+
+        fn commit_undo(
+            &mut self,
+            entry: &UndoEntry,
+            event: &Event,
+        ) -> Result<UndoEntry, SinkError> {
+            self.inner.commit_undo(entry, event)
+        }
+
+        fn apply_undo(
+            &mut self,
+            id: UndoId,
+            undone: bool,
+            ops: &[UndoOp],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.apply_undo(id, undone, ops, event)
+        }
     }
 
     fn test_clock() -> FixedClock {
@@ -2206,6 +2640,8 @@ mod tests {
     fn empty_controller() -> Controller<MemSink> {
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2300,6 +2736,8 @@ mod tests {
         let sink = MemSink::seeded(tasks.clone(), blocks.clone());
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2390,6 +2828,8 @@ mod tests {
         let fresh_clock = || Box::new(MidnightClock(AtomicUsize::new(0)));
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2414,6 +2854,8 @@ mod tests {
 
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2590,6 +3032,8 @@ mod tests {
         let clock = FixedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2692,6 +3136,8 @@ mod tests {
         let clock = SharedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2796,6 +3242,8 @@ mod tests {
     fn start_at_cap_writes_nothing() {
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: started_tasks(8),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2825,6 +3273,8 @@ mod tests {
     fn start_below_the_cap_is_allowed() {
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: started_tasks(7),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2853,6 +3303,8 @@ mod tests {
         tasks.push(done);
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2884,6 +3336,8 @@ mod tests {
         done.complete(ts(30)).unwrap();
         let c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![started_task(), started_task(), unstarted, done],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -3407,6 +3861,8 @@ mod tests {
 
         let mut ambiguous = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: vec![
                     Project::new("Work", ts(1)).unwrap(),
@@ -3627,6 +4083,8 @@ mod tests {
         let second = active_candidate("second", Priority::P2, Kind::Deep);
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![first.clone(), second.clone()],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -4596,6 +5054,8 @@ mod tests {
         let sink = MemSink::seeded(vec![carried.clone()], vec![block1.clone(), block2.clone()]);
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![carried.clone()],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -4648,6 +5108,8 @@ mod tests {
         let sink = MemSink::seeded(vec![urgent.clone()], vec![block1.clone(), block2.clone()]);
         let mut c = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![urgent.clone()],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -4671,5 +5133,213 @@ mod tests {
             Ok(Change::Held(_))
         ));
         assert_eq!(c.held().len(), 1);
+    }
+
+    fn capture_one(c: &mut Controller<MemSink>, text: &str) -> TaskId {
+        let Change::Captured(id) = c.dispatch(Command::Capture(text.into())).unwrap() else {
+            panic!("expected a captured task");
+        };
+        id
+    }
+
+    #[test]
+    fn undoing_a_completion_restores_the_exact_task_and_one_event() {
+        let mut task = active_candidate("finish the report", Priority::P2, Kind::Deep);
+        task.due_on = Some(date(2026, 11, 26));
+        task.deadline_on = Some(date(2026, 11, 27));
+        task.notes = Some("exact fields matter".into());
+        let before = task.clone();
+        let id = task.id;
+        let mut c = controller_with(vec![task], test_clock());
+        c.dispatch(Command::Complete(id)).unwrap();
+        let done = c.get(id).unwrap();
+        assert_eq!(done.state, State::Done);
+        let events_before_undo = c.sink().events().len();
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "complete task");
+        assert!(outcome.undone);
+        assert_eq!(c.get(id).unwrap(), before, "undo restores every field");
+        assert_eq!(c.sink().stored(id).unwrap(), &before);
+        assert!(!c.can_undo());
+        assert!(c.can_redo());
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), events_before_undo + 1, "one Undone event");
+        assert_eq!(events.last().unwrap().kind, EventKind::Undone);
+        assert_eq!(
+            events.last().unwrap().after.as_ref().unwrap()["label"],
+            "complete task"
+        );
+
+        let outcome = c.redo().unwrap();
+        assert_eq!(outcome.label, "complete task");
+        assert!(!outcome.undone);
+        assert_eq!(
+            c.get(id).unwrap(),
+            done,
+            "redo restores the post-command row"
+        );
+        assert_eq!(c.sink().stored(id).unwrap(), &done);
+        assert!(c.can_undo());
+        assert!(!c.can_redo());
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::Redone,
+            "redo adds only its own event"
+        );
+    }
+
+    #[test]
+    fn a_new_command_drops_the_redo_side() {
+        let mut c = controller_with(vec![], test_clock());
+        let id = capture_one(&mut c, "first");
+        c.dispatch(Command::Complete(id)).unwrap();
+        c.undo().unwrap();
+        assert!(c.can_redo());
+
+        capture_one(&mut c, "second");
+
+        assert!(c.can_undo());
+        assert!(!c.can_redo(), "a new command clears redo in memory");
+        assert_eq!(c.redo(), Err(DomainError::NothingToRedo));
+        assert!(
+            c.sink().undo_entries(50).iter().all(|entry| !entry.undone),
+            "the store's redo side is cleared too"
+        );
+    }
+
+    #[test]
+    fn undoing_a_capture_removes_its_task_and_held_row_and_redo_restores_both() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 660, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block]);
+        let id = capture_one(&mut c, "urgent request !p1");
+        let captured = c.get(id).unwrap();
+        let held = c
+            .held()
+            .first()
+            .map(|item| (*item).clone())
+            .expect("auto-hold created a row");
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "capture task");
+        assert!(c.get(id).is_none());
+        assert!(c.sink().stored(id).is_none());
+        assert!(c.sink().held().is_empty(), "the held row is gone");
+        assert_eq!(c.held().len(), 0);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), captured);
+        assert_eq!(c.sink().stored(id).unwrap(), &captured);
+        assert_eq!(c.sink().held(), std::slice::from_ref(&held));
+        assert_eq!(c.held(), vec![&held]);
+    }
+
+    #[test]
+    fn accepting_a_plan_of_three_tasks_undoes_and_redoes_in_one_action() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let admin = block_on(day, 660, 720, BlockKind::Admin);
+        let first = active_candidate("first", Priority::P1, Kind::Deep);
+        let second = active_candidate("second", Priority::P2, Kind::Deep);
+        let third = active_candidate("third", Priority::P1, Kind::Admin);
+        let before = [first.clone(), second.clone(), third.clone()];
+        let mut c = controller_with_blocks(before.to_vec(), vec![admin.clone(), deep.clone()]);
+
+        c.dispatch(Command::AcceptPlan { date: day }).unwrap();
+        assert!(c.can_undo());
+        assert!(!c.can_redo());
+        let events_before_undo = c.sink().events().len();
+
+        c.undo().unwrap();
+        for task in &before {
+            assert_eq!(c.get(task.id).unwrap(), *task, "one action restored all");
+        }
+        assert_eq!(c.sink().events().len(), events_before_undo + 1);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(first.id).unwrap().block_id, Some(deep.id));
+        assert_eq!(c.get(second.id).unwrap().block_id, Some(deep.id));
+        assert_eq!(c.get(third.id).unwrap().block_id, Some(admin.id));
+    }
+
+    #[test]
+    fn undoing_a_wip_cap_change_restores_the_setting() {
+        let mut c = controller_with(vec![], test_clock());
+        assert_eq!(c.wip().1, WipCap::default());
+        c.dispatch(Command::SetWipCap(3)).unwrap();
+        assert_eq!(c.wip().1.get(), 3);
+        assert_eq!(c.sink().setting("wip_cap"), Some("3"));
+
+        c.undo().unwrap();
+        assert_eq!(c.wip().1, WipCap::default());
+        assert_eq!(c.sink().setting("wip_cap"), Some("8"));
+
+        c.redo().unwrap();
+        assert_eq!(c.wip().1.get(), 3);
+        assert_eq!(c.sink().setting("wip_cap"), Some("3"));
+    }
+
+    #[test]
+    fn a_failed_undo_leaves_memory_and_the_journal_flag_untouched() {
+        let mut c = controller_with(vec![], test_clock());
+        let id = capture_one(&mut c, "keep me");
+        c.dispatch(Command::Complete(id)).unwrap();
+        let done = c.get(id).unwrap();
+        let events = c.sink().events().len();
+        c.sink_mut().fail_next_undo();
+
+        assert!(matches!(
+            c.undo(),
+            Err(DomainError::Persistence(SinkError::Backend(_)))
+        ));
+        assert_eq!(c.get(id).unwrap(), done, "memory did not move");
+        assert!(c.can_undo());
+        assert!(!c.can_redo());
+        assert_eq!(c.sink().events().len(), events, "no event was appended");
+        assert!(
+            c.sink()
+                .undo_entries(1)
+                .first()
+                .is_some_and(|entry| !entry.undone),
+            "the entry stays on the undo side"
+        );
+
+        // The injected failure is consumed, so the retry behaves normally.
+        c.undo().unwrap();
+        assert_ne!(c.get(id).unwrap(), done);
+        assert!(c.can_redo());
+    }
+
+    #[test]
+    fn a_restart_seeds_the_journal_and_can_undo() {
+        let mut c = controller_with(vec![], test_clock());
+        let id = capture_one(&mut c, "survive restart");
+        let before = c.get(id).unwrap();
+        c.dispatch(Command::Complete(id)).unwrap();
+        let done = c.get(id).unwrap();
+
+        let sink = c.into_sink();
+        let journal = sink.undo_entries(50);
+        assert_eq!(journal.len(), 2, "capture and completion");
+        let mut restarted = Controller::new(
+            ControllerSeed {
+                tasks: vec![done],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                undo_entries: journal,
+                templates: Vec::new(),
+            },
+            sink,
+            Box::new(test_clock()),
+        );
+        assert!(restarted.can_undo());
+        restarted.undo().unwrap();
+        assert_eq!(restarted.get(id).unwrap(), before);
     }
 }

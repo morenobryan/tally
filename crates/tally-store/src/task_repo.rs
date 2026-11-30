@@ -559,6 +559,28 @@ impl TaskStore {
     ) -> Result<(), StoreError> {
         undo_repo::apply_ops_and_mark(&mut self.conn, id, undone, ops)
     }
+
+    /// Applies `ops`, moves `id` between the undo and redo sides, and appends
+    /// `event` in one transaction.
+    ///
+    /// This is the controller's undo/redo path. The row changes, the journal
+    /// flag, and the audit event land together; if an operation fails, `id` is
+    /// missing, or the event cannot be written, none of them is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the entry does not exist, any
+    /// error an operation reports, or [`StoreError::Sqlite`] when the write
+    /// fails.
+    pub fn apply_ops_mark_and_event(
+        &mut self,
+        id: UndoId,
+        undone: bool,
+        ops: &[UndoOp],
+        event: &Event,
+    ) -> Result<(), StoreError> {
+        undo_repo::apply_ops_mark_and_event(&mut self.conn, id, undone, ops, event)
+    }
 }
 
 impl TaskSink for TaskStore {
@@ -699,6 +721,25 @@ impl TaskSink for TaskStore {
         held_repo::delete_held(&tx, id).map_err(|error| sink_error(&error))?;
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError> {
+        Self::push_undo(self, entry).map_err(|error| sink_error(&error))
+    }
+
+    fn commit_undo(&mut self, entry: &UndoEntry, event: &Event) -> Result<UndoEntry, SinkError> {
+        Self::commit_undo(self, entry, event).map_err(|error| sink_error(&error))
+    }
+
+    fn apply_undo(
+        &mut self,
+        id: UndoId,
+        undone: bool,
+        ops: &[UndoOp],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        Self::apply_ops_mark_and_event(self, id, undone, ops, event)
+            .map_err(|error| sink_error(&error))
     }
 }
 

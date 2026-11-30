@@ -2501,6 +2501,8 @@ mod tests {
     fn controller_with_started(count: usize, cap: u8) -> Controller<MemSink> {
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: (0..count).map(|_| started_task()).collect(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2538,6 +2540,8 @@ mod tests {
         let archived_id = archived.id;
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![in_alpha, in_beta, in_archived, loose],
                 projects: vec![alpha, beta, archived],
                 sections: Vec::new(),
@@ -2718,6 +2722,8 @@ mod tests {
         visible.due_on = Some(day);
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![hidden, visible],
                 projects: vec![alpha],
                 sections: Vec::new(),
@@ -2762,6 +2768,8 @@ mod tests {
         third.due_on = Some(next);
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![first, second, third],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -2913,6 +2921,8 @@ mod tests {
         loose.state = State::Waiting;
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![first, second, loose],
                 projects: vec![alpha],
                 sections: Vec::new(),
@@ -2964,6 +2974,8 @@ mod tests {
         let id = task.id;
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -3010,6 +3022,8 @@ mod tests {
         loose.project_id = Some(project_id);
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![first, second, third, loose],
                 projects: vec![project],
                 sections: vec![later, now_section],
@@ -3152,6 +3166,31 @@ mod tests {
             self.inner
                 .commit_held_resolution(id, unplan, assignments, event)
         }
+
+        fn push_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.push_undo(entry)
+        }
+
+        fn commit_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+            event: &Event,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.commit_undo(entry, event)
+        }
+
+        fn apply_undo(
+            &mut self,
+            id: tally_core::UndoId,
+            undone: bool,
+            ops: &[tally_core::UndoOp],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.apply_undo(id, undone, ops, event)
+        }
     }
 
     #[test]
@@ -3192,6 +3231,8 @@ mod tests {
         let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -3532,6 +3573,8 @@ mod tests {
     fn triage_project_controller(projects: Vec<Project>) -> Controller<MemSink> {
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![fixture_task(FIRST, "first")],
                 projects,
                 sections: Vec::new(),
@@ -3778,6 +3821,8 @@ mod tests {
         task.project_id = Some(work_id);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: vec![work],
                 sections: vec![ops, admin],
@@ -3877,6 +3922,8 @@ mod tests {
         task.project_id = Some(work_id);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: vec![work, other],
                 sections: vec![ops, admin, elsewhere],
@@ -3965,6 +4012,8 @@ mod tests {
     fn a_failed_triage_command_keeps_the_task_and_reports_the_error() {
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![fixture_task(FIRST, "first")],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -3995,6 +4044,8 @@ mod tests {
     fn a_failed_drop_keeps_the_task_and_does_not_advance() {
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -4024,6 +4075,8 @@ mod tests {
         let workshop = Project::new("Workshop", ts(2)).unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![fixture_task(FIRST, "first")],
                 projects: vec![work, workshop],
                 sections: Vec::new(),
@@ -4119,6 +4172,8 @@ mod tests {
         let id = project.id;
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: vec![project],
                 sections: Vec::new(),
@@ -4381,6 +4436,8 @@ mod tests {
         task.project_id = Some(project_id);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: vec![project],
                 sections: Vec::new(),
@@ -4508,6 +4565,31 @@ mod tests {
             self.inner
                 .commit_held_resolution(id, unplan, assignments, event)
         }
+
+        fn push_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.push_undo(entry)
+        }
+
+        fn commit_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+            event: &Event,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.commit_undo(entry, event)
+        }
+
+        fn apply_undo(
+            &mut self,
+            id: tally_core::UndoId,
+            undone: bool,
+            ops: &[tally_core::UndoOp],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.apply_undo(id, undone, ops, event)
+        }
     }
 
     #[test]
@@ -4516,6 +4598,8 @@ mod tests {
         let project_id = project.id;
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: vec![project],
                 sections: Vec::new(),
@@ -4549,6 +4633,8 @@ mod tests {
     fn a_failed_create_keeps_the_input_and_reports_the_error() {
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -4609,6 +4695,8 @@ mod tests {
         let sink = MemSink::seeded(tasks.clone(), blocks.clone()).with_held(held.clone());
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
