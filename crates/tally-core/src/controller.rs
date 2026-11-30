@@ -573,6 +573,18 @@ impl<S: TaskSink> Controller<S> {
         self.index.query_with_next_wake(q)
     }
 
+    /// Returns the non-terminal tasks planned into `id`, in plan order.
+    #[must_use]
+    pub fn tasks_in_block(&self, id: BlockId) -> Vec<&Task> {
+        self.index.tasks_in_block(id)
+    }
+
+    /// Returns the active tasks that have no block, hiding future snoozes.
+    #[must_use]
+    pub fn unscheduled_active(&self) -> Vec<&Task> {
+        self.index.unscheduled_active(self.now())
+    }
+
     /// Returns the inbox tasks, oldest first, hiding future snoozes.
     #[must_use]
     pub fn inbox_queue(&self) -> Vec<&Task> {
@@ -1820,6 +1832,7 @@ const fn all_tasks_query(now: Timestamp) -> Query {
         now,
         project: None,
         section: None,
+        block: None,
     }
 }
 
@@ -3687,6 +3700,37 @@ mod tests {
             .unwrap(),
             Change::BlockMoved(block.id)
         );
+    }
+
+    #[test]
+    fn day_reads_delegate_to_the_index_and_clock() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 660, BlockKind::Deep);
+
+        let mut planned = active_candidate("planned", Priority::P2, Kind::Deep);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P1, Kind::Deep);
+
+        let mut snoozed = active_candidate("snoozed", Priority::P1, Kind::Deep);
+        snoozed
+            .snooze(test_clock().now, ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+
+        let c = controller_with_blocks(
+            vec![planned.clone(), loose.clone(), snoozed],
+            vec![block.clone()],
+        );
+
+        let ids: Vec<_> = c
+            .tasks_in_block(block.id)
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [planned.id]);
+
+        let ids: Vec<_> = c.unscheduled_active().iter().map(|task| task.id).collect();
+        assert_eq!(ids, [loose.id]);
     }
 
     #[test]
