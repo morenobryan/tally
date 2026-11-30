@@ -138,7 +138,10 @@ pub fn swap_preview<S: BuildHasher>(
         .iter()
         .map(|(project, days)| (*project, *days))
         .collect();
-    let mut ordered: Vec<&Block> = blocks.iter().filter(|block| block.date == today).collect();
+    let mut ordered: Vec<&Block> = blocks
+        .iter()
+        .filter(|block| block.date == today && block.end_min > minute)
+        .collect();
     ordered.sort_by_key(|block| (block.start_min, block.end_min, block.id));
 
     let current = ordered
@@ -168,6 +171,7 @@ pub fn swap_preview<S: BuildHasher>(
                 estimate,
                 today,
                 now,
+                minute,
                 project_idle_days: &idle,
             },
             block,
@@ -200,6 +204,7 @@ struct PreviewContext<'a> {
     estimate: u16,
     today: LocalDate,
     now: Timestamp,
+    minute: u16,
     project_idle_days: &'a HashMap<ProjectId, u32>,
 }
 
@@ -211,6 +216,7 @@ fn preview_in_block(context: &PreviewContext<'_>, block: &Block) -> Option<SwapP
         estimate,
         today,
         now,
+        minute,
         project_idle_days,
     } = *context;
     let capacity = block.duration_min();
@@ -268,7 +274,7 @@ fn preview_in_block(context: &PreviewContext<'_>, block: &Block) -> Option<SwapP
             next.push((*task_id, None));
             continue;
         };
-        if let Some((target, minutes)) = next_fit(blocks, candidate, today, &after) {
+        if let Some((target, minutes)) = next_fit(blocks, candidate, today, &after, Some(minute)) {
             let entry = after.entry(target).or_insert(0);
             *entry = entry.saturating_add(minutes);
             next.push((*task_id, Some(target)));
@@ -937,6 +943,7 @@ mod tests {
                     &incoming_task,
                     DAY,
                     &HashMap::new(),
+                    None,
                 ) {
                     prop_assert_eq!(block, target.id);
                 }
@@ -1310,5 +1317,98 @@ mod tests {
         assert_eq!(c.get(incoming.id).unwrap().block_id, None);
         assert_eq!(c.sink().held().len(), 1);
         assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn defer_at_twelve_thirty_skips_a_morning_block_with_room() {
+        let morning = block(DAY, 540, 660);
+        let afternoon = block(DAY, 780, 840);
+        let incoming = active("incoming", Priority::P1, Kind::Deep, 30);
+        let item = held_for(&incoming, ts(10_000));
+        let mut c = controller_with_clock(
+            vec![incoming.clone()],
+            vec![morning, afternoon.clone()],
+            vec![item.clone()],
+            FixedClock {
+                now: ts_within(DAY, 12, 30),
+                date: DAY,
+            },
+        );
+
+        c.dispatch(Command::ResolveHeld {
+            id: item.id,
+            action: HeldResolution::Defer,
+        })
+        .unwrap();
+
+        assert_eq!(
+            c.get(incoming.id).unwrap().block_id,
+            Some(afternoon.id),
+            "a block that ended at 11:00 is not a defer target at 12:30"
+        );
+    }
+
+    #[test]
+    fn defer_at_six_pm_does_not_reuse_a_morning_block() {
+        let morning = block(DAY, 540, 660);
+        let incoming = active("incoming", Priority::P1, Kind::Deep, 30);
+        let item = held_for(&incoming, ts(10_000));
+        let mut c = controller_with_clock(
+            vec![incoming.clone()],
+            vec![morning],
+            vec![item.clone()],
+            FixedClock {
+                now: ts_within(DAY, 18, 0),
+                date: DAY,
+            },
+        );
+
+        assert!(matches!(
+            c.dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Defer,
+            })
+            .unwrap(),
+            Change::HeldResolved {
+                notice: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(c.get(incoming.id).unwrap().block_id, None);
+    }
+
+    #[test]
+    fn swap_preview_ignores_morning_blocks_after_they_pass() {
+        let morning = block(DAY, 540, 660);
+        let afternoon = block(DAY, 780, 840);
+        let incoming = active("incoming", Priority::P1, Kind::Deep, 30);
+        let item = held_for(&incoming, ts(10_000));
+        let c = controller_with_clock(
+            vec![incoming],
+            vec![morning.clone(), afternoon.clone()],
+            vec![item.clone()],
+            FixedClock {
+                now: ts_within(DAY, 12, 30),
+                date: DAY,
+            },
+        );
+        assert_eq!(
+            c.hold_preview(item.id).map(|preview| preview.block_id),
+            Some(afternoon.id),
+            "the containing/later block wins over a passed morning block"
+        );
+
+        let incoming = active("late", Priority::P1, Kind::Deep, 30);
+        let item = held_for(&incoming, ts(10_000));
+        let c = controller_with_clock(
+            vec![incoming],
+            vec![morning],
+            vec![item.clone()],
+            FixedClock {
+                now: ts_within(DAY, 18, 0),
+                date: DAY,
+            },
+        );
+        assert_eq!(c.hold_preview(item.id), None);
     }
 }

@@ -1381,6 +1381,11 @@ impl<S: TaskSink> Controller<S> {
     /// Returns the date of the block `task_id` is planned into, if any.
     fn block_date(&self, task_id: TaskId) -> Option<LocalDate> {
         let block_id = self.index.get(task_id)?.block_id?;
+        self.block_date_of(block_id)
+    }
+
+    /// Returns the date of block `block_id`, or [`None`] when it is missing.
+    fn block_date_of(&self, block_id: BlockId) -> Option<LocalDate> {
         self.blocks
             .iter()
             .find(|block| block.id == block_id)

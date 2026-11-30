@@ -471,15 +471,34 @@ pub fn propose<S: BuildHasher>(
 /// so a task's current block is accounted for by the caller that supplied the
 /// map.
 #[must_use]
+/// Returns the first compatible block on `date` with room for `task`.
+///
+/// Blocks are visited in start, end, and id order. When `after_min` is
+/// [`Some`], only blocks ending after that local minute are considered, and the
+/// block containing the minute is tried first, then the remaining later blocks.
+/// A [`None`] `after_min` ignores the clock, which is what a future date needs.
+/// Blocks whose committed minutes already reach their capacity are skipped.
 pub fn next_fit<S: BuildHasher>(
     blocks: &[Block],
     task: &Task,
     date: LocalDate,
     used_min: &HashMap<BlockId, u16, S>,
+    after_min: Option<u16>,
 ) -> Option<(BlockId, u16)> {
-    let mut ordered_blocks: Vec<&Block> =
-        blocks.iter().filter(|block| block.date == date).collect();
+    let mut ordered_blocks: Vec<&Block> = blocks
+        .iter()
+        .filter(|block| block.date == date)
+        .filter(|block| after_min.is_none_or(|minute| block.end_min > minute))
+        .collect();
     ordered_blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+    if let Some(minute) = after_min
+        && let Some(index) = ordered_blocks
+            .iter()
+            .position(|block| block.contains(minute))
+    {
+        let current = ordered_blocks.remove(index);
+        ordered_blocks.insert(0, current);
+    }
     let minutes = estimate_min(task);
     ordered_blocks.into_iter().find_map(|block| {
         if !task_fits(task, block) {
@@ -1549,7 +1568,8 @@ mod tests {
                 &[open.clone(), reactive, full],
                 &deep_task(15),
                 TODAY,
-                &used_min
+                &used_min,
+                None
             ),
             Some((open.id, 15))
         );
@@ -1562,7 +1582,7 @@ mod tests {
         let mut used_min = HashMap::new();
         used_min.insert(full.id, 50_u16);
         assert_eq!(
-            next_fit(&[full, reactive], &deep_task(15), TODAY, &used_min),
+            next_fit(&[full, reactive], &deep_task(15), TODAY, &used_min, None),
             None
         );
     }
@@ -1572,7 +1592,13 @@ mod tests {
         let block = block_at(540, 560, BlockKind::Reactive);
         let task = task_of_kind(Kind::Reactive, None);
         assert_eq!(
-            next_fit(std::slice::from_ref(&block), &task, TODAY, &HashMap::new()),
+            next_fit(
+                std::slice::from_ref(&block),
+                &task,
+                TODAY,
+                &HashMap::new(),
+                None
+            ),
             Some((block.id, 15))
         );
     }
@@ -1595,13 +1621,48 @@ mod tests {
                 std::slice::from_ref(&tomorrow),
                 &task,
                 TODAY,
-                &HashMap::new()
+                &HashMap::new(),
+                None
             ),
             None
         );
         assert_eq!(
-            next_fit(&[tomorrow, today.clone()], &task, TODAY, &HashMap::new()),
+            next_fit(
+                &[tomorrow, today.clone()],
+                &task,
+                TODAY,
+                &HashMap::new(),
+                None
+            ),
             Some((today.id, 15))
+        );
+    }
+
+    #[test]
+    fn next_fit_skips_blocks_that_ended_before_the_current_minute() {
+        let morning = block_at(540, 660, BlockKind::Deep);
+        let later = block_at(780, 840, BlockKind::Deep);
+        let task = deep_task(30);
+        let blocks = [morning, later];
+        assert_eq!(
+            next_fit(&blocks, &task, TODAY, &HashMap::new(), Some(750)),
+            Some((blocks[1].id, 30))
+        );
+        assert_eq!(
+            next_fit(&blocks, &task, TODAY, &HashMap::new(), Some(1080)),
+            None,
+            "both blocks ended before 18:00"
+        );
+        assert_eq!(
+            next_fit(
+                std::slice::from_ref(&blocks[0]),
+                &task,
+                TODAY,
+                &HashMap::new(),
+                None
+            ),
+            Some((blocks[0].id, 30)),
+            "a future date has no current minute to skip"
         );
     }
 
@@ -1610,7 +1671,10 @@ mod tests {
         let block = block_at(540, 600, BlockKind::Deep);
         let mut used_min = HashMap::new();
         used_min.insert(block.id, u16::MAX);
-        assert_eq!(next_fit(&[block], &deep_task(1), TODAY, &used_min), None);
+        assert_eq!(
+            next_fit(&[block], &deep_task(1), TODAY, &used_min, None),
+            None
+        );
     }
 
     #[test]

@@ -2010,7 +2010,8 @@ impl DayViewModel {
         None
     }
 
-    /// Resolves the selected held item, re-flows the day, and refreshes.
+    /// Resolves the selected held item, re-flows the day after a defer or swap,
+    /// and refreshes. Dismiss never re-flows: it changes no plan.
     ///
     /// Failures leave the item and its selection in place so the person can
     /// retry or choose a different action.
@@ -2033,16 +2034,20 @@ impl DayViewModel {
                 {
                     notice = Some(message.to_owned());
                 }
-                match controller.dispatch(Command::ReflowDay(self.date)) {
-                    Ok(Change::DayReflowed {
-                        notice: Some(message),
-                        ..
-                    }) => {
-                        notice.get_or_insert_with(|| message.to_owned());
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        notice.get_or_insert_with(|| format!("could not re-flow the day: {error}"));
+                if matches!(action, HeldResolution::Defer | HeldResolution::Swap) {
+                    match controller.dispatch(Command::ReflowDay(self.date)) {
+                        Ok(Change::DayReflowed {
+                            notice: Some(message),
+                            ..
+                        }) => {
+                            notice.get_or_insert_with(|| message.to_owned());
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            notice.get_or_insert_with(|| {
+                                format!("could not re-flow the day: {error}")
+                            });
+                        }
                     }
                 }
                 self.refresh(controller);
@@ -5430,6 +5435,40 @@ mod tests {
 
         assert_eq!(controller.get(planned_id).unwrap().block_id, Some(block_id));
         assert_eq!(day_view.held, Vec::new());
+    }
+
+    #[test]
+    fn dismiss_does_not_reflow_a_flexible_block() {
+        let day = date(2026, 11, 25);
+        let block = Block::new(
+            day,
+            660,
+            720,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap();
+        let block_id = block.id;
+        let incoming = active_day_task(FIRST, "incoming", Kind::Admin, 30);
+        let held = held_for(&incoming, ProposedAction::Defer, 10);
+        let mut controller = day_controller_with_held(vec![incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveDismiss, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let after = controller.blocks(day)[0];
+        assert_eq!(after.id, block_id);
+        assert_eq!(
+            (after.start_min, after.end_min),
+            (660, 720),
+            "dismiss must not re-flow a flexible block to 07:00"
+        );
     }
 
     #[test]
