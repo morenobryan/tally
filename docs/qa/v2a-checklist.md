@@ -89,7 +89,8 @@ an event, a project, a section, a person, or a setting.
 - [ ] Open Day (`⌘2`). On a weekday, today's four stored template blocks appear
       once, each created by one `BlockCreated` event; on a weekend the day is
       empty. Migrated tasks remain unplanned, and nothing is scheduled until you
-      accept a proposal. Reopening Day does not duplicate the blocks.
+      accept a proposal. Reopening Day does not duplicate the blocks; if you
+      delete all four, reopening restores the template.
 - [ ] Press `n` to add a 60-minute block, then `a` to accept today's proposal.
       Quit and relaunch. The block, its planned work, and all migrated rows are
       still present.
@@ -184,7 +185,8 @@ Start from a fresh disposable vault.
       evidence.
 - [ ] Delete every block on the day and press `n` until the 07:00–21:00 window
       is full. The next `n` reports that no free 60-minute slot is left and
-      creates nothing.
+      creates nothing. Stay in this Day session: leaving while the day is empty
+      and reopening restores the template.
 
 ## 4. Accept atomicity and held separation
 
@@ -209,7 +211,8 @@ Start from the item 2 vault, after accepting part of a plan.
 Any urgent task must be captured **after** today has at least one block for the
 lane to fill automatically. On a weekday, first delete the four template blocks
 with `d` (they are empty) so the swaps and full-block cases below have exactly
-the blocks this item creates; a weekend starts empty already.
+the blocks this item creates; a weekend starts empty already. Stay in this Day
+session: an emptied day restores its template the next time Day opens.
 
 ### Urgency and maximum
 
@@ -292,7 +295,8 @@ the blocks this item creates; a weekend starts empty already.
 ## 6. Re-flow and completion
 
 Start from a fresh disposable vault. On a weekday, delete the four template
-blocks with `d` first so re-flow has only the blocks this item creates.
+blocks with `d` first so re-flow has only the blocks this item creates. Stay in
+this Day session: reopening an emptied day restores the template.
 
 - [ ] Create two Flexible blocks with `n` and move the later one to 12:00 with
       `]`. Accept work into it, then complete one of its planned tasks from the
@@ -350,10 +354,10 @@ Start from a fresh disposable vault.
 - [ ] Capture a task while Day is visible; the Day proposal, held badge, and
       list badges all reflect it without a relaunch.
 - [ ] Leave the Day screen open across a local midnight (use `TZ`, as in v1
-      item 8). The date advances, the previous plan is not carried into the new
-      day, and the fresh day starts with no blocks and nothing scheduled.
-      Leaving and reopening Day materialises the new weekday's stored template
-      once, exactly as at startup.
+      item 8). The date advances without carrying the previous plan into the new
+      day, and the open Day applies the new day's stored template on the first
+      wake tick. Reopening Day later does not duplicate those blocks, and
+      emptying the new day restores the template on the next open.
 
 ## 8. v1 checks carried forward
 
@@ -383,9 +387,11 @@ to schema 3, but the rest of the v1 behaviour must be unchanged.
       emoji and 501 rejection, DST via `TZ`, completion persistence, snooze
       visibility and live wake, focus restore, capture with the list closed, and
       a taken `⌥Space`.
-- [ ] v2a adds startup work: loading blocks, templates, and held items, plus the
-      startup expiry sweep. The timing gates are unchanged; a regression is a
-      failure, not a new baseline.
+- [ ] v2a adds startup work: loading blocks, templates, and held items, applying
+      today's empty-day template before the expiry sweep, plus the startup expiry
+      sweep. Template fsyncs are reported separately as `template_ms`; record the
+      first-open cost. The timing gates are unchanged; a regression is a failure,
+      not a new baseline.
 
 ## 9. Final gate
 

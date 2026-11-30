@@ -275,13 +275,17 @@ The built-in weekday template is four blocks, Monday through Friday:
 | 13:00–15:00 | Deep | Committed |
 | 15:00–17:00 | Admin | Flexible |
 
-Weekends have an empty template. Tally reads the template for today's weekday
-from the store at startup: on launch, and whenever the Day screen opens on a
-date that still has no blocks, it creates the four template blocks through the
-normal command path, one `BlockCreated` event each. The check is once per date,
-so reopening a day never duplicates its blocks, and a weekend stays empty. If a
-block fails to write partway through, the blocks already created stay and the
-Day view shows a notice instead of retrying silently.
+Weekends have an empty template. Tally seeds the default template when the store
+has none, loads all seven weekdays at startup, and applies the current day's
+template whenever a date has no blocks: on launch, when the Day screen opens,
+and when a midnight wake rolls the open Day onto a new date. The guard is the
+**empty date**, not a one-time marker: a day with blocks is never duplicated,
+while an emptied day gets the template back the next time it is opened or
+re-entered. Each created block is one `BlockCreated` event. If a block fails to
+write partway through, the blocks already created stay and the Day view shows a
+notice; the next open sees blocks and does not retry. Creating the four blocks
+costs four fsyncs on the first launch for a date, reported separately as
+`template_ms` in the `TALLY_TRACE=1` line.
 
 Nothing is scheduled until you accept. The planner ranks candidates
 deterministically (priority, deadlines and due dates, project focus and
@@ -306,9 +310,12 @@ after an accept.
 Changing a block's kind immediately changes which work a Committed block can
 accept, and `c` flips flexibility both ways. Marking a block Committed while it
 already holds planned work is allowed: the work stays planned, and re-flow then
-leaves the block where it is. The change writes one `BlockChanged` event with
-the block's before and after state. `k` and `c` are normal Day keys only; while
-the held lane owns the keys, `k` still moves the held selection.
+leaves the block where it is. Changing the kind is refused when the new kind
+would exclude work already planned into a Committed block; the block and its
+tasks stay unchanged and the notice says why. The change writes one
+`BlockChanged` event with the block's before and after state. `k` and `c` are
+normal Day keys only; while the held lane owns the keys, `k` still moves the
+held selection.
 
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
@@ -408,10 +415,11 @@ removes the task from the queue and shows the next one.
 - **No undo and no skip.** Triage and day decisions are immediate and durable, so
   v2a has no undo or skip. The held lane is not an undo stack. Undo belongs to
   v2b.
-- **No date navigation.** The four-block weekday template is loaded from the
-  store and materialised into an empty today at startup or when Day opens, but
-  the Day view is today only. There is no previous/next-day view, so a template
-  for another date is not created from the UI.
+- **No date navigation.** The four-block weekday template is seeded in the store,
+  loaded for all seven days, and applied to an empty today at startup, when Day
+  opens, or after a midnight rollover, but the Day view is today only. There is
+  no previous/next-day view, so a template for another date is not created from
+  the UI.
 - **Block editing is time, kind, and flexibility only.** `n` always creates a
   60-minute Admin/Flexible block, `[`/`]` move it, `k` cycles its kind, and `c`
   toggles Committed/Flexible. There is still no form for start/end, project,
@@ -493,7 +501,7 @@ TALLY_TRACE=1 ./target/release/tally-app
 ```
 
 ```text
-tally startup phases: vault=Nms key=Nms open=Nms index=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
+tally startup phases: vault=Nms key=Nms open=Nms index=Nms template=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
 ```
 
 `index` includes task loading/decoding and controller/index construction.
