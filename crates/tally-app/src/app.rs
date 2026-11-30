@@ -18,7 +18,7 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock, WipCap, settings_key};
+use tally_core::{Command, Controller, SystemClock, TaskSink, WipCap, settings_key};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -208,12 +208,17 @@ impl TallyApp {
     }
 
     pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
-        self.controller
+        let controller = self
+            .controller
             .as_mut()
-            .ok_or_else(|| "Tally is quitting".to_owned())?
-            .dispatch(Command::Capture(text.to_owned()))
-            .map_err(|error| format!("could not capture the task: {error}"))?;
-        self.refresh_rows();
+            .ok_or_else(|| "Tally is quitting".to_owned())?;
+        capture_into(
+            controller,
+            &mut self.view_model,
+            &mut self.triage,
+            self.triage_active,
+            text,
+        )?;
         cx.notify();
         Ok(())
     }
@@ -286,6 +291,27 @@ impl TallyApp {
     }
 }
 
+/// Captures through any controller and refreshes every visible screen.
+///
+/// Extracted from [`TallyApp::capture`] so the triage-visible refresh can be
+/// tested with an in-memory sink.
+fn capture_into<S: TaskSink>(
+    controller: &mut Controller<S>,
+    view_model: &mut TaskListViewModel,
+    triage: &mut TriageViewModel,
+    triage_active: bool,
+    text: &str,
+) -> Result<(), String> {
+    controller
+        .dispatch(Command::Capture(text.to_owned()))
+        .map_err(|error| format!("could not capture the task: {error}"))?;
+    view_model.refresh(controller, controller.now());
+    if triage_active {
+        triage.refresh(controller);
+    }
+    Ok(())
+}
+
 /// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
 fn database_path() -> Result<PathBuf, StartupError> {
     let home = std::env::var_os("HOME").ok_or_else(|| {
@@ -311,6 +337,36 @@ fn database_path() -> Result<PathBuf, StartupError> {
 mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
+    use tally_core::test_support::{FixedClock, controller_with, date};
+
+    #[test]
+    fn capture_while_triage_is_active_refreshes_an_empty_queue() {
+        let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let mut view_model = TaskListViewModel::new();
+        let mut triage = TriageViewModel::new();
+        view_model.refresh(&controller, controller.now());
+        triage.refresh(&controller);
+        assert_eq!(triage.current, None);
+        assert_eq!(triage.remaining, 0);
+
+        capture_into(
+            &mut controller,
+            &mut view_model,
+            &mut triage,
+            true,
+            "new task",
+        )
+        .unwrap();
+
+        let id = controller
+            .inbox_queue()
+            .first()
+            .map(|task| task.id)
+            .unwrap();
+        assert_eq!(triage.current, Some(id));
+        assert_eq!(triage.remaining, 1);
+        assert_eq!(view_model.rows, [id]);
+    }
 
     fn window_ids(cx: &TestAppContext) -> Vec<WindowId> {
         cx.windows()

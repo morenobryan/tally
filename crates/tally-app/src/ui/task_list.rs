@@ -80,6 +80,9 @@ impl TaskListView {
         }
         if keystroke.key == "tab" {
             cx.stop_propagation();
+            if !tab_should_toggle(event.is_held, native_key_is_repeat()) {
+                return;
+            }
             self.toggle_triage(window, cx);
             return;
         }
@@ -336,6 +339,12 @@ impl TaskListView {
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
     }
+}
+
+/// Tab toggles one screen per physical press; held and native repeats are
+/// ignored, like the other destructive commands.
+const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
+    !is_held && !native_repeat
 }
 
 /// Maps a key name to a triage command. When a picker is open, unmodified
@@ -661,4 +670,16 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("↵ complete")
         .child("s snooze")
         .child("⌘K search")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_should_toggle;
+
+    #[test]
+    fn tab_toggles_only_on_a_fresh_press() {
+        assert!(tab_should_toggle(false, false));
+        assert!(!tab_should_toggle(true, false));
+        assert!(!tab_should_toggle(false, true));
+    }
 }

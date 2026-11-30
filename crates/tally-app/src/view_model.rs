@@ -2369,6 +2369,65 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_drop_keeps_the_task_and_does_not_advance() {
+        let mut controller = Controller::new(
+            vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Drop, &mut controller), None);
+
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 2);
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        let message = triage.error().unwrap();
+        assert!(message.contains("could not drop"), "unexpected: {message}");
+    }
+
+    #[test]
+    fn a_failed_picker_assign_keeps_the_picker_and_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = Controller::new(
+            vec![fixture_task(FIRST, "first")],
+            vec![work, workshop],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(triage.handle(TriageKey::Accept, &mut controller), None);
+
+        assert!(triage.picker.is_some(), "the picker stays open");
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None
+        );
+        let message = triage.error().unwrap();
+        assert!(
+            message.contains("could not assign the project"),
+            "unexpected: {message}"
+        );
+    }
+
+    #[test]
     fn triage_starts_at_the_oldest_visible_inbox_task() {
         let mut newer = fixture_task(FIRST, "newer");
         newer.created_at = ts(20);
