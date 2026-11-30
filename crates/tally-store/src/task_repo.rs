@@ -11,11 +11,15 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Event, Kind, LocalDate, Priority, SinkError, State, Task, TaskId, TaskSink, Timestamp,
+    Event, Kind, LocalDate, Person, Priority, Project, Section, SinkError, State, Task, TaskId,
+    TaskSink, Timestamp,
 };
 
 use crate::error::StoreError;
 use crate::event_repo;
+use crate::person_repo;
+use crate::project_repo;
+use crate::settings_repo;
 use crate::vault::VaultLock;
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
@@ -122,6 +126,17 @@ impl TaskStore {
         Ok(tasks)
     }
 
+    /// Returns the schema version stored in `PRAGMA user_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the pragma cannot be read.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
     /// Returns the event log, newest last, in insertion order.
     ///
     /// # Errors
@@ -129,6 +144,114 @@ impl TaskStore {
     /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
     pub fn events(&self) -> Result<Vec<Event>, StoreError> {
         event_repo::read_all(&self.conn)
+    }
+
+    /// Inserts `project` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the name is taken ignoring
+    /// case, and [`StoreError::Sqlite`] for any other write failure.
+    pub fn insert_project(&self, project: &Project) -> Result<(), StoreError> {
+        project_repo::insert_project(&self.conn, project)
+    }
+
+    /// Rewrites every non-key column of `project`, clearing absent options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the project does not exist and
+    /// [`StoreError::DuplicateName`] when another project holds the name.
+    pub fn update_project(&self, project: &Project) -> Result<(), StoreError> {
+        project_repo::update_project(&self.conn, project)
+    }
+
+    /// Returns every project, archived or not, ordered case-insensitively by
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_projects(&self) -> Result<Vec<Project>, StoreError> {
+        project_repo::all_projects(&self.conn)
+    }
+
+    /// Inserts `section` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the project already has a
+    /// section with the name ignoring case, and [`StoreError::Sqlite`] for any
+    /// other write failure, including a missing project.
+    pub fn insert_section(&self, section: &Section) -> Result<(), StoreError> {
+        project_repo::insert_section(&self.conn, section)
+    }
+
+    /// Rewrites every non-key column of `section`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the section does not exist and
+    /// [`StoreError::DuplicateName`] when the project already has a section
+    /// with the name ignoring case.
+    pub fn update_section(&self, section: &Section) -> Result<(), StoreError> {
+        project_repo::update_section(&self.conn, section)
+    }
+
+    /// Returns every section ordered by project id, then position, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_sections(&self) -> Result<Vec<Section>, StoreError> {
+        project_repo::all_sections(&self.conn)
+    }
+
+    /// Inserts `person` without an audit event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateName`] when the name is taken ignoring
+    /// case, and [`StoreError::Sqlite`] for any other write failure.
+    pub fn insert_person(&self, person: &Person) -> Result<(), StoreError> {
+        person_repo::insert_person(&self.conn, person)
+    }
+
+    /// Rewrites every non-key column of `person`, clearing absent options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the person does not exist and
+    /// [`StoreError::DuplicateName`] when another person holds the name.
+    pub fn update_person(&self, person: &Person) -> Result<(), StoreError> {
+        person_repo::update_person(&self.conn, person)
+    }
+
+    /// Returns every person ordered case-insensitively by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_persons(&self) -> Result<Vec<Person>, StoreError> {
+        person_repo::all_persons(&self.conn)
+    }
+
+    /// Returns the stored value for `key`, or `None` when it is unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the row cannot be read.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        settings_repo::get_setting(&self.conn, key)
+    }
+
+    /// Stores `value` under `key`, replacing any current value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the write fails.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        settings_repo::set_setting(&self.conn, key, value)
     }
 
     /// Inserts `task` without an audit event.

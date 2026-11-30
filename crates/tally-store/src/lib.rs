@@ -21,6 +21,9 @@ pub mod error;
 pub mod event_repo;
 pub mod key;
 mod migrations;
+pub mod person_repo;
+pub mod project_repo;
+pub mod settings_repo;
 pub mod task_repo;
 mod vault;
 

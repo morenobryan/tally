@@ -11,12 +11,21 @@
 //! `P1..=P4`, and `kind` is `0` for `Deep`, `1` for `Reactive`, and `2` for
 //! `Admin`. Dates are `YYYY-MM-DD` text, timestamps are RFC 3339 text, and
 //! nulls mean "not set".
+//!
+//! # Version 2
+//!
+//! Adds projects, sections, persons, and key/value settings. Entity names are
+//! unique case-insensitively through expression indexes on `lower(name)`;
+//! section names are unique within their project. Tasks gain nullable
+//! `project_id` and `section_id` references. Timestamps stay RFC 3339 text,
+//! optional values stay `NULL`, and the settings table stores opaque strings.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
 // private, so `pub` would only widen the crate's public API by accident.
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) const MIGRATIONS: &[&str] = &[r"
+pub(crate) const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
   state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
@@ -30,4 +39,19 @@ CREATE TABLE events (
   id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
   reason TEXT, before_json TEXT, after_json TEXT
 );
-"];
+",
+    r"
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT,
+  archived_at TEXT, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX projects_name_unique ON projects(lower(name));
+CREATE TABLE sections (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL, position INTEGER NOT NULL);
+CREATE UNIQUE INDEX sections_name_unique ON sections(project_id, lower(name));
+CREATE TABLE persons (id TEXT PRIMARY KEY, name TEXT NOT NULL, handle TEXT, notes TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX persons_name_unique ON persons(lower(name));
+ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id);
+ALTER TABLE tasks ADD COLUMN section_id TEXT REFERENCES sections(id);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+",
+];

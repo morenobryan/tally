@@ -10,13 +10,49 @@
     clippy::indexing_slicing
 )]
 
-use tally_core::{Event, EventKind, SinkError, Task, TaskId, TaskSink, Timestamp};
+use tally_core::{
+    Event, EventKind, Person, Project, Section, SinkError, Task, TaskId, TaskSink, Timestamp,
+    settings_key,
+};
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
 };
 
 fn ts(millis: i64) -> Timestamp {
     Timestamp::from_millisecond(millis).unwrap()
+}
+
+/// Raw version-1 schema, copied here on purpose: a migration test must build
+/// the old shape from the historical DDL, not from the code being migrated
+/// (R9). This helper never touches a user database.
+fn create_v1_fixture(path: &std::path::Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let key = "04".repeat(32);
+    conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tasks (
+           id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
+           state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
+           due_on TEXT, deadline_on TEXT, estimate_min INTEGER, snooze_until TEXT,
+           started_at TEXT, completed_at TEXT, dropped_at TEXT,
+           created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+         );
+         CREATE INDEX tasks_state ON tasks(state);
+         CREATE INDEX tasks_due ON tasks(due_on);
+         CREATE TABLE events (
+           id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
+           reason TEXT, before_json TEXT, after_json TEXT
+         );
+         INSERT INTO tasks (id, title, state, priority, kind, created_at, updated_at)
+           VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'synthetic v1 task', 'inbox', 4, 2,
+                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+         INSERT INTO events (id, task_id, kind, at)
+           VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAW', '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                   'captured', '2026-01-01T00:00:00Z');
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
 }
 
 struct UntouchableProvider;
@@ -221,23 +257,32 @@ fn unwritable_location_is_a_clean_error() {
 }
 
 #[test]
-fn fresh_database_gets_schema_version_one() {
+fn fresh_database_gets_schema_version_two() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[4u8; 32]).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
-             AND name IN ('tasks', 'events')",
+             AND name IN ('tasks', 'events', 'projects', 'sections', 'persons', 'settings')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 2);
+    assert_eq!(tables, 6);
+    let added_columns: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('tasks') \
+             WHERE name IN ('project_id', 'section_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(added_columns, 2);
 }
 
 #[test]
@@ -264,7 +309,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 }
 
 #[test]
@@ -280,7 +325,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 1
+            supported: 2
         })
     ));
 }
@@ -452,4 +497,97 @@ fn debug_output_never_contains_the_database_key() {
         !rendered.contains(&"ab".repeat(32)),
         "Debug leaked the key: {rendered}"
     );
+}
+
+#[test]
+fn v1_database_migrates_to_v2_without_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v1_fixture(&path);
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(store.all().unwrap().len(), 1);
+    assert_eq!(store.events().unwrap().len(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
+    drop(store);
+    assert_eq!(
+        TaskStore::open(&path, &[4u8; 32])
+            .unwrap()
+            .schema_version()
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn duplicate_project_names_are_case_insensitive() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    store
+        .insert_project(&Project::new("Work", ts(1)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.insert_project(&Project::new("work", ts(2)).unwrap()),
+        Err(StoreError::DuplicateName { entity: "project" })
+    ));
+}
+
+#[test]
+fn sections_round_trip_in_project_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let first = Project::new("Alpha", ts(1)).unwrap();
+    let second = Project::new("Beta", ts(2)).unwrap();
+    store.insert_project(&first).unwrap();
+    store.insert_project(&second).unwrap();
+
+    let later = Section::new(first.id, "Later", 2).unwrap();
+    let second_project = Section::new(second.id, "Only", 0).unwrap();
+    let now = Section::new(first.id, "Now", 1).unwrap();
+    for section in [&later, &second_project, &now] {
+        store.insert_section(section).unwrap();
+    }
+
+    assert_eq!(
+        store.all_sections().unwrap(),
+        vec![now, later, second_project]
+    );
+}
+
+#[test]
+fn settings_round_trip_through_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    assert_eq!(store.get_setting(settings_key()).unwrap(), None);
+    store.set_setting(settings_key(), "6").unwrap();
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("6")
+    );
+    store.set_setting(settings_key(), "10").unwrap();
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("10")
+    );
+    store.set_setting("theme", "dark").unwrap();
+    assert_eq!(store.get_setting("theme").unwrap().as_deref(), Some("dark"));
+}
+
+#[test]
+fn person_and_project_updates_are_visible_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let mut project = Project::new("Work", ts(1)).unwrap();
+    store.insert_project(&project).unwrap();
+    project.rename("  Work 2026  ").unwrap();
+    project.color = Some("#336699".into());
+    project.archive(ts(2));
+    store.update_project(&project).unwrap();
+    assert_eq!(store.all_projects().unwrap(), vec![project]);
+
+    let mut person = Person::new("Priya", Some("@priya".into()), ts(3)).unwrap();
+    store.insert_person(&person).unwrap();
+    person.notes = Some("design lead".into());
+    person.rename("Priya Patel", ts(4)).unwrap();
+    store.update_person(&person).unwrap();
+    assert_eq!(store.all_persons().unwrap(), vec![person]);
 }

@@ -108,6 +108,10 @@ impl StartupError {
                 format!("Tally could not read its database: {error}"),
                 "Restore the database from a backup and relaunch Tally.",
             ),
+            StoreError::DuplicateName { entity } => Self::new(
+                format!("Tally could not save the {entity}: that name is already in use."),
+                "Choose a different name and try again.",
+            ),
         }
     }
 }
