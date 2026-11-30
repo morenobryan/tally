@@ -21,6 +21,7 @@ unicode-segmentation = "1.12"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+jiff = "1.0.3"
 tally-core = { version = "0.1.0", path = "../tally-core", features = ["test-support"] }
 
 [lints]

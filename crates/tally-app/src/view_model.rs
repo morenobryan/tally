@@ -6,7 +6,8 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use tally_core::{
-    Command, Controller, Priority, ProjectId, Query, State, Task, TaskId, TaskSink, Timestamp,
+    Command, Controller, LocalDate, Priority, ProjectId, Query, State, Task, TaskId, TaskSink,
+    Timestamp,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -165,6 +166,8 @@ pub(crate) struct TaskListViewModel {
     pub(crate) sidebar: Rc<Vec<SidebarItem>>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
+    /// Local date the rows and badges were last built for.
+    refreshed_on: Option<LocalDate>,
     next_wake: Option<Timestamp>,
 }
 
@@ -191,6 +194,7 @@ impl TaskListViewModel {
             sidebar: Rc::new(Vec::new()),
             error: None,
             refreshed_at: None,
+            refreshed_on: None,
             next_wake: None,
         }
     }
@@ -222,6 +226,7 @@ impl TaskListViewModel {
             tasks.retain(|task| task.due_on.is_some_and(|due| due <= today));
         }
         self.refreshed_at = Some(now);
+        self.refreshed_on = Some(controller.today());
         self.next_wake = next_wake;
         self.rows = tasks.iter().map(|task| task.id).collect();
         self.display_rows = Rc::new(
@@ -243,11 +248,11 @@ impl TaskListViewModel {
         let (started, cap) = controller.wip();
         self.wip = (started, cap.get());
 
-        // Index project counts include snoozed work, so the sidebar matches the
-        // controller's project counts rather than only what is visible now.
+        // Counts must match what the corresponding filter renders: future
+        // snoozes are hidden in every list, so they are hidden here too.
         let open = controller.tasks(&Query {
             states: OPEN_STATES.to_vec(),
-            include_snoozed: true,
+            include_snoozed: false,
             ..Query::new(now)
         });
         let all_count = count(open.len());
@@ -311,6 +316,9 @@ impl TaskListViewModel {
     ) -> bool {
         if self.refreshed_at.is_none_or(|previous| now < previous)
             || self.next_wake.is_some_and(|wake| now >= wake)
+            || self
+                .refreshed_on
+                .is_none_or(|day| day != controller.today())
         {
             let notice = self.error.take();
             self.refresh(controller, now);
@@ -562,12 +570,49 @@ mod tests {
     use tally_core::test_support::{
         FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
     };
-    use tally_core::{Change, Event, Project, SinkError, State, Task, TaskSink, WipCap};
+    use tally_core::{
+        Change, Clock, Event, LocalDate, Project, SinkError, State, Task, TaskSink, WipCap,
+    };
 
     /// A stable ULID for the first fixture task.
     const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     /// A stable ULID for the second fixture task.
     const SECOND: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    /// A stable ULID for the third fixture task.
+    const THIRD: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+
+    /// A clock a test can move while the controller holds a shared handle.
+    #[derive(Debug, Clone)]
+    struct MovableClock(std::sync::Arc<std::sync::Mutex<FixedClock>>);
+
+    impl MovableClock {
+        fn at(day: LocalDate) -> Self {
+            Self(std::sync::Arc::new(std::sync::Mutex::new(FixedClock::at(
+                day,
+            ))))
+        }
+
+        fn advance(&self, to: Timestamp, day: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date: day };
+        }
+    }
+
+    impl Clock for MovableClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now
+        }
+
+        fn local_calendar(&self, _instant: Timestamp) -> (LocalDate, jiff::tz::TimeZone) {
+            (self.0.lock().unwrap().date, jiff::tz::TimeZone::UTC)
+        }
+    }
+
+    fn badge(vm: &TaskListViewModel, kind: SidebarKind) -> u32 {
+        vm.sidebar
+            .iter()
+            .find(|item| item.kind == kind)
+            .map_or(0, |item| item.count)
+    }
 
     fn now() -> tally_core::Timestamp {
         ts_within(date(2026, 11, 25), 9, 0)
@@ -852,6 +897,99 @@ mod tests {
             .find(|item| item.kind == SidebarKind::Today)
             .unwrap();
         assert_eq!(row.count, 2);
+    }
+
+    #[test]
+    fn sidebar_badges_match_the_visible_rows_when_work_is_snoozed() {
+        let day = date(2026, 11, 25);
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut hidden = fixture_task(FIRST, "hidden today");
+        hidden.project_id = Some(alpha_id);
+        hidden.due_on = Some(day);
+        hidden
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let mut visible = fixture_task(SECOND, "visible today");
+        visible.project_id = Some(alpha_id);
+        visible.due_on = Some(day);
+        let controller = Controller::new(
+            vec![hidden, visible],
+            vec![alpha],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, now());
+
+        let all = badge(&vm, SidebarKind::All);
+        let today = badge(&vm, SidebarKind::Today);
+        let project = badge(&vm, SidebarKind::Project(alpha_id));
+        assert_eq!(all, 1, "the snoozed task is not visible under All");
+        assert_eq!(today, 1, "the snoozed task is not visible under Today");
+        assert_eq!(project, 1, "the snoozed task is not visible in its project");
+
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), today);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), project);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+    }
+
+    #[test]
+    fn today_rolls_over_at_local_midnight() {
+        let day = date(2026, 11, 25);
+        let next = date(2026, 11, 26);
+        let clock = MovableClock::at(day);
+        let mut first = fixture_task(FIRST, "due first day");
+        first.due_on = Some(day);
+        let mut second = fixture_task(SECOND, "due second day");
+        second.due_on = Some(next);
+        let mut third = fixture_task(THIRD, "also due second day");
+        third.due_on = Some(next);
+        let controller = Controller::new(
+            vec![first, second, third],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts_within(day, 9, 0));
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+        assert_eq!(badge(&vm, SidebarKind::Today), 1);
+        assert!(
+            !vm.refresh_for_time(&controller, ts_within(day, 12, 0)),
+            "the same local day needs no rebuild"
+        );
+
+        clock.advance(ts_within(next, 9, 0), next);
+
+        assert!(
+            vm.refresh_for_time(&controller, ts_within(next, 9, 0)),
+            "a new local date must rebuild the list"
+        );
+        assert_eq!(vm.view_filter, ViewFilter::Today);
+        assert_eq!(
+            vm.rows,
+            [
+                FIRST.parse().unwrap(),
+                SECOND.parse().unwrap(),
+                THIRD.parse().unwrap()
+            ],
+            "the first task is now overdue and the next day's tasks join Today"
+        );
+        assert_eq!(badge(&vm, SidebarKind::Today), 3);
+        assert_eq!(badge(&vm, SidebarKind::All), 3);
     }
 
     #[test]
