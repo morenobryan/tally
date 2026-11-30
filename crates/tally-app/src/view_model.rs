@@ -6,8 +6,8 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use tally_core::{
-    Command, Controller, LocalDate, Priority, Project, ProjectId, Query, Section, State, Task,
-    TaskId, TaskSink, Timestamp,
+    Change, Command, Controller, DomainError, LocalDate, PersonId, Priority, Project, ProjectId,
+    Query, Section, SectionId, State, Task, TaskId, TaskSink, Timestamp,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -427,6 +427,24 @@ impl TaskListViewModel {
         Some(ViewAction::Filter(filter))
     }
 
+    /// Leaves a project view when that project is no longer available.
+    ///
+    /// Returns whether the filter changed. Archiving the project currently
+    /// being shown falls back to All, where its tasks remain visible.
+    pub(crate) fn clear_filter_if_project<S: TaskSink>(
+        &mut self,
+        project: ProjectId,
+        controller: &Controller<S>,
+    ) -> bool {
+        if self.view_filter != ViewFilter::Project(project) {
+            return false;
+        }
+        self.view_filter = ViewFilter::All;
+        self.refresh(controller, controller.now());
+        self.selected = None;
+        true
+    }
+
     /// Moves the WIP cap by `delta` steps, clamped to the supported range.
     ///
     /// Returns whether the cap changed. A refused write leaves the meter and
@@ -537,6 +555,334 @@ impl TaskListViewModel {
 impl Default for TaskListViewModel {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Which management panel is open, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementMode {
+    /// No management panel is showing.
+    Closed,
+    /// Create a project, or a section when a target project is set.
+    Projects,
+    /// List and create people.
+    People,
+}
+
+/// A project waiting for the person to confirm archiving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// Project that would be archived.
+    pub(crate) project: ProjectId,
+}
+
+/// One keystroke the management panel understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementKey {
+    /// Submit the input, or confirm a pending archive.
+    Enter,
+    /// Close the panel, or cancel a pending archive.
+    Escape,
+    /// Remove the last grapheme from the input.
+    Backspace,
+}
+
+/// An entity that a successful submit created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementCreated {
+    /// A project was created.
+    Project(ProjectId),
+    /// A section was created.
+    Section(SectionId),
+    /// A person was created.
+    Person(PersonId),
+}
+
+/// What the view should do after a management key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementAction {
+    /// An entity was created.
+    Created(ManagementCreated),
+    /// The named project was archived.
+    Archived(ProjectId),
+    /// The panel was dismissed.
+    Closed,
+    /// A pending archive was dismissed without changing anything.
+    Cancelled,
+}
+
+/// The project, section, and people modal, without any GUI types.
+///
+/// Project creation opens from the sidebar; [`open_section`](Self::open_section)
+/// narrows the same panel to one project. A failed submit leaves the panel
+/// open with the input intact so the person can correct the name.
+pub(crate) struct ManagementViewModel {
+    /// Which panel is showing.
+    pub(crate) mode: ManagementMode,
+    /// New project, section, or person name.
+    pub(crate) input: String,
+    /// Message from the most recent refusal.
+    pub(crate) error: Option<String>,
+    /// Project waiting for an archive confirmation.
+    pub(crate) confirm: Option<Confirm>,
+    target: Option<ProjectId>,
+    created: Option<ManagementCreated>,
+}
+
+impl core::fmt::Debug for ManagementViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ManagementViewModel")
+            .field("mode", &self.mode)
+            .field("confirm", &self.confirm)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ManagementViewModel {
+    /// Builds a closed panel.
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            mode: ManagementMode::Closed,
+            input: String::new(),
+            error: None,
+            confirm: None,
+            target: None,
+            created: None,
+        }
+    }
+
+    /// Opens the panel on project creation.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn projects() -> Self {
+        let mut panel = Self::new();
+        panel.open_projects();
+        panel
+    }
+
+    /// Opens the panel on the people list.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn people() -> Self {
+        let mut panel = Self::new();
+        panel.open_people();
+        panel
+    }
+
+    /// Shows the project tab with a blank new-project input.
+    pub(crate) fn open_projects(&mut self) {
+        self.mode = ManagementMode::Projects;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Shows the section input for `project`.
+    pub(crate) fn open_section(&mut self, project: ProjectId) {
+        self.open_projects();
+        self.target = Some(project);
+    }
+
+    /// Shows the people tab with a blank new-person input.
+    pub(crate) fn open_people(&mut self) {
+        self.mode = ManagementMode::People;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Closes the panel and discards the draft.
+    pub(crate) fn close(&mut self) {
+        self.mode = ManagementMode::Closed;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Returns the project a section is being added to, if any.
+    #[must_use]
+    pub(crate) const fn target(&self) -> Option<ProjectId> {
+        self.target
+    }
+
+    /// Returns whether the panel or an archive confirmation is showing.
+    #[must_use]
+    pub(crate) const fn is_open(&self) -> bool {
+        self.confirm.is_some() || !matches!(self.mode, ManagementMode::Closed)
+    }
+
+    /// Dispatches the create command for the current tab and input.
+    ///
+    /// On success the panel closes and [`created`](Self::created) names the new
+    /// entity. On failure the controller's message is shown inline and the
+    /// input is kept, so a duplicate or invalid name can be corrected.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message when the controller refuses the command.
+    pub(crate) fn submit<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Result<(), String> {
+        let (entity, command) = match self.mode {
+            ManagementMode::Closed => {
+                return Err("no management panel is open".to_owned());
+            }
+            ManagementMode::People => (
+                "person",
+                Command::CreatePerson {
+                    name: self.input.clone(),
+                    handle: None,
+                },
+            ),
+            ManagementMode::Projects => match self.target {
+                Some(project) => (
+                    "section",
+                    Command::CreateSection {
+                        project,
+                        name: self.input.clone(),
+                    },
+                ),
+                None => (
+                    "project",
+                    Command::CreateProject {
+                        name: self.input.clone(),
+                    },
+                ),
+            },
+        };
+        match controller.dispatch(command) {
+            Ok(change) => {
+                let created = match change {
+                    Change::ProjectCreated(id) => ManagementCreated::Project(id),
+                    Change::SectionCreated(id) => ManagementCreated::Section(id),
+                    Change::PersonCreated(id) => ManagementCreated::Person(id),
+                    _ => {
+                        return Err(format!("unexpected change while creating a {entity}"));
+                    }
+                };
+                self.created = Some(created);
+                self.mode = ManagementMode::Closed;
+                self.input.clear();
+                self.error = None;
+                self.target = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = create_failure(entity, &error);
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Asks for confirmation before archiving `project`.
+    pub(crate) fn request_archive(&mut self, project: ProjectId) {
+        self.confirm = Some(Confirm { project });
+        self.error = None;
+    }
+
+    /// Archives the confirmed project, keeping its tasks attached.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message and keeps the confirmation open when the
+    /// controller refuses the write.
+    pub(crate) fn archive<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Result<(), String> {
+        let Some(confirm) = self.confirm else {
+            return Err("no project is waiting to be archived".to_owned());
+        };
+        match controller.dispatch(Command::ArchiveProject(confirm.project)) {
+            Ok(_) => {
+                self.confirm = None;
+                self.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("could not archive the project: {error}");
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Handles one key and reports what the view should do next.
+    pub(crate) fn handle_key<S: TaskSink>(
+        &mut self,
+        key: ManagementKey,
+        controller: &mut Controller<S>,
+    ) -> Option<ManagementAction> {
+        match key {
+            ManagementKey::Enter => {
+                if let Some(confirm) = self.confirm {
+                    self.archive(controller)
+                        .ok()
+                        .map(|()| ManagementAction::Archived(confirm.project))
+                } else {
+                    self.submit(controller)
+                        .ok()
+                        .and_then(|()| self.created.map(ManagementAction::Created))
+                }
+            }
+            ManagementKey::Escape => {
+                if self.confirm.take().is_some() {
+                    self.error = None;
+                    Some(ManagementAction::Cancelled)
+                } else if self.mode == ManagementMode::Closed {
+                    None
+                } else {
+                    self.close();
+                    Some(ManagementAction::Closed)
+                }
+            }
+            ManagementKey::Backspace => {
+                self.backspace();
+                None
+            }
+        }
+    }
+
+    /// Appends a typed character to the input.
+    pub(crate) fn type_char(&mut self, ch: char) {
+        self.input.push(ch);
+    }
+
+    /// Removes the last grapheme from the input, if any.
+    pub(crate) fn backspace(&mut self) {
+        if let Some((offset, _)) = self.input.grapheme_indices(true).next_back() {
+            self.input.truncate(offset);
+        }
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+impl Default for ManagementViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Formats a refused create without hiding a domain duplicate behind a
+/// persistence-wrapped generic message.
+fn create_failure(entity: &str, error: &DomainError) -> String {
+    match error {
+        DomainError::DuplicateName { .. } => error.to_string(),
+        _ => format!("could not create the {entity}: {error}"),
     }
 }
 
@@ -2475,5 +2821,339 @@ mod tests {
 
         assert_eq!(triage.current, None);
         assert_eq!(triage.remaining, 0);
+    }
+
+    // Management modal.
+
+    fn management_controller() -> Controller<MemSink> {
+        controller_with(Vec::new(), FixedClock::at(date(2026, 11, 25)))
+    }
+
+    fn controller_with_project(name: &str) -> (Controller<MemSink>, ProjectId) {
+        let project = Project::new(name, ts(1)).unwrap();
+        let id = project.id;
+        let controller = Controller::new(
+            Vec::new(),
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, id)
+    }
+
+    #[test]
+    fn creating_a_project_adds_it_to_the_sidebar_and_selects_it() {
+        let mut controller = management_controller();
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let project = controller
+            .projects()
+            .into_iter()
+            .find(|project| project.name == "Work")
+            .map(|project| project.id)
+            .unwrap();
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Project(project))
+        );
+        list.refresh(&controller, now());
+        assert!(
+            list.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(project))
+        );
+        assert_eq!(
+            list.handle_sidebar(SidebarKind::Project(project), &controller),
+            Some(ViewAction::Filter(ViewFilter::Project(project)))
+        );
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+    }
+
+    #[test]
+    fn duplicate_project_name_shows_an_error_and_keeps_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("already exists"),
+            "expected the duplicate-name message, got {error}"
+        );
+        let inline = management.error().unwrap();
+        assert!(
+            inline.contains("already exists"),
+            "expected the duplicate-name message inline, got {inline}"
+        );
+        assert_eq!(management.input, "work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 1);
+    }
+
+    #[test]
+    fn empty_and_oversized_names_surface_the_controller_error_and_keep_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "   ".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("a name is required"), "unexpected: {error}");
+        assert_eq!(management.input, "   ");
+        assert_eq!(management.mode, ManagementMode::Projects);
+
+        management.input = "é".repeat(101);
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("maximum is 100"),
+            "unexpected oversized-name message: {error}"
+        );
+        assert_eq!(management.input, "é".repeat(101));
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
+    }
+
+    #[test]
+    fn creating_a_section_targets_the_filtered_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+
+        management.open_section(project);
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        management.input = "Ops".into();
+        management.submit(&mut controller).unwrap();
+
+        let section = controller
+            .sections()
+            .into_iter()
+            .find(|section| section.name == "Ops")
+            .unwrap();
+        assert_eq!(section.project_id, project);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Section(section.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_section(project);
+        management.input = "ops".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "ops");
+        assert_eq!(controller.sections().len(), 1);
+    }
+
+    #[test]
+    fn creating_a_person_lists_it_and_rejects_a_duplicate() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::people();
+        management.input = "Priya".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let person = controller
+            .persons()
+            .into_iter()
+            .find(|person| person.name == "Priya")
+            .unwrap();
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Person(person.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        management.input = "priya".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "priya");
+        assert_eq!(controller.persons().len(), 1);
+    }
+
+    #[test]
+    fn enter_submits_and_escape_closes_the_management_modal() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let action = management.handle_key(ManagementKey::Enter, &mut controller);
+
+        assert!(matches!(
+            action,
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Closed)
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(management.input, "");
+    }
+
+    #[test]
+    fn typing_and_backspace_edit_the_input_by_grapheme() {
+        let mut management = ManagementViewModel::projects();
+        management.type_char('a');
+        management.type_char('b');
+        assert_eq!(management.input, "ab");
+
+        management.handle_key(ManagementKey::Backspace, &mut management_controller());
+        assert_eq!(management.input, "a");
+
+        management.input = "a👨‍👩‍👧‍👦".into();
+        management.backspace();
+        assert_eq!(
+            management.input, "a",
+            "backspace must delete the whole grapheme"
+        );
+    }
+
+    #[test]
+    fn archiving_needs_confirmation_and_keeps_the_project_tasks() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut task = fixture_task(FIRST, "still here");
+        task.project_id = Some(project_id);
+        let mut controller = Controller::new(
+            vec![task],
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Cancelled)
+        );
+        assert!(management.confirm.is_none());
+        assert!(!controller.projects()[0].is_archived());
+
+        management.request_archive(project_id);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Archived(project_id))
+        );
+        assert!(management.confirm.is_none());
+        assert!(controller.projects()[0].is_archived());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(project_id),
+            "archiving must not detach the project's tasks"
+        );
+    }
+
+    /// A sink whose project writes fail, to exercise the archive error path.
+    #[derive(Debug, Default)]
+    struct ProjectWriteFails {
+        inner: MemSink,
+    }
+
+    impl TaskSink for ProjectWriteFails {
+        fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_insert(task, event)
+        }
+
+        fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_update(task, event)
+        }
+
+        fn commit_project(&mut self, _project: &Project, _event: &Event) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected project failure".into()))
+        }
+
+        fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
+    }
+
+    #[test]
+    fn a_failed_archive_keeps_the_confirmation_and_reports_the_error() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut controller = Controller::new(
+            Vec::new(),
+            vec![project],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            None
+        );
+
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+        assert!(management.error().unwrap().contains("could not archive"));
+        assert!(!controller.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn archiving_clears_a_filter_pointing_at_that_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        list.handle_sidebar(SidebarKind::Project(project), &controller);
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        assert!(list.clear_filter_if_project(project, &controller));
+
+        assert_eq!(list.view_filter, ViewFilter::All);
+        assert!(!list.clear_filter_if_project(project, &controller));
     }
 }

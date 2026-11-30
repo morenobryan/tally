@@ -27,7 +27,7 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::{TaskListViewModel, TriageViewModel};
+use crate::view_model::{ManagementViewModel, TaskListViewModel, TriageViewModel};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -133,6 +133,7 @@ pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
     pub(crate) triage: TriageViewModel,
+    pub(crate) management: ManagementViewModel,
     pub(crate) triage_active: bool,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
@@ -202,6 +203,7 @@ impl TallyApp {
             controller: Some(controller),
             view_model,
             triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
             triage_active: false,
             trace: Rc::new(RefCell::new(trace)),
         })
@@ -382,6 +384,7 @@ mod tests {
                 controller: None,
                 view_model: TaskListViewModel::new(),
                 triage: TriageViewModel::new(),
+                management: ManagementViewModel::new(),
                 triage_active: false,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });

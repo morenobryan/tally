@@ -29,6 +29,8 @@ pub(crate) fn sidebar(
             sidebar_row(theme, item, index, active, entity)
         })
         .collect();
+    let projects_entity = entity.clone();
+    let people_entity = entity.clone();
     div()
         .id("tally-sidebar")
         .flex()
@@ -41,7 +43,56 @@ pub(crate) fn sidebar(
         .bg(theme.panel)
         .py_2()
         .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .pb_2()
+                .child(div().text_sm().text_color(theme.muted).child("Projects"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(sidebar_action(
+                            theme,
+                            "sidebar-add-project",
+                            "+",
+                            move |cx| {
+                                projects_entity.update(cx, TaskListView::open_projects);
+                            },
+                        ))
+                        .child(sidebar_action(
+                            theme,
+                            "sidebar-people",
+                            "People",
+                            move |cx| {
+                                people_entity.update(cx, TaskListView::open_people);
+                            },
+                        )),
+                ),
+        )
         .children(rows)
+}
+
+fn sidebar_action(
+    theme: Theme,
+    id: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_1()
+        .py_1()
+        .text_sm()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
+        .child(label)
 }
 
 /// Renders one sidebar row. Clicking it changes the project filter.
