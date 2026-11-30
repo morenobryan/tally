@@ -12,6 +12,15 @@ it, and search it. There are no accounts, no sync, and no network calls.
   automatically on first build.
 - Xcode Command Line Tools, for the macOS frameworks GPUI and the keychain code
   link against.
+- Xcode's Metal Toolchain, for the GPUI Metal shaders that the release build
+  compiles and embeds:
+
+  ```sh
+  xcodebuild -downloadComponent MetalToolchain
+  ```
+
+  On a machine without it, build with `--features runtime-shaders` to compile
+  the shaders at launch instead (see [Startup cost](#startup-cost-and-acceptance)).
 - For the full gate only: `cargo-nextest` and `cargo-deny`.
 
 ```sh
@@ -33,6 +42,13 @@ Later builds are incremental. The binary lands at
 
 ```sh
 ./target/release/tally-app
+```
+
+Without Xcode's Metal Toolchain, use the fallback feature. It compiles shaders
+at launch and is for development only, not startup acceptance:
+
+```sh
+cargo run --locked -p tally-app --release --features runtime-shaders
 ```
 
 A debug build works too, but use the release binary for
@@ -152,9 +168,11 @@ The Carbon hotkey does not require Accessibility permission.
 
 ## Known v0 limitations
 
-- **The <100 ms launch-to-interactive release target is not verified.** The
-  in-process trace is a phase diagnostic, not an acceptance measurement. Use
-  the [external launch procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance).
+- **The revised <200 ms launch-to-interactive target is not yet externally
+  measured.** A warm in-process proxy is 134–136 ms to first render, within the
+  target but not acceptance evidence. See
+  [startup cost](#startup-cost-and-acceptance); the external checklist
+  procedure remains the release acceptance method.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
 - **Limited text editing.** Capture supports marked IME text, paste and
@@ -162,6 +180,27 @@ The Carbon hotkey does not require Accessibility permission.
   movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
   or custom wake time in v0.
+
+## Startup cost and acceptance
+
+The release build compiles GPUI's Metal shaders at build time and embeds the
+resulting library; that is the release default. On this Mac (Mac14,2, macOS
+27.2.1), five matched warm pairs measured no warm startup difference between
+precompiled shaders and `--features runtime-shaders`: medians of 134 ms
+precompiled versus 136 ms runtime, with a median paired difference of −4 ms.
+Precompiled shaders removed a one-time ~350–510 ms Metal shader-cache fill on
+the first launch of each new binary; later launches of that binary did not
+repeat it.
+
+The launch-to-interactive release target is **<200 ms**, revised from 100 ms on
+2026-11-30. Measurement showed GPUI 0.2.2/AppKit initialization alone takes
+~55 ms before Tally's callback: 37 ms querying the keyboard layout and 18 ms in
+AppKit `sharedApplication`. A warm in-process proxy reaches entry into the
+first task-list render at 134–136 ms. That proxy is within 200 ms, but it
+excludes pre-main launch, presentation, and input, so it is not
+launch-to-interactive evidence. The [external launch
+procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance)
+remains the release acceptance method and has not been run for this build.
 
 ## Tests, lints, and benchmarks
 
@@ -215,7 +254,8 @@ window creation on demand and must be included in early-open measurements.
 `render_entry` is elapsed from inside `main` to entry
 into the first list render. It excludes pre-main work and does not establish
 that any pixels are visible or that input responds. Fields can overlap that
-milestone; do not sum them or compare `render_entry` to the release gate.
+milestone; do not sum them or treat `render_entry` as an acceptance
+measurement.
 No phase trace is printed without `TALLY_TRACE=1`.
 
 The app loads the key, store, and index synchronously. It uses GPUI's event

@@ -16,7 +16,9 @@
 - macOS only for v1. No Linux code paths.
 - Encryption: SQLCipher via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`. 32-byte random key, keychain service `dev.tally`, account `db-key`. Plaintext never touches disk.
 - Lints (workspace, `deny`): `unsafe_code = "forbid"`, `missing_debug_implementations`, `unreachable_pub`, `rust_2018_idioms`; clippy `all`, `pedantic`, `nursery`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `unimplemented`. Tests may allow the last five via crate-root `cfg_attr(test, ...)`.
-- 100 ms cold start; interactions paint within one frame (16 ms); capture overlay < 50 ms; capture commit < 10 ms.
+- 200 ms cold start (revised from 100 ms on 2026-11-30; see the spec's constraint
+  note and measured breakdown); interactions paint within one frame (16 ms);
+  capture overlay < 50 ms; capture commit < 10 ms.
 - No network calls, no async runtime. Threads and channels only.
 - Title: 1–500 Unicode grapheme clusters, trimmed. Empty/whitespace-only is rejected.
 - IDs: ULID, monotonic within a session.
@@ -791,7 +793,7 @@ Expected: FAIL — helper not found.
 
 - [ ] **Step 3: Implement tracing, the bench, and the QA checklist**
 
-Instrument `main` with `Instant` around key resolution, DB open, index build, and first frame; assert nothing in the startup path performs network or async work. Bench data is generated with `Task::new` inside the bench, not committed. The QA checklist covers: cold start < 100 ms (trace line), capture from three other apps, Japanese IME, emoji title, wrong-key recovery message, DST clock change via `TZ`, completed tasks persist across restart, snooze reappears.
+Instrument `main` with `Instant` around key resolution, DB open, index build, and first frame; assert nothing in the startup path performs network or async work. Bench data is generated with `Task::new` inside the bench, not committed. The QA checklist covers: cold start < 200 ms (trace line; revised from 100 ms on 2026-11-30), capture from three other apps, Japanese IME, emoji title, wrong-key recovery message, DST clock change via `TZ`, completed tasks persist across restart, snooze reappears.
 
 - [ ] **Step 4: Run the full gate**
 

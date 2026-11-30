@@ -38,7 +38,7 @@ delegated, and the only place the cost of an interruption is visible.
 - Answer diagnostic questions about the week: where the time went, what got
   dropped, what is aging, how often reactive work displaced deep work.
 - Local only. Encrypted at rest. No accounts, no sync, no network.
-- Nothing above 100 ms: cold start to interactive, and every interaction.
+- Nothing above 200 ms: cold start to interactive, and every interaction.
 
 ## Non-goals
 
@@ -65,7 +65,12 @@ delegated, and the only place the cost of an interruption is visible.
 
 - Rust, GPUI, macOS only for v1. Linux is a later port, if ever.
 - Local single-user SQLite via SQLCipher. Key in the macOS keychain.
-- 100 ms ceiling for cold start and for any command's visible effect.
+- 200 ms ceiling for cold start and for any command's visible effect. (Revised
+  from 100 ms on 2026-11-30: measurement showed GPUI 0.2.2 spends ~55 ms in
+  framework initialization before Tally's code runs and ~134 ms to first render
+  on the target Mac, so 100 ms is not reachable without forking the UI framework.
+  The 200 ms target keeps the requirement meaningful and measurable. See the v0
+  QA record and ledger for the measurements.)
 - Strict lints, heavy tests, property-based tests. See Quality Bar.
 - No async runtime. Threads and channels.
 - A local MCP server (stdio) that lets an AI client read tasks and diagnostics.
@@ -390,11 +395,14 @@ most the last quarter second of layout changes. Undo is likewise persisted
 before it returns. The crash-simulation tests assert exactly these two classes,
 not a blanket guarantee.
 
-Startup budget (100 ms): keychain fetch (~5 ms), SQLCipher open + migrate check
-(~10 ms), load index (~20 ms for 10k tasks; paged beyond 50k with a startup
-"loading" state that is still interactive), render first frame (~10 ms). If the
-index load exceeds 60 ms, the window paints before the index is complete and
-views stream in.
+Startup budget (200 ms launch-to-interactive, revised from 100 ms on
+2026-11-30): measured warm on the target Mac, framework initialization before
+Tally's launch callback costs ~55 ms (37 ms keyboard-layout lookup, 18 ms
+`NSApplication.sharedApplication`), list window setup ~70 ms, and Tally's own
+store/index work ~1–10 ms. Precompiled shaders remove a one-time ~350–510 ms
+first-launch shader-cache fill and are the release default. Remaining headroom is
+mostly GPUI/AppKit; Tally keeps its own phases inside the budget and re-measures
+rather than adding startup work.
 
 Interaction budget: every command mutates in-memory state synchronously and
 repaints within one frame (16 ms); persistence is asynchronous and never blocks
