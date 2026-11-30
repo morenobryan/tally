@@ -103,6 +103,14 @@ pub enum DomainError {
     #[error("a block with planned tasks cannot be deleted")]
     BlockNotEmpty,
 
+    /// A block would shrink below the minutes already planned into it.
+    #[error("a block cannot be shrunk below the work already planned into it")]
+    BlockTooSmall,
+
+    /// The proposal no longer fits the day's blocks and must be recomputed.
+    #[error("the day plan changed; recompute the proposal")]
+    PlanStale,
+
     /// A command tried to use an archived project.
     #[error("that project is archived")]
     ArchivedProject,

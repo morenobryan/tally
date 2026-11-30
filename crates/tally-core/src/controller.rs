@@ -398,9 +398,11 @@ impl<S: TaskSink> Controller<S> {
     /// entity, [`DomainError::ArchivedProject`] when a command targets an
     /// archived project, [`DomainError::SectionProjectMismatch`] when a section
     /// belongs to another project, [`DomainError::BlockNotEmpty`] when a
-    /// populated block is deleted, [`DomainError::InvalidBlockTime`] or
-    /// [`DomainError::BlocksOverlap`] when a block interval is refused, and
-    /// [`DomainError::Persistence`] when the sink fails.
+    /// populated block is deleted, [`DomainError::BlockTooSmall`] when a move
+    /// would shrink a block below its planned minutes,
+    /// [`DomainError::InvalidBlockTime`] or [`DomainError::BlocksOverlap`] when
+    /// a block interval is refused, [`DomainError::PlanStale`] when a proposal
+    /// no longer fits, and [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
         match cmd {
@@ -530,14 +532,19 @@ impl<S: TaskSink> Controller<S> {
     ///
     /// Only active tasks that have no block and are not snoozed into the
     /// future are candidates. Inbox and waiting tasks are never proposed.
+    /// Blocks start with the minutes already committed by planned tasks, so the
+    /// proposal never overfills a partially planned block.
+    ///
     /// Project starvation is measured from the most recent block for the
-    /// task's project on or before `date`.
+    /// task's project on or before `date`. A project that has never had a block
+    /// receives no starvation bonus.
     #[must_use]
     pub fn proposal(&self, date: LocalDate) -> DayProposal {
         let now = self.now();
         let candidates = self.planning_candidates(now);
         let idle_days = self.project_idle_days(date);
-        planner::propose(&candidates, &self.blocks, date, now, &idle_days)
+        let used_min = self.planned_minutes();
+        planner::propose(&candidates, &self.blocks, date, now, &idle_days, &used_min)
     }
 
     /// Returns the number of started active tasks and the configured cap.
@@ -597,8 +604,27 @@ impl<S: TaskSink> Controller<S> {
             .collect()
     }
 
+    /// Returns the minutes already committed to each block by planned tasks.
+    fn planned_minutes(&self) -> HashMap<BlockId, u16> {
+        let mut used: HashMap<BlockId, u16> = HashMap::new();
+        for task in self.index.query(&all_tasks_query(self.now())) {
+            let Some(block_id) = task.block_id else {
+                continue;
+            };
+            let minutes = task
+                .estimate_min
+                .unwrap_or_else(|| task.kind.default_estimate_min());
+            let entry = used.entry(block_id).or_insert(0);
+            *entry = entry.saturating_add(minutes);
+        }
+        used
+    }
+
     /// Returns whole days since each project last had a block on or before
     /// `date`, for every project that has at least one such block.
+    ///
+    /// A project that has never had a block is absent from the map and receives
+    /// no starvation bonus.
     fn project_idle_days(&self, date: LocalDate) -> HashMap<ProjectId, u32> {
         let mut latest: HashMap<ProjectId, LocalDate> = HashMap::new();
         for block in &self.blocks {
@@ -624,23 +650,32 @@ impl<S: TaskSink> Controller<S> {
 
     /// Builds the assignments and orders for one day's proposal.
     ///
-    /// Tasks already planned into a block keep their slots and minutes, so the
-    /// accepted plan never exceeds a block's capacity or reuses an order.
-    fn plan_assignments(&self, date: LocalDate) -> Vec<(TaskId, BlockId, u16)> {
+    /// Tasks already planned into a block keep their slots and minutes. If a
+    /// proposal item no longer fits after recomputation, the plan is stale and
+    /// nothing is written.
+    fn plan_assignments(
+        &self,
+        date: LocalDate,
+    ) -> Result<Vec<(TaskId, BlockId, u16)>, DomainError> {
         let proposal = self.proposal(date);
         let mut assignments = Vec::new();
         for block in &proposal.blocks {
-            assignments.extend(self.assignments_for(block));
+            assignments.extend(self.assignments_for(block)?);
         }
-        assignments
+        Ok(assignments)
     }
 
-    /// Returns the proposal items in `block` that still fit its remaining
-    /// capacity, ordered after any tasks already planned into it.
+    /// Returns the proposal items in `block` ordered after any tasks already
+    /// planned into it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::PlanStale`] when the proposal items no longer fit
+    /// the block's remaining capacity.
     fn assignments_for(
         &self,
         block: &crate::planner::BlockProposal,
-    ) -> Vec<(TaskId, BlockId, u16)> {
+    ) -> Result<Vec<(TaskId, BlockId, u16)>, DomainError> {
         let mut used_min: u16 = 0;
         let mut next_order: u16 = 0;
         for task in self.index.query(&all_tasks_query(self.now())) {
@@ -655,17 +690,23 @@ impl<S: TaskSink> Controller<S> {
                 next_order = next_order.max(order.saturating_add(1));
             }
         }
-        let mut remaining = block.capacity_min.saturating_sub(used_min);
-        let mut assignments = Vec::new();
+        let proposed_min = block
+            .items
+            .iter()
+            .try_fold(0_u16, |total, item| total.checked_add(item.minutes))
+            .ok_or(DomainError::PlanStale)?;
+        let total = used_min
+            .checked_add(proposed_min)
+            .ok_or(DomainError::PlanStale)?;
+        if total > block.capacity_min {
+            return Err(DomainError::PlanStale);
+        }
+        let mut assignments = Vec::with_capacity(block.items.len());
         for item in &block.items {
-            if item.minutes > remaining {
-                continue;
-            }
-            remaining -= item.minutes;
             assignments.push((item.task_id, block.block_id, next_order));
             next_order = next_order.saturating_add(1);
         }
-        assignments
+        Ok(assignments)
     }
 
     /// Writes every assignment and the plan event in one sink call, then
@@ -711,7 +752,7 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn accept_plan(&mut self, date: LocalDate, now: Timestamp) -> Result<Change, DomainError> {
-        let assignments = self.plan_assignments(date);
+        let assignments = self.plan_assignments(date)?;
         self.commit_plan(date, &assignments, now)
     }
 
@@ -721,11 +762,14 @@ impl<S: TaskSink> Controller<S> {
         };
         let date = block.date;
         let proposal = self.proposal(date);
-        let assignments: Vec<(TaskId, BlockId, u16)> = proposal
+        let assignments = match proposal
             .blocks
             .iter()
             .find(|candidate| candidate.block_id == block_id)
-            .map_or_else(Vec::new, |candidate| self.assignments_for(candidate));
+        {
+            Some(candidate) => self.assignments_for(candidate)?,
+            None => Vec::new(),
+        };
         self.commit_plan(date, &assignments, now)
     }
 
@@ -808,6 +852,10 @@ impl<S: TaskSink> Controller<S> {
         let before = entity_snapshot(current);
         let mut moved = current.clone();
         moved.set_times(start_min, end_min)?;
+        let committed = self.planned_minutes().get(&id).copied().unwrap_or(0);
+        if moved.duration_min() < committed {
+            return Err(DomainError::BlockTooSmall);
+        }
         let event = entity_event(
             EventKind::BlockMoved,
             now,
@@ -2674,6 +2722,59 @@ mod tests {
     }
 
     #[test]
+    fn accept_plan_places_work_in_an_empty_block_instead_of_dropping_it() {
+        let day = date(2026, 11, 25);
+        let first_block = block_on(day, 540, 600, BlockKind::Deep);
+        let empty_block = block_on(day, 660, 720, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(first_block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P1, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![planned.clone(), loose.clone()],
+            vec![first_block.clone(), empty_block.clone()],
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks.len(), 2);
+        assert_eq!(proposal.blocks[0].used_min, 45);
+        assert_eq!(proposal.blocks[0].items.len(), 0);
+        assert_eq!(proposal.blocks[1].items.len(), 1);
+        assert_eq!(proposal.blocks[1].items[0].task_id, loose.id);
+        assert_eq!(proposal.unplanned.len(), 0);
+
+        assert_eq!(
+            c.dispatch(Command::AcceptPlan { date: day }).unwrap(),
+            Change::PlanAccepted(day)
+        );
+        assert_eq!(c.get(loose.id).unwrap().block_id, Some(empty_block.id));
+        assert_eq!(c.get(loose.id).unwrap().planned_order, Some(0));
+        assert_eq!(c.get(planned.id).unwrap().block_id, Some(first_block.id));
+        assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn a_proposal_item_that_no_longer_fits_is_stale() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+        let stale = crate::planner::BlockProposal {
+            block_id: block.id,
+            items: vec![crate::planner::ProposalItem {
+                task_id: TaskId::new(),
+                minutes: 60,
+                explanation: String::new(),
+            }],
+            used_min: 0,
+            capacity_min: 30,
+            oversized: Vec::new(),
+        };
+
+        assert_eq!(c.assignments_for(&stale), Err(DomainError::PlanStale));
+    }
+
+    #[test]
     fn accept_plan_fills_only_the_remaining_room_and_never_reuses_a_slot() {
         let day = date(2026, 11, 25);
         let deep = block_on(day, 540, 600, BlockKind::Deep);
@@ -2871,8 +2972,7 @@ mod tests {
             Change::BlockMoved(morning.id)
         );
         let moved = c.blocks(day);
-        let times = (moved[0].start_min, moved[0].end_min);
-        assert_eq!(times, (600, 660));
+        assert_eq!((moved[0].start_min, moved[0].end_min), (600, 660));
         assert_eq!(
             c.sink().block(morning.id).map(|block| block.start_min),
             Some(600)
@@ -2899,8 +2999,43 @@ mod tests {
             }),
             Err(DomainError::BlocksOverlap)
         );
-        assert_eq!(times, (600, 660));
+        let unchanged = c.blocks(day);
+        assert_eq!((unchanged[0].start_min, unchanged[0].end_min), (600, 660));
         assert_eq!(c.sink().events().len(), events);
+    }
+
+    #[test]
+    fn move_block_cannot_shrink_below_planned_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let mut c = controller_with_blocks(vec![planned], vec![block.clone()]);
+        let events = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
+            }),
+            Err(DomainError::BlockTooSmall)
+        );
+        let unchanged = c.blocks(day);
+        assert_eq!((unchanged[0].start_min, unchanged[0].end_min), (540, 600));
+        assert_eq!(c.sink().events().len(), events);
+
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 600,
+                end_min: 660,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
     }
 
     #[test]
@@ -2996,6 +3131,15 @@ mod tests {
             "unexpected explanation: {}",
             proposal.unplanned[0].explanation
         );
+    }
+
+    #[test]
+    fn start_from_none_stamps_activation() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(c.get(id).unwrap().activated_at, None);
+
+        c.dispatch(Command::Start(id)).unwrap();
+        assert_eq!(c.get(id).unwrap().activated_at, Some(test_clock().now));
     }
 
     #[test]

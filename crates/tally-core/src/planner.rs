@@ -290,7 +290,9 @@ pub struct BlockProposal {
     pub block_id: BlockId,
     /// Tasks placed in the block, in planner order.
     pub items: Vec<ProposalItem>,
-    /// Minutes committed to [`BlockProposal::items`], never above
+    /// Minutes committed to the block, including occupancy supplied to
+    /// [`propose`] before this proposal. For an empty supplied map this is the
+    /// sum of [`BlockProposal::items`], never above
     /// [`BlockProposal::capacity_min`].
     pub used_min: u16,
     /// The block's whole length in minutes.
@@ -336,6 +338,11 @@ pub const fn task_fits(task: &Task, block: &Block) -> bool {
 /// are not snoozed). `today` and `now` are forwarded to [`score_task`].
 ///
 /// Only blocks on `today` are filled; a block on another date is ignored.
+/// `used_min` supplies the minutes already committed to each block by tasks
+/// the caller does not pass in `tasks` (for example tasks already planned).
+/// Those minutes count against the block's capacity from the start and are
+/// included in [`BlockProposal::used_min`].
+///
 /// Blocks are visited in start, end, and id order. For each block the remaining
 /// compatible tasks are scored against that block and sorted by [`sort_key`];
 /// the planner then walks that order and places each task whose estimate still
@@ -362,6 +369,7 @@ pub fn propose<S: BuildHasher>(
     today: LocalDate,
     now: Timestamp,
     project_idle_days: &HashMap<ProjectId, u32, S>,
+    used_min: &HashMap<BlockId, u16, S>,
 ) -> DayProposal {
     // One candidate per task id; the first occurrence wins.
     let mut seen: HashSet<TaskId> = HashSet::new();
@@ -380,7 +388,7 @@ pub fn propose<S: BuildHasher>(
 
     for block in ordered_blocks {
         let capacity_min = block.duration_min();
-        let mut used_min: u16 = 0;
+        let mut used_min = used_min.get(&block.id).copied().unwrap_or(0);
         let mut items = Vec::new();
         let mut oversized = Vec::new();
         let mut oversized_ids: HashSet<TaskId> = HashSet::new();
@@ -1077,7 +1085,14 @@ mod tests {
     fn capacity_is_never_exceeded() {
         let block = block_at(540, 600, BlockKind::Deep);
         let tasks = vec![deep_task(90), deep_task(45), deep_task(15)];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert!(proposal.blocks[0].used_min <= 60);
         assert_eq!(proposal.blocks[0].used_min, 60);
         assert_eq!(proposal.blocks[0].capacity_min, 60);
@@ -1086,10 +1101,54 @@ mod tests {
     }
 
     #[test]
+    fn supplied_used_minutes_reduce_the_remaining_room() {
+        let block = block_at(540, 600, BlockKind::Deep);
+        let small = deep_task(15);
+        let large = deep_task(30);
+        let mut used = HashMap::new();
+        used.insert(block.id, 45);
+
+        let proposal = propose(
+            &[&small, &large],
+            std::slice::from_ref(&block),
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &used,
+        );
+        assert_eq!(proposal.blocks[0].items.len(), 1);
+        assert_eq!(proposal.blocks[0].items[0].task_id, small.id);
+        assert_eq!(proposal.blocks[0].used_min, 60);
+        assert_eq!(proposal.blocks[0].oversized.len(), 0);
+        assert_eq!(proposal.unplanned.len(), 1);
+        assert_eq!(proposal.unplanned[0].task_id, large.id);
+
+        let only_large = propose(
+            &[&large],
+            std::slice::from_ref(&block),
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &used,
+        );
+        assert_eq!(only_large.blocks[0].items.len(), 0);
+        assert_eq!(only_large.blocks[0].used_min, 45);
+        assert_eq!(only_large.unplanned.len(), 1);
+        assert_eq!(only_large.unplanned[0].task_id, large.id);
+    }
+
+    #[test]
     fn deep_tasks_are_not_offered_to_reactive_blocks() {
         let reactive = block_at(660, 720, BlockKind::Reactive);
         let tasks = vec![deep_task(30)];
-        let proposal = propose(&refs(&tasks), &[reactive], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[reactive],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].items.len(), 0);
         assert_eq!(proposal.unplanned.len(), 1);
         assert_eq!(proposal.unplanned[0].task_id, tasks[0].id);
@@ -1123,7 +1182,14 @@ mod tests {
             task_of_kind(Kind::Reactive, Some(15)),
             task_of_kind(Kind::Admin, Some(30)),
         ];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].items.len(), 3);
         assert_eq!(proposal.blocks[0].used_min, 75);
         assert_eq!(proposal.unplanned.len(), 0);
@@ -1137,7 +1203,14 @@ mod tests {
             prioritized(deep_task(30), Priority::P2),
             prioritized(deep_task(90), Priority::P3),
         ];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].used_min, 45);
         assert_eq!(proposal.blocks[0].items.len(), 1);
         assert_eq!(proposal.blocks[0].oversized, vec![(tasks[2].id, 90)]);
@@ -1154,7 +1227,14 @@ mod tests {
             prioritized(deep_task(30), Priority::P2),
             prioritized(deep_task(30), Priority::P1),
         ];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].items.len(), 1);
         assert_eq!(proposal.blocks[0].items[0].task_id, tasks[2].id);
         let unplanned: Vec<_> = proposal.unplanned.iter().map(|item| item.task_id).collect();
@@ -1182,6 +1262,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(proposal.blocks[0].block_id, first.id);
         assert_eq!(proposal.blocks[0].items.len(), 1);
@@ -1197,6 +1278,7 @@ mod tests {
             &[evening.clone(), morning.clone()],
             TODAY,
             ts(1),
+            &HashMap::new(),
             &HashMap::new(),
         );
         let ids: Vec<_> = proposal.blocks.iter().map(|block| block.block_id).collect();
@@ -1222,6 +1304,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(proposal.blocks.len(), 0);
         assert_eq!(proposal.unplanned.len(), 1);
@@ -1239,6 +1322,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(proposal.blocks[0].items.len(), 1);
         assert_eq!(proposal.blocks[0].used_min, 30);
@@ -1251,6 +1335,7 @@ mod tests {
             std::slice::from_ref(&block),
             TODAY,
             ts(1),
+            &HashMap::new(),
             &HashMap::new(),
         );
         assert_eq!(proposal.blocks[0].items.len(), 0);
@@ -1280,6 +1365,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(proposal.blocks[0].items.len(), 1);
         assert_eq!(proposal.blocks[0].used_min, 45);
@@ -1293,7 +1379,14 @@ mod tests {
     fn an_explicit_zero_estimate_is_a_zero_minute_item() {
         let block = block_at(540, 560, BlockKind::Deep);
         let tasks = vec![deep_task(0)];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].items.len(), 1);
         assert_eq!(proposal.blocks[0].items[0].minutes, 0);
         assert_eq!(proposal.blocks[0].used_min, 0);
@@ -1303,7 +1396,14 @@ mod tests {
     fn placed_items_carry_the_top_reasons() {
         let block = block_at(540, 600, BlockKind::Deep);
         let tasks = vec![prioritized(deep_task(30), Priority::P1)];
-        let proposal = propose(&refs(&tasks), &[block], TODAY, ts(1), &HashMap::new());
+        let proposal = propose(
+            &refs(&tasks),
+            &[block],
+            TODAY,
+            ts(1),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(proposal.blocks[0].items[0].minutes, 30);
         assert_eq!(proposal.blocks[0].items[0].explanation, "P1");
     }
@@ -1321,6 +1421,7 @@ mod tests {
             std::slice::from_ref(&block),
             TODAY,
             ts(1),
+            &HashMap::new(),
             &HashMap::new(),
         );
         assert!(
@@ -1349,6 +1450,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(proposal.blocks[0].oversized, vec![(tasks[0].id, 90)]);
         assert_eq!(proposal.blocks[1].items[0].task_id, tasks[0].id);
@@ -1371,6 +1473,7 @@ mod tests {
             TODAY,
             ts(1),
             &HashMap::new(),
+            &HashMap::new(),
         );
         let reversed_tasks: Vec<&Task> = tasks.iter().rev().collect();
         let backward = propose(
@@ -1378,6 +1481,7 @@ mod tests {
             &[afternoon, morning],
             TODAY,
             ts(1),
+            &HashMap::new(),
             &HashMap::new(),
         );
         assert_eq!(forward, backward);
@@ -1632,7 +1736,7 @@ mod tests {
             tasks in task_vec_strategy(),
             blocks in block_vec_strategy(),
         ) {
-            let proposal = propose(&refs(&tasks), &blocks, TODAY, ts(NOW_MS), &HashMap::new());
+            let proposal = propose(&refs(&tasks), &blocks, TODAY, ts(NOW_MS), &HashMap::new(), &HashMap::new());
             for block in &proposal.blocks {
                 prop_assert!(block.used_min <= block.capacity_min);
                 let source = blocks
@@ -1685,7 +1789,7 @@ mod tests {
             tasks in task_vec_strategy(),
             blocks in block_vec_strategy(),
         ) {
-            let forward = propose(&refs(&tasks), &blocks, TODAY, ts(NOW_MS), &HashMap::new());
+            let forward = propose(&refs(&tasks), &blocks, TODAY, ts(NOW_MS), &HashMap::new(), &HashMap::new());
             let reversed_tasks: Vec<&Task> = tasks.iter().rev().collect();
             let reversed_blocks: Vec<Block> = blocks.iter().rev().cloned().collect();
             let backward = propose(
@@ -1693,8 +1797,7 @@ mod tests {
                 &reversed_blocks,
                 TODAY,
                 ts(NOW_MS),
-                &HashMap::new(),
-            );
+                &HashMap::new(), &HashMap::new());
             prop_assert_eq!(forward, backward);
         }
     }
