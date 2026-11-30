@@ -190,6 +190,7 @@ pub struct FakeResolver {
     /// Identifier of the section registered by [`FakeResolver::with`].
     pub section_id: SectionId,
     projects: Vec<(String, ProjectId)>,
+    archived_projects: Vec<ProjectId>,
     sections: Vec<(String, SectionId, ProjectId)>,
 }
 
@@ -207,6 +208,7 @@ impl FakeResolver {
             project_id: ProjectId::new(),
             section_id: SectionId::new(),
             projects: Vec::new(),
+            archived_projects: Vec::new(),
             sections: Vec::new(),
         }
     }
@@ -235,10 +237,33 @@ impl FakeResolver {
         resolver
     }
 
+    /// Builds a resolver whose only project is archived.
+    ///
+    /// The project and its section are registered but hidden, so both resolve
+    /// as absent and the section reports no owner.
+    #[must_use]
+    pub fn with_archived_project(project: &str, section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let project_id = resolver.add_archived_project(project);
+        let section_id = resolver.add_section(section, project_id);
+        resolver.project_id = project_id;
+        resolver.section_id = section_id;
+        resolver
+    }
+
     /// Registers a project and returns its identifier.
     pub fn add_project(&mut self, name: &str) -> ProjectId {
         let id = ProjectId::new();
         self.projects.push((name.to_lowercase(), id));
+        id
+    }
+
+    /// Registers an archived project and returns its identifier.
+    ///
+    /// Its sections remain registered but resolve as absent, matching R7.
+    pub fn add_archived_project(&mut self, name: &str) -> ProjectId {
+        let id = self.add_project(name);
+        self.archived_projects.push(id);
         id
     }
 
@@ -256,7 +281,7 @@ impl NameResolver for FakeResolver {
         let mut matches = self
             .projects
             .iter()
-            .filter(|(candidate, _)| candidate == &folded)
+            .filter(|(candidate, id)| candidate == &folded && !self.archived_projects.contains(id))
             .map(|(_, id)| *id);
         unique(&mut matches)
     }
@@ -267,7 +292,9 @@ impl NameResolver for FakeResolver {
             .sections
             .iter()
             .filter(|(candidate, _, owner)| {
-                candidate == &folded && project.is_none_or(|wanted| *owner == wanted)
+                candidate == &folded
+                    && project.is_none_or(|wanted| *owner == wanted)
+                    && !self.archived_projects.contains(owner)
             })
             .map(|(_, id, _)| *id);
         unique(&mut matches)
@@ -278,6 +305,7 @@ impl NameResolver for FakeResolver {
             .iter()
             .find(|(_, candidate, _)| *candidate == id)
             .map(|(_, _, project)| *project)
+            .filter(|project| !self.archived_projects.contains(project))
     }
 }
 

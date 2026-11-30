@@ -43,22 +43,28 @@ pub enum Resolved<T> {
 /// Resolves `@project` and `#section` names while keeping capture pure.
 ///
 /// Implementations compare names the same way the store does: by Unicode
-/// lowercase. Archived projects should resolve as [`Resolved::NotFound`] so
-/// capture cannot file work into a retired project.
+/// lowercase. Anything belonging to an archived project — the project itself or
+/// a section inside it — must resolve as absent so capture cannot file work
+/// into a retired project.
 pub trait NameResolver {
     /// Resolves a project name.
+    ///
+    /// An archived project resolves as [`Resolved::NotFound`].
     fn project(&self, name: &str) -> Resolved<ProjectId>;
 
     /// Resolves a section name, optionally scoped to `project`.
     ///
     /// Without a project the name must identify one section across every
     /// project; with a project only that project's sections are considered.
+    /// A section owned by an archived project resolves as
+    /// [`Resolved::NotFound`].
     fn section(&self, name: &str, project: Option<ProjectId>) -> Resolved<SectionId>;
 
-    /// Returns the project owning `id`, or `None` when `id` is unknown.
+    /// Returns the active project owning `id`.
     ///
-    /// Capture uses this when a `#section` token appears without `@project`:
-    /// the task still needs its section's project.
+    /// Returns `None` when `id` is unknown or its project is archived. Capture
+    /// uses this when a `#section` token appears without `@project`: the task
+    /// still needs its section's project.
     fn section_project(&self, id: SectionId) -> Option<ProjectId>;
 }
 
@@ -81,12 +87,12 @@ pub struct CaptureDraft {
     pub deadline_on: Option<LocalDate>,
 }
 
-/// A parsed capture plus any marker tokens the grammar did not understand.
+/// A parsed capture plus any sigil tokens the grammar did not understand.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CaptureParse {
     /// The draft built from everything the grammar recognized.
     pub draft: CaptureDraft,
-    /// Marker tokens left in the title, in input order.
+    /// Sigil tokens left in the title, in input order.
     pub rejected: Vec<String>,
 }
 
@@ -186,14 +192,23 @@ pub fn parse_capture(
 
     // Every section is resolved against the `@project` token, never against a
     // project inferred from an earlier section. The last section to resolve
-    // wins, matching the parser's last-token-wins rule.
+    // wins, matching the parser's last-token-wins rule. The resolver must also
+    // agree about the section's owner: a missing or mismatched owner would let
+    // a section from an archived (or another) project through, so such a
+    // token stays in the title and is rejected.
     let mut section_project = None;
     for (index, name) in sections {
-        if let Resolved::Unique(id) = resolver.section(name, project_id) {
-            section_id = Some(id);
-            consumed.insert(index);
-            section_project = resolver.section_project(id);
+        let Resolved::Unique(id) = resolver.section(name, project_id) else {
+            continue;
+        };
+        let owner = resolver.section_project(id);
+        let consistent = project_id.map_or_else(|| owner.is_some(), |wanted| owner == Some(wanted));
+        if !consistent {
+            continue;
         }
+        section_id = Some(id);
+        consumed.insert(index);
+        section_project = owner;
     }
 
     let mut words = Vec::new();
@@ -232,7 +247,8 @@ pub fn parse_capture(
     })
 }
 
-/// Returns whether `token` begins with a sigil or a reserved marker.
+/// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`) or
+/// an entity sigil (`@` for a project, `#` for a section).
 fn is_marker_token(token: &str) -> bool {
     token
         .chars()
@@ -307,11 +323,34 @@ fn parse_iso_date(s: &str) -> Option<LocalDate> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureParse, parse_capture};
+    use super::{CaptureParse, NameResolver, Resolved, parse_capture};
+    use crate::entities::{ProjectId, SectionId};
     use crate::error::DomainError;
     use crate::task::{Kind, Priority};
     use crate::test_support::{FakeResolver, date};
     use proptest::prelude::*;
+
+    /// A resolver that returns a section whose owner does not match the
+    /// capture's project, exercising the parser's consistency guard.
+    struct FixedSection {
+        project: ProjectId,
+        section: SectionId,
+        owner: Option<ProjectId>,
+    }
+
+    impl NameResolver for FixedSection {
+        fn project(&self, _name: &str) -> Resolved<ProjectId> {
+            Resolved::Unique(self.project)
+        }
+
+        fn section(&self, _name: &str, _project: Option<ProjectId>) -> Resolved<SectionId> {
+            Resolved::Unique(self.section)
+        }
+
+        fn section_project(&self, _id: SectionId) -> Option<ProjectId> {
+            self.owner
+        }
+    }
 
     fn parsed(input: &str) -> CaptureParse {
         let resolver = FakeResolver::empty();
@@ -520,6 +559,65 @@ mod tests {
         assert_eq!(p.draft.title, "plan q1 @work");
         assert_eq!(p.draft.project_id, None);
         assert_eq!(p.rejected, vec!["@work".to_string()]);
+    }
+
+    #[test]
+    fn section_in_an_archived_project_is_rejected() {
+        let r = FakeResolver::with_archived_project("Old", "Ops");
+        // The resolver hides both the archived project and its sections.
+        assert_eq!(r.project("Old"), Resolved::NotFound);
+        assert_eq!(r.section("Ops", None), Resolved::NotFound);
+        assert_eq!(r.section_project(r.section_id), None);
+
+        let p = parse_capture("plan q1 #ops", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "plan q1 #ops");
+        assert_eq!(p.draft.project_id, None);
+        assert_eq!(p.draft.section_id, None);
+        assert_eq!(p.rejected, vec!["#ops".to_string()]);
+    }
+
+    #[test]
+    fn section_in_another_project_is_rejected_and_the_project_kept() {
+        let mut r = FakeResolver::empty();
+        let alpha = r.add_project("Alpha");
+        let beta = r.add_project("Beta");
+        r.add_section("Ops", alpha);
+
+        let p = parse_capture("plan @beta #ops", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, Some(beta));
+        assert_eq!(p.draft.section_id, None);
+        assert_eq!(p.draft.title, "plan #ops");
+        assert_eq!(p.rejected, vec!["#ops".to_string()]);
+    }
+
+    #[test]
+    fn section_without_a_consistent_owner_is_rejected() {
+        let project = ProjectId::new();
+        let section = SectionId::new();
+
+        // An unscoped section must name an owner.
+        let r = FixedSection {
+            project,
+            section,
+            owner: None,
+        };
+        let p = parse_capture("plan #ops", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, None);
+        assert_eq!(p.draft.section_id, None);
+        assert_eq!(p.draft.title, "plan #ops");
+        assert_eq!(p.rejected, vec!["#ops".to_string()]);
+
+        // A scoped section must be owned by the named project.
+        let r = FixedSection {
+            project,
+            section,
+            owner: Some(ProjectId::new()),
+        };
+        let p = parse_capture("plan @work #ops", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, Some(project));
+        assert_eq!(p.draft.section_id, None);
+        assert_eq!(p.draft.title, "plan #ops");
+        assert_eq!(p.rejected, vec!["#ops".to_string()]);
     }
 
     #[test]
