@@ -43,14 +43,15 @@ impl RawEntry {
 
 /// Appends `entry` as the newest journal entry and prunes the journal.
 ///
-/// The store owns `seq`; the value on `entry` is ignored. Any entry still on
-/// the redo side is deleted first, because a new command invalidates redo.
+/// The store owns `seq`; the value on `entry` is ignored and the returned copy
+/// carries the assigned sequence. Any entry still on the redo side is deleted
+/// first, because a new command invalidates redo.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Corrupt`] when an operation cannot be serialized, and
 /// [`StoreError::Sqlite`] when any statement fails; nothing is kept.
-pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<(), StoreError> {
+pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, StoreError> {
     let undo_json = encode_ops(&entry.undo_ops, "undo_json")?;
     let redo_json = encode_ops(&entry.redo_ops, "redo_json")?;
     let tx = conn.unchecked_transaction()?;
@@ -75,25 +76,43 @@ pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<(), StoreError>
     )?;
     prune(&tx)?;
     tx.commit()?;
-    Ok(())
+    let mut stored = entry.clone();
+    stored.seq = seq;
+    Ok(stored)
 }
 
-/// Returns up to `limit` journal entries, newest first.
+/// Returns up to `limit` decodable journal entries, newest first.
+///
+/// A row that cannot be decoded is skipped and reported on stderr, so one stale
+/// entry cannot make the rest of the journal unreadable. The limit applies to
+/// the entries actually returned.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::Corrupt`] when a stored entry cannot be decoded, and
-/// [`StoreError::Sqlite`] when the query fails.
+/// Returns [`StoreError::Sqlite`] when the query or row read fails.
 pub fn undo_entries(conn: &Connection, limit: usize) -> Result<Vec<UndoEntry>, StoreError> {
-    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(
         "SELECT id, seq, at, label, undo_json, redo_json, undone FROM undo_log \
-         ORDER BY seq DESC LIMIT ?1",
+         ORDER BY seq DESC",
     )?;
-    let rows = stmt.query_map([limit], RawEntry::from_row)?;
+    let rows = stmt.query_map([], RawEntry::from_row)?;
     let mut entries = Vec::new();
     for row in rows {
-        entries.push(decode_entry(row?)?);
+        let raw = row?;
+        let id = raw.id.clone();
+        let seq = raw.seq;
+        match decode_entry(raw) {
+            Ok(entry) => entries.push(entry),
+            Err(error) => {
+                eprintln!("tally-store: skipping undecodable undo entry {id} (seq {seq}): {error}");
+            }
+        }
+        if entries.len() == limit {
+            break;
+        }
     }
     Ok(entries)
 }
@@ -115,7 +134,15 @@ pub fn mark_undone(conn: &Connection, id: UndoId, undone: bool) -> Result<(), St
     Ok(())
 }
 
-/// Applies every operation in `ops`, in order, in one transaction.
+/// Applies every operation in `ops`, in one transaction.
+///
+/// Operations are grouped and applied in this order regardless of where they
+/// appear in `ops`: task deletes, block deletes, held deletes, block restores,
+/// task restores, held restores, then setting restores. Within a group the
+/// caller's relative order is preserved. Deletes run before restores, blocks
+/// are restored before the tasks that name them, and a restored task therefore
+/// requires its block either to exist already or to be restored in the same
+/// batch.
 ///
 /// # Errors
 ///
@@ -123,18 +150,74 @@ pub fn mark_undone(conn: &Connection, id: UndoId, undone: bool) -> Result<(), St
 /// dropped without committing, so no operation in the batch is kept.
 pub fn apply_ops(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
-    for op in ops {
-        apply_op(&tx, op)?;
+    apply_ops_in(&tx, ops)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Applies `ops` and sets `id`'s `undone` flag in one transaction.
+///
+/// This is the undo/redo path: the row changes and the journal move land
+/// together or not at all. A missing journal entry rolls the batch back.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when the entry does not exist, any error an
+/// operation reports, or [`StoreError::Sqlite`] when the write fails; nothing
+/// is kept.
+pub fn apply_ops_and_mark(
+    conn: &mut Connection,
+    id: UndoId,
+    undone: bool,
+    ops: &[UndoOp],
+) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    apply_ops_in(&tx, ops)?;
+    let changed = tx.execute(
+        "UPDATE undo_log SET undone = ?1 WHERE id = ?2",
+        params![i64::from(undone), id.to_string()],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound { id: id.to_string() });
     }
     tx.commit()?;
     Ok(())
 }
 
-/// Applies one operation on a connection inside `apply_ops`' transaction.
+/// One predicate selecting a phase of [`apply_ops_in`].
+type Phase = fn(&UndoOp) -> bool;
+
+/// Phases in application order: deletes, then restores blocks → tasks → held →
+/// settings.
+const PHASES: [Phase; 7] = [
+    |op| matches!(op, UndoOp::DeleteTask(_)),
+    |op| matches!(op, UndoOp::DeleteBlock(_)),
+    |op| matches!(op, UndoOp::DeleteHeld(_)),
+    |op| matches!(op, UndoOp::RestoreBlock(_)),
+    |op| matches!(op, UndoOp::RestoreTask(_)),
+    |op| matches!(op, UndoOp::RestoreHeld(_)),
+    |op| matches!(op, UndoOp::RestoreSetting { .. }),
+];
+
+/// Applies `ops` in phase order on a connection inside a transaction.
+fn apply_ops_in(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
+    for in_phase in PHASES {
+        for op in ops.iter().filter(|op| in_phase(op)) {
+            apply_op(conn, op)?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies one operation on a connection inside an `apply_ops` transaction.
 fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
     match op {
         UndoOp::RestoreTask(task) => task_repo::upsert_task(conn, task),
         UndoOp::DeleteTask(id) => {
+            conn.execute(
+                "DELETE FROM held_items WHERE task_id = ?1",
+                [id.to_string()],
+            )?;
             conn.execute("DELETE FROM tasks WHERE id = ?1", [id.to_string()])?;
             Ok(())
         }
@@ -303,19 +386,20 @@ mod tests {
         pushed.undo_ops = ops;
         pushed.redo_ops = vec![UndoOp::DeleteTask(task.id)];
 
-        store.push_undo(&pushed).unwrap();
-
-        let mut expected = pushed;
+        let mut expected = pushed.clone();
         expected.seq = 1;
-        assert_eq!(store.undo_entries(10).unwrap(), vec![expected]);
+        let stored = store.push_undo(&pushed).unwrap();
+        assert_eq!(stored, expected);
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored]);
     }
 
     #[test]
     fn push_assigns_increasing_sequence_numbers_newest_first() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
-        store.push_undo(&entry("first")).unwrap();
-        store.push_undo(&entry("second")).unwrap();
+        let first = store.push_undo(&entry("first")).unwrap();
+        let second = store.push_undo(&entry("second")).unwrap();
+        assert_eq!((first.seq, second.seq), (1, 2));
 
         let entries = store.undo_entries(10).unwrap();
         assert_eq!(
@@ -404,6 +488,58 @@ mod tests {
             .apply_ops(&[UndoOp::RestoreHeld(changed.clone())])
             .unwrap();
         assert_eq!(store.held_items().unwrap(), vec![changed]);
+    }
+
+    #[test]
+    fn capture_undo_removes_a_held_row_and_redo_restores_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("captured while held", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+        let item = held(task.id);
+        store.insert_held(&item).unwrap();
+
+        store.apply_ops(&[UndoOp::DeleteTask(task.id)]).unwrap();
+
+        assert_eq!(store.get(&task.id).unwrap(), None);
+        assert_eq!(
+            store.held_items().unwrap(),
+            Vec::new(),
+            "capture undo stranded a held row"
+        );
+
+        // The redo side is RestoreHeld plus RestoreTask.
+        store
+            .apply_ops(&[
+                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreHeld(item.clone()),
+            ])
+            .unwrap();
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+        assert_eq!(store.held_items().unwrap(), vec![item]);
+    }
+
+    #[test]
+    fn blocks_are_restored_before_tasks_even_when_listed_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let b = block();
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        task.block_id = Some(b.id);
+        task.planned_order = Some(0);
+        task.updated_at = ts(2);
+
+        // Neither row exists yet, so only blocks-first ordering satisfies the
+        // task's block reference.
+        store
+            .apply_ops(&[
+                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreBlock(b.clone()),
+            ])
+            .unwrap();
+
+        assert_eq!(store.all_blocks().unwrap(), vec![b]);
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
     }
 
     #[test]
@@ -539,6 +675,80 @@ mod tests {
         assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
         assert_eq!(store.get_setting("wip_cap").unwrap().as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn apply_ops_and_mark_commits_rows_and_flag_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("undone", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+        let pushed = store.push_undo(&entry("capture")).unwrap();
+
+        store
+            .apply_ops_and_mark(pushed.id, true, &[UndoOp::DeleteTask(task.id)])
+            .unwrap();
+
+        assert_eq!(store.get(&task.id).unwrap(), None);
+        assert!(store.undo_entries(10).unwrap()[0].undone);
+    }
+
+    #[test]
+    fn apply_ops_and_mark_rolls_back_rows_and_flag_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("kept", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+        let pushed = store.push_undo(&entry("capture")).unwrap();
+        let mut invalid = task.clone();
+        invalid.planned_order = Some(1);
+        invalid.block_id = None;
+
+        let result = store.apply_ops_and_mark(
+            pushed.id,
+            true,
+            &[UndoOp::DeleteTask(task.id), UndoOp::RestoreTask(invalid)],
+        );
+
+        assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+        assert!(!store.undo_entries(10).unwrap()[0].undone);
+    }
+
+    #[test]
+    fn apply_ops_and_mark_rolls_back_when_the_journal_entry_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = Task::new("kept", ts(1)).unwrap();
+        store.insert(&task).unwrap();
+
+        let result = store.apply_ops_and_mark(UndoId::new(), true, &[UndoOp::DeleteTask(task.id)]);
+
+        assert!(matches!(result, Err(StoreError::NotFound { .. })));
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+    }
+
+    #[test]
+    fn undo_entries_skips_an_undecodable_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = TaskStore::open(&path, &[5u8; 32]).unwrap();
+        let valid = store.push_undo(&entry("valid")).unwrap();
+        drop(store);
+
+        let conn = crate::db::open(&path, &[5u8; 32]).unwrap();
+        conn.execute(
+            "INSERT INTO undo_log (id, seq, at, label, undo_json, redo_json, undone) \
+             VALUES (?1, ?2, ?3, 'corrupt', 'not json', '[]', 0)",
+            rusqlite::params![UndoId::new().to_string(), valid.seq + 1, ts(2).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = TaskStore::open(&path, &[5u8; 32]).unwrap();
+        assert_eq!(store.undo_entries(10).unwrap(), vec![valid.clone()]);
+        // The corrupt newest row must not consume the caller's limit.
+        assert_eq!(store.undo_entries(1).unwrap(), vec![valid]);
     }
 
     #[test]

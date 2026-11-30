@@ -467,22 +467,25 @@ impl TaskStore {
     ///
     /// The store assigns `seq`, clears any entries on the redo side, and
     /// deletes everything beyond the newest [`undo_repo::UNDO_LIMIT`] entries,
-    /// all in one transaction with the insert.
+    /// all in one transaction with the insert. The returned entry is the stored
+    /// copy with its assigned [`UndoEntry::seq`].
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::Sqlite`] when the journal cannot be written, or
     /// [`StoreError::Corrupt`] when an operation cannot be serialized.
-    pub fn push_undo(&self, entry: &UndoEntry) -> Result<(), StoreError> {
+    pub fn push_undo(&self, entry: &UndoEntry) -> Result<UndoEntry, StoreError> {
         undo_repo::push_undo(&self.conn, entry)
     }
 
-    /// Returns up to `limit` journal entries, newest first.
+    /// Returns up to `limit` decodable journal entries, newest first.
+    ///
+    /// Rows that cannot be decoded are skipped and reported on stderr, so one
+    /// stale entry cannot brick undo.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Corrupt`] when a stored entry cannot be decoded,
-    /// and [`StoreError::Sqlite`] when the query fails.
+    /// Returns [`StoreError::Sqlite`] when the query fails.
     pub fn undo_entries(&self, limit: usize) -> Result<Vec<UndoEntry>, StoreError> {
         undo_repo::undo_entries(&self.conn, limit)
     }
@@ -497,11 +500,15 @@ impl TaskStore {
         undo_repo::mark_undone(&self.conn, id, undone)
     }
 
-    /// Applies every operation in `ops`, in order, in one transaction.
+    /// Applies every operation in `ops` in the documented phase order, in one
+    /// transaction.
     ///
-    /// Any failure rolls the whole batch back. Missing rows are no-ops for the
-    /// delete variants, while [`UndoOp::RestoreTask`] and
-    /// [`UndoOp::RestoreBlock`] insert when the row is absent.
+    /// Deletes run first, then restores blocks → tasks → held → settings. A
+    /// restored task therefore requires its block to exist already or to be
+    /// restored in the same batch. Any failure rolls the whole batch back.
+    /// Missing rows are no-ops for the delete variants, while
+    /// [`UndoOp::RestoreTask`] and [`UndoOp::RestoreBlock`] insert when the row
+    /// is absent.
     ///
     /// # Errors
     ///
@@ -510,6 +517,26 @@ impl TaskStore {
     /// the batch is kept.
     pub fn apply_ops(&self, ops: &[UndoOp]) -> Result<(), StoreError> {
         undo_repo::apply_ops(&self.conn, ops)
+    }
+
+    /// Applies `ops` and moves `id` between the undo and redo sides in one
+    /// transaction.
+    ///
+    /// This is the undo/redo path. The row changes and the journal flag land
+    /// together; if an operation fails or `id` is missing, neither is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the entry does not exist, any
+    /// error an operation reports, or [`StoreError::Sqlite`] when the write
+    /// fails.
+    pub fn apply_ops_and_mark(
+        &mut self,
+        id: UndoId,
+        undone: bool,
+        ops: &[UndoOp],
+    ) -> Result<(), StoreError> {
+        undo_repo::apply_ops_and_mark(&mut self.conn, id, undone, ops)
     }
 }
 

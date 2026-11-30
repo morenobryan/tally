@@ -2198,17 +2198,16 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
         redo_ops: vec![UndoOp::DeleteTask(expected_task.id)],
         undone: false,
     };
-    store.push_undo(&entry).unwrap();
-    let mut expected = entry;
-    expected.seq = 1;
-    assert_eq!(store.undo_entries(10).unwrap(), vec![expected]);
+    let stored = store.push_undo(&entry).unwrap();
+    assert_eq!(stored.seq, 1);
+    assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
     drop(store);
 
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), 4);
     assert_eq!(reopened.all().unwrap(), vec![expected_task]);
     assert_eq!(reopened.all_blocks().unwrap(), vec![expected_block]);
-    assert_eq!(reopened.undo_entries(10).unwrap().len(), 1);
+    assert_eq!(reopened.undo_entries(10).unwrap(), vec![stored]);
 }
 
 #[test]
@@ -2228,15 +2227,16 @@ fn undo_journal_persists_ops_and_flags_across_reopen() {
         redo_ops: vec![UndoOp::RestoreTask(task.clone())],
         undone: false,
     };
-    store.push_undo(&entry).unwrap();
-    store.apply_ops(&entry.undo_ops).unwrap();
-    store.mark_undone(entry.id, true).unwrap();
+    let stored = store.push_undo(&entry).unwrap();
+    assert_eq!(stored.seq, 1);
+    store
+        .apply_ops_and_mark(stored.id, true, &stored.undo_ops)
+        .unwrap();
     assert_eq!(store.get(&task.id).unwrap(), None);
     drop(store);
 
     let reopened = TaskStore::open(&path, &key).unwrap();
-    let mut expected = entry;
-    expected.seq = 1;
+    let mut expected = stored;
     expected.undone = true;
     let entries = reopened.undo_entries(10).unwrap();
     assert_eq!(entries, vec![expected]);

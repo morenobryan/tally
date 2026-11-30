@@ -89,11 +89,24 @@ pub struct UndoEntry {
 /// Every variant carries the exact row values to write, including timestamps,
 /// so a restore is byte-identical rather than recomputed from the current
 /// clock.
+///
+/// # Compatibility
+///
+/// Variant names are part of the persisted journal format and are never
+/// renamed. New fields on a variant must carry `#[serde(default)]` so entries
+/// written by an older build still decode; removing a variant or adding a
+/// required field makes older entries undecodable. The store skips those rows
+/// and reports them on stderr rather than failing the whole journal read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UndoOp {
     /// Writes `task`, creating the row when it does not exist.
     RestoreTask(Task),
     /// Hard-deletes the task row, leaving its audit events in place.
+    ///
+    /// Any held-lane row for the task is deleted in the same operation, so a
+    /// capture undo cannot strand an orphan. A redo side that brings back a
+    /// captured task which was held must carry both `RestoreHeld` and
+    /// `RestoreTask`.
     DeleteTask(TaskId),
     /// Writes the block, creating it when it does not exist.
     RestoreBlock(Block),
