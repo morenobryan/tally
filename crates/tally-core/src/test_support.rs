@@ -49,12 +49,7 @@ pub fn ts_within(date: LocalDate, hour: i8, minute: i8) -> Timestamp {
 /// Builds an unfiltered query at `now` that hides future snoozes.
 #[must_use]
 pub const fn q_at(now: Timestamp) -> Query {
-    Query {
-        states: Vec::new(),
-        text: None,
-        include_snoozed: false,
-        now,
-    }
+    Query::new(now)
 }
 
 /// Returns the documented ordering key for `task`.

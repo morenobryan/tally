@@ -137,8 +137,7 @@ impl TaskListViewModel {
         let query = Query {
             states: OPEN_STATES.to_vec(),
             text: (!text.is_empty()).then(|| text.to_owned()),
-            include_snoozed: false,
-            now,
+            ..Query::new(now)
         };
         let (tasks, next_wake) = controller.tasks_with_next_wake(&query);
         self.refreshed_at = Some(now);

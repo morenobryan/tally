@@ -7,13 +7,15 @@
 //! the ordered view on every read.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use crate::entities::ProjectId;
 use crate::ids::TaskId;
 use crate::query::Query;
 use crate::search;
 use crate::task::{State, Task};
 use crate::time::{LocalDate, Timestamp};
+use crate::wip;
 
 /// An in-memory task set with filters, snooze visibility, and stable ordering.
 #[derive(Default)]
@@ -74,15 +76,17 @@ impl TaskIndex {
     /// Returns the tasks matching `q`, in the documented total order.
     ///
     /// An empty [`Query::states`] means every state. Future snoozes are hidden
-    /// unless [`Query::include_snoozed`] is set.
+    /// unless [`Query::include_snoozed`] is set. [`Query::project`] and
+    /// [`Query::section`] each constrain the result, and both must match when
+    /// both are set.
     #[must_use]
     pub fn query(&self, q: &Query) -> Vec<&Task> {
         self.query_with_next_wake(q).0
     }
 
     /// Also returns the earliest hidden task's wake time for these states.
-    /// The deadline is a conservative bound: it ignores the text filter,
-    /// avoiding text matching against tasks that are not yet visible.
+    /// The deadline is a conservative bound: it ignores the text and entity
+    /// filters, avoiding matching against tasks that are not yet visible.
     pub(crate) fn query_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
         let text = q.text.as_ref().map(|text| text.to_lowercase());
         let mut next_wake: Option<Timestamp> = None;
@@ -98,6 +102,14 @@ impl TaskIndex {
                     return false;
                 }
                 true
+            })
+            .filter(|task| {
+                q.project
+                    .is_none_or(|project| task.project_id == Some(project))
+            })
+            .filter(|task| {
+                q.section
+                    .is_none_or(|section| task.section_id == Some(section))
             })
             .filter(|task| {
                 text.as_ref()
@@ -123,6 +135,50 @@ impl TaskIndex {
             .collect();
         matches.sort_by(|a, b| compare(a, b));
         matches
+    }
+
+    /// Returns the inbox tasks, oldest first, hiding future snoozes.
+    ///
+    /// Order is [`Task::created_at`] then id, so the queue is total and stable.
+    /// Text and entity filters do not apply: this is the raw triage queue.
+    #[must_use]
+    pub fn inbox_queue(&self, now: Timestamp) -> Vec<&Task> {
+        let mut matches: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|task| task.state == State::Inbox)
+            .filter(|task| snooze_visible(task, now))
+            .collect();
+        matches.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        matches
+    }
+
+    /// Returns how many tasks are started and active.
+    #[must_use]
+    pub fn wip_count(&self) -> u32 {
+        wip::started_count(&self.tasks)
+    }
+
+    /// Returns the non-terminal task count for every project that has one.
+    ///
+    /// Results are sorted by project id; unassigned tasks are excluded.
+    #[must_use]
+    pub fn project_counts(&self) -> Vec<(ProjectId, u32)> {
+        let mut counts: BTreeMap<ProjectId, u32> = BTreeMap::new();
+        for task in &self.tasks {
+            if task.state.is_terminal() {
+                continue;
+            }
+            if let Some(project) = task.project_id {
+                let count = counts.entry(project).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+        counts.into_iter().collect()
     }
 }
 
@@ -150,9 +206,10 @@ fn due_key(due: Option<LocalDate>) -> (bool, LocalDate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entities::{ProjectId, SectionId};
     use crate::query::Query;
     use crate::task::{Priority, State, Task};
-    use crate::test_support::{date, q_at, sort_key, task_with_priority, ts};
+    use crate::test_support::{date, q_at, sort_key, started_task, task_with_priority, ts};
     use proptest::prelude::*;
 
     fn titled(title: &str, at: i64) -> Task {
@@ -314,6 +371,218 @@ mod tests {
 
         assert_eq!(idx.get(task.id), Some(&task));
         assert_eq!(idx.get(crate::ids::TaskId::new()), None);
+    }
+
+    #[test]
+    fn inbox_queue_is_oldest_first() {
+        let older = Task::new("old", ts(10)).unwrap();
+        let newer = Task::new("new", ts(20)).unwrap();
+        let idx = TaskIndex::new([newer.clone(), older.clone()]);
+
+        let q = idx.inbox_queue(ts(30));
+        assert_eq!(q[0].id, older.id);
+        assert_eq!(q[1].id, newer.id);
+    }
+
+    #[test]
+    fn inbox_queue_keeps_only_inbox_tasks() {
+        let inbox = titled("inbox", 10);
+
+        let mut active = titled("active", 5);
+        active.state = State::Active;
+
+        let mut done = titled("done", 1);
+        done.complete(ts(2)).unwrap();
+
+        let idx = TaskIndex::new([active, done, inbox.clone()]);
+        let ids: Vec<_> = idx
+            .inbox_queue(ts(30))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [inbox.id]);
+    }
+
+    #[test]
+    fn inbox_queue_hides_tasks_snoozed_into_the_future() {
+        let mut snoozed = titled("snoozed", 10);
+        snoozed.snooze(ts(10), ts(100)).unwrap();
+        let visible = titled("visible", 20);
+        let idx = TaskIndex::new([snoozed.clone(), visible.clone()]);
+
+        let ids: Vec<_> = idx
+            .inbox_queue(ts(50))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [visible.id]);
+
+        let ids: Vec<_> = idx
+            .inbox_queue(ts(100))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [snoozed.id, visible.id]);
+    }
+
+    #[test]
+    fn project_filter_excludes_other_projects() {
+        let alpha = ProjectId::new();
+        let beta = ProjectId::new();
+
+        let mut in_alpha = titled("alpha", 10);
+        in_alpha.project_id = Some(alpha);
+
+        let mut in_beta = titled("beta", 20);
+        in_beta.project_id = Some(beta);
+
+        let unassigned = titled("unassigned", 30);
+
+        let idx = TaskIndex::new([in_beta, unassigned, in_alpha]);
+
+        let q = Query {
+            project: Some(alpha),
+            ..q_at(ts(50))
+        };
+        let titles: Vec<&str> = idx
+            .query(&q)
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["alpha"]);
+    }
+
+    #[test]
+    fn section_filter_matches_only_that_section() {
+        let project = ProjectId::new();
+        let now_section = SectionId::new();
+        let next_section = SectionId::new();
+
+        let mut in_now = titled("now", 10);
+        in_now.project_id = Some(project);
+        in_now.section_id = Some(now_section);
+
+        let mut in_next = titled("next", 20);
+        in_next.project_id = Some(project);
+        in_next.section_id = Some(next_section);
+
+        let without_section = titled("without section", 30);
+
+        let idx = TaskIndex::new([in_next, without_section, in_now]);
+
+        let q = Query {
+            section: Some(now_section),
+            ..q_at(ts(50))
+        };
+        let titles: Vec<&str> = idx
+            .query(&q)
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["now"]);
+    }
+
+    #[test]
+    fn project_and_section_filters_must_both_match() {
+        let alpha = ProjectId::new();
+        let beta = ProjectId::new();
+        let shared_section = SectionId::new();
+
+        let mut right_project = titled("right project", 10);
+        right_project.project_id = Some(alpha);
+        right_project.section_id = Some(shared_section);
+
+        let mut wrong_project = titled("wrong project", 10);
+        wrong_project.project_id = Some(beta);
+        wrong_project.section_id = Some(shared_section);
+
+        let mut right_project_without_section = titled("no section", 10);
+        right_project_without_section.project_id = Some(alpha);
+
+        let idx = TaskIndex::new([wrong_project, right_project_without_section, right_project]);
+
+        let q = Query {
+            project: Some(alpha),
+            section: Some(shared_section),
+            ..q_at(ts(50))
+        };
+        let titles: Vec<&str> = idx
+            .query(&q)
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["right project"]);
+    }
+
+    #[test]
+    fn wip_count_counts_started_active_tasks_only() {
+        let mut unstarted_active = titled("unstarted active", 1);
+        unstarted_active.state = State::Active;
+
+        let mut started_waiting = titled("started waiting", 2);
+        started_waiting.state = State::Waiting;
+        started_waiting.started_at = Some(ts(3));
+
+        let mut started_inbox = titled("started inbox", 4);
+        started_inbox.started_at = Some(ts(5));
+
+        let idx = TaskIndex::new([
+            started_task(),
+            started_task(),
+            unstarted_active,
+            started_waiting,
+            started_inbox,
+        ]);
+
+        assert_eq!(idx.wip_count(), 2);
+    }
+
+    #[test]
+    fn project_counts_count_non_terminal_tasks_per_project() {
+        let alpha = ProjectId::new();
+        let beta = ProjectId::new();
+        let finished_only = ProjectId::new();
+
+        let mut alpha_inbox = titled("alpha inbox", 10);
+        alpha_inbox.project_id = Some(alpha);
+
+        let mut alpha_active = titled("alpha active", 11);
+        alpha_active.project_id = Some(alpha);
+        alpha_active.state = State::Active;
+
+        let mut alpha_waiting = titled("alpha waiting", 12);
+        alpha_waiting.project_id = Some(alpha);
+        alpha_waiting.state = State::Waiting;
+
+        let mut alpha_done = titled("alpha done", 13);
+        alpha_done.project_id = Some(alpha);
+        alpha_done.complete(ts(14)).unwrap();
+
+        let mut beta_dropped = titled("beta dropped", 15);
+        beta_dropped.project_id = Some(beta);
+        beta_dropped.drop_task(ts(16)).unwrap();
+
+        let mut beta_inbox = titled("beta inbox", 17);
+        beta_inbox.project_id = Some(beta);
+
+        let mut only_finished = titled("only finished", 18);
+        only_finished.project_id = Some(finished_only);
+        only_finished.complete(ts(19)).unwrap();
+
+        let unassigned = titled("unassigned", 20);
+
+        let idx = TaskIndex::new([
+            alpha_done,
+            beta_dropped,
+            unassigned,
+            alpha_waiting,
+            beta_inbox,
+            alpha_active,
+            only_finished,
+            alpha_inbox,
+        ]);
+
+        assert_eq!(idx.project_counts(), [(alpha, 3), (beta, 1)]);
     }
 
     proptest! {

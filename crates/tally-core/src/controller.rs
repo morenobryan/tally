@@ -768,6 +768,8 @@ const fn all_tasks_query(now: Timestamp) -> Query {
         text: None,
         include_snoozed: true,
         now,
+        project: None,
+        section: None,
     }
 }
 

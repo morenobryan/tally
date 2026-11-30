@@ -1,5 +1,6 @@
 //! Query filters for the in-memory task index.
 
+use crate::entities::{ProjectId, SectionId};
 use crate::task::State;
 use crate::time::Timestamp;
 
@@ -16,6 +17,27 @@ pub struct Query {
     pub include_snoozed: bool,
     /// The instant used to decide whether a snooze has expired.
     pub now: Timestamp,
+    /// Keep only tasks assigned to this project.
+    pub project: Option<ProjectId>,
+    /// Keep only tasks assigned to this section.
+    ///
+    /// When [`Query::project`] is also set, both fields must match.
+    pub section: Option<SectionId>,
+}
+
+impl Query {
+    /// Builds an unfiltered query at `now` that hides future snoozes.
+    #[must_use]
+    pub const fn new(now: Timestamp) -> Self {
+        Self {
+            states: Vec::new(),
+            text: None,
+            include_snoozed: false,
+            now,
+            project: None,
+            section: None,
+        }
+    }
 }
 
 impl core::fmt::Debug for Query {
@@ -24,6 +46,8 @@ impl core::fmt::Debug for Query {
             .field("states", &self.states)
             .field("include_snoozed", &self.include_snoozed)
             .field("now", &self.now)
+            .field("project", &self.project)
+            .field("section", &self.section)
             .finish_non_exhaustive()
     }
 }
