@@ -5474,6 +5474,39 @@ mod tests {
     }
 
     #[test]
+    fn automatic_expiry_records_no_journal_entry() {
+        let today = date(2026, 11, 25);
+        let clock = test_clock();
+        let block = block_on(today, 540, 660, BlockKind::Deep);
+        let task = candidate_with_estimate("expiring", Kind::Deep, 30);
+        let item = held_item(&task, ts(1), ts(2));
+        let sink =
+            MemSink::seeded(vec![task.clone()], vec![block.clone()]).with_held(vec![item.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![task.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: vec![item.clone()],
+                cap: WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            sink,
+            Box::new(clock),
+        );
+
+        assert_eq!(c.expire_held(clock.now).unwrap(), vec![item.id]);
+        assert_eq!(c.sink().journal(), [] as [UndoEntry; 0]);
+        assert!(!c.can_undo());
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert!(c.get(task.id).unwrap().block_id.is_some());
+    }
+
+    #[test]
     fn reflow_moves_only_flexible_blocks_and_logs_one_event() {
         let day = date(2026, 11, 25);
         let committed = block_on(day, 540, 600, BlockKind::Deep);

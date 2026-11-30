@@ -265,20 +265,25 @@ open. Held or repeated presses do not repeat the command.
 Undo covers task state, priority, due date, and project/section assignment;
 triage accept; capture; plan and block accept; block create, move, kind,
 flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
-Creating projects, sections, or people, archiving a project, automatic held
-expiry, and the midnight rollover are not undoable: they write no journal entry,
-so **⌘Z** skips them and undoes the previous undoable command instead. An expiry
-that defers or dismisses an item on its own is automatic and therefore not
-undoable either.
+Creating projects, sections, or people and archiving a project are not
+undoable and write no journal entry. Automatic held expiry and the rollover's
+unplanning also write no journal entry, so **⌘Z** skips them and undoes the
+previous undoable command instead. Template materialisation is different:
+opening a new day or repairing tomorrow from defer creates normal `create
+block` entries, one per block, so those blocks can be undone.
 
 The journal is strictly LIFO and keeps the newest **50** entries across
 restarts. Undoing takes the newest entry and moves it to the redo side; redo
-takes the most recently undone entry first. Any new change clears the redo side.
-Undo and redo are atomic: if any row cannot be restored, nothing changes and the
-notice reports the error. Every successful undo or redo refreshes the list,
-sidebar, triage queue, and Day timeline. If a command commits but its journal
-append fails, the command stays applied and redo is still cleared, so a restart
-cannot replay a stale redo.
+takes the most recently undone entry first. Any new task, block, held-lane, or
+WIP change clears the redo side. Creating or archiving an entity writes no
+journal operations, so it leaves an existing redo side intact. Undo and redo are
+atomic: if any row cannot be restored, nothing changes and the notice reports
+the error. Every successful undo or redo refreshes the list, sidebar, triage
+queue, and Day timeline. If a command commits but its journal append fails, the
+command stays applied and the store tries to clear the redo side in a
+best-effort second write. When that cleanup succeeds, a restart cannot replay
+stale redo; if both writes fail, the old redo rows survive and a restart can
+still offer them.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
 and no input-method composition is active; while you are typing, `⌘Z` belongs to

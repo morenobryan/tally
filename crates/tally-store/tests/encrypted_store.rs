@@ -575,11 +575,14 @@ fn create_v2_fixture(path: &std::path::Path) {
     conn.execute_batch("PRAGMA user_version = 2;").unwrap();
 }
 
-/// Builds a realistic v3 vault: two projects (one archived), two sections, two
-/// people, two blocks, six tasks covering every state and every plan field,
-/// two held rows, two weekday templates, two settings, and the audit events a
-/// v3 binary wrote for all of it. Raw SQL only, against the shipped v3 DDL, so
-/// the migration test never leans on the code under test.
+/// Builds a synthetic superset of a v3 vault: two projects (one archived), two
+/// sections, two people, two blocks, six tasks covering every state and every
+/// plan field, two held rows, two weekday templates, two settings, and the
+/// audit events a v3 binary could have written. Every row is decodable by the
+/// shipped v3 schema, but some combinations (a theme setting, a held row for a
+/// waiting task) are not reachable through the v2a UI. Raw SQL only, against
+/// the shipped v3 DDL, so the migration test never leans on the code under
+/// test.
 fn create_v3_fixture(path: &std::path::Path) {
     use rusqlite::params;
 
@@ -645,16 +648,17 @@ fn create_v3_fixture(path: &std::path::Path) {
         ["01ARZ3NDEKTSV4RRFFQ69G5FD2"],
     )
     .unwrap();
-    // Planned, with every plan field set.
+    // Planned, with every plan field set and Unicode notes.
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
          project_id, section_id, activated_at, block_id, planned_order) \
-         VALUES (?1, 'Migrated v3 task', NULL, 'active', 1, 0, '2026-12-02', NULL, 90, NULL, \
-         NULL, NULL, NULL, '2026-12-01T06:00:00Z', '2026-12-01T08:00:00Z', ?2, ?3, \
-         '2026-12-01T07:00:00Z', ?4, 0)",
+         VALUES (?1, 'Migrated v3 task', ?2, 'active', 1, 0, '2026-12-02', NULL, 90, NULL, \
+         NULL, NULL, NULL, '2026-12-01T06:00:00Z', '2026-12-01T08:00:00Z', ?3, ?4, \
+         '2026-12-01T07:00:00Z', ?5, 0)",
         params![
             "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "Line one — 日本語 👨‍👩‍👧‍👦 and accents é",
             "01ARZ3NDEKTSV4RRFFQ69G5FB1",
             "01ARZ3NDEKTSV4RRFFQ69G5FB2",
             "01ARZ3NDEKTSV4RRFFQ69G5FD1",
@@ -755,8 +759,8 @@ fn create_v3_fixture(path: &std::path::Path) {
         .unwrap();
     }
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, '5')",
-        [settings_key()],
+        "INSERT INTO settings (key, value) VALUES ('wip_cap', '5')",
+        [],
     )
     .unwrap();
     conn.execute(
@@ -773,7 +777,7 @@ fn create_v3_fixture(path: &std::path::Path) {
         Option<&str>,
         Option<&str>,
         Option<&str>,
-    ); 22] = [
+    ); 28] = [
         (
             "01ARZ3NDEKTSV4RRFFQ69G5FC5",
             None,
@@ -885,6 +889,42 @@ fn create_v3_fixture(path: &std::path::Path) {
             ),
         ),
         (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDA",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            "snoozed",
+            "2026-12-01T06:15:00Z",
+            Some("until tomorrow"),
+            Some(r#"{"snooze_until":null}"#),
+            Some(r#"{"snooze_until":"2026-12-02T09:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDC",
+            None,
+            "block_moved",
+            "2026-12-01T06:30:00Z",
+            None,
+            Some(r#"{"start_min":600,"end_min":720}"#),
+            Some(r#"{"start_min":540,"end_min":660}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDD",
+            None,
+            "block_changed",
+            "2026-12-01T06:35:00Z",
+            None,
+            Some(r#"{"kind":0,"flexibility":0}"#),
+            Some(r#"{"kind":2,"flexibility":1}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDE",
+            None,
+            "block_deleted",
+            "2026-12-01T06:40:00Z",
+            Some("replaced by a shorter block"),
+            None,
+            Some(r#"{"date":"2026-11-30","start_min":900,"end_min":960}"#),
+        ),
+        (
             "01ARZ3NDEKTSV4RRFFQ69G5FB6",
             Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
             "started",
@@ -930,6 +970,15 @@ fn create_v3_fixture(path: &std::path::Path) {
             Some(r#"{"block_id":"01ARZ3NDEKTSV4RRFFQ69G5FD1","planned_order":0}"#),
         ),
         (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDB",
+            None,
+            "plan_accepted",
+            "2026-12-01T07:22:00Z",
+            Some("accepted the morning plan"),
+            None,
+            Some(r#"{"assignments":2}"#),
+        ),
+        (
             "01ARZ3NDEKTSV4RRFFQ69G5FF2",
             Some("01ARZ3NDEKTSV4RRFFQ69G5FBA"),
             "task_planned",
@@ -955,6 +1004,15 @@ fn create_v3_fixture(path: &std::path::Path) {
             None,
             None,
             Some(r#"{"key":"theme","value":"dark"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FDF",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "held_resolved",
+            "2026-12-01T08:00:00Z",
+            None,
+            None,
+            Some(r#"{"held_id":"01ARZ3NDEKTSV4RRFFQ69G5FE9","action":"dismiss"}"#),
         ),
         (
             "01ARZ3NDEKTSV4RRFFQ69G5FE3",
@@ -2526,7 +2584,7 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
         Task {
             id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             title: "Migrated v3 task".into(),
-            notes: None,
+            notes: Some("Line one — 日本語 👨‍👩‍👧‍👦 and accents é".into()),
             state: State::Active,
             priority: Priority::P1,
             kind: Kind::Deep,
@@ -2742,6 +2800,51 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             )
         },
         Event {
+            after: Some(serde_json::json!({"snooze_until": "2026-12-02T09:00:00Z"})),
+            before: Some(serde_json::json!({"snooze_until": null})),
+            reason: Some("until tomorrow".into()),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDA",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+                EventKind::Snoozed,
+                "2026-12-01T06:15:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"start_min": 540, "end_min": 660})),
+            before: Some(serde_json::json!({"start_min": 600, "end_min": 720})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDC",
+                None,
+                EventKind::BlockMoved,
+                "2026-12-01T06:30:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"kind": 2, "flexibility": 1})),
+            before: Some(serde_json::json!({"kind": 0, "flexibility": 0})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDD",
+                None,
+                EventKind::BlockChanged,
+                "2026-12-01T06:35:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "date": "2026-11-30",
+                "start_min": 900,
+                "end_min": 960
+            })),
+            reason: Some("replaced by a shorter block".into()),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDE",
+                None,
+                EventKind::BlockDeleted,
+                "2026-12-01T06:40:00Z",
+            )
+        },
+        Event {
             after: Some(serde_json::json!({
                 "state": "active",
                 "started_at": "2026-12-01T07:00:00Z"
@@ -2798,6 +2901,16 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             )
         },
         Event {
+            after: Some(serde_json::json!({"assignments": 2})),
+            reason: Some("accepted the morning plan".into()),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDB",
+                None,
+                EventKind::PlanAccepted,
+                "2026-12-01T07:22:00Z",
+            )
+        },
+        Event {
             after: Some(serde_json::json!({
                 "block_id": "01ARZ3NDEKTSV4RRFFQ69G5FD2",
                 "planned_order": 0
@@ -2826,6 +2939,18 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
                 None,
                 EventKind::SettingChanged,
                 "2026-12-01T07:35:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({
+                "held_id": "01ARZ3NDEKTSV4RRFFQ69G5FE9",
+                "action": "dismiss"
+            })),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FDF",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::HeldResolved,
+                "2026-12-01T08:00:00Z",
             )
         },
         Event {
@@ -3023,7 +3148,10 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
     assert_eq!(store.template_for(Weekday::Monday).unwrap(), monday);
     assert_eq!(store.template_for(Weekday::Tuesday).unwrap(), tuesday);
     assert_eq!(store.template_for(Weekday::Wednesday).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Thursday).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Friday).unwrap(), Vec::new());
     assert_eq!(store.template_for(Weekday::Saturday).unwrap(), Vec::new());
+    assert_eq!(store.template_for(Weekday::Sunday).unwrap(), Vec::new());
     assert_eq!(store.undo_entries(50).unwrap(), Vec::new());
     drop(store);
 
@@ -3083,6 +3211,15 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
     );
     assert_eq!(reopened.template_for(Weekday::Monday).unwrap(), monday);
     assert_eq!(reopened.template_for(Weekday::Tuesday).unwrap(), tuesday);
+    for weekday in [
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ] {
+        assert_eq!(reopened.template_for(weekday).unwrap(), Vec::new());
+    }
     assert_eq!(
         reopened.get_setting(settings_key()).unwrap().as_deref(),
         Some("5")
@@ -3094,7 +3231,11 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), 4);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap().len(), 2);
+    assert_eq!(reopened.held_items().unwrap(), expected_held);
+    assert_eq!(reopened.template_for(Weekday::Monday).unwrap(), monday);
+    assert_eq!(reopened.template_for(Weekday::Friday).unwrap(), Vec::new());
 }
 
 #[test]
@@ -3189,19 +3330,100 @@ fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_bloc
     assert_eq!(controller.held(), [] as [&HeldItem; 0]);
     assert!(controller.can_undo());
 
+    // Inspect the real store after the defer, then rebuild a controller from
+    // the persisted rows and journal so undo runs the same path as a restart.
+    let store = controller.into_sink();
+    let after_defer = store.events().unwrap();
+    assert_eq!(after_defer.len(), 5);
+    assert_eq!(
+        after_defer
+            .iter()
+            .filter(|event| event.kind == EventKind::BlockCreated)
+            .count(),
+        4
+    );
+    assert_eq!(
+        after_defer
+            .iter()
+            .filter(|event| event.kind == EventKind::HeldResolved)
+            .count(),
+        1
+    );
+    let persisted_blocker = store.get(&blocker.id).unwrap().unwrap();
+    assert_eq!(persisted_blocker.block_id, Some(full.id));
+    assert_eq!(persisted_blocker.planned_order, Some(0));
+    let tasks = store.all().unwrap();
+    let blocks = store.all_blocks().unwrap();
+    let held_rows = store.held_items().unwrap();
+    let entries = store.undo_entries(50).unwrap();
+    assert_eq!(held_rows, [] as [HeldItem; 0]);
+    assert_eq!(entries.len(), 1);
+    let mut restarted_clock = FixedClock::at(today);
+    restarted_clock.advance(ts_within(today, 18, 0), today);
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks,
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks,
+            held: held_rows,
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: entries,
+            templates: vec![
+                (Weekday::Thursday, default_template(Weekday::Thursday)),
+                (Weekday::Friday, default_template(Weekday::Friday)),
+            ],
+        },
+        store,
+        Box::new(restarted_clock),
+    );
+
     let outcome = controller.undo().unwrap();
     assert_eq!(outcome.label, "resolve held item");
     assert!(outcome.undone);
     assert_eq!(controller.blocks(tomorrow), [] as [&Block; 0]);
     assert_eq!(controller.blocks(today).len(), 1);
     assert_eq!(controller.get(incoming.id).unwrap().block_id, None);
+    assert_eq!(controller.get(incoming.id).unwrap().planned_order, None);
+    assert_eq!(controller.get(blocker.id).unwrap().block_id, Some(full.id));
+    assert_eq!(controller.get(blocker.id).unwrap().planned_order, Some(0));
     assert_eq!(controller.held().len(), 1);
     assert_eq!(controller.held()[0].id, held.id);
 
     let store = controller.into_sink();
+    let after_undo = store.events().unwrap();
+    assert_eq!(after_undo.len(), 6);
+    assert_eq!(
+        after_undo
+            .iter()
+            .filter(|event| event.kind == EventKind::BlockCreated)
+            .count(),
+        4
+    );
+    assert_eq!(
+        after_undo
+            .iter()
+            .filter(|event| event.kind == EventKind::HeldResolved)
+            .count(),
+        1
+    );
+    assert_eq!(
+        after_undo
+            .iter()
+            .filter(|event| event.kind == EventKind::Undone)
+            .count(),
+        1
+    );
     assert_eq!(store.all_blocks().unwrap(), vec![full.clone()]);
     assert_eq!(store.held_items().unwrap(), vec![held.clone()]);
-    assert_eq!(store.get(&incoming.id).unwrap().unwrap().block_id, None);
+    let incoming_after_undo = store.get(&incoming.id).unwrap().unwrap();
+    assert_eq!(incoming_after_undo.block_id, None);
+    assert_eq!(incoming_after_undo.planned_order, None);
+    let blocker_after_undo = store.get(&blocker.id).unwrap().unwrap();
+    assert_eq!(blocker_after_undo.block_id, Some(full.id));
+    assert_eq!(blocker_after_undo.planned_order, Some(0));
     let journal = store.undo_entries(10).unwrap();
     assert_eq!(journal.len(), 1);
     assert_eq!(journal[0].label, "resolve held item");
@@ -3209,9 +3431,15 @@ fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_bloc
     drop(store);
 
     let reopened = TaskStore::open(&path, &[7u8; 32]).unwrap();
-    assert_eq!(reopened.all_blocks().unwrap(), vec![full]);
+    assert_eq!(reopened.events().unwrap(), after_undo);
+    assert_eq!(reopened.all_blocks().unwrap(), vec![full.clone()]);
     assert_eq!(reopened.held_items().unwrap(), vec![held]);
-    assert_eq!(reopened.get(&incoming.id).unwrap().unwrap().block_id, None);
+    let incoming_after_reopen = reopened.get(&incoming.id).unwrap().unwrap();
+    assert_eq!(incoming_after_reopen.block_id, None);
+    assert_eq!(incoming_after_reopen.planned_order, None);
+    let blocker_after_reopen = reopened.get(&blocker.id).unwrap().unwrap();
+    assert_eq!(blocker_after_reopen.block_id, Some(full.id));
+    assert_eq!(blocker_after_reopen.planned_order, Some(0));
     assert!(reopened.undo_entries(10).unwrap()[0].undone);
 }
 
