@@ -1462,6 +1462,10 @@ pub(crate) enum DayKey {
     MoveBlockEarlier,
     /// Move the selected block fifteen minutes later.
     MoveBlockLater,
+    /// Cycle the selected block's kind Deep → Reactive → Admin.
+    CycleKind,
+    /// Toggle the selected block between Committed and Flexible.
+    ToggleFlexibility,
     /// Delete the selected block when it holds no planned work.
     DeleteBlock,
     /// Reveal and focus the held lane, or hide it when it is already open.
@@ -1490,10 +1494,12 @@ impl DayKey {
 }
 
 /// Legend shown at the bottom of the normal Day view.
-pub(crate) const DAY_FOOTER_HINTS: [&str; 9] = [
+pub(crate) const DAY_FOOTER_HINTS: [&str; 11] = [
     "a accept all",
     "↵ accept block",
-    "↑↓ / j k block",
+    "↑↓ / j block",
+    "k kind",
+    "c commit",
     "[ ] move 15m",
     "n new block",
     "d delete",
@@ -1509,7 +1515,9 @@ pub(crate) const HELD_FOOTER_HINTS: [&str; 5] =
 /// Maps a keystroke to the Day action for the current focus mode.
 ///
 /// `f` is the only defer key; `d` deletes a block and is deliberately unbound
-/// while the held panel is focused.
+/// while the held panel is focused. `k` cycles the selected block's kind and
+/// `c` toggles its flexibility, but both are normal-mode keys only, so the
+/// held panel keeps `k` for moving its selection.
 pub(crate) fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
     if held_focused {
         match key {
@@ -1527,7 +1535,9 @@ pub(crate) fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
             "a" => Some(DayKey::AcceptAll),
             "enter" => Some(DayKey::AcceptBlock),
             "j" | "down" => Some(DayKey::NextBlock),
-            "k" | "up" => Some(DayKey::PrevBlock),
+            "up" => Some(DayKey::PrevBlock),
+            "k" => Some(DayKey::CycleKind),
+            "c" => Some(DayKey::ToggleFlexibility),
             "h" => Some(DayKey::HoldSelected),
             "n" => Some(DayKey::NewBlock),
             "[" => Some(DayKey::MoveBlockEarlier),
@@ -1861,6 +1871,20 @@ impl DayViewModel {
             DayKey::NewBlock => self.create_default_block(controller),
             DayKey::MoveBlockEarlier => self.move_selected(controller, -15),
             DayKey::MoveBlockLater => self.move_selected(controller, 15),
+            DayKey::CycleKind => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.cycle_selected_kind(controller)
+                }
+            }
+            DayKey::ToggleFlexibility => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.toggle_selected_flexibility(controller)
+                }
+            }
             DayKey::DeleteBlock => {
                 let block = self.selected_block?;
                 self.apply(
@@ -2119,6 +2143,51 @@ impl DayViewModel {
                 start_min,
                 end_min,
             },
+        )
+    }
+
+    /// Cycles the selected block's kind Deep → Reactive → Admin.
+    fn cycle_selected_kind<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let kind = controller
+            .blocks(self.date)
+            .into_iter()
+            .find(|candidate| candidate.id == block)?
+            .kind;
+        let kind = match kind {
+            BlockKind::Deep => BlockKind::Reactive,
+            BlockKind::Reactive => BlockKind::Admin,
+            BlockKind::Admin => BlockKind::Deep,
+        };
+        self.apply(
+            controller,
+            "could not change the block kind",
+            Command::SetBlockKind { block, kind },
+        )
+    }
+
+    /// Toggles the selected block between Committed and Flexible.
+    fn toggle_selected_flexibility<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let flexibility = controller
+            .blocks(self.date)
+            .into_iter()
+            .find(|candidate| candidate.id == block)?
+            .flexibility;
+        let flexibility = match flexibility {
+            Flexibility::Committed => Flexibility::Flexible,
+            Flexibility::Flexible => Flexibility::Committed,
+        };
+        self.apply(
+            controller,
+            "could not change the block flexibility",
+            Command::SetBlockFlexibility { block, flexibility },
         )
     }
 }
@@ -4791,6 +4860,124 @@ mod tests {
     }
 
     #[test]
+    fn cycling_kind_persists_and_changes_the_proposals_kind_fit() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Admin);
+        let block_id = block.id;
+        let deep = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_id = deep.id;
+        let admin_id = admin.id;
+        let mut controller = day_controller(vec![deep, admin], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+        assert_eq!(
+            day_view.proposal.blocks[0].items[0].task_id, admin_id,
+            "an Admin/Committed block proposes only Admin work"
+        );
+
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let changed = controller.blocks(day)[0];
+        assert_eq!(changed.kind, BlockKind::Deep);
+        assert!(
+            day_view.timeline.blocks[0].label.contains("Deep"),
+            "the cached label must show the new kind"
+        );
+        let proposed: Vec<_> = day_view.proposal.blocks[0]
+            .items
+            .iter()
+            .map(|item| item.task_id)
+            .collect();
+        assert_eq!(proposed, [deep_id], "kind fit follows the new block kind");
+
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].kind, BlockKind::Reactive);
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].kind, BlockKind::Admin);
+    }
+
+    #[test]
+    fn toggling_flexibility_persists_and_a_committed_planned_block_stays_put() {
+        let day = date(2026, 11, 25);
+        let block = Block::new(
+            day,
+            900,
+            960,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap();
+        let block_id = block.id;
+        let mut task = active_day_task(FIRST, "admin task", Kind::Admin, 30);
+        task.block_id = Some(block_id);
+        task.planned_order = Some(0);
+        let task_id = task.id;
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let changed = controller.blocks(day)[0];
+        assert_eq!(changed.flexibility, Flexibility::Committed);
+        assert!(day_view.timeline.blocks[0].label.contains("Committed"));
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(block_id));
+
+        controller
+            .dispatch(Command::ReflowDay(day))
+            .expect("re-flow must accept a now-committed block");
+        let after = controller.blocks(day)[0];
+        assert_eq!((after.start_min, after.end_min), (900, 960));
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(block_id));
+
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].flexibility, Flexibility::Flexible);
+    }
+
+    #[test]
+    fn kind_and_flexibility_keys_do_nothing_while_the_held_panel_owns_the_keys() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Admin);
+        let block_id = block.id;
+        let mut controller = day_controller(Vec::new(), vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        assert!(day_view.held_focused);
+
+        assert_eq!(day_view.handle(DayKey::CycleKind, &mut controller), None);
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            None
+        );
+
+        let unchanged = controller.blocks(day)[0];
+        assert_eq!(unchanged.kind, BlockKind::Admin);
+        assert_eq!(unchanged.flexibility, Flexibility::Committed);
+        assert!(day_view.notice.is_none());
+    }
+
+    #[test]
     fn an_overlapping_move_is_refused_and_reported() {
         let day = date(2026, 11, 25);
         let first = day_block(day, 540, 600, BlockKind::Deep);
@@ -5364,16 +5551,23 @@ mod tests {
             "the held legend must not advertise d"
         );
         assert!(DAY_FOOTER_HINTS.contains(&"d delete"));
+        assert!(DAY_FOOTER_HINTS.contains(&"k kind"));
+        assert!(DAY_FOOTER_HINTS.contains(&"c commit"));
         assert!(
             !DAY_FOOTER_HINTS.iter().any(|hint| hint.contains("f defer")),
             "the normal legend must not advertise a held-only key"
         );
         assert_eq!(day_key_for(true, "f"), Some(DayKey::ResolveDefer));
         assert_eq!(day_key_for(true, "d"), None);
+        assert_eq!(day_key_for(true, "k"), Some(DayKey::PrevHeld));
+        assert_eq!(day_key_for(true, "c"), None);
         assert_eq!(day_key_for(true, "s"), Some(DayKey::ResolveSwap));
         assert_eq!(day_key_for(true, "x"), Some(DayKey::ResolveDismiss));
         assert_eq!(day_key_for(false, "d"), Some(DayKey::DeleteBlock));
         assert_eq!(day_key_for(false, "f"), None);
+        assert_eq!(day_key_for(false, "k"), Some(DayKey::CycleKind));
+        assert_eq!(day_key_for(false, "up"), Some(DayKey::PrevBlock));
+        assert_eq!(day_key_for(false, "c"), Some(DayKey::ToggleFlexibility));
     }
 
     #[test]

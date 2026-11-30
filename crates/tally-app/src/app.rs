@@ -19,7 +19,8 @@ use gpui::{
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use tally_core::{
-    Command, Controller, ControllerSeed, SystemClock, TaskSink, WipCap, settings_key,
+    Clock, Command, Controller, ControllerSeed, SystemClock, TaskSink, TemplateBlock, WipCap,
+    settings_key,
 };
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
@@ -157,6 +158,10 @@ pub(crate) struct TallyApp {
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
     pub(crate) mode: AppMode,
+    /// The default template for today's weekday, loaded from the store once.
+    pub(crate) template: Vec<TemplateBlock>,
+    /// A template materialisation failure to report when the Day view opens.
+    pub(crate) template_notice: Option<String>,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -184,6 +189,13 @@ impl TallyApp {
             .open(&key)
             .map_err(|error| StartupError::from_store(&error))?;
         trace.open_ms = open_started.elapsed().as_millis();
+
+        // The default day template is stored data: load today's weekday template
+        // here and never invent one in the Day view.
+        let today = SystemClock.today();
+        let template = store
+            .template_for(today.weekday())
+            .map_err(|error| StartupError::from_store(&error))?;
 
         let index_started = Instant::now();
         let tasks = store
@@ -227,6 +239,13 @@ impl TallyApp {
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
+        // Materialise the weekday template for today before the first render,
+        // so the plan starts from the four default blocks rather than an empty
+        // day. A partial failure leaves the blocks already created.
+        let template_notice = materialise_day(&mut controller, &template);
+        if let Some(notice) = &template_notice {
+            eprintln!("tally: {notice}");
+        }
         trace.index_ms = index_started.elapsed().as_millis();
 
         let view_model_started = Instant::now();
@@ -240,6 +259,8 @@ impl TallyApp {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            template,
+            template_notice,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
@@ -275,14 +296,36 @@ impl TallyApp {
 
     /// Shows the day plan, rebuilding its timeline from the controller.
     ///
+    /// Opening the day materialises the stored weekday template when the date
+    /// has no blocks yet. The check is idempotent, so reopening a day never
+    /// duplicates its blocks, and an empty weekend template creates nothing.
     /// The management modal belongs to the list, so entering the day closes
     /// it instead of leaving an unreachable panel open.
     pub(crate) fn show_day(&mut self) {
         self.management.close();
+        let notice = self.materialise_today();
         if let Some(controller) = &self.controller {
             self.day.refresh(controller);
         }
+        self.day.notice = notice.or_else(|| self.template_notice.take());
         self.mode = AppMode::Day;
+    }
+
+    /// Creates today's template blocks when the date still has none.
+    ///
+    /// Returns the message to show when creation failed partway. Blocks already
+    /// created before the failure stay in place; the next open sees a day with
+    /// blocks and does not retry.
+    fn materialise_today(&mut self) -> Option<String> {
+        let Self {
+            controller: Some(controller),
+            template,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        materialise_day(controller, template)
     }
 
     /// Switches between the keyboard triage screen and the previous list.
@@ -352,6 +395,23 @@ impl TallyApp {
         }
         Some(vault)
     }
+}
+
+/// Creates today's template blocks when the date still has none.
+///
+/// This is the one path both startup and opening the Day view use, so the
+/// "once per date" rule lives here: a date that already has a block is left
+/// alone, and an empty (weekend) template creates nothing. A failure partway
+/// leaves the blocks already created and returns the notice to show.
+fn materialise_day<S: TaskSink>(
+    controller: &mut Controller<S>,
+    template: &[TemplateBlock],
+) -> Option<String> {
+    let today = controller.today();
+    controller
+        .materialise_template(today, template)
+        .err()
+        .map(|error| format!("could not create today's template blocks: {error}"))
 }
 
 /// Captures through any controller and refreshes every visible screen.
@@ -441,7 +501,8 @@ mod tests {
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
-        ControllerSeed, HeldId, HeldItem, Priority, ProposedAction, State, Task, WipCap,
+        BlockKind, ControllerSeed, Flexibility, HeldId, HeldItem, Priority, ProposedAction, State,
+        Task, TemplateBlock, WipCap, default_template,
     };
 
     #[test]
@@ -461,6 +522,65 @@ mod tests {
         }
         assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
         assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+    }
+
+    #[test]
+    fn materialising_today_creates_the_template_once_and_never_on_a_weekend() {
+        let day = date(2026, 11, 25);
+        let template = default_template(jiff::civil::Weekday::Wednesday);
+        let mut controller = controller_with(vec![], FixedClock::at(day));
+
+        assert!(materialise_day(&mut controller, &template).is_none());
+        assert_eq!(controller.blocks(day).len(), 4);
+
+        assert!(materialise_day(&mut controller, &template).is_none());
+        assert_eq!(
+            controller.blocks(day).len(),
+            4,
+            "reopening a day with blocks must not duplicate them"
+        );
+
+        let saturday = date(2026, 11, 28);
+        let mut weekend = controller_with(vec![], FixedClock::at(saturday));
+        assert!(
+            materialise_day(
+                &mut weekend,
+                &default_template(jiff::civil::Weekday::Saturday)
+            )
+            .is_none()
+        );
+        assert_eq!(
+            weekend.blocks(saturday).len(),
+            0,
+            "a weekend template is empty"
+        );
+    }
+
+    #[test]
+    fn a_partial_template_failure_reports_a_notice_and_keeps_the_created_block() {
+        let day = date(2026, 11, 25);
+        let template = vec![
+            TemplateBlock {
+                start_min: 540,
+                end_min: 660,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                position: 0,
+            },
+            TemplateBlock {
+                start_min: 600,
+                end_min: 660,
+                kind: BlockKind::Admin,
+                flexibility: Flexibility::Flexible,
+                position: 1,
+            },
+        ];
+        let mut controller = controller_with(vec![], FixedClock::at(day));
+
+        let notice = materialise_day(&mut controller, &template).unwrap();
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        assert!(notice.contains("template blocks"), "unexpected: {notice}");
     }
 
     #[test]
@@ -569,6 +689,8 @@ mod tests {
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
+                template: Vec::new(),
+                template_notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {
