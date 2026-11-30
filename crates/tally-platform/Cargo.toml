@@ -1,0 +1,15 @@
+[package]
+name = "tally-platform"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+global-hotkey = "0.10.0"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
+security-framework = "2.11.1"
+tally-store = { version = "0.1.0", path = "../tally-store" }
+
+[lints]
+workspace = true

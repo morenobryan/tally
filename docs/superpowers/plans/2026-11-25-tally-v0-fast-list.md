@@ -16,7 +16,9 @@
 - macOS only for v1. No Linux code paths.
 - Encryption: SQLCipher via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`. 32-byte random key, keychain service `dev.tally`, account `db-key`. Plaintext never touches disk.
 - Lints (workspace, `deny`): `unsafe_code = "forbid"`, `missing_debug_implementations`, `unreachable_pub`, `rust_2018_idioms`; clippy `all`, `pedantic`, `nursery`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `unimplemented`. Tests may allow the last five via crate-root `cfg_attr(test, ...)`.
-- 100 ms cold start; interactions paint within one frame (16 ms); capture overlay < 50 ms; capture commit < 10 ms.
+- 200 ms cold start (revised from 100 ms on 2026-11-30; see the spec's constraint
+  note and measured breakdown); interactions paint within one frame (16 ms);
+  capture overlay < 50 ms; capture commit < 10 ms.
 - No network calls, no async runtime. Threads and channels only.
 - Title: 1–500 Unicode grapheme clusters, trimmed. Empty/whitespace-only is rejected.
 - IDs: ULID, monotonic within a session.
@@ -96,7 +98,7 @@ git commit -m "chore: scaffold workspace with strict lints"
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `pub type Timestamp = jiff::Timestamp; pub type LocalDate = jiff::civil::Date;` in `tally-core::time`; `TaskId`, `State`, `Priority`, `Kind`, `Task`, `DomainError`; `Task::new(&str, Timestamp) -> Result<Task, DomainError>`, `Task::complete(Timestamp)`, `Task::drop_task(Timestamp)`, `Task::snooze(Timestamp)`, `Task::is_terminal() -> bool`.
+- Produces: `pub type Timestamp = jiff::Timestamp; pub type LocalDate = jiff::civil::Date;` in `tally-core::time`; `TaskId`, `State`, `Priority`, `Kind`, `Task`, `DomainError`; `Task::new(&str, Timestamp) -> Result<Task, DomainError>`, `Task::complete(Timestamp)`, `Task::drop_task(Timestamp)`, `Task::snooze(now: Timestamp, until: Timestamp)`, `Task::is_terminal() -> bool`, `Kind::default_estimate_min() -> u16` (deep 90, reactive 15, admin 30).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -132,7 +134,7 @@ fn complete_sets_timestamp_and_is_terminal() {
 #[test]
 fn snooze_does_not_change_state() {
     let mut t = Task::new("x", ts(10)).unwrap();
-    t.snooze(ts(99)).unwrap();
+    t.snooze(ts(10), ts(99)).unwrap();
     assert_eq!(t.state, State::Inbox);
     assert_eq!(t.snooze_until, Some(ts(99)));
 }
@@ -145,7 +147,7 @@ Expected: FAIL — `Task` not found.
 
 - [ ] **Step 3: Implement the types**
 
-`Task` fields exactly as the spec's v0 subset: `id`, `title`, `notes`, `state`, `priority`, `kind`, `due_on`, `deadline_on`, `estimate_min`, `snooze_until`, `started_at`, `completed_at`, `dropped_at`, `created_at`, `updated_at`. Derive `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`. `Priority` maps `P1..P4` to 1..4 for storage. Length check uses `title.graphemes(true).count()`.
+`Task` fields exactly as the spec's v0 subset: `id`, `title`, `notes`, `state`, `priority`, `kind`, `due_on`, `deadline_on`, `estimate_min`, `snooze_until`, `started_at`, `completed_at`, `dropped_at`, `created_at`, `updated_at`. Derive `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`. `Priority` maps `P1..P4` to 1..4 and `Kind` maps `Deep`/`Reactive`/`Admin` to 0/1/2 for storage. Length check uses `title.graphemes(true).count()`.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -425,7 +427,7 @@ git commit -m "feat(store): encrypted database, migrations, keychain key"
 - Produces:
   `pub struct TaskStore { /* Connection */ }` with `pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError>`, `pub fn get(&self, id: &TaskId) -> Result<Option<Task>, StoreError>`, `pub fn all(&self) -> Result<Vec<Task>, StoreError>`, `pub fn events(&self) -> Result<Vec<Event>, StoreError>`.
   `pub enum SinkError { Backend(String) }` (owned by core, so core never depends on rusqlite).
-  `pub trait TaskSink { fn insert(&mut self, task: &Task) -> Result<(), SinkError>; fn update(&mut self, task: &Task) -> Result<(), SinkError>; fn append(&mut self, event: &Event) -> Result<(), SinkError>; }` in `tally-core::ports`; `TaskStore` implements it by mapping `StoreError` to `SinkError::Backend(e.to_string())`.
+  `pub trait TaskSink { fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>; fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>; }` in `tally-core::ports` (ruling R24: the row and its event commit in one transaction); `TaskStore` implements it by wrapping both writes in one SQL transaction and mapping `StoreError` to `SinkError::Backend(e.to_string())`.
   `pub struct Event { pub id: Ulid, pub task_id: Option<TaskId>, pub kind: EventKind, pub at: Timestamp, pub reason: Option<String>, pub before: Option<serde_json::Value>, pub after: Option<serde_json::Value> }`
   `pub enum EventKind { Captured, Completed, Dropped, Snoozed }`
 
@@ -510,7 +512,7 @@ git commit -m "feat(store): task repo and event log"
 #[test]
 fn snoozed_tasks_are_hidden_until_their_time() {
     let mut t = Task::new("later", ts(10)).unwrap();
-    t.snooze(ts(100)).unwrap();
+    t.snooze(ts(10), ts(100)).unwrap();
     let idx = TaskIndex::new([t.clone()]);
     assert!(idx.query(&q_at(ts(99))).is_empty());
     assert_eq!(idx.query(&q_at(ts(100))).len(), 1);
@@ -575,7 +577,7 @@ git commit -m "feat(core): in-memory index, filters, and search"
   `pub enum Change { Captured(TaskId), Completed(TaskId), Dropped(TaskId), Snoozed(TaskId) }`
   `pub struct Controller<S: TaskSink> { /* index, sink, clock */ }` with `pub fn new(tasks: Vec<Task>, sink: S, clock: Box<dyn Clock>) -> Self`, `pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError>`, `pub fn tasks(&self, q: &Query) -> Vec<&Task>`, `pub fn get(&self, id: TaskId) -> Option<Task>`.
   Test-only accessors `#[cfg(test)] fn sink(&self) -> &S`, `#[cfg(test)] fn sink_mut(&mut self) -> &mut S`.
-  Durability rule: `dispatch` writes through the sink before returning; a sink error maps to `DomainError::Persistence(SinkError)` and leaves the index untouched.
+  Durability rule: `dispatch` calls `commit_insert`/`commit_update` before returning; a sink error maps to `DomainError::Persistence(SinkError)` and leaves the index untouched.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -636,7 +638,7 @@ git commit -m "feat(core): command controller"
 
 **Files:**
 - Create: `crates/tally-app/src/{main.rs,app.rs,view_model.rs,ui/mod.rs,ui/task_list.rs,ui/theme.rs}`
-- Modify: `crates/tally-app/Cargo.toml` (deps: `gpui` pinned rev, `tally-core`, `tally-store`, `tally-platform`, `jiff`)
+- Modify: `crates/tally-app/Cargo.toml` (deps: `gpui = "0.2.2"` from crates.io with `default-features = false`, `tally-core`, `tally-store`, `tally-platform`, `jiff`)
 
 **Interfaces:**
 - Consumes: `Controller`, `Query`, `TaskId`, `TaskStore`, `resolve_key`, `MacKeychain`.
@@ -671,11 +673,13 @@ Expected: FAIL — `TaskListViewModel` not found.
 
 - [ ] **Step 3: Implement the view model, then the GPUI view**
 
-Pin GPUI in `[workspace.dependencies]`:
+Pin GPUI in `[workspace.dependencies]` (ruling R10: published crate, not a git revision):
 
 ```toml
-gpui = { git = "https://github.com/zed-industries/zed", rev = "<record the revision you pin>" }
+gpui = { version = "0.2.2", default-features = false }
 ```
+
+If macOS linking needs the default features, re-enable only the ones required and record why. Remove `allow-git` from `deny.toml` once the git source is gone.
 
 The view renders `vm.rows` in a virtualized list, paints the selected row, and binds `j`/`k`/`↑`/`↓`, `Enter`, `⌘K`, `Esc`. No business logic in the view: every action goes through `handle_key` and `Controller::dispatch`. Store writes happen synchronously on the UI thread (measured at 1–2 ms). `vm_with_two_tasks` and `controller()` are `#[cfg(test)]` helpers in `view_model.rs`.
 
@@ -789,7 +793,7 @@ Expected: FAIL — helper not found.
 
 - [ ] **Step 3: Implement tracing, the bench, and the QA checklist**
 
-Instrument `main` with `Instant` around key resolution, DB open, index build, and first frame; assert nothing in the startup path performs network or async work. Bench data is generated with `Task::new` inside the bench, not committed. The QA checklist covers: cold start < 100 ms (trace line), capture from three other apps, Japanese IME, emoji title, wrong-key recovery message, DST clock change via `TZ`, completed tasks persist across restart, snooze reappears.
+Instrument `main` with `Instant` around key resolution, DB open, index build, and first frame; assert nothing in the startup path performs network or async work. Bench data is generated with `Task::new` inside the bench, not committed. The QA checklist covers: cold start < 200 ms (trace line; revised from 100 ms on 2026-11-30), capture from three other apps, Japanese IME, emoji title, wrong-key recovery message, DST clock change via `TZ`, completed tasks persist across restart, snooze reappears.
 
 - [ ] **Step 4: Run the full gate**
 

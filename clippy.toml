@@ -1,0 +1,11 @@
+# Project-wide clippy settings. Everything else lives in the workspace lint
+# table in the root Cargo.toml.
+#
+# Tests are allowed to unwrap, expect, panic, index/slice, and leave TODO or
+# unimplemented markers; that relaxation is applied per crate with
+# `#![cfg_attr(test, allow(...))]` at the crate root, so it is visible where it
+# is used.
+#
+# Tally is an application, not a published library, so pedantic lints are
+# allowed to point at changes that would break a public API.
+avoid-breaking-exported-api = false

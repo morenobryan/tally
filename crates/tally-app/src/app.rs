@@ -1,0 +1,735 @@
+//! Startup, application state, and the fatal-error window.
+//!
+//! All durable state is loaded once, before the window opens. Reads then come
+//! from the controller's in-memory index; writes go through the controller and
+//! commit synchronously on the UI thread, before success is reported.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use async_channel::Sender;
+use gpui::{
+    App, Application, AsyncApp, Bounds, Context, Entity, Global, IntoElement, KeyBinding, Menu,
+    MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
+};
+use tally_core::{Command, Controller, SystemClock};
+use tally_platform::hotkey::{
+    DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
+};
+use tally_platform::{FrontmostApp, MacKeychain};
+use tally_store::{StoreError, TaskStore, VaultLock};
+
+use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
+use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
+use crate::view_model::TaskListViewModel;
+
+/// Width of the capture overlay, in points.
+const CAPTURE_WIDTH: f32 = 560.0;
+/// Height of the capture overlay, in points.
+const CAPTURE_HEIGHT: f32 = 112.0;
+
+/// A failure that prevents the task list from opening.
+#[derive(Debug, Clone)]
+pub(crate) struct StartupError {
+    /// What went wrong, in one sentence.
+    pub(crate) message: String,
+    /// What the person can do about it.
+    pub(crate) recovery: String,
+}
+
+impl StartupError {
+    fn new(message: impl Into<String>, recovery: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            recovery: recovery.into(),
+        }
+    }
+
+    fn from_store(error: &StoreError) -> Self {
+        match error {
+            StoreError::AlreadyRunning => Self::new(
+                "Tally is already running for this database.",
+                "Switch to the running copy of Tally, or quit it with Command-Q before \
+                 launching another copy. Do not delete the vault lock file.",
+            ),
+            StoreError::KeyMissing => Self::new(
+                "The task database exists, but its key is missing from your keychain.",
+                "Restore the db-key keychain item (service dev.tally) from a backup. If \
+                 you restored tally.db from a backup, restore its keychain item too. \
+                 Tally will not create a new database over existing data.",
+            ),
+            StoreError::DanglingKey => Self::new(
+                "A database key exists, but the database file is missing.",
+                "Restore the matching encrypted database from a backup. If you are \
+                 certain the first launch was interrupted and no tasks were ever saved, \
+                 quit Tally and remove the orphaned db-key item (service dev.tally) to \
+                 retry first setup. Tally will not quietly replace missing data.",
+            ),
+            StoreError::BadKey => Self::new(
+                "The database key does not unlock the task database.",
+                "Restore the matching keychain item from a backup. If you no longer have \
+                 it, the encrypted data cannot be recovered.",
+            ),
+            StoreError::SchemaTooNew { found, supported } => Self::new(
+                format!(
+                    "The database was written by a newer Tally (schema {found}; this \
+                     build supports {supported})."
+                ),
+                "Update Tally to a version that understands this database, or restore an \
+                 older database backup. Do not let an older build write to it.",
+            ),
+            StoreError::NotEncrypted => Self::new(
+                "This copy of Tally cannot encrypt its database.",
+                "Install a Tally build that links SQLCipher. Tally refuses to store tasks \
+                 in plaintext.",
+            ),
+            StoreError::Corrupt { column } => Self::new(
+                format!("A task row contains a value this version cannot read ({column})."),
+                "Restore the database from a backup. If the problem persists, report it \
+                 with the column name above.",
+            ),
+            StoreError::Keychain(_) => Self::new(
+                format!("Tally could not read its database key from the keychain: {error}"),
+                "Unlock your login keychain, allow Tally to use the db-key item (service \
+                 dev.tally), and relaunch Tally.",
+            ),
+            StoreError::Io(_) | StoreError::Sqlite(_) => Self::new(
+                format!("Tally could not open its database: {error}"),
+                "Check that ~/Library/Application Support/Tally is readable and writable, \
+                 then relaunch Tally.",
+            ),
+            StoreError::NotFound { .. } => Self::new(
+                format!("Tally could not read its database: {error}"),
+                "Restore the database from a backup and relaunch Tally.",
+            ),
+        }
+    }
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// App-owned state, loaded before the event loop and shared by both windows.
+#[derive(Debug)]
+pub(crate) struct TallyApp {
+    pub(crate) controller: Option<Controller<TaskStore>>,
+    pub(crate) view_model: TaskListViewModel,
+    /// Shared by the list render and the window setup code on the app thread.
+    pub(crate) trace: Rc<RefCell<StartupTrace>>,
+}
+
+impl TallyApp {
+    /// Opens the encrypted store, seeds the controller, and builds the list.
+    ///
+    /// `started` is when `main` began; each phase is timed as it runs, and the
+    /// view records entry into its first render.
+    pub(crate) fn load(started: Instant) -> Result<Self, StartupError> {
+        let mut trace = StartupTrace::new(started);
+
+        let vault_started = Instant::now();
+        let path = database_path()?;
+        let vault = VaultLock::acquire(&path).map_err(|error| StartupError::from_store(&error))?;
+        trace.vault_ms = vault_started.elapsed().as_millis();
+        let key_started = Instant::now();
+        let key = vault
+            .resolve_key(&MacKeychain::tally())
+            .map_err(|error| StartupError::from_store(&error))?;
+        trace.key_ms = key_started.elapsed().as_millis();
+
+        let open_started = Instant::now();
+        let store = vault
+            .open(&key)
+            .map_err(|error| StartupError::from_store(&error))?;
+        trace.open_ms = open_started.elapsed().as_millis();
+
+        let index_started = Instant::now();
+        let tasks = store
+            .all()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let controller = Controller::new(tasks, store, Box::new(SystemClock));
+        trace.index_ms = index_started.elapsed().as_millis();
+
+        let view_model_started = Instant::now();
+        let mut view_model = TaskListViewModel::new();
+        view_model.refresh(&controller, controller.now());
+        trace.view_model_ms = view_model_started.elapsed().as_millis();
+        Ok(Self {
+            controller: Some(controller),
+            view_model,
+            trace: Rc::new(RefCell::new(trace)),
+        })
+    }
+
+    pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        self.controller
+            .as_mut()
+            .ok_or_else(|| "Tally is quitting".to_owned())?
+            .dispatch(Command::Capture(text.to_owned()))
+            .map_err(|error| format!("could not capture the task: {error}"))?;
+        self.refresh_rows();
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn refresh_rows(&mut self) {
+        if let Some(controller) = &self.controller {
+            self.view_model.refresh(controller, controller.now());
+        }
+    }
+
+    pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
+        let Some(controller) = &self.controller else {
+            return Duration::from_secs(1);
+        };
+        let now = controller.now();
+        if self.view_model.refresh_for_time(controller, now) {
+            cx.notify();
+        }
+        self.view_model.delay_until_recheck(now)
+    }
+
+    fn close_for_quit(&mut self) -> Option<VaultLock> {
+        let (vault, closed) = self.controller.take()?.into_sink().close();
+        if let Err(error) = closed {
+            eprintln!("tally: database close reported an error; keep all SQLite sidecars: {error}");
+        }
+        Some(vault)
+    }
+}
+
+/// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
+fn database_path() -> Result<PathBuf, StartupError> {
+    let home = std::env::var_os("HOME").ok_or_else(|| {
+        StartupError::new(
+            "Tally could not find your home folder.",
+            "Set the HOME environment variable and relaunch Tally.",
+        )
+    })?;
+    let directory = PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("Tally");
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        StartupError::new(
+            format!("Tally could not create {}: {error}", directory.display()),
+            "Check that your home folder is writable and has room for the database.",
+        )
+    })?;
+    Ok(directory.join("tally.db"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AnyWindowHandle, TestAppContext, WindowId};
+
+    fn window_ids(cx: &TestAppContext) -> Vec<WindowId> {
+        cx.windows()
+            .iter()
+            .map(AnyWindowHandle::window_id)
+            .collect()
+    }
+
+    fn list_shell() -> (TestAppContext, AnyWindowHandle) {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let app = cx.new(|_| TallyApp {
+                controller: None,
+                view_model: TaskListViewModel::new(),
+                trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+            });
+            cx.set_global(ShellState {
+                app,
+                list: None,
+                shutdown_vault: None,
+            });
+            install_menu(cx, true);
+            show_list(cx);
+        });
+        let [list] = cx.windows()[..] else {
+            panic!("the shell should start with one list window");
+        };
+        (cx, list)
+    }
+
+    #[test]
+    fn show_list_menu_action_reuses_the_active_list() {
+        let (cx, list) = list_shell();
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        assert!(cx.read(App::active_window) == Some(list));
+
+        // The GPUI test platform has no native menus. This is the app dispatch
+        // entry point that GPUI's native menu callback uses.
+        cx.update(|cx| cx.dispatch_action(&ShowList));
+
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+    }
+
+    #[test]
+    fn show_list_shortcut_reuses_the_list_receiving_the_keystroke() {
+        let (mut cx, list) = list_shell();
+        cx.simulate_keystrokes(list, "cmd-1");
+
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+        assert!(cx.read(App::active_window) == Some(list));
+    }
+
+    #[test]
+    fn show_list_menu_action_reopens_a_closed_list() {
+        let (cx, list) = list_shell();
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        assert!(cx.windows().is_empty());
+        assert!(cx.read(App::active_window).is_none());
+
+        cx.update(|cx| cx.dispatch_action(&ShowList));
+
+        let [reopened] = cx.windows()[..] else {
+            panic!("Show List should open exactly one window after close");
+        };
+        assert_ne!(reopened.window_id(), list.window_id());
+    }
+
+    #[test]
+    fn hotkey_wake_is_coalesced_without_losing_local_requests() {
+        let (events, receiver) = async_channel::unbounded();
+        let requests = CaptureRequests::new(events.clone());
+        requests.hotkey();
+        requests.hotkey();
+        events.try_send(CaptureEvent::Local).unwrap();
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Hotkey));
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Local));
+        assert!(receiver.try_recv().is_err());
+        requests.acknowledge_hotkey();
+        requests.hotkey();
+        assert_eq!(receiver.try_recv(), Ok(CaptureEvent::Hotkey));
+    }
+
+    #[test]
+    fn late_close_cannot_forget_a_newer_panel() {
+        let mut visible = Some(2);
+        assert!(!clear_if_current(&mut visible, &1));
+        assert_eq!(visible, Some(2));
+        assert!(clear_if_current(&mut visible, &2));
+        assert_eq!(visible, None);
+    }
+
+    #[test]
+    fn pending_prewarm_never_creates_a_second_panel() {
+        assert!(should_prewarm(None::<u8>, None));
+        assert!(!should_prewarm(Some(1), None));
+        assert!(!should_prewarm(None, Some(2)));
+    }
+}
+
+actions!(
+    tally,
+    [
+        #[derive(Eq)]
+        ShowList,
+        #[derive(Eq)]
+        Capture,
+        #[derive(Eq)]
+        Quit
+    ]
+);
+
+struct ShellState {
+    app: Entity<TallyApp>,
+    list: Option<WindowHandle<TaskListView>>,
+    shutdown_vault: Option<VaultLock>,
+}
+
+impl Global for ShellState {}
+
+/// Opens the list and installs app-level capture and reopen entry points.
+pub(crate) fn run(app: TallyApp) {
+    let trace = Rc::clone(&app.trace);
+    let init_started = Instant::now();
+    let application = Application::new();
+    application.on_reopen(|cx| {
+        if cx.has_global::<ShellState>() {
+            show_list(cx);
+        }
+    });
+    let gpui_init = init_started.elapsed();
+    let run_started = Instant::now();
+    application.run(move |cx| {
+        let gpui_ready = run_started.elapsed();
+        let app = cx.new(|_| app);
+        cx.set_global(ShellState {
+            app: app.clone(),
+            list: None,
+            shutdown_vault: None,
+        });
+        let shutdown = app.clone();
+        cx.on_app_quit(move |cx| {
+            // AppKit may terminate without dropping the application globals.
+            // Close the connection now but retain the process lock until exit.
+            let vault = shutdown.update(cx, |app, _| app.close_for_quit());
+            cx.global_mut::<ShellState>().shutdown_vault = vault;
+            async {}
+        })
+        .detach();
+        let window_started = Instant::now();
+        show_list(cx);
+        let list_window = window_started.elapsed();
+        let capture_started = Instant::now();
+        let events = install_capture(cx, app.clone());
+        schedule_prewarm(cx, events);
+        let capture_setup = capture_started.elapsed();
+        watch_snooze_wakes(cx, &app);
+        cx.activate(true);
+        let mut trace = trace.borrow_mut();
+        if trace.finish_setup(WindowSetupPhases {
+            gpui_init,
+            gpui_ready,
+            list_window,
+            capture_setup,
+        }) {
+            trace.record();
+        }
+    });
+}
+
+fn schedule_prewarm(cx: &mut App, events: Sender<CaptureEvent>) {
+    if let Some(list) = cx.global::<ShellState>().list {
+        let _ = list.update(cx, |_, window, _| {
+            // GPUI runs queued frame callbacks before the next draw/present.
+            // Allow a list draw/present attempt on that tick, then enqueue
+            // warming on the following tick. This is not a pixels milestone.
+            window.on_next_frame(move |window, _| {
+                window.refresh();
+                window.on_next_frame(move |_, _| {
+                    let _ = events.try_send(CaptureEvent::Prewarm);
+                });
+            });
+        });
+    }
+}
+
+const fn should_prewarm<T: Copy>(ready: Option<T>, visible: Option<T>) -> bool {
+    ready.is_none() && visible.is_none()
+}
+
+fn activate_existing_list(cx: &mut App) -> bool {
+    cx.global::<ShellState>().list.is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    })
+}
+
+fn show_list(cx: &mut App) {
+    if activate_existing_list(cx) {
+        return;
+    }
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, TallyApp::check_wakes);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(760.0), px(640.0)),
+            cx,
+        ))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Tally".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    match cx.open_window(options, |window, cx| {
+        cx.new(|cx| TaskListView::new(app, window, cx))
+    }) {
+        Ok(handle) => cx.global_mut::<ShellState>().list = Some(handle),
+        Err(error) => eprintln!("tally: could not open the task list: {error}"),
+    }
+}
+
+fn watch_snooze_wakes(cx: &App, app: &Entity<TallyApp>) {
+    let app = app.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(delay) = app.update(cx, TallyApp::check_wakes) {
+            cx.background_executor().timer(delay).await;
+        }
+    })
+    .detach();
+}
+
+fn clear_if_current<T: Eq>(current: &mut Option<T>, closed: &T) -> bool {
+    if current.as_ref() == Some(closed) {
+        *current = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Coalesce global wakes only; local requests and close events must not be
+/// dropped because a wake is waiting to be processed.
+struct CaptureRequests {
+    events: Sender<CaptureEvent>,
+    pending: AtomicBool,
+}
+
+impl CaptureRequests {
+    const fn new(events: Sender<CaptureEvent>) -> Self {
+        Self {
+            events,
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    fn hotkey(&self) {
+        if !self.pending.swap(true, Ordering::Relaxed) {
+            let _ = self.events.try_send(CaptureEvent::Hotkey);
+        }
+    }
+
+    fn acknowledge_hotkey(&self) {
+        self.pending.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Registers global and local capture independently of window prewarming.
+fn install_capture(cx: &mut App, app: Entity<TallyApp>) -> Sender<CaptureEvent> {
+    let (sender, receiver) = async_channel::unbounded::<CaptureEvent>();
+    let local = sender.clone();
+    cx.on_action(move |_: &Capture, _| {
+        let _ = local.try_send(CaptureEvent::Local);
+    });
+    install_menu(cx, true);
+    let requests = Arc::new(CaptureRequests::new(sender.clone()));
+    let handle = register_capture_hotkey(Arc::clone(&requests));
+    let events = sender.clone();
+
+    cx.spawn(async move |cx| {
+        // Keeping the handle in the task keeps the Carbon registration alive.
+        let _hotkey = handle;
+        let mut ready = None;
+        let mut visible = None;
+        while let Ok(event) = receiver.recv().await {
+            match event {
+                CaptureEvent::Prewarm => {
+                    if should_prewarm(ready, visible) {
+                        let started = Instant::now();
+                        ready = cx
+                            .update(|cx| open_overlay(cx, &app, &sender))
+                            .ok()
+                            .flatten();
+                        record_prewarm(started.elapsed(), ready.is_some());
+                    }
+                }
+                CaptureEvent::Hotkey | CaptureEvent::Local => {
+                    let local = event == CaptureEvent::Local;
+                    // Snapshot before even the on-demand window creation path.
+                    let previous = (!local)
+                        .then(FrontmostApp::current)
+                        .flatten()
+                        .filter(|app| !app.is_current_process());
+                    if !local {
+                        requests.acknowledge_hotkey();
+                    }
+                    if let Some(handle) = visible
+                        && show_overlay(cx, handle, previous.clone(), local)
+                    {
+                        continue;
+                    }
+                    visible = ready
+                        .take()
+                        .or_else(|| {
+                            cx.update(|cx| open_overlay(cx, &app, &sender))
+                                .ok()
+                                .flatten()
+                        })
+                        .filter(|handle| show_overlay(cx, *handle, previous, true));
+                }
+                CaptureEvent::Closed {
+                    panel,
+                    return_to_list,
+                } => {
+                    if clear_if_current(&mut visible, &panel) {
+                        if return_to_list {
+                            let _ = cx.update(activate_existing_list);
+                        }
+                        ready = cx
+                            .update(|cx| open_overlay(cx, &app, &sender))
+                            .ok()
+                            .flatten();
+                    }
+                }
+            }
+        }
+    })
+    .detach();
+    events
+}
+
+fn install_menu(cx: &mut App, live: bool) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let mut items = Vec::new();
+    if live {
+        // During action dispatch GPUI temporarily takes the dispatching window
+        // out of its slot. Check the list handle after GPUI puts it back.
+        cx.on_action(|_: &ShowList, cx| cx.defer(show_list));
+        cx.bind_keys([
+            KeyBinding::new("cmd-shift-n", Capture, None),
+            KeyBinding::new("cmd-1", ShowList, None),
+        ]);
+        items.extend([
+            MenuItem::action("Show List", ShowList),
+            MenuItem::action("Capture…", Capture),
+            MenuItem::separator(),
+        ]);
+    }
+    items.push(MenuItem::action("Quit Tally", Quit));
+    cx.set_menus(vec![Menu {
+        name: "Tally".into(),
+        items,
+    }]);
+}
+
+fn show_overlay(
+    cx: &mut AsyncApp,
+    handle: WindowHandle<CaptureOverlayView>,
+    previous: Option<FrontmostApp>,
+    replace_invoker: bool,
+) -> bool {
+    if handle
+        .update(cx, |view, window, cx| {
+            view.prepare(
+                window,
+                cx,
+                previous,
+                replace_invoker || !window.is_window_active(),
+            );
+            window.activate_window();
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // Show first, then activate for IME, then reassert key status in case
+    // activation made the list the key window.
+    cx.update(|cx| cx.activate(true)).is_ok()
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+}
+
+/// Create off-screen with no focus; `show_overlay` orders it front.
+fn open_overlay(
+    cx: &mut App,
+    app: &Entity<TallyApp>,
+    events: &Sender<CaptureEvent>,
+) -> Option<WindowHandle<CaptureOverlayView>> {
+    let app = app.clone();
+    let events = events.clone();
+    match cx.open_window(capture_window_options(cx), move |window, cx| {
+        cx.new(|cx| CaptureOverlayView::new(app, events, window, cx))
+    }) {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("tally: could not create the capture overlay: {error}");
+            None
+        }
+    }
+}
+
+/// Parses and registers the default hotkey, reporting why it is unavailable.
+fn register_capture_hotkey(requests: Arc<CaptureRequests>) -> Option<HotkeyHandle> {
+    let result = HotkeySpec::parse(DEFAULT_CAPTURE_HOTKEY)
+        .and_then(|spec| register_hotkey(spec, move || requests.hotkey()));
+    match result {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("tally: global hotkey {DEFAULT_CAPTURE_HOTKEY} is unavailable: {error}");
+            None
+        }
+    }
+}
+
+/// The borderless, always-on-top, focused panel that capture opens over the
+/// current app.
+///
+/// `WindowKind::PopUp` is GPUI 0.2.2's closest option to a borderless panel:
+/// it uses `NSPanel` at pop-up level and joins all spaces. `titlebar: None`
+/// hides the title bar; the window is not movable or resizable so only the
+/// field is visible. The app itself is activated after showing (not by the
+/// panel) so input methods can compose; see [`show_overlay`].
+fn capture_window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(CAPTURE_WIDTH), px(CAPTURE_HEIGHT)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    }
+}
+
+/// Shows the startup failure instead of exiting silently.
+///
+/// Exits non-zero if even the error window cannot be created.
+pub(crate) fn run_startup_error(error: StartupError) {
+    Application::new().run(move |cx| {
+        install_menu(cx, false);
+        let bounds = Bounds::centered(None, size(px(640.0), px(280.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Tally — startup problem".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, |_, cx| cx.new(|_| StartupErrorView { error }));
+        if let Err(open_error) = opened {
+            eprintln!("tally: could not open the error window: {open_error}");
+            std::process::exit(1);
+        }
+        cx.activate(true);
+    });
+}
+
+/// A minimal window that reports why Tally could not start.
+struct StartupErrorView {
+    error: StartupError,
+}
+
+impl Render for StartupErrorView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let message = self.error.message.clone();
+        let recovery = self.error.recovery.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_8()
+            .bg(rgb(0x1e_1e_1e))
+            .text_color(rgb(0xe6_e6_e6))
+            .child(div().text_xl().child("Tally could not start"))
+            .child(div().text_lg().child(message))
+            .child(div().text_sm().text_color(rgb(0xb4_b4_b4)).child(recovery))
+    }
+}

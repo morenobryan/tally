@@ -1,0 +1,28 @@
+[package]
+name = "tally-core"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+jiff = { version = "1.0.3", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+ulid = { version = "3.0.0", features = ["serde"] }
+unicode-segmentation = "1.13.3"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "index_build"
+harness = false
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+insta = "1.49.0"
+proptest = "1.12.0"

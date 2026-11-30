@@ -1,0 +1,44 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+//! Pure domain logic for Tally: tasks, capture grammar, calendar math, the
+//! in-memory index, and the command controller.
+//!
+//! This crate performs no IO. Time and persistence are injected through ports,
+//! which keeps every rule testable without a clock, a database, or a display.
+
+pub mod calendar;
+pub mod capture;
+pub mod controller;
+pub mod error;
+pub mod ids;
+pub mod index;
+pub mod ports;
+pub mod query;
+pub mod search;
+pub mod task;
+pub mod time;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+pub use calendar::{add_working_days, is_working_day, parse_weekday};
+pub use capture::{CaptureDraft, CaptureParse, parse_capture};
+pub use controller::{Change, Command, Controller};
+pub use error::DomainError;
+pub use ids::TaskId;
+pub use index::TaskIndex;
+pub use ports::{Event, EventKind, SinkError, TaskSink};
+pub use query::Query;
+pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
+pub use time::{Clock, LocalDate, SystemClock, Timestamp};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use time::FixedClock;

@@ -1,0 +1,331 @@
+//! The in-memory working set the UI reads from.
+//!
+//! Tasks are held once, in a vector, with a map from id to position so an
+//! [`upsert`](TaskIndex::upsert) or [`remove`](TaskIndex::remove) stays cheap.
+//! Queries collect references, apply the filters, and sort them; at personal
+//! scale (at most tens of thousands of tasks) that is fast enough to rebuild
+//! the ordered view on every read.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use crate::ids::TaskId;
+use crate::query::Query;
+use crate::search;
+use crate::task::{State, Task};
+use crate::time::{LocalDate, Timestamp};
+
+/// An in-memory task set with filters, snooze visibility, and stable ordering.
+#[derive(Default)]
+pub struct TaskIndex {
+    tasks: Vec<Task>,
+    by_id: HashMap<TaskId, usize>,
+}
+
+impl core::fmt::Debug for TaskIndex {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskIndex")
+            .field("len", &self.tasks.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TaskIndex {
+    /// Builds an index from `tasks`. Duplicate ids keep the last task seen.
+    #[must_use]
+    pub fn new(tasks: impl IntoIterator<Item = Task>) -> Self {
+        let mut index = Self::default();
+        for task in tasks {
+            index.upsert(task);
+        }
+        index
+    }
+
+    /// Inserts `task`, replacing any task with the same id.
+    pub fn upsert(&mut self, task: Task) {
+        if let Some(&position) = self.by_id.get(&task.id)
+            && let Some(slot) = self.tasks.get_mut(position)
+        {
+            *slot = task;
+            return;
+        }
+        self.by_id.insert(task.id, self.tasks.len());
+        self.tasks.push(task);
+    }
+
+    /// Removes the task with `id`. Unknown ids are ignored.
+    pub fn remove(&mut self, id: TaskId) {
+        if let Some(position) = self.by_id.remove(&id) {
+            self.tasks.swap_remove(position);
+            if let Some(moved) = self.tasks.get(position) {
+                self.by_id.insert(moved.id, position);
+            }
+        }
+    }
+
+    /// Returns the task with `id`, or `None` when it is not in the index.
+    #[must_use]
+    pub fn get(&self, id: TaskId) -> Option<&Task> {
+        self.by_id
+            .get(&id)
+            .and_then(|&position| self.tasks.get(position))
+    }
+
+    /// Returns the tasks matching `q`, in the documented total order.
+    ///
+    /// An empty [`Query::states`] means every state. Future snoozes are hidden
+    /// unless [`Query::include_snoozed`] is set.
+    #[must_use]
+    pub fn query(&self, q: &Query) -> Vec<&Task> {
+        self.query_with_next_wake(q).0
+    }
+
+    /// Also returns the earliest hidden task's wake time for these states.
+    /// The deadline is a conservative bound: it ignores the text filter,
+    /// avoiding text matching against tasks that are not yet visible.
+    pub(crate) fn query_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
+        let text = q.text.as_ref().map(|text| text.to_lowercase());
+        let mut next_wake: Option<Timestamp> = None;
+        let mut matches: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|task| state_matches(&q.states, task.state))
+            .filter(|task| {
+                if !q.include_snoozed
+                    && let Some(until) = task.snooze_until.filter(|&until| until > q.now)
+                {
+                    next_wake = Some(next_wake.map_or(until, |next| next.min(until)));
+                    return false;
+                }
+                true
+            })
+            .filter(|task| {
+                text.as_ref()
+                    .is_none_or(|text| search::matches_text(task, text))
+            })
+            .collect();
+        matches.sort_by(|a, b| compare(a, b));
+        (matches, next_wake)
+    }
+
+    /// Returns the tasks whose title or notes contain `term`, ignoring case.
+    ///
+    /// Search covers every state and hides future snoozes exactly as
+    /// [`query`](Self::query) does.
+    #[must_use]
+    pub fn search(&self, term: &str, now: Timestamp) -> Vec<&Task> {
+        let term = term.to_lowercase();
+        let mut matches: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|task| snooze_visible(task, now))
+            .filter(|task| search::matches_text(task, &term))
+            .collect();
+        matches.sort_by(|a, b| compare(a, b));
+        matches
+    }
+}
+
+fn state_matches(states: &[State], state: State) -> bool {
+    states.is_empty() || states.contains(&state)
+}
+
+fn snooze_visible(task: &Task, now: Timestamp) -> bool {
+    task.snooze_until.is_none_or(|until| until <= now)
+}
+
+fn compare(a: &Task, b: &Task) -> Ordering {
+    a.state
+        .cmp(&b.state)
+        .then_with(|| a.priority.cmp(&b.priority))
+        .then_with(|| due_key(a.due_on).cmp(&due_key(b.due_on)))
+        .then_with(|| a.created_at.cmp(&b.created_at))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn due_key(due: Option<LocalDate>) -> (bool, LocalDate) {
+    due.map_or((true, LocalDate::MAX), |date| (false, date))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::Query;
+    use crate::task::{Priority, State, Task};
+    use crate::test_support::{date, q_at, sort_key, task_with_priority, ts};
+    use proptest::prelude::*;
+
+    fn titled(title: &str, at: i64) -> Task {
+        Task::new(title, ts(at)).unwrap()
+    }
+
+    #[test]
+    fn snoozed_tasks_are_hidden_until_their_time() {
+        let mut t = Task::new("later", ts(10)).unwrap();
+        t.snooze(ts(10), ts(100)).unwrap();
+        let idx = TaskIndex::new([t.clone()]);
+        assert_eq!(idx.query(&q_at(ts(99))).len(), 0);
+        assert_eq!(idx.query(&q_at(ts(100))).len(), 1);
+    }
+
+    #[test]
+    fn include_snoozed_shows_future_snoozes() {
+        let mut t = Task::new("later", ts(10)).unwrap();
+        t.snooze(ts(10), ts(100)).unwrap();
+        let idx = TaskIndex::new([t]);
+        let q = Query {
+            include_snoozed: true,
+            ..q_at(ts(20))
+        };
+        assert_eq!(idx.query(&q).len(), 1);
+    }
+
+    #[test]
+    fn an_empty_state_filter_means_all_states() {
+        let mut done = titled("done", 10);
+        done.complete(ts(11)).unwrap();
+        let idx = TaskIndex::new([titled("inbox", 10), done]);
+
+        assert_eq!(idx.query(&q_at(ts(20))).len(), 2);
+
+        let q = Query {
+            states: vec![State::Done],
+            ..q_at(ts(20))
+        };
+        let out = idx.query(&q);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "done");
+    }
+
+    #[test]
+    fn text_filter_matches_title_and_notes_case_insensitively() {
+        let mut t = Task::new("Reply to Priya", ts(10)).unwrap();
+        t.notes = Some("about the MIGRATION plan".into());
+        let idx = TaskIndex::new([t]);
+
+        let by_title = Query {
+            text: Some("priya".into()),
+            ..q_at(ts(20))
+        };
+        assert_eq!(idx.query(&by_title).len(), 1);
+
+        let by_notes = Query {
+            text: Some("migration".into()),
+            ..q_at(ts(20))
+        };
+        assert_eq!(idx.query(&by_notes).len(), 1);
+
+        let no_match = Query {
+            text: Some("unrelated".into()),
+            ..q_at(ts(20))
+        };
+        assert_eq!(idx.query(&no_match).len(), 0);
+    }
+
+    #[test]
+    fn ordering_follows_state_priority_due_created_and_id() {
+        let mut done_p1 = titled("done p1", 0);
+        done_p1.priority = Priority::P1;
+        done_p1.state = State::Done;
+
+        let inbox_p4 = titled("inbox p4", 0);
+
+        let mut inbox_p1_no_due = titled("inbox p1 no due", 5);
+        inbox_p1_no_due.priority = Priority::P1;
+
+        let mut inbox_p1_late = titled("inbox p1 late", 5);
+        inbox_p1_late.priority = Priority::P1;
+        inbox_p1_late.due_on = Some(date(2026, 12, 10));
+
+        let mut inbox_p1_early = titled("inbox p1 early", 5);
+        inbox_p1_early.priority = Priority::P1;
+        inbox_p1_early.due_on = Some(date(2026, 12, 1));
+
+        let mut inbox_p1_early_older = titled("inbox p1 early older", 1);
+        inbox_p1_early_older.priority = Priority::P1;
+        inbox_p1_early_older.due_on = Some(date(2026, 12, 1));
+
+        let idx = TaskIndex::new([
+            done_p1,
+            inbox_p4,
+            inbox_p1_no_due,
+            inbox_p1_late,
+            inbox_p1_early,
+            inbox_p1_early_older,
+        ]);
+
+        let titles: Vec<&str> = idx
+            .query(&q_at(ts(10)))
+            .into_iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "inbox p1 early older",
+                "inbox p1 early",
+                "inbox p1 late",
+                "inbox p1 no due",
+                "inbox p4",
+                "done p1",
+            ]
+        );
+    }
+
+    #[test]
+    fn equal_keys_are_ordered_by_id() {
+        let first = titled("first", 7);
+        let second = titled("second", 7);
+        assert!(first.id < second.id, "task ids grow monotonically");
+
+        let idx = TaskIndex::new([second.clone(), first.clone()]);
+        let ids: Vec<_> = idx
+            .query(&q_at(ts(10)))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [first.id, second.id]);
+    }
+
+    #[test]
+    fn upsert_replaces_by_id_and_remove_ignores_unknown_ids() {
+        let mut task = titled("first", 1);
+        let id = task.id;
+        let mut idx = TaskIndex::new([task.clone()]);
+
+        task.title = "second".into();
+        idx.upsert(task);
+
+        let out = idx.query(&q_at(ts(10)));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "second");
+
+        idx.remove(id);
+        assert_eq!(idx.query(&q_at(ts(10))).len(), 0);
+
+        idx.remove(crate::ids::TaskId::new());
+        assert_eq!(idx.query(&q_at(ts(10))).len(), 0);
+    }
+
+    #[test]
+    fn get_returns_a_task_by_id_and_none_for_unknown_ids() {
+        let task = titled("first", 1);
+        let idx = TaskIndex::new([task.clone()]);
+
+        assert_eq!(idx.get(task.id), Some(&task));
+        assert_eq!(idx.get(crate::ids::TaskId::new()), None);
+    }
+
+    proptest! {
+        #[test]
+        fn ordering_is_total(priorities in prop::collection::vec(0u8..4, 1..50)) {
+            let tasks = priorities.iter().map(|p| task_with_priority(*p));
+            let idx = TaskIndex::new(tasks);
+            let out = idx.query(&q_at(ts(10)));
+            for w in out.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                prop_assert!(sort_key(a) <= sort_key(b));
+            }
+        }
+    }
+}

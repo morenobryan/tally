@@ -1,0 +1,46 @@
+# cargo-deny configuration for Tally.
+#
+# Run via `scripts/check.sh` (or `cargo deny check`). Keep this list tight:
+# Tally makes no network calls and ships no async runtime, so every new
+# dependency should be a deliberate, reviewed addition.
+
+[advisories]
+ignore = []
+
+[licenses]
+# Permissive licenses only. Anything copyleft or unrecognised must be added
+# here explicitly, with a reason.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    # NCSA: libfuzzer-sys, pulled in by rav1e through GPUI's image decoding.
+    "NCSA",
+    "Unicode-3.0",
+    "Unlicense",
+    # WTFPL and "blessing": the bundled SQLCipher source crate.
+    "WTFPL",
+    "Zlib",
+    "blessing",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The workspace crates are `publish = false`, so they have no SPDX license
+# expression to check. Skip them rather than inventing one.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

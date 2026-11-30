@@ -1,0 +1,27 @@
+[package]
+name = "tally-app"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+default = []
+# Compile GPUI's Metal shaders at launch instead of embedding a build-time
+# metallib. Needed only on development machines without Xcode's Metal
+# Toolchain; not appropriate for release startup acceptance.
+runtime-shaders = ["gpui/runtime_shaders"]
+
+[dependencies]
+async-channel = "2.5.0"
+gpui = { workspace = true }
+tally-core = { version = "0.1.0", path = "../tally-core" }
+tally-platform = { version = "0.1.0", path = "../tally-platform" }
+tally-store = { version = "0.1.0", path = "../tally-store" }
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tally-core = { version = "0.1.0", path = "../tally-core", features = ["test-support"] }
+
+[lints]
+workspace = true

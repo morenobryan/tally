@@ -1,0 +1,53 @@
+//! Domain errors.
+
+use thiserror::Error;
+
+use crate::ids::TaskId;
+use crate::ports::SinkError;
+use crate::task::State;
+use crate::time::Timestamp;
+
+/// Something the domain rules refused to do.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum DomainError {
+    /// A title was empty after trimming.
+    #[error("a task title is required")]
+    EmptyTitle,
+
+    /// A title exceeded the grapheme limit after trimming.
+    #[error("title is {graphemes} graphemes; the maximum is {max}")]
+    TitleTooLong {
+        /// Number of grapheme clusters in the trimmed title.
+        graphemes: usize,
+        /// Maximum accepted grapheme clusters.
+        max: usize,
+    },
+
+    /// An action was attempted in a state that does not allow it.
+    #[error("cannot {action} a task in the {state:?} state")]
+    InvalidTransition {
+        /// Human-readable action, such as `complete`.
+        action: &'static str,
+        /// State the task was in when the action was refused.
+        state: State,
+    },
+
+    /// Snooze was asked to wake a task at or before the last recorded instant.
+    #[error("snooze time {until} is not in the future")]
+    SnoozeNotInFuture {
+        /// Rejected wake-up instant.
+        until: Timestamp,
+    },
+
+    /// Tomorrow's local wake-up could not be represented.
+    #[error("could not work out tomorrow's local snooze time")]
+    SnoozeSchedule,
+
+    /// A command named a task the controller does not know.
+    #[error("no task with id {0}")]
+    NotFound(TaskId),
+
+    /// The persistence port failed the write.
+    #[error("could not persist the change: {0}")]
+    Persistence(#[from] SinkError),
+}
