@@ -268,9 +268,10 @@ flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
 Creating projects, sections, or people and archiving a project are not
 undoable and write no journal entry. Automatic held expiry and the rollover's
 unplanning also write no journal entry, so **⌘Z** skips them and undoes the
-previous undoable command instead. Template materialisation is different:
-opening a new day or repairing tomorrow from defer creates normal `create
-block` entries, one per block, so those blocks can be undone.
+previous undoable command instead. Template materialisation during startup, a
+Day open, or a midnight rollover is different: it creates normal `create block`
+entries, one per block, so those blocks can be undone. Defer repair is folded
+into its single `resolve held item` entry instead.
 
 The journal is strictly LIFO and keeps the newest **50** entries across
 restarts. Undoing takes the newest entry and moves it to the redo side; redo

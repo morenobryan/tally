@@ -143,10 +143,12 @@ where the item names more than one row.
 - [ ] Automatic held expiry and the rollover's unplanning are **not** undoable
       and write no journal entry. **⌘Z** after either one undoes the previous
       user command, not the automatic change.
-- [ ] Template materialisation **is** journaled: opening a new day or repairing
-      tomorrow when a defer has no fit today creates one `create block` entry
-      per block. Those entries can be undone. The rollover's own unplanning
-      still writes no journal entry, so the two effects behave differently.
+- [ ] Template materialisation during startup, a Day open, or a midnight
+      rollover **is** journaled: one `create block` entry per block, and those
+      entries can be undone. Defer repair is different: its materialisation is
+      suppressed and folded into the single `resolve held item` entry. The
+      rollover's own unplanning still writes no journal entry, so the two
+      effects behave differently.
 
 ## 2. Per-task unplan
 

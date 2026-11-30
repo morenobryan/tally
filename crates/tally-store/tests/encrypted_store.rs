@@ -579,10 +579,9 @@ fn create_v2_fixture(path: &std::path::Path) {
 /// sections, two people, two blocks, six tasks covering every state and every
 /// plan field, two held rows, two weekday templates, two settings, and the
 /// audit events a v3 binary could have written. Every row is decodable by the
-/// shipped v3 schema, but some combinations (a theme setting, a held row for a
-/// waiting task) are not reachable through the v2a UI. Raw SQL only, against
-/// the shipped v3 DDL, so the migration test never leans on the code under
-/// test.
+/// shipped v3 schema, but some combinations (for example a theme setting) are
+/// not reachable through the v2a UI. Raw SQL only, against the shipped v3 DDL,
+/// so the migration test never leans on the code under test.
 fn create_v3_fixture(path: &std::path::Path) {
     use rusqlite::params;
 
