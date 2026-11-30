@@ -5834,6 +5834,7 @@ dependencies = [
  "tally-core",
  "tally-platform",
  "tally-store",
+ "tempfile",
  "unicode-segmentation",
 ]
 

@@ -14,6 +14,7 @@ runtime-shaders = ["gpui/runtime_shaders"]
 [dependencies]
 async-channel = "2.5.0"
 gpui = { workspace = true }
+jiff = "1.0.3"
 tally-core = { version = "0.1.0", path = "../tally-core" }
 tally-platform = { version = "0.1.0", path = "../tally-platform" }
 tally-store = { version = "0.1.0", path = "../tally-store" }
@@ -21,8 +22,8 @@ unicode-segmentation = "1.12"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-jiff = "1.0.3"
 tally-core = { version = "0.1.0", path = "../tally-core", features = ["test-support"] }
+tempfile = "3.27.0"
 
 [lints]
 workspace = true
