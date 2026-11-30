@@ -7,7 +7,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::type_complexity
 )]
 
 use tally_core::{
@@ -25,26 +27,37 @@ fn ts(millis: i64) -> Timestamp {
 /// Raw version-1 schema, copied here on purpose: a migration test must build
 /// the old shape from the historical DDL, not from the code being migrated
 /// (R9). This helper never touches a user database.
-fn create_v1_fixture(path: &std::path::Path) {
+const V1_SCHEMA: &str = "
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
+  state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
+  due_on TEXT, deadline_on TEXT, estimate_min INTEGER, snooze_until TEXT,
+  started_at TEXT, completed_at TEXT, dropped_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX tasks_state ON tasks(state);
+CREATE INDEX tasks_due ON tasks(due_on);
+CREATE TABLE events (
+  id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
+  reason TEXT, before_json TEXT, after_json TEXT
+);
+";
+
+/// Opens a keyed version-1 database with the historical schema and no rows.
+fn create_v1_database(path: &std::path::Path) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(path).unwrap();
     let key = "04".repeat(32);
     conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
         .unwrap();
+    conn.execute_batch(V1_SCHEMA).unwrap();
+    conn
+}
+
+/// Builds the minimal one-task, one-event version-1 fixture.
+fn create_v1_fixture(path: &std::path::Path) {
+    let conn = create_v1_database(path);
     conn.execute_batch(
-        "CREATE TABLE tasks (
-           id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT,
-           state TEXT NOT NULL, priority INTEGER NOT NULL, kind INTEGER NOT NULL,
-           due_on TEXT, deadline_on TEXT, estimate_min INTEGER, snooze_until TEXT,
-           started_at TEXT, completed_at TEXT, dropped_at TEXT,
-           created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-         );
-         CREATE INDEX tasks_state ON tasks(state);
-         CREATE INDEX tasks_due ON tasks(due_on);
-         CREATE TABLE events (
-           id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
-           reason TEXT, before_json TEXT, after_json TEXT
-         );
-         INSERT INTO tasks (id, title, state, priority, kind, created_at, updated_at)
+        "INSERT INTO tasks (id, title, state, priority, kind, created_at, updated_at)
            VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'synthetic v1 task', 'inbox', 4, 2,
                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
          INSERT INTO events (id, task_id, kind, at)
@@ -53,6 +66,172 @@ fn create_v1_fixture(path: &std::path::Path) {
          PRAGMA user_version = 1;",
     )
     .unwrap();
+}
+
+/// Builds a realistic version-1 vault: varied task states, Unicode notes, a
+/// snooze, an unstarted waiting task, and five event kinds. Raw SQL only, so
+/// the fixture cannot lean on the code under test.
+fn create_v1_rich_fixture(path: &std::path::Path) {
+    use rusqlite::params;
+
+    let conn = create_v1_database(path);
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "Plan the 日本語 offsite 🎌",
+            "Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é",
+            "inbox",
+            2,
+            0,
+            "2026-05-01",
+            "2026-05-03",
+            90,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-02T03:04:05Z",
+            "2026-01-02T03:04:06Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "Waiting on Priya",
+            None::<String>,
+            "active",
+            1,
+            1,
+            None::<String>,
+            None::<String>,
+            15,
+            "2026-06-01T09:00:00Z",
+            "2026-01-03T08:00:00Z",
+            None::<String>,
+            None::<String>,
+            "2026-01-03T07:00:00Z",
+            "2026-01-03T08:30:00Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+            "Waiting, not started",
+            None::<String>,
+            "waiting",
+            3,
+            2,
+            "2026-05-04",
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-04T09:00:00Z",
+            "2026-01-04T09:00:00Z",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+            "Finished thing",
+            None::<String>,
+            "done",
+            4,
+            2,
+            None::<String>,
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            "2026-01-05T10:30:00Z",
+            "2026-01-05T12:00:00Z",
+            None::<String>,
+            "2026-01-05T10:00:00Z",
+            "2026-01-05T12:00:00Z",
+        ],
+    )
+    .unwrap();
+
+    let events: [(
+        &str,
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ); 5] = [
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "captured",
+            "2026-01-02T03:04:05Z",
+            None,
+            None,
+            Some(r#"{"state":"inbox","priority":"P4"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "started",
+            "2026-01-03T08:00:00Z",
+            Some("first start"),
+            Some(r#"{"state":"active"}"#),
+            Some(r#"{"state":"active","started_at":"2026-01-03T08:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "snoozed",
+            "2026-01-03T08:30:00Z",
+            Some("until later"),
+            Some(r#"{"snooze_until":null}"#),
+            Some(r#"{"snooze_until":"2026-06-01T09:00:00Z"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB3",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+            "triaged",
+            "2026-01-04T09:05:00Z",
+            None,
+            Some(r#"{"state":"inbox"}"#),
+            Some(r#"{"state":"waiting"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+            "completed",
+            "2026-01-05T12:00:00Z",
+            None,
+            Some(r#"{"state":"active"}"#),
+            Some(r#"{"state":"done","completed_at":"2026-01-05T12:00:00Z"}"#),
+        ),
+    ];
+    for (id, task_id, kind, at, reason, before, after) in events {
+        conn.execute(
+            "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, task_id, kind, at, reason, before, after],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("PRAGMA user_version = 1;").unwrap();
 }
 
 struct UntouchableProvider;
@@ -543,6 +722,183 @@ fn v1_database_migrates_to_v2_without_losing_rows() {
             .schema_version()
             .unwrap(),
         2
+    );
+}
+
+#[test]
+fn v1_fixture_with_events_and_snoozes_survives_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v1_rich_fixture(&path);
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+
+    let expected_tasks = vec![
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            title: "Plan the 日本語 offsite 🎌".into(),
+            notes: Some("Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é".into()),
+            state: State::Inbox,
+            priority: Priority::P2,
+            kind: Kind::Deep,
+            project_id: None,
+            section_id: None,
+            due_on: Some("2026-05-01".parse().unwrap()),
+            deadline_on: Some("2026-05-03".parse().unwrap()),
+            estimate_min: Some(90),
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            updated_at: "2026-01-02T03:04:06Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            title: "Waiting on Priya".into(),
+            notes: None,
+            state: State::Active,
+            priority: Priority::P1,
+            kind: Kind::Reactive,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: Some(15),
+            snooze_until: Some("2026-06-01T09:00:00Z".parse().unwrap()),
+            started_at: Some("2026-01-03T08:00:00Z".parse().unwrap()),
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
+            title: "Waiting, not started".into(),
+            notes: None,
+            state: State::Waiting,
+            priority: Priority::P3,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            due_on: Some("2026-05-04".parse().unwrap()),
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-04T09:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-04T09:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap(),
+            title: "Finished thing".into(),
+            notes: None,
+            state: State::Done,
+            priority: Priority::P4,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: Some("2026-01-05T10:30:00Z".parse().unwrap()),
+            completed_at: Some("2026-01-05T12:00:00Z".parse().unwrap()),
+            dropped_at: None,
+            created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
+        },
+    ];
+    let expected_events = vec![
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB0".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
+            kind: EventKind::Captured,
+            at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            reason: None,
+            before: None,
+            after: Some(serde_json::json!({"state": "inbox", "priority": "P4"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap()),
+            kind: EventKind::Started,
+            at: "2026-01-03T08:00:00Z".parse().unwrap(),
+            reason: Some("first start".into()),
+            before: Some(serde_json::json!({"state": "active"})),
+            after: Some(
+                serde_json::json!({"state": "active", "started_at": "2026-01-03T08:00:00Z"}),
+            ),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap()),
+            kind: EventKind::Snoozed,
+            at: "2026-01-03T08:30:00Z".parse().unwrap(),
+            reason: Some("until later".into()),
+            before: Some(serde_json::json!({"snooze_until": null})),
+            after: Some(serde_json::json!({"snooze_until": "2026-06-01T09:00:00Z"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB3".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap()),
+            kind: EventKind::Triaged,
+            at: "2026-01-04T09:05:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"state": "inbox"})),
+            after: Some(serde_json::json!({"state": "waiting"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB4".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap()),
+            kind: EventKind::Completed,
+            at: "2026-01-05T12:00:00Z".parse().unwrap(),
+            reason: None,
+            before: Some(serde_json::json!({"state": "active"})),
+            after: Some(
+                serde_json::json!({"state": "done", "completed_at": "2026-01-05T12:00:00Z"}),
+            ),
+        },
+    ];
+
+    assert_eq!(store.all().unwrap(), expected_tasks);
+    assert_eq!(store.events().unwrap(), expected_events);
+    assert_eq!(store.schema_version().unwrap(), 2);
+    for task in &expected_tasks {
+        assert_eq!(task.project_id, None);
+        assert_eq!(task.section_id, None);
+    }
+
+    // New v2 entities are writable and readable immediately after migration.
+    let project = Project::new("Migrated 日本語 Project", ts(1_800_000_000_000)).unwrap();
+    let section = Section::new(project.id, "Now", 0).unwrap();
+    let person = Person::new("Priya", Some("@priya".into()), ts(1_800_000_001_000)).unwrap();
+    store.insert_project(&project).unwrap();
+    store.insert_section(&section).unwrap();
+    store.insert_person(&person).unwrap();
+    store.set_setting(settings_key(), "8").unwrap();
+    assert_eq!(store.all_projects().unwrap(), vec![project.clone()]);
+    assert_eq!(store.all_sections().unwrap(), vec![section.clone()]);
+    assert_eq!(store.all_persons().unwrap(), vec![person.clone()]);
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("8")
+    );
+    drop(store);
+
+    // Reopening must not migrate again, duplicate anything, or lose rows.
+    let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 2);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
+    assert_eq!(reopened.all_projects().unwrap(), vec![project]);
+    assert_eq!(reopened.all_sections().unwrap(), vec![section]);
+    assert_eq!(reopened.all_persons().unwrap(), vec![person]);
+    assert_eq!(
+        reopened.get_setting(settings_key()).unwrap().as_deref(),
+        Some("8")
     );
 }
 
