@@ -1,15 +1,13 @@
 //! The sidebar: fixed views and live projects, each with an open-task count.
 //!
-//! Only project rows narrow the list in v1; Inbox and Today report their
-//! counts and return to the unfiltered list. The rows are small and rebuilt
-//! from the view model's cache on refresh, never during a frame.
-
-use gpui::{App, ClickEvent, Entity, ParentElement, Stateful, Styled, Window, div, prelude::*, px};
-use tally_core::ProjectId;
+//! Every row chooses a [`ViewFilter`], so Inbox, Today, All, and each project
+//! all narrow the list for real. Rows are small and rebuilt from the view
+//! model's cache on refresh, never during a frame.
 
 use super::task_list::TaskListView;
 use super::theme::Theme;
-use crate::view_model::{SidebarItem, SidebarKind};
+use crate::view_model::{SidebarItem, ViewFilter};
+use gpui::{App, ClickEvent, Entity, ParentElement, Stateful, Styled, Window, div, prelude::*, px};
 
 /// Width of the sidebar, in points.
 const SIDEBAR_WIDTH: f32 = 190.0;
@@ -20,18 +18,14 @@ const ROW_HEIGHT: f32 = 28.0;
 pub(crate) fn sidebar(
     theme: Theme,
     items: &[SidebarItem],
-    selected: Option<ProjectId>,
+    filter: ViewFilter,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     let rows: Vec<_> = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let active = match item.kind {
-                SidebarKind::Project(id) => selected == Some(id),
-                SidebarKind::All => selected.is_none(),
-                SidebarKind::Inbox | SidebarKind::Today => false,
-            };
+            let active = item.kind.filter() == filter;
             sidebar_row(theme, item, index, active, entity)
         })
         .collect();

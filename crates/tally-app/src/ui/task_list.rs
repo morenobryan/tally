@@ -108,7 +108,7 @@ impl TaskListView {
                 .handle_key_in_mode(key, search_focused, controller)
         });
         match action {
-            Some(ViewAction::Complete(_) | ViewAction::FilterProject(_)) => {
+            Some(ViewAction::Complete(_) | ViewAction::Filter(_)) => {
                 self.refresh(cx);
                 return;
             }
@@ -204,7 +204,7 @@ impl TaskListView {
             let controller = app.controller.as_ref()?;
             app.view_model.handle_sidebar(kind, controller)
         });
-        if matches!(action, Some(ViewAction::FilterProject(_))) {
+        if matches!(action, Some(ViewAction::Filter(_))) {
             self.search_focused = false;
             self.notice = None;
             self.reveal_selection(cx);
@@ -253,7 +253,7 @@ impl Render for TaskListView {
         let view_model = &app.view_model;
         let rows = Rc::clone(&view_model.display_rows);
         let sidebar_items = Rc::clone(&view_model.sidebar);
-        let project_filter = view_model.project_filter;
+        let view_filter = view_model.view_filter;
         let wip = view_model.wip;
         let count = rows.len();
         let selected = view_model.selected;
@@ -311,7 +311,7 @@ impl Render for TaskListView {
             .size_full()
             .bg(theme.background)
             .text_color(theme.text)
-            .child(sidebar(theme, &sidebar_items, project_filter, &cx.entity()))
+            .child(sidebar(theme, &sidebar_items, view_filter, &cx.entity()))
             .child(main)
     }
 }
