@@ -297,8 +297,7 @@ cleanup succeeds, a restart cannot replay stale redo; if both writes fail, the
 old redo rows survive and a restart can still offer them.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
-and no input-method composition is active; while you are typing, `⌘Z` belongs to
-the text field. The overlay does not paint the undo/redo banner itself; the
+and no input-method composition is active; while you are typing, `⌘Z` is a no-op in the overlay rather than a journal undo (the draft field has no text undo). The overlay does not paint the undo/redo banner itself; the
 notice appears on the list, Day, or triage screen.
 
 ### The day

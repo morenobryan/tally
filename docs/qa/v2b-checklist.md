@@ -114,8 +114,7 @@ where the item names more than one row.
       items are greyed; text editing keeps its own keys.
 - [ ] The capture overlay exposes **Undo** and **Redo** only while its draft is
       empty and no IME composition is active; the shortcuts act on the shared
-      journal there. While a draft has text, `⌘Z` edits that text instead of
-      Tally's journal. The overlay paints no undo banner; the notice appears on
+      journal there. While a draft has text, `⌘Z` is a no-op in the overlay (the custom field has no text undo) and Tally's journal is untouched. The overlay paints no undo banner; the notice appears on
       the main screen.
 - [ ] The undo/redo notice disappears on the next non-undo mutation, row click,
       sidebar filter, management submit, or local-date change. A newer inline
