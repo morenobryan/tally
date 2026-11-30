@@ -178,12 +178,11 @@ impl TallyApp {
             .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
         // than blocking startup; the default cap keeps the app usable.
-        let cap = store
-            .get_setting(settings_key())
-            .map_err(|error| StartupError::from_store(&error))?
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .and_then(|value| WipCap::new(value).ok())
-            .unwrap_or_default();
+        let cap = parse_stored_cap(
+            store
+                .get_setting(settings_key())
+                .map_err(|error| StartupError::from_store(&error))?,
+        );
         let controller = Controller::new(
             tasks,
             projects,
@@ -335,11 +334,42 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
+/// Reads the stored WIP cap, falling back to the default for a missing,
+/// malformed, blank, or out-of-range value.
+///
+/// Startup must not fail because a setting written by another build or edited
+/// by hand is unusable; the default cap keeps the app usable.
+fn parse_stored_cap(stored: Option<String>) -> WipCap {
+    stored
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .and_then(|value| WipCap::new(value).ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, controller_with, date};
+
+    #[test]
+    fn stored_cap_parsing_falls_back_for_missing_malformed_or_out_of_range_values() {
+        for stored in [
+            None,
+            Some("0".to_owned()),
+            Some("33".to_owned()),
+            Some("abc".to_owned()),
+            Some("  ".to_owned()),
+        ] {
+            assert_eq!(
+                parse_stored_cap(stored.clone()),
+                WipCap::default(),
+                "stored value {stored:?} should fall back to the default"
+            );
+        }
+        assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
+        assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+    }
 
     #[test]
     fn capture_while_triage_is_active_refreshes_an_empty_queue() {

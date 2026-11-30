@@ -22,7 +22,7 @@ use crate::ui::triage::triage_screen;
 use crate::view_model::{
     ManagementAction, ManagementCreated, ManagementKey, ManagementMode, SidebarKind, TaskListRow,
     TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey,
-    route_triage_key,
+    management_text, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -115,6 +115,7 @@ impl TaskListView {
             "enter" => Some(ViewKey::Enter),
             "escape" => Some(ViewKey::Escape),
             "s" if !self.search_focused => Some(ViewKey::Snooze),
+            "x" if !self.search_focused => Some(ViewKey::Drop),
             "space" if !self.search_focused => Some(ViewKey::Start),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
@@ -134,6 +135,11 @@ impl TaskListView {
     /// Sends one key to the management panel, or edits its name input.
     fn on_management_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
+        // Modified keystrokes belong to the system or the app menu, not to the
+        // name field. Without this, Cmd+V appended "v" instead of pasting.
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+            return;
+        }
         let key = match keystroke.key.as_str() {
             "enter" => Some(ManagementKey::Enter),
             "escape" => Some(ManagementKey::Escape),
@@ -152,7 +158,12 @@ impl TaskListView {
         if self.app.read(cx).management.mode == ManagementMode::Closed {
             return;
         }
-        let Some(text) = keystroke.key_char.as_deref() else {
+        let Some(text) = management_text(
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers.platform,
+            keystroke.modifiers.control,
+            keystroke.modifiers.alt,
+        ) else {
             return;
         };
         let changed = self.app.update(cx, |app, _| {
@@ -303,7 +314,7 @@ impl TaskListView {
                 .handle_key_in_mode(key, search_focused, controller)
         });
         match action {
-            Some(ViewAction::Complete(_) | ViewAction::Filter(_)) => {
+            Some(ViewAction::Complete(_) | ViewAction::Drop(_) | ViewAction::Filter(_)) => {
                 self.refresh(cx);
                 return;
             }
@@ -912,6 +923,8 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("space start")
         .child("↵ complete")
         .child("s snooze")
+        .child("x drop")
+        .child("tab triage")
         .child("⌘K search")
 }
 

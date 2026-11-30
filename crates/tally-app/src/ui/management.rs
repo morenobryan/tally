@@ -49,6 +49,7 @@ pub(crate) fn management_modal<S: TaskSink>(
         .child(
             div()
                 .w(px(420.0))
+                .max_h(px(560.0))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -110,9 +111,21 @@ fn create_body<S: TaskSink>(
     if let Some(message) = management.error() {
         body = body.child(error_banner(theme, message));
     }
-    body.child(div().text_sm().text_color(theme.muted).child(list_title))
-        .children(name_rows(theme, &list))
-        .child(create_actions(theme, entity))
+    // Only the name list scrolls. The tabs, input, error, and action row stay
+    // outside this bounded region so they remain reachable at any list length.
+    body.child(
+        div()
+            .id("management-name-list")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .child(div().text_sm().text_color(theme.muted).child(list_title))
+            .children(name_rows(theme, &list)),
+    )
+    .child(create_actions(theme, entity))
 }
 
 fn tabs(theme: Theme, mode: ManagementMode, entity: &Entity<TaskListView>) -> impl IntoElement {

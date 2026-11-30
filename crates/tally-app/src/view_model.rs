@@ -42,11 +42,11 @@ impl core::fmt::Debug for TaskListRow {
 }
 
 impl TaskListRow {
-    fn from_task(task: &Task) -> Self {
+    fn from_task(task: &Task, project: Option<&str>, section: Option<&str>) -> Self {
         Self {
             id: task.id,
             title: task.title.clone(),
-            meta: meta_line(task),
+            meta: meta_line(task, project, section),
             priority: priority_label(task.priority),
         }
     }
@@ -69,11 +69,13 @@ pub(crate) enum ViewKey {
     Start,
     /// Hide the selected task until tomorrow at 09:00.
     Snooze,
+    /// Drop the selected task.
+    Drop,
 }
 
 impl ViewKey {
     pub(crate) const fn accepts_repeat(self) -> bool {
-        !matches!(self, Self::Enter | Self::Snooze | Self::Start)
+        !matches!(self, Self::Enter | Self::Snooze | Self::Start | Self::Drop)
     }
 }
 
@@ -92,6 +94,8 @@ pub(crate) enum ViewAction {
     Filter(ViewFilter),
     /// Snooze the task with this id until tomorrow at 09:00.
     Snooze(TaskId),
+    /// Drop the task with this id.
+    Drop(TaskId),
     /// Enter was pressed while searching: return focus to the list.
     FocusList,
 }
@@ -225,6 +229,33 @@ impl TaskListViewModel {
             let today = controller.today();
             tasks.retain(|task| task.due_on.is_some_and(|due| due <= today));
         }
+        if let ViewFilter::Project(id) = self.view_filter {
+            // Group by the project's section order, keeping the index order
+            // inside each section. Unsectioned work comes last. The sort is
+            // stable, so no second ordering key is needed.
+            let positions: HashMap<SectionId, u32> = controller
+                .sections()
+                .into_iter()
+                .filter(|section| section.project_id == id)
+                .map(|section| (section.id, section.position))
+                .collect();
+            tasks.sort_by_key(|task| {
+                task.section_id
+                    .and_then(|section| positions.get(&section).copied())
+                    .unwrap_or(u32::MAX)
+            });
+        }
+        // Resolve display names once per rebuild, never per frame.
+        let project_names: HashMap<ProjectId, String> = controller
+            .projects()
+            .into_iter()
+            .map(|project| (project.id, project.name.clone()))
+            .collect();
+        let section_names: HashMap<SectionId, String> = controller
+            .sections()
+            .into_iter()
+            .map(|section| (section.id, section.name.clone()))
+            .collect();
         self.refreshed_at = Some(now);
         self.refreshed_on = Some(controller.today());
         self.next_wake = next_wake;
@@ -232,7 +263,17 @@ impl TaskListViewModel {
         self.display_rows = Rc::new(
             tasks
                 .iter()
-                .map(|task| TaskListRow::from_task(task))
+                .map(|task| {
+                    TaskListRow::from_task(
+                        task,
+                        task.project_id
+                            .and_then(|project| project_names.get(&project))
+                            .map(String::as_str),
+                        task.section_id
+                            .and_then(|section| section_names.get(&section))
+                            .map(String::as_str),
+                    )
+                })
                 .collect(),
         );
         self.selected = self.selection_after_refresh(previous, previous_index);
@@ -354,6 +395,7 @@ impl TaskListViewModel {
                 None
             }
             ViewKey::Enter => self.complete_selected(controller),
+            ViewKey::Drop => self.drop_selected(controller),
             ViewKey::Start => self.start_selected(controller),
             ViewKey::CmdK => Some(ViewAction::FocusSearch),
             ViewKey::Escape => {
@@ -499,10 +541,21 @@ impl TaskListViewModel {
             self.selected = None;
             return;
         }
-        let current = self
+        let Some(current) = self
             .selected
             .and_then(|id| self.rows.iter().position(|row| *row == id))
-            .unwrap_or(0);
+        else {
+            // Nothing is selected (a filter change clears it). The first move
+            // establishes the cursor at the near end; it must not also apply
+            // the delta and skip the first row.
+            let index = if delta < 0 {
+                self.rows.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.selected = self.rows.get(index).copied();
+            return;
+        };
         let last = self.rows.len().saturating_sub(1);
         let next = current.saturating_add_signed(delta).min(last);
         self.selected = self.rows.get(next).copied();
@@ -533,6 +586,22 @@ impl TaskListViewModel {
         }
     }
 
+    fn drop_selected<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Drop(id)) {
+            Ok(_) => {
+                // Dropping lowers WIP and every sidebar count, so rebuild the
+                // list rather than only removing the row.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Drop(id))
+            }
+            Err(error) => {
+                self.error = Some(format!("could not drop the task: {error}"));
+                None
+            }
+        }
+    }
+
     fn start_selected<S: TaskSink>(
         &mut self,
         controller: &mut Controller<S>,
@@ -556,6 +625,23 @@ impl Default for TaskListViewModel {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Returns the text a management keystroke may insert.
+///
+/// The modal is not a general editor: modified keys such as `Cmd+V` and `Cmd+K`
+/// must not append their bare letter to the name. Only unmodified printable
+/// text is accepted.
+pub(crate) fn management_text(
+    key_char: Option<&str>,
+    command: bool,
+    control: bool,
+    alt: bool,
+) -> Option<&str> {
+    if command || control || alt {
+        return None;
+    }
+    key_char.filter(|text| text.chars().any(|ch| !ch.is_control()))
 }
 
 /// Which management panel is open, if any.
@@ -1417,14 +1503,23 @@ fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-fn meta_line(task: &Task) -> String {
+fn meta_line(task: &Task, project: Option<&str>, section: Option<&str>) -> String {
     let label = priority_label(task.priority);
-    match (task.due_on, task.deadline_on) {
+    let mut meta = match (task.due_on, task.deadline_on) {
         (Some(due), Some(deadline)) => format!("{label} · due {due} · by {deadline}"),
         (Some(due), None) => format!("{label} · due {due}"),
         (None, Some(deadline)) => format!("{label} · by {deadline}"),
         (None, None) => label.to_owned(),
+    };
+    if let Some(project) = project {
+        meta.push_str(" · ");
+        meta.push_str(project);
     }
+    if let Some(section) = section {
+        meta.push_str(" · ");
+        meta.push_str(section);
+    }
+    meta
 }
 
 #[cfg(test)]
@@ -1486,6 +1581,7 @@ mod tests {
         assert!(!ViewKey::Enter.accepts_repeat());
         assert!(!ViewKey::Snooze.accepts_repeat());
         assert!(!ViewKey::Start.accepts_repeat());
+        assert!(!ViewKey::Drop.accepts_repeat());
         assert!(ViewKey::Down.accepts_repeat());
         assert!(ViewKey::Up.accepts_repeat());
     }
@@ -1951,6 +2047,151 @@ mod tests {
         // The next arrow re-establishes a selection inside the new view.
         vm.handle_key(ViewKey::Down, &mut controller);
         assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+    }
+
+    #[test]
+    fn a_move_after_a_filter_change_lands_on_the_near_row_not_the_second_one() {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut first = fixture_task(FIRST, "first alpha");
+        first.project_id = Some(alpha_id);
+        let mut second = fixture_task(SECOND, "second alpha");
+        second.project_id = Some(alpha_id);
+        let mut loose = fixture_task(THIRD, "loose");
+        loose.state = State::Waiting;
+        let mut controller = Controller::new(
+            vec![first, second, loose],
+            vec![alpha],
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(vm.selected, None);
+
+        // Up from no selection lands on the last row. Down then applies a
+        // delta from there, but neither may skip the near row on first press.
+        vm.handle_key(ViewKey::Up, &mut controller);
+        assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+
+        vm.selected = None;
+        vm.handle_key(ViewKey::Down, &mut controller);
+        assert_eq!(
+            vm.selected,
+            Some(FIRST.parse().unwrap()),
+            "Down must establish the cursor on the first row"
+        );
+
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(FIRST.parse().unwrap())));
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().state,
+            State::Done
+        );
+        assert_eq!(
+            controller.get(SECOND.parse().unwrap()).unwrap().state,
+            State::Inbox,
+            "Enter must not act on the row below"
+        );
+    }
+
+    #[test]
+    fn x_drops_a_started_active_task_and_lowers_wip() {
+        let task = started_task();
+        let id = task.id;
+        let mut controller = Controller::new(
+            vec![task],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.wip, (1, 8));
+
+        let action = vm.handle_key(ViewKey::Drop, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Drop(id)));
+        assert_eq!(controller.get(id).unwrap().state, State::Dropped);
+        assert_eq!(vm.wip, (0, 8));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+    }
+
+    #[test]
+    fn project_rows_show_section_names_and_follow_section_position() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let later = Section::new(project_id, "Later", 1).unwrap();
+        let now_section = Section::new(project_id, "Now", 0).unwrap();
+        let mut first = fixture_task(FIRST, "first");
+        first
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut second = fixture_task(SECOND, "second");
+        second
+            .assign_section(Some(now_section.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut third = fixture_task(THIRD, "third");
+        third
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "loose");
+        loose.project_id = Some(project_id);
+        let controller = Controller::new(
+            vec![first, second, third, loose],
+            vec![project],
+            vec![later, now_section],
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+
+        vm.handle_sidebar(SidebarKind::Project(project_id), &controller);
+
+        assert_eq!(
+            vm.rows,
+            [
+                SECOND.parse().unwrap(),
+                FIRST.parse().unwrap(),
+                THIRD.parse().unwrap(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            ],
+            "Now, then Later in existing order, then leftover work"
+        );
+        let meta = |id: &str| {
+            vm.display_rows
+                .iter()
+                .find(|row| row.id == id.parse().unwrap())
+                .map(|row| row.meta.clone())
+                .unwrap()
+        };
+        assert_eq!(meta(SECOND), "P4 · Work · Now");
+        assert_eq!(meta(FIRST), "P4 · Work · Later");
+        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4 · Work");
+    }
+
+    #[test]
+    fn management_input_ignores_command_control_and_alt_keystrokes() {
+        assert_eq!(management_text(Some("v"), true, false, false), None);
+        assert_eq!(management_text(Some("k"), false, true, false), None);
+        assert_eq!(management_text(Some("n"), false, false, true), None);
+        assert_eq!(management_text(Some("v"), false, false, false), Some("v"));
+        assert_eq!(management_text(Some("\u{7}"), false, false, false), None);
+        assert_eq!(management_text(None, false, false, false), None);
     }
 
     /// A sink whose updates fail, to exercise the command error path.
