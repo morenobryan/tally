@@ -55,7 +55,13 @@ impl TaskListView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
-        cx.observe(&app, |view, _, cx| {
+        cx.observe(&app, |view, app, cx| {
+            // Search exists only on the list. A screen change, including the
+            // global Show Day action, must not leave the stale flag behind and
+            // keep undo gated as if a text field still had focus.
+            if app.read(cx).mode != AppMode::List {
+                view.search_focused = false;
+            }
             view.reveal_selection(cx);
             cx.notify();
         })
@@ -83,7 +89,10 @@ impl TaskListView {
     /// stay out of the search field, management name fields, and triage picker
     /// filters while those are active.
     fn editing_text(&self, cx: &App) -> bool {
-        self.search_focused || self.app.read(cx).app_text_editor_open()
+        let app = self.app.read(cx);
+        // The search field is only rendered by the list screen, so its focus
+        // flag must not gate undo from Day or triage.
+        (self.search_focused && app.mode == AppMode::List) || app.app_text_editor_open()
     }
 
     /// Returns which undo/redo actions this window should expose right now.

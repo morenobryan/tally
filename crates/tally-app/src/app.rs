@@ -513,6 +513,9 @@ impl TallyApp {
         let date_changed = self.last_date != today;
         if date_changed {
             self.last_date = today;
+            // Undo feedback from yesterday no longer describes anything the
+            // person can see; a new day starts without a stale banner.
+            self.notice = None;
             // The rollover runs in every mode, not only Day: a plan left from
             // yesterday would otherwise keep the list's proposals stale.
             if let Err(error) = controller.rollover(today) {
@@ -890,6 +893,7 @@ mod tests {
         };
         let controller = app.controller.as_ref().unwrap();
         app.day.refresh(controller);
+        app.notice = Some("undid: accept task".to_owned());
 
         let cx = TestAppContext::single();
         let handle = cx.update(|cx| cx.new(|_| app));
@@ -902,6 +906,7 @@ mod tests {
 
         cx.update(|cx| {
             let app = handle.read(cx);
+            assert!(app.notice.is_none(), "a date change clears the notice");
             assert_eq!(app.day.date, day2);
             assert_eq!(app.day.timeline.blocks.len(), 4);
             let controller = app.controller.as_ref().unwrap();
@@ -1786,6 +1791,51 @@ mod tests {
             cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
             AppMode::List
         );
+    }
+
+    #[test]
+    fn opening_day_from_search_focus_leaves_undo_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let view = list.downcast::<TaskListView>().expect("list window");
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+
+        // Type into the search field, then switch screens with the menu
+        // shortcut instead of the sidebar (which resets the flag itself).
+        cx.simulate_keystrokes(list, "cmd-k");
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        assert_eq!(
+            cx.update(|cx| app.read(cx).mode),
+            AppMode::Day,
+            "the test must be on the Day screen"
+        );
+        assert!(
+            cx.update(|cx| {
+                view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                    .unwrap()
+            }),
+            "stale search focus must not grey out Undo on Day"
+        );
+
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+        });
     }
 
     #[test]
