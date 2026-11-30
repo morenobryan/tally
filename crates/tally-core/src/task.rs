@@ -298,7 +298,10 @@ impl Task {
         self.updated_at = now;
     }
 
-    /// Marks the task done at `at`.
+    /// Marks the task done at `at`, clearing its block and planned order.
+    ///
+    /// A terminal task never holds a plan slot, so finishing it frees the
+    /// block's minutes for other work.
     ///
     /// # Errors
     ///
@@ -312,11 +315,16 @@ impl Task {
         }
         self.state = State::Done;
         self.completed_at = Some(at);
+        self.block_id = None;
+        self.planned_order = None;
         self.updated_at = at;
         Ok(())
     }
 
-    /// Marks the task dropped at `at`.
+    /// Marks the task dropped at `at`, clearing its block and planned order.
+    ///
+    /// A terminal task never holds a plan slot, so dropping it frees the
+    /// block's minutes for other work.
     ///
     /// # Errors
     ///
@@ -330,6 +338,8 @@ impl Task {
         }
         self.state = State::Dropped;
         self.dropped_at = Some(at);
+        self.block_id = None;
+        self.planned_order = None;
         self.updated_at = at;
         Ok(())
     }
@@ -422,6 +432,22 @@ mod tests {
         assert_eq!(t.dropped_at, Some(ts(20)));
         assert!(t.is_terminal());
         assert!(t.drop_task(ts(30)).is_err());
+    }
+
+    #[test]
+    fn completing_and_dropping_clear_the_plan_slot() {
+        let block = BlockId::new();
+        let mut done = Task::new("done", ts(10)).unwrap();
+        done.plan(Some(block), Some(3), ts(15));
+        done.complete(ts(20)).unwrap();
+        assert_eq!(done.block_id, None);
+        assert_eq!(done.planned_order, None);
+
+        let mut dropped = Task::new("dropped", ts(10)).unwrap();
+        dropped.plan(Some(block), Some(7), ts(15));
+        dropped.drop_task(ts(20)).unwrap();
+        assert_eq!(dropped.block_id, None);
+        assert_eq!(dropped.planned_order, None);
     }
 
     #[test]

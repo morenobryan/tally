@@ -412,22 +412,14 @@ impl<S: TaskSink> Controller<S> {
                 now,
                 EventKind::Completed,
                 Change::Completed(id),
-                |task, now| {
-                    task.complete(now)?;
-                    task.plan(None, None, now);
-                    Ok(())
-                },
+                Task::complete,
             ),
             Command::Drop(id) => self.transition(
                 id,
                 now,
                 EventKind::Dropped,
                 Change::Dropped(id),
-                |task, now| {
-                    task.drop_task(now)?;
-                    task.plan(None, None, now);
-                    Ok(())
-                },
+                Task::drop_task,
             ),
             Command::Snooze { id, until } => self.snooze(id, now, until),
             Command::SnoozeTomorrow(id) => {
