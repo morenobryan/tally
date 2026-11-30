@@ -243,7 +243,7 @@ pub struct TemplateBlock {
 
 /// Returns the default day template for `weekday`.
 ///
-/// Monday through Friday share the same five blocks; Saturday and Sunday have
+/// Monday through Friday share the same four blocks; Saturday and Sunday have
 /// no template.
 #[must_use]
 pub fn default_template(weekday: Weekday) -> Vec<TemplateBlock> {
@@ -278,13 +278,6 @@ pub fn default_template(weekday: Weekday) -> Vec<TemplateBlock> {
             kind: BlockKind::Admin,
             flexibility: Flexibility::Flexible,
             position: 3,
-        },
-        TemplateBlock {
-            start_min: 1020,
-            end_min: 1080,
-            kind: BlockKind::Admin,
-            flexibility: Flexibility::Flexible,
-            position: 4,
         },
     ]
 }
@@ -487,7 +480,7 @@ mod tests {
     #[test]
     fn weekday_template_matches_the_ruling() {
         let t = default_template(jiff::civil::Weekday::Monday);
-        assert_eq!(t.len(), 5);
+        assert_eq!(t.len(), 4);
         assert_eq!((t[0].start_min, t[0].end_min), (540, 660));
         assert_eq!(t[0].flexibility, Flexibility::Committed);
         assert_eq!(default_template(jiff::civil::Weekday::Saturday), Vec::new());
@@ -498,13 +491,12 @@ mod tests {
         use jiff::civil::Weekday;
 
         let monday = default_template(Weekday::Monday);
-        assert_eq!(monday.len(), 5);
+        assert_eq!(monday.len(), 4);
         let pinned = [
             (540, 660, BlockKind::Deep, Flexibility::Committed),
             (660, 720, BlockKind::Reactive, Flexibility::Flexible),
             (780, 900, BlockKind::Deep, Flexibility::Committed),
             (900, 1020, BlockKind::Admin, Flexibility::Flexible),
-            (1020, 1080, BlockKind::Admin, Flexibility::Flexible),
         ];
         for (position, template) in monday.iter().enumerate() {
             assert_eq!(usize::from(template.position), position);
