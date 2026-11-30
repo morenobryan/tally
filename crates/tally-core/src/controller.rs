@@ -1104,18 +1104,20 @@ impl<S: TaskSink> Controller<S> {
         self.undo.truncate(UNDO_LIMIT);
     }
 
-    /// Clears every plan that does not belong to `today`.
+    /// Clears every plan whose block is missing or dated before `today`.
     ///
     /// A task is stale when its `block_id` names a block that no longer exists
-    /// or a block on another date. Each stale task is unplanned with one
-    /// [`EventKind::TaskPlanned`] event carrying its before and after snapshot,
-    /// and the index is updated after every write.
+    /// or a block on an earlier date. A plan made for a later date, such as a
+    /// next-day defer, survives until that date arrives; when the rollover runs
+    /// on the block's own date the plan is kept. Each stale task is unplanned
+    /// with one [`EventKind::TaskPlanned`] event carrying its before and after
+    /// snapshot, and the index is updated after every write.
     ///
     /// Startup and every local-date change call this before materialising the
-    /// new day, so yesterday's plan never leaks into today's proposal or WIP
-    /// calculations. It is safe to call when nothing is stale: no writes and no
-    /// events happen then. The caller may repeat the call; a task already
-    /// unplanned is not touched.
+    /// new day, so an earlier day's plan never leaks into today's proposal or
+    /// WIP calculations. It is safe to call when nothing is stale: no writes
+    /// and no events happen then. The caller may repeat the call; a task
+    /// already unplanned is not touched.
     ///
     /// # Errors
     ///
@@ -1132,7 +1134,7 @@ impl<S: TaskSink> Controller<S> {
             .into_iter()
             .filter(|task| {
                 task.block_id
-                    .is_some_and(|block| self.block_date_of(block) != Some(today))
+                    .is_some_and(|block| self.block_date_of(block).is_none_or(|date| date < today))
             })
             .cloned()
             .collect();
@@ -1553,6 +1555,30 @@ impl<S: TaskSink> Controller<S> {
             *slot = updated;
         }
         Ok(Change::BlockChanged(id))
+    }
+
+    /// Materialises `date`'s stored weekday template when the date has no
+    /// blocks yet.
+    ///
+    /// This is the controller-owned form of
+    /// [`Controller::materialise_template`]: the weekday is taken from `date`
+    /// and the rows come from the templates seeded in
+    /// [`ControllerSeed::templates`], so next-day defer works without the app
+    /// supplying a template. A missing or empty template, such as a weekend's,
+    /// returns an empty list. Every block is created through
+    /// [`Command::CreateBlock`], so it writes one [`EventKind::BlockCreated`]
+    /// and one journal entry; materialising is a batch of separate undoable
+    /// commands rather than one grouped entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from creating a block. Blocks created before the
+    /// failure stay in the store and in memory.
+    pub fn materialise_day(&mut self, date: LocalDate) -> Result<Vec<BlockId>, DomainError> {
+        let template: Vec<TemplateBlock> = self
+            .template(date.weekday())
+            .map_or_else(Vec::new, <[TemplateBlock]>::to_vec);
+        self.materialise_template(date, &template)
     }
 
     /// Materialises `template` into `date` when the date has no blocks yet.
@@ -2040,14 +2066,22 @@ impl<S: TaskSink> Controller<S> {
                         assignments.push((task.id, preview.block_id, order));
                     }
                     HeldResolution::Defer => {
-                        let used_min = self.planned_minutes();
                         let tomorrow = today.saturating_add(1.day());
                         let minute = held::minute_of_day(now, &zone);
+                        let mut used_min = self.planned_minutes();
                         let fit =
-                            planner::next_fit(&self.blocks, task, today, &used_min, Some(minute))
-                                .or_else(|| {
-                                    planner::next_fit(&self.blocks, task, tomorrow, &used_min, None)
-                                });
+                            planner::next_fit(&self.blocks, task, today, &used_min, Some(minute));
+                        let fit = if let Some(fit) = fit {
+                            Some(fit)
+                        } else {
+                            // No fit today leaves only tomorrow. Materialise its
+                            // stored template first; each block is a normal
+                            // command with its own event and undo entry, so this
+                            // is not part of the held resolution transaction.
+                            self.materialise_day(tomorrow)?;
+                            used_min = self.planned_minutes();
+                            planner::next_fit(&self.blocks, task, tomorrow, &used_min, None)
+                        };
                         if let Some((block, _)) = fit {
                             let order = self.next_order(block, now, &[]);
                             assignments.push((task.id, block, order));
@@ -2539,6 +2573,7 @@ fn entity_snapshot<T: Serialize>(entity: &T) -> Value {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use jiff::ToSpan;
     use jiff::civil::Weekday;
     use jiff::tz::TimeZone;
 
@@ -2759,6 +2794,49 @@ mod tests {
         task.kind = kind;
         task.estimate_min = Some(30);
         task
+    }
+
+    fn candidate_with_estimate(title: &str, kind: Kind, estimate: u16) -> Task {
+        let mut task = active_candidate(title, Priority::P2, kind);
+        task.estimate_min = Some(estimate);
+        task
+    }
+
+    fn held_item(task: &Task, arrived_at: Timestamp, expires_at: Timestamp) -> HeldItem {
+        HeldItem {
+            id: HeldId::new(),
+            task_id: task.id,
+            arrived_at,
+            expires_at,
+            proposed_action: ProposedAction::Defer,
+            created_at: arrived_at,
+        }
+    }
+
+    fn controller_with_templates(
+        tasks: Vec<Task>,
+        blocks: Vec<Block>,
+        held: Vec<HeldItem>,
+        templates: Vec<(Weekday, Vec<crate::day::TemplateBlock>)>,
+        clock: SharedClock,
+    ) -> Controller<MemSink> {
+        let sink = MemSink::seeded(tasks.clone(), blocks.clone()).with_held(held.clone());
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held,
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            sink,
+            Box::new(clock),
+        )
     }
 
     fn block_on(day: LocalDate, start_min: u16, end_min: u16, kind: BlockKind) -> Block {
@@ -4763,6 +4841,318 @@ mod tests {
     }
 
     #[test]
+    fn materialise_day_creates_the_stored_weekday_template_once() {
+        let day = date(2026, 11, 25); // Wednesday
+        let saturday = date(2026, 11, 28);
+        let templates = vec![
+            (
+                Weekday::Wednesday,
+                crate::day::default_template(Weekday::Wednesday),
+            ),
+            (Weekday::Saturday, Vec::new()),
+        ];
+        let mut c = controller_with_templates(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            templates,
+            SharedClock::at(day),
+        );
+
+        let created = c.materialise_day(day).unwrap();
+
+        assert_eq!(created.len(), 4);
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 4);
+        let intervals: Vec<(u16, u16)> = blocks
+            .iter()
+            .map(|block| (block.start_min, block.end_min))
+            .collect();
+        assert_eq!(
+            intervals,
+            vec![(540, 660), (660, 720), (780, 900), (900, 1020)]
+        );
+        assert_eq!(
+            c.sink()
+                .events()
+                .iter()
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            vec![EventKind::BlockCreated; 4]
+        );
+
+        assert_eq!(c.materialise_day(day).unwrap(), Vec::new());
+        assert_eq!(c.blocks(day).len(), 4);
+        assert_eq!(
+            c.sink().events().len(),
+            4,
+            "materialising an occupied date must not duplicate blocks"
+        );
+
+        assert_eq!(c.materialise_day(saturday).unwrap(), Vec::new());
+        assert_eq!(c.blocks(saturday).len(), 0);
+        assert_eq!(c.sink().events().len(), 4, "a weekend template is empty");
+    }
+
+    #[test]
+    fn defer_with_a_full_today_materialises_tomorrow_and_plans_a_deep_task() {
+        let today = date(2026, 11, 26); // Thursday
+        let tomorrow = today.saturating_add(1_i32.day());
+        let clock = SharedClock::at(today);
+        clock.advance(ts_within(today, 18, 0), today);
+        let full = block_on(today, 540, 660, BlockKind::Deep);
+        let mut blocker = candidate_with_estimate("blocker", Kind::Deep, 120);
+        blocker.plan(Some(full.id), Some(0), ts(1));
+        let incoming = candidate_with_estimate("incoming", Kind::Deep, 120);
+        let item = held_item(&incoming, ts_within(today, 17, 0), ts_within(today, 23, 0));
+        let second = candidate_with_estimate("second", Kind::Deep, 30);
+        let second_item = held_item(&second, ts_within(today, 17, 30), ts_within(today, 23, 0));
+        let templates = vec![
+            (
+                Weekday::Thursday,
+                crate::day::default_template(Weekday::Thursday),
+            ),
+            (
+                Weekday::Friday,
+                crate::day::default_template(Weekday::Friday),
+            ),
+        ];
+        let mut c = controller_with_templates(
+            vec![blocker, incoming.clone(), second.clone()],
+            vec![full],
+            vec![item.clone(), second_item.clone()],
+            templates,
+            clock,
+        );
+
+        assert_eq!(
+            c.dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Defer,
+            })
+            .unwrap(),
+            Change::HeldResolved {
+                id: item.id,
+                notice: None,
+            }
+        );
+
+        let blocks = c.blocks(tomorrow);
+        assert_eq!(blocks.len(), 4, "tomorrow's template is materialised");
+        assert_eq!(
+            c.sink()
+                .events()
+                .iter()
+                .filter(|event| event.kind == EventKind::BlockCreated)
+                .count(),
+            4,
+            "one event per materialised block"
+        );
+        let morning = blocks
+            .iter()
+            .find(|block| (block.start_min, block.end_min) == (540, 660))
+            .unwrap();
+        let planned = c.get(incoming.id).unwrap();
+        assert_eq!(planned.block_id, Some(morning.id));
+        assert_eq!(planned.planned_order, Some(0));
+        assert!(!c.held().iter().any(|held| held.id == item.id));
+
+        // A second defer into the same morning must reuse the blocks rather
+        // than materialise Friday a second time.
+        c.dispatch(Command::ResolveHeld {
+            id: second_item.id,
+            action: HeldResolution::Defer,
+        })
+        .unwrap();
+
+        assert_eq!(c.blocks(tomorrow).len(), 4);
+        assert_eq!(
+            c.sink()
+                .events()
+                .iter()
+                .filter(|event| event.kind == EventKind::BlockCreated)
+                .count(),
+            4,
+            "deferring again must not create duplicate blocks"
+        );
+        assert!(c.get(second.id).unwrap().block_id.is_some());
+        assert_eq!(c.materialise_day(tomorrow).unwrap(), Vec::new());
+        assert_eq!(c.blocks(tomorrow).len(), 4);
+    }
+
+    #[test]
+    fn defer_that_fits_today_does_not_materialise_tomorrow() {
+        let today = date(2026, 11, 26);
+        let tomorrow = today.saturating_add(1.day());
+        let clock = SharedClock::at(today);
+        clock.advance(ts_within(today, 9, 30), today);
+        let block = block_on(today, 540, 660, BlockKind::Deep);
+        let incoming = candidate_with_estimate("incoming", Kind::Deep, 30);
+        let item = held_item(&incoming, ts_within(today, 9, 0), ts_within(today, 23, 0));
+        let templates = vec![
+            (
+                Weekday::Thursday,
+                crate::day::default_template(Weekday::Thursday),
+            ),
+            (
+                Weekday::Friday,
+                crate::day::default_template(Weekday::Friday),
+            ),
+        ];
+        let mut c = controller_with_templates(
+            vec![incoming.clone()],
+            vec![block.clone()],
+            vec![item.clone()],
+            templates,
+            clock,
+        );
+
+        c.dispatch(Command::ResolveHeld {
+            id: item.id,
+            action: HeldResolution::Defer,
+        })
+        .unwrap();
+
+        assert_eq!(c.get(incoming.id).unwrap().block_id, Some(block.id));
+        assert_eq!(c.blocks(tomorrow).len(), 0);
+        assert!(
+            c.sink()
+                .events()
+                .iter()
+                .all(|event| event.kind != EventKind::BlockCreated),
+            "tomorrow is only materialised when today has no fit"
+        );
+    }
+
+    #[test]
+    fn defer_on_a_weekend_leaves_the_task_unplanned_with_a_notice() {
+        let saturday = date(2026, 11, 28);
+        let clock = SharedClock::at(saturday);
+        clock.advance(ts_within(saturday, 10, 0), saturday);
+        let incoming = candidate_with_estimate("incoming", Kind::Deep, 120);
+        let item = held_item(
+            &incoming,
+            ts_within(saturday, 9, 0),
+            ts_within(saturday, 23, 0),
+        );
+        let templates = [
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
+        ]
+        .into_iter()
+        .map(|weekday| (weekday, crate::day::default_template(weekday)))
+        .collect();
+        let mut c = controller_with_templates(
+            vec![incoming.clone()],
+            Vec::new(),
+            vec![item.clone()],
+            templates,
+            clock,
+        );
+
+        assert_eq!(
+            c.dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Defer,
+            })
+            .unwrap(),
+            Change::HeldResolved {
+                id: item.id,
+                notice: Some("no compatible block today or tomorrow; left unplanned"),
+            }
+        );
+
+        assert_eq!(c.get(incoming.id).unwrap().block_id, None);
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.blocks(saturday.saturating_add(1_i32.day())).len(), 0);
+        assert!(
+            c.sink()
+                .events()
+                .iter()
+                .all(|event| event.kind != EventKind::BlockCreated),
+            "an empty weekend template creates no blocks"
+        );
+    }
+
+    #[test]
+    fn undo_of_a_next_day_defer_restores_the_held_item_before_its_blocks() {
+        let today = date(2026, 11, 26);
+        let tomorrow = today.saturating_add(1_i32.day());
+        let clock = SharedClock::at(today);
+        clock.advance(ts_within(today, 18, 0), today);
+        let full = block_on(today, 540, 660, BlockKind::Deep);
+        let mut blocker = candidate_with_estimate("blocker", Kind::Deep, 120);
+        blocker.plan(Some(full.id), Some(0), ts(1));
+        let incoming = candidate_with_estimate("incoming", Kind::Deep, 120);
+        let item = held_item(&incoming, ts_within(today, 17, 0), ts_within(today, 23, 0));
+        let templates = vec![
+            (
+                Weekday::Thursday,
+                crate::day::default_template(Weekday::Thursday),
+            ),
+            (
+                Weekday::Friday,
+                crate::day::default_template(Weekday::Friday),
+            ),
+        ];
+        let mut c = controller_with_templates(
+            vec![blocker, incoming.clone()],
+            vec![full],
+            vec![item.clone()],
+            templates,
+            clock,
+        );
+        c.dispatch(Command::ResolveHeld {
+            id: item.id,
+            action: HeldResolution::Defer,
+        })
+        .unwrap();
+        assert_eq!(c.blocks(tomorrow).len(), 4);
+        let morning_id = c
+            .blocks(tomorrow)
+            .iter()
+            .find(|block| (block.start_min, block.end_min) == (540, 660))
+            .unwrap()
+            .id;
+
+        // The held resolution is a whole-state diff, so undoing it restores
+        // the prior snapshot: the held row and the unplanned task, with no
+        // tomorrow blocks. Each materialised block also has its own journal
+        // entry from the normal create-block command; undoing those afterwards
+        // is idempotent.
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "resolve held item");
+        assert!(outcome.undone);
+        let restored = c.get(incoming.id).unwrap();
+        assert_eq!(restored.block_id, None);
+        assert_eq!(restored.planned_order, None);
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].id, item.id);
+        assert_eq!(c.blocks(tomorrow), [] as [&Block; 0]);
+        assert_eq!(c.sink().blocks().len(), 1, "today's block stays");
+
+        for _ in 0..4 {
+            let outcome = c.undo().unwrap();
+            assert_eq!(outcome.label, "create block");
+        }
+        assert!(!c.can_undo());
+        assert_eq!(c.blocks(tomorrow), [] as [&Block; 0]);
+
+        // Redo replays the four blocks and then the resolution in order.
+        for _ in 0..5 {
+            c.redo().unwrap();
+        }
+        assert_eq!(c.blocks(tomorrow).len(), 4);
+        assert_eq!(c.get(incoming.id).unwrap().block_id, Some(morning_id));
+        assert!(!c.can_redo());
+    }
+
+    #[test]
     fn reflow_moves_only_flexible_blocks_and_logs_one_event() {
         let day = date(2026, 11, 25);
         let committed = block_on(day, 540, 600, BlockKind::Deep);
@@ -5159,6 +5549,51 @@ mod tests {
 
         assert_eq!(c.rollover(day2), Ok(Vec::new()), "rollover is repeatable");
         assert_eq!(c.sink().events().len(), 1, "nothing stale means no writes");
+    }
+
+    #[test]
+    fn rollover_keeps_a_plan_made_for_tomorrow_until_its_date_arrives() {
+        let today = date(2026, 11, 25);
+        let tomorrow = today.saturating_add(1_i32.day());
+        let clock = SharedClock::at(today);
+        clock.advance(ts_within(today, 23, 0), today);
+        let todays_block = block_on(today, 540, 660, BlockKind::Admin);
+        let tomorrows_block = block_on(tomorrow, 540, 660, BlockKind::Admin);
+        let mut yesterday_plan = active_candidate("yesterday", Priority::P2, Kind::Admin);
+        yesterday_plan.plan(Some(todays_block.id), Some(0), ts(1));
+        let mut tomorrow_plan = active_candidate("tomorrow", Priority::P2, Kind::Admin);
+        tomorrow_plan.plan(Some(tomorrows_block.id), Some(0), ts(1));
+        let mut ghost_plan = active_candidate("ghost", Priority::P2, Kind::Admin);
+        ghost_plan.plan(Some(BlockId::new()), Some(0), ts(1));
+        let mut c = controller_with_templates(
+            vec![
+                yesterday_plan.clone(),
+                tomorrow_plan.clone(),
+                ghost_plan.clone(),
+            ],
+            vec![todays_block, tomorrows_block.clone()],
+            Vec::new(),
+            Vec::new(),
+            clock.clone(),
+        );
+        clock.advance(ts_within(tomorrow, 0, 1), tomorrow);
+
+        let cleared = c.rollover(tomorrow).unwrap();
+        assert_eq!(cleared.len(), 2);
+        assert!(cleared.contains(&yesterday_plan.id));
+        assert!(cleared.contains(&ghost_plan.id));
+
+        assert_eq!(c.get(yesterday_plan.id).unwrap().block_id, None);
+        assert_eq!(c.get(ghost_plan.id).unwrap().block_id, None);
+        let kept = c.get(tomorrow_plan.id).unwrap();
+        assert_eq!(kept.block_id, Some(tomorrows_block.id));
+        assert_eq!(kept.planned_order, Some(0));
+        assert_eq!(c.sink().events().len(), 2, "only stale plans moved");
+        assert_eq!(
+            c.rollover(tomorrow),
+            Ok(Vec::new()),
+            "the kept plan is not stale on its own date"
+        );
     }
 
     #[test]
