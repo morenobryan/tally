@@ -18,7 +18,7 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock};
+use tally_core::{Command, Controller, SystemClock, WipCap};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -164,7 +164,15 @@ impl TallyApp {
         let tasks = store
             .all()
             .map_err(|error| StartupError::from_store(&error))?;
-        let controller = Controller::new(tasks, store, Box::new(SystemClock));
+        let controller = Controller::new(
+            tasks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            store,
+            Box::new(SystemClock),
+        );
         trace.index_ms = index_started.elapsed().as_millis();
 
         let view_model_started = Instant::now();

@@ -4,13 +4,14 @@ use jiff::tz::TimeZone;
 
 use crate::capture::{NameResolver, Resolved};
 use crate::controller::Controller;
-use crate::entities::{ProjectId, SectionId};
+use crate::entities::{Person, Project, ProjectId, Section, SectionId};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
 pub use crate::time::FixedClock;
 use crate::time::{LocalDate, Timestamp};
+use crate::wip::WipCap;
 
 /// Builds a calendar date from its year, month, and day.
 #[must_use]
@@ -90,8 +91,13 @@ const fn state_rank(state: State) -> u8 {
 pub struct MemSink {
     inserted: Vec<Task>,
     updated: Vec<Task>,
+    projects: Vec<Project>,
+    sections: Vec<Section>,
+    persons: Vec<Person>,
+    settings: Vec<(String, String)>,
     events: Vec<Event>,
     fail_insert: bool,
+    fail_entity: bool,
 }
 
 impl MemSink {
@@ -113,9 +119,50 @@ impl MemSink {
         &self.events
     }
 
+    /// Returns every entity write the sink has seen, newest last.
+    #[must_use]
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    /// Returns every section write the sink has seen, newest last.
+    #[must_use]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// Returns every person write the sink has seen, newest last.
+    #[must_use]
+    pub fn persons(&self) -> &[Person] {
+        &self.persons
+    }
+
+    /// Returns the last value written for `key`, or `None` when unset.
+    #[must_use]
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        self.settings
+            .iter()
+            .rev()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// Makes the next [`TaskSink::commit_insert`] fail as a whole.
     pub const fn fail_next_insert(&mut self) {
         self.fail_insert = true;
+    }
+
+    /// Makes the next entity or setting write fail as a whole.
+    pub const fn fail_next_entity(&mut self) {
+        self.fail_entity = true;
+    }
+
+    fn take_entity_failure(&mut self) -> Option<SinkError> {
+        if self.fail_entity {
+            self.fail_entity = false;
+            return Some(SinkError::Backend("injected entity failure".into()));
+        }
+        None
     }
 }
 
@@ -132,6 +179,42 @@ impl TaskSink for MemSink {
 
     fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
         self.updated.push(task.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.projects.push(project.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.sections.push(section.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.persons.push(person.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.settings.push((key.to_owned(), value.to_owned()));
         self.events.push(event.clone());
         Ok(())
     }
@@ -152,9 +235,19 @@ pub fn started_task() -> Task {
 }
 
 /// Builds a controller over `tasks` with an in-memory sink and `clock`.
+///
+/// The entity lists start empty and the WIP cap is the default.
 #[must_use]
 pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
-    Controller::new(tasks, MemSink::default(), Box::new(clock))
+    Controller::new(
+        tasks,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        WipCap::default(),
+        MemSink::default(),
+        Box::new(clock),
+    )
 }
 
 /// Builds an inbox task whose priority is `p` counted from zero: 0 is

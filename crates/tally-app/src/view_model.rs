@@ -435,6 +435,34 @@ mod tests {
         fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
             Err(SinkError::Backend("injected update failure".into()))
         }
+
+        fn commit_project(
+            &mut self,
+            project: &tally_core::Project,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_project(project, event)
+        }
+
+        fn commit_section(
+            &mut self,
+            section: &tally_core::Section,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
     }
 
     #[test]
@@ -475,6 +503,10 @@ mod tests {
         let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
         let mut controller = Controller::new(
             tasks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            tally_core::WipCap::default(),
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );

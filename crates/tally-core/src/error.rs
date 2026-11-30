@@ -67,6 +67,29 @@ pub enum DomainError {
     #[error("a section requires a project")]
     SectionRequiresProject,
 
+    /// A section was assigned to a task in a different project.
+    #[error("that section belongs to another project")]
+    SectionProjectMismatch,
+
+    /// A command named a project the controller does not know.
+    #[error("no project with id {0}")]
+    ProjectNotFound(crate::entities::ProjectId),
+
+    /// A command named a section the controller does not know.
+    #[error("no section with id {0}")]
+    SectionNotFound(crate::entities::SectionId),
+
+    /// A command tried to use an archived project.
+    #[error("that project is archived")]
+    ArchivedProject,
+
+    /// A name that must be unique is already taken.
+    #[error("a {entity} with that name already exists")]
+    DuplicateName {
+        /// Entity kind, such as `"project"`, `"section"`, or `"person"`.
+        entity: &'static str,
+    },
+
     /// Starting another task would reach or exceed the WIP cap.
     #[error("cannot start another task: {started} already started, cap is {cap}")]
     WipLimit {

@@ -325,6 +325,48 @@ impl TaskSink for TaskStore {
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }
+
+    fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        if project_exists(&tx, project.id).map_err(|error| sink_error(&error))? {
+            project_repo::rewrite_project(&tx, project).map_err(|error| sink_error(&error))?;
+        } else {
+            project_repo::write_project(&tx, project).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        project_repo::write_section(&tx, section).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        person_repo::write_person(&tx, person).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        settings_repo::set_setting(&tx, key, value).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+}
+
+/// Returns whether a project row with `id` already exists.
+fn project_exists(conn: &Connection, id: ProjectId) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM projects WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 fn sink_error(error: impl std::fmt::Display) -> SinkError {
@@ -609,7 +651,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Event, EventKind, Kind, Priority, Project, Section, SinkError, State, Task, Timestamp,
+        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SinkError, State, Task,
+        Timestamp,
     };
 
     use crate::error::StoreError;
@@ -887,6 +930,89 @@ mod tests {
         let reopened = TaskStore::open(&path, &[6u8; 32]).unwrap();
         assert!(reopened.all().unwrap().is_empty(), "task row survived");
         assert!(reopened.events().unwrap().is_empty(), "event survived");
+    }
+
+    #[test]
+    fn entity_sink_methods_commit_rows_and_events_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let event = |kind: EventKind, at: i64| Event {
+            id: tally_core::TaskId::new().into(),
+            task_id: None,
+            kind,
+            at: ts(at),
+            reason: None,
+            before: None,
+            after: None,
+        };
+
+        let project = Project::new("Work", ts(1)).unwrap();
+        let mut archived = project.clone();
+        archived.archive(ts(2));
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        let person = tally_core::Person::new("Priya", Some("@priya".into()), ts(3)).unwrap();
+
+        TaskSink::commit_project(&mut store, &project, &event(EventKind::ProjectCreated, 1))
+            .unwrap();
+        TaskSink::commit_project(&mut store, &archived, &event(EventKind::ProjectArchived, 2))
+            .unwrap();
+        TaskSink::commit_section(&mut store, &section, &event(EventKind::SectionCreated, 3))
+            .unwrap();
+        TaskSink::commit_person(&mut store, &person, &event(EventKind::PersonCreated, 4)).unwrap();
+        TaskSink::set_setting(
+            &mut store,
+            tally_core::settings_key(),
+            "5",
+            &event(EventKind::SettingChanged, 5),
+        )
+        .unwrap();
+
+        assert_eq!(store.all_projects().unwrap(), vec![archived]);
+        assert_eq!(store.all_sections().unwrap(), vec![section]);
+        assert_eq!(store.all_persons().unwrap(), vec![person]);
+        assert_eq!(
+            store
+                .get_setting(tally_core::settings_key())
+                .unwrap()
+                .as_deref(),
+            Some("5")
+        );
+        let kinds: Vec<EventKind> = store
+            .events()
+            .unwrap()
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                EventKind::ProjectCreated,
+                EventKind::ProjectArchived,
+                EventKind::SectionCreated,
+                EventKind::PersonCreated,
+                EventKind::SettingChanged,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_entity_commit_leaves_no_row_or_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let section = Section::new(ProjectId::new(), "Orphan", 0).unwrap();
+        let event = Event {
+            id: tally_core::TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::SectionCreated,
+            at: ts(1),
+            reason: None,
+            before: None,
+            after: None,
+        };
+
+        assert!(TaskSink::commit_section(&mut store, &section, &event).is_err());
+        assert_eq!(store.all_sections().unwrap().len(), 0);
+        assert_eq!(store.events().unwrap().len(), 0);
     }
 
     proptest! {

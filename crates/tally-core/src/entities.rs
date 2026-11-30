@@ -159,7 +159,7 @@ impl Project {
 }
 
 /// A named ordering of tasks within a project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     /// Stable identifier.
     pub id: SectionId,

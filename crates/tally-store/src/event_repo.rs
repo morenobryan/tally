@@ -99,6 +99,16 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "completed" => Ok(EventKind::Completed),
         "dropped" => Ok(EventKind::Dropped),
         "snoozed" => Ok(EventKind::Snoozed),
+        "triaged" => Ok(EventKind::Triaged),
+        "started" => Ok(EventKind::Started),
+        "assigned" => Ok(EventKind::Assigned),
+        "prioritychanged" => Ok(EventKind::PriorityChanged),
+        "duechanged" => Ok(EventKind::DueChanged),
+        "projectcreated" => Ok(EventKind::ProjectCreated),
+        "projectarchived" => Ok(EventKind::ProjectArchived),
+        "sectioncreated" => Ok(EventKind::SectionCreated),
+        "personcreated" => Ok(EventKind::PersonCreated),
+        "settingchanged" => Ok(EventKind::SettingChanged),
         _ => Err(corrupt("kind")),
     }
 }
@@ -118,6 +128,16 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::Completed => "completed",
         EventKind::Dropped => "dropped",
         EventKind::Snoozed => "snoozed",
+        EventKind::Triaged => "triaged",
+        EventKind::Started => "started",
+        EventKind::Assigned => "assigned",
+        EventKind::PriorityChanged => "prioritychanged",
+        EventKind::DueChanged => "duechanged",
+        EventKind::ProjectCreated => "projectcreated",
+        EventKind::ProjectArchived => "projectarchived",
+        EventKind::SectionCreated => "sectioncreated",
+        EventKind::PersonCreated => "personcreated",
+        EventKind::SettingChanged => "settingchanged",
     }
 }
 
@@ -198,6 +218,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind, "captured");
+    }
+
+    #[test]
+    fn every_event_kind_round_trips_through_storage() {
+        let (_dir, conn) = open();
+        let kinds = [
+            EventKind::Captured,
+            EventKind::Completed,
+            EventKind::Dropped,
+            EventKind::Snoozed,
+            EventKind::Triaged,
+            EventKind::Started,
+            EventKind::Assigned,
+            EventKind::PriorityChanged,
+            EventKind::DueChanged,
+            EventKind::ProjectCreated,
+            EventKind::ProjectArchived,
+            EventKind::SectionCreated,
+            EventKind::PersonCreated,
+            EventKind::SettingChanged,
+        ];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            append(&conn, &event(kind, i64::try_from(index).unwrap())).unwrap();
+        }
+        let stored: Vec<EventKind> = read_all(&conn)
+            .unwrap()
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(stored, kinds);
     }
 
     #[test]
