@@ -16,9 +16,11 @@
 //! causes a silent reset, and a schema from the future is refused instead of
 //! being written over.
 
+pub mod day_repo;
 pub mod db;
 pub mod error;
 pub mod event_repo;
+pub mod held_repo;
 pub mod key;
 mod migrations;
 pub mod person_repo;

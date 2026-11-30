@@ -117,6 +117,12 @@ impl StartupError {
                 "Reload Tally and choose a section inside the task's project. If the \
                  problem persists, restore the database from a backup.",
             ),
+            StoreError::InvalidBlockTime
+            | StoreError::BlockOverlap
+            | StoreError::BlockOrderRequiresBlock => Self::new(
+                format!("Tally could not read its day plan: {error}."),
+                "Reload Tally. If the problem persists, restore the database from a backup.",
+            ),
         }
     }
 }

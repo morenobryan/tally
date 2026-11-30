@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::day::BlockId;
 use crate::entities::{ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
@@ -143,6 +144,15 @@ pub struct Task {
     /// Section within [`Task::project_id`], if any.
     #[serde(default)]
     pub section_id: Option<SectionId>,
+    /// Day block this task is planned into, if any.
+    ///
+    /// Rows written before this field existed decode as [`None`].
+    #[serde(default)]
+    pub block_id: Option<BlockId>,
+    /// Position within [`Task::block_id`]; [`None`] when the task has no block
+    /// or was placed in one without an order.
+    #[serde(default)]
+    pub planned_order: Option<u16>,
     /// Soft intention date.
     pub due_on: Option<LocalDate>,
     /// Hard deadline date.
@@ -208,6 +218,8 @@ impl Task {
             kind: Kind::Admin,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: None,
             deadline_on: None,
             estimate_min: None,
@@ -265,6 +277,39 @@ impl Task {
         self.section_id = section;
         self.updated_at = now;
         Ok(())
+    }
+
+    /// Plans the task into `block` at `order`, or clears its plan when `block`
+    /// is [`None`].
+    ///
+    /// Clearing the block clears the order as well. An order without a block is
+    /// meaningless, so it is rejected and the task is left unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::BlockOrderRequiresBlock`] when `order` is set
+    /// while `block` is [`None`].
+    pub const fn plan(
+        &mut self,
+        block: Option<BlockId>,
+        order: Option<u16>,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        match (block, order) {
+            (None, Some(_)) => Err(DomainError::BlockOrderRequiresBlock),
+            (None, None) => {
+                self.block_id = None;
+                self.planned_order = None;
+                self.updated_at = now;
+                Ok(())
+            }
+            (Some(block), order) => {
+                self.block_id = Some(block);
+                self.planned_order = order;
+                self.updated_at = now;
+                Ok(())
+            }
+        }
     }
 
     /// Marks the task done at `at`.
@@ -331,6 +376,7 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::day::BlockId;
     use crate::time::Timestamp;
 
     fn ts(millis: i64) -> Timestamp {
@@ -502,6 +548,42 @@ mod tests {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
         assert_eq!(task.activated_at, None);
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+    }
+
+    #[test]
+    fn plan_sets_the_block_and_order_together() {
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        let block = BlockId::new();
+        task.plan(Some(block), Some(3), ts(2)).unwrap();
+        assert_eq!(task.block_id, Some(block));
+        assert_eq!(task.planned_order, Some(3));
+        assert_eq!(task.updated_at, ts(2));
+    }
+
+    #[test]
+    fn planning_without_a_block_clears_both() {
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        task.plan(Some(BlockId::new()), Some(1), ts(2)).unwrap();
+        task.plan(None, None, ts(3)).unwrap();
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+        assert_eq!(task.updated_at, ts(3));
+    }
+
+    #[test]
+    fn an_order_without_a_block_is_rejected_and_leaves_the_task_unchanged() {
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        let block = BlockId::new();
+        task.plan(Some(block), Some(1), ts(2)).unwrap();
+        assert!(matches!(
+            task.plan(None, Some(4), ts(3)),
+            Err(DomainError::BlockOrderRequiresBlock)
+        ));
+        assert_eq!(task.block_id, Some(block));
+        assert_eq!(task.planned_order, Some(1));
+        assert_eq!(task.updated_at, ts(2));
     }
 
     #[test]

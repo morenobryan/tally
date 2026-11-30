@@ -12,8 +12,8 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Event, Kind, LocalDate, Person, Priority, Project, ProjectId, Section, SectionId, SinkError,
-    State, Task, TaskId, TaskSink, Timestamp,
+    Block, BlockId, Event, HeldId, HeldItem, Kind, LocalDate, Person, Priority, Project, ProjectId,
+    Section, SectionId, SinkError, State, Task, TaskId, TaskSink, TemplateBlock, Timestamp,
 };
 
 use crate::error::StoreError;
@@ -22,11 +22,12 @@ use crate::person_repo;
 use crate::project_repo;
 use crate::settings_repo;
 use crate::vault::VaultLock;
+use crate::{day_repo, held_repo};
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-     project_id, section_id";
+     project_id, section_id, activated_at, block_id, planned_order";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -245,6 +246,131 @@ impl TaskStore {
         person_repo::all_persons(&self.conn)
     }
 
+    /// Inserts `block` when it does not overlap another block on its date.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::InvalidBlockTime`] when the block is not a
+    /// half-open interval ending by the end of the day,
+    /// [`StoreError::BlockOverlap`] when it shares a minute with an existing
+    /// block on the same date, and [`StoreError::Sqlite`] for any other write
+    /// failure.
+    pub fn insert_block(&self, block: &Block) -> Result<(), StoreError> {
+        day_repo::insert_block(&self.conn, block)
+    }
+
+    /// Rewrites every non-key column of `block`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the block does not exist,
+    /// [`StoreError::InvalidBlockTime`] when its times are invalid,
+    /// [`StoreError::BlockOverlap`] when the new times share a minute with
+    /// another block on the same date, and [`StoreError::Sqlite`] for any
+    /// other write failure.
+    pub fn update_block(&self, block: &Block) -> Result<(), StoreError> {
+        day_repo::update_block(&self.conn, block)
+    }
+
+    /// Deletes `id`, clearing the plan of every task that was in the block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the block does not exist and
+    /// [`StoreError::Sqlite`] when the write fails.
+    pub fn delete_block(&self, id: BlockId) -> Result<(), StoreError> {
+        day_repo::delete_block(&self.conn, id)
+    }
+
+    /// Returns the blocks on `date`, ordered by start minute, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn blocks_for_date(&self, date: LocalDate) -> Result<Vec<Block>, StoreError> {
+        day_repo::blocks_for_date(&self.conn, date)
+    }
+
+    /// Returns every block, ordered by date, start minute, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_blocks(&self) -> Result<Vec<Block>, StoreError> {
+        day_repo::all_blocks(&self.conn)
+    }
+
+    /// Returns the template rows for `weekday`, ordered by position.
+    ///
+    /// Weekdays count Monday as 1 through Sunday as 7.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn template_for(&self, weekday: i8) -> Result<Vec<TemplateBlock>, StoreError> {
+        day_repo::template_for(&self.conn, weekday)
+    }
+
+    /// Seeds the default Monday-through-Friday template when none exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the write fails.
+    pub fn seed_default_template_if_empty(&self) -> Result<(), StoreError> {
+        day_repo::seed_default_template_if_empty(&self.conn)
+    }
+
+    /// Inserts `item` into the held lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the row cannot be written.
+    pub fn insert_held(&self, item: &HeldItem) -> Result<(), StoreError> {
+        held_repo::insert_held(&self.conn, item)
+    }
+
+    /// Returns every held item, ordered by arrival instant, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn held_items(&self) -> Result<Vec<HeldItem>, StoreError> {
+        held_repo::held_items(&self.conn)
+    }
+
+    /// Deletes `id` from the held lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the item does not exist.
+    pub fn delete_held(&self, id: HeldId) -> Result<(), StoreError> {
+        held_repo::delete_held(&self.conn, id)
+    }
+
+    /// Returns the tasks planned into `id`, ordered by `planned_order`, then
+    /// id.
+    ///
+    /// A task with a block but no order sorts after every ordered task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when a task's section does not belong to its project.
+    pub fn tasks_in_block(&self, id: BlockId) -> Result<Vec<Task>, StoreError> {
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE block_id = ?1 \
+             ORDER BY planned_order IS NULL, planned_order, id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([id.to_string()], RawTask::from_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            tasks.push(decode_task(row?)?);
+        }
+        validate_task_sections(&self.conn, &tasks)?;
+        Ok(tasks)
+    }
+
     /// Returns the stored value for `key`, or `None` when it is unset.
     ///
     /// # Errors
@@ -399,11 +525,13 @@ fn validate_task_section_owner(conn: &Connection, task: &Task) -> Result<(), Sto
 /// Inserts `task` on `conn`, which must already be inside a transaction.
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
+    validate_task_plan(task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-         project_id, section_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18, ?19, ?20)",
         params![
             task.id.to_string(),
             task.title,
@@ -422,6 +550,9 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.updated_at.to_string(),
             task.project_id.map(|id| id.to_string()),
             task.section_id.map(|id| id.to_string()),
+            task.activated_at.map(|at| at.to_string()),
+            task.block_id.map(|id| id.to_string()),
+            task.planned_order,
         ],
     )?;
     Ok(())
@@ -431,11 +562,13 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 /// inside a transaction.
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
+    validate_task_plan(task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
-         project_id = ?15, section_id = ?16 WHERE id = ?17",
+         project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
+         planned_order = ?19 WHERE id = ?20",
         params![
             task.title,
             task.notes,
@@ -453,6 +586,9 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.updated_at.to_string(),
             task.project_id.map(|id| id.to_string()),
             task.section_id.map(|id| id.to_string()),
+            task.activated_at.map(|at| at.to_string()),
+            task.block_id.map(|id| id.to_string()),
+            task.planned_order,
             task.id.to_string(),
         ],
     )?;
@@ -460,6 +596,14 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
         return Err(StoreError::NotFound {
             id: task.id.to_string(),
         });
+    }
+    Ok(())
+}
+
+/// Refuses a planned order that has no block to hold it.
+const fn validate_task_plan(task: &Task) -> Result<(), StoreError> {
+    if task.block_id.is_none() && task.planned_order.is_some() {
+        return Err(StoreError::BlockOrderRequiresBlock);
     }
     Ok(())
 }
@@ -483,6 +627,9 @@ struct RawTask {
     updated_at: String,
     project_id: Option<String>,
     section_id: Option<String>,
+    activated_at: Option<String>,
+    block_id: Option<String>,
+    planned_order: Option<i64>,
 }
 
 impl RawTask {
@@ -505,6 +652,9 @@ impl RawTask {
             updated_at: row.get(14)?,
             project_id: row.get(15)?,
             section_id: row.get(16)?,
+            activated_at: row.get(17)?,
+            block_id: row.get(18)?,
+            planned_order: row.get(19)?,
         })
     }
 }
@@ -519,12 +669,14 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         kind: decode_kind(raw.kind)?,
         project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
         section_id: decode_id(raw.section_id.as_deref(), "section_id")?,
+        block_id: decode_id(raw.block_id.as_deref(), "block_id")?,
+        planned_order: decode_planned_order(raw.planned_order)?,
         due_on: decode_date(raw.due_on.as_deref(), "due_on")?,
         deadline_on: decode_date(raw.deadline_on.as_deref(), "deadline_on")?,
         estimate_min: decode_estimate(raw.estimate_min)?,
         snooze_until: decode_timestamp(raw.snooze_until.as_deref(), "snooze_until")?,
         started_at: decode_timestamp(raw.started_at.as_deref(), "started_at")?,
-        activated_at: None,
+        activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
@@ -607,6 +759,12 @@ fn decode_estimate(value: Option<i64>) -> Result<Option<u16>, StoreError> {
         .transpose()
 }
 
+fn decode_planned_order(value: Option<i64>) -> Result<Option<u16>, StoreError> {
+    value
+        .map(|order| u16::try_from(order).map_err(|_| corrupt("planned_order")))
+        .transpose()
+}
+
 fn decode_date(value: Option<&str>, column: &'static str) -> Result<Option<LocalDate>, StoreError> {
     value
         .map(|text| text.parse().map_err(|_| corrupt(column)))
@@ -655,8 +813,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SectionId, SinkError, State,
-        Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, Kind, Priority, Project, ProjectId,
+        Section, SectionId, SinkError, State, Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -1278,5 +1436,169 @@ mod tests {
         };
         store.append(&event).unwrap();
         assert_eq!(store.events().unwrap(), vec![event]);
+    }
+
+    fn block(start_min: u16, end_min: u16) -> Block {
+        Block::new(
+            date(2026, 12, 1),
+            start_min,
+            end_min,
+            BlockKind::Deep,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn round_trips_activation_plan_and_planned_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        store.insert_block(&b).unwrap();
+
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.activated_at = Some(ts(2));
+        t.plan(Some(b.id), Some(3), ts(3)).unwrap();
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn plan_columns_are_written_in_their_pinned_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        store.insert_block(&b).unwrap();
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.activated_at = Some(ts(2));
+        t.plan(Some(b.id), Some(5), ts(3)).unwrap();
+        store.insert(&t).unwrap();
+
+        let (block_id, planned_order, activated_at): (String, i64, String) = store
+            .conn
+            .query_row(
+                "SELECT block_id, planned_order, activated_at FROM tasks WHERE id = ?1",
+                [t.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(block_id, b.id.to_string());
+        assert_eq!(planned_order, 5);
+        assert_eq!(activated_at, ts(2).to_string());
+    }
+
+    #[test]
+    fn tasks_in_block_order_by_planned_order_then_id_with_unordered_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        let other = block(700, 760);
+        store.insert_block(&b).unwrap();
+        store.insert_block(&other).unwrap();
+
+        let mut second = Task::new("second", ts(1)).unwrap();
+        second.plan(Some(b.id), Some(2), ts(1)).unwrap();
+        let mut first = Task::new("first", ts(1)).unwrap();
+        first.plan(Some(b.id), Some(0), ts(1)).unwrap();
+        let mut unordered = Task::new("unordered", ts(1)).unwrap();
+        unordered.plan(Some(b.id), None, ts(1)).unwrap();
+        let mut elsewhere = Task::new("elsewhere", ts(1)).unwrap();
+        elsewhere.plan(Some(other.id), Some(0), ts(1)).unwrap();
+
+        for task in [&second, &unordered, &elsewhere, &first] {
+            store.insert(task).unwrap();
+        }
+
+        let ids: Vec<_> = store
+            .tasks_in_block(b.id)
+            .unwrap()
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, vec![first.id, second.id, unordered.id]);
+        assert_eq!(store.tasks_in_block(other.id).unwrap(), vec![elsewhere]);
+    }
+
+    #[test]
+    fn update_rewrites_and_clears_the_plan_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let old = block(540, 660);
+        let new = block(700, 760);
+        store.insert_block(&old).unwrap();
+        store.insert_block(&new).unwrap();
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.plan(Some(old.id), Some(0), ts(1)).unwrap();
+        store.insert(&t).unwrap();
+
+        let mut moved = t.clone();
+        moved.plan(Some(new.id), Some(1), ts(2)).unwrap();
+        store.update(&moved).unwrap();
+        assert_eq!(store.get(&t.id).unwrap(), Some(moved.clone()));
+
+        let mut cleared = moved.clone();
+        cleared.plan(None, None, ts(3)).unwrap();
+        store.update(&cleared).unwrap();
+        assert_eq!(store.get(&t.id).unwrap(), Some(cleared));
+    }
+
+    #[test]
+    fn an_order_without_a_block_is_refused_and_leaves_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut t = Task::new("unmoored", ts(1)).unwrap();
+        t.planned_order = Some(1);
+        let err = store.insert(&t).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("planned order")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.all().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_malformed_block_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,block_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt { column: "block_id" })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_planned_order_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,planned_order) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',-1)",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "planned_order"
+            })
+        ));
     }
 }

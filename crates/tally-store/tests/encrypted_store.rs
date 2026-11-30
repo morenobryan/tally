@@ -12,9 +12,10 @@
     clippy::type_complexity
 )]
 
+use tally_core::test_support::date;
 use tally_core::{
-    Event, EventKind, Kind, Person, Priority, Project, Section, SinkError, State, Task, TaskId,
-    TaskSink, Timestamp, settings_key,
+    Block, BlockKind, Event, EventKind, Flexibility, Kind, Person, PersonId, Priority, Project,
+    Section, SinkError, State, Task, TaskId, TaskSink, Timestamp, default_template, settings_key,
 };
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
@@ -251,6 +252,107 @@ fn create_v0_rich_fixture(path: &std::path::Path) {
     conn.execute_batch("PRAGMA user_version = 1;").unwrap();
 }
 
+/// Historical version-2 additions, copied from the shipped v2 DDL. Combined
+/// with [`V1_SCHEMA`], this builds the shape a v2 binary left on disk.
+const V2_ADDITIONS: &str = "
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL,
+  color TEXT, archived_at TEXT, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX projects_name_unique ON projects(name_folded) WHERE archived_at IS NULL;
+CREATE TABLE sections (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL, name_folded TEXT NOT NULL, position INTEGER NOT NULL);
+CREATE UNIQUE INDEX sections_name_unique ON sections(project_id, name_folded);
+CREATE TABLE persons (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL,
+  handle TEXT, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX persons_name_unique ON persons(name_folded);
+ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id);
+ALTER TABLE tasks ADD COLUMN section_id TEXT REFERENCES sections(id);
+CREATE INDEX tasks_project_id ON tasks(project_id);
+CREATE INDEX tasks_section_id ON tasks(section_id);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
+/// Builds a realistic v2 vault with every v2 entity, two tasks, two events,
+/// and a setting. Raw SQL only: the migration test never copies a user
+/// database or leans on the code under test.
+fn create_v2_fixture(path: &std::path::Path) {
+    use rusqlite::params;
+
+    let conn = create_v0_database(path);
+    conn.execute_batch(V2_ADDITIONS).unwrap();
+    conn.execute(
+        "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at) \
+         VALUES (?1, 'Work', 'work', '#3355ff', NULL, '2026-01-01T00:00:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FB1"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sections (id, project_id, name, name_folded, position) \
+         VALUES (?1, ?2, 'Now', 'now', 0)",
+        params!["01ARZ3NDEKTSV4RRFFQ69G5FB2", "01ARZ3NDEKTSV4RRFFQ69G5FB1"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
+         VALUES (?1, 'Priya', 'priya', '@priya', NULL, '2026-01-01T00:00:00Z', \
+         '2026-01-01T00:00:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FB3"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id) \
+         VALUES (?1, ?2, ?3, 'active', 1, 0, '2026-05-01', '2026-05-03', 90, NULL, \
+         '2026-01-02T04:00:00Z', NULL, NULL, '2026-01-02T03:04:05Z', \
+         '2026-01-02T04:00:00Z', ?4, ?5)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "Plan the 日本語 offsite 🎌",
+            "Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é",
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id) \
+         VALUES (?1, 'Inbox thing', NULL, 'inbox', 4, 2, NULL, NULL, NULL, \
+         '2026-06-01T09:00:00Z', NULL, NULL, NULL, '2026-01-03T07:00:00Z', \
+         '2026-01-03T08:30:00Z', NULL, NULL)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FAW"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+         VALUES (?1, ?2, 'captured', '2026-01-02T03:04:05Z', NULL, NULL, ?3)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            r#"{"state":"inbox","priority":"P4"}"#,
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+         VALUES (?1, ?2, 'snoozed', '2026-01-03T08:30:00Z', 'until later', ?3, ?4)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FB5",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            r#"{"snooze_until":null}"#,
+            r#"{"snooze_until":"2026-06-01T09:00:00Z"}"#,
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, '5')",
+        [settings_key()],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+}
+
 struct UntouchableProvider;
 
 impl KeyProvider for UntouchableProvider {
@@ -453,41 +555,42 @@ fn unwritable_location_is_a_clean_error() {
 }
 
 #[test]
-fn fresh_database_gets_schema_version_two() {
+fn fresh_database_gets_schema_version_three() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[4u8; 32]).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
-             AND name IN ('tasks', 'events', 'projects', 'sections', 'persons', 'settings')",
+             AND name IN ('tasks', 'events', 'projects', 'sections', 'persons', 'settings', \
+             'blocks', 'day_templates', 'held_items')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 6);
+    assert_eq!(tables, 9);
     let added_columns: i64 = conn
         .query_row(
             "SELECT count(*) FROM pragma_table_info('tasks') \
-             WHERE name IN ('project_id', 'section_id')",
+             WHERE name IN ('project_id', 'section_id', 'activated_at', 'block_id', 'planned_order')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(added_columns, 2);
+    assert_eq!(added_columns, 5);
     let task_indexes: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
-             AND name IN ('tasks_project_id', 'tasks_section_id')",
+             AND name IN ('tasks_project_id', 'tasks_section_id', 'tasks_block')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(task_indexes, 2);
+    assert_eq!(task_indexes, 3);
 }
 
 #[test]
@@ -514,7 +617,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 }
 
 #[test]
@@ -530,7 +633,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 2
+            supported: 3
         })
     ));
 }
@@ -705,7 +808,7 @@ fn debug_output_never_contains_the_database_key() {
 }
 
 #[test]
-fn v0_database_migrates_to_v2_without_losing_rows() {
+fn v0_database_migrates_to_v3_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v0_fixture(&path);
@@ -719,6 +822,8 @@ fn v0_database_migrates_to_v2_without_losing_rows() {
         kind: Kind::Admin,
         project_id: None,
         section_id: None,
+        block_id: None,
+        planned_order: None,
         due_on: None,
         deadline_on: None,
         estimate_min: None,
@@ -732,14 +837,14 @@ fn v0_database_migrates_to_v2_without_losing_rows() {
     };
     assert_eq!(store.all().unwrap(), vec![expected]);
     assert_eq!(store.events().unwrap().len(), 1);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     drop(store);
     assert_eq!(
         TaskStore::open(&path, &[4u8; 32])
             .unwrap()
             .schema_version()
             .unwrap(),
-        2
+        3
     );
 }
 
@@ -761,6 +866,8 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             kind: Kind::Deep,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: Some("2026-05-01".parse().unwrap()),
             deadline_on: Some("2026-05-03".parse().unwrap()),
             estimate_min: Some(90),
@@ -781,6 +888,8 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             kind: Kind::Reactive,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: None,
             deadline_on: None,
             estimate_min: Some(15),
@@ -801,6 +910,8 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             kind: Kind::Admin,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: Some("2026-05-04".parse().unwrap()),
             deadline_on: None,
             estimate_min: None,
@@ -821,6 +932,8 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             kind: Kind::Admin,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: None,
             deadline_on: None,
             estimate_min: None,
@@ -841,6 +954,8 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             kind: Kind::Reactive,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: None,
             deadline_on: None,
             estimate_min: None,
@@ -898,7 +1013,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     for task in store.all().unwrap() {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
@@ -923,7 +1038,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     // Reopening must not migrate again, duplicate anything, or lose rows.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 2);
+    assert_eq!(reopened.schema_version().unwrap(), 3);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_projects().unwrap(), vec![project]);
@@ -1116,4 +1231,220 @@ fn person_and_project_updates_are_visible_immediately() {
     person.rename("Priya Patel", ts(4)).unwrap();
     store.update_person(&person).unwrap();
     assert_eq!(store.all_persons().unwrap(), vec![person]);
+}
+
+#[test]
+fn v2_database_migrates_to_v3_without_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v2_fixture(&path);
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+
+    let expected_tasks = vec![
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            title: "Plan the 日本語 offsite 🎌".into(),
+            notes: Some("Line one\nLine two — emoji 👨‍👩‍👧‍👦 and accents é".into()),
+            state: State::Active,
+            priority: Priority::P1,
+            kind: Kind::Deep,
+            project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
+            section_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap()),
+            block_id: None,
+            planned_order: None,
+            due_on: Some("2026-05-01".parse().unwrap()),
+            deadline_on: Some("2026-05-03".parse().unwrap()),
+            estimate_min: Some(90),
+            snooze_until: None,
+            started_at: Some("2026-01-02T04:00:00Z".parse().unwrap()),
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            updated_at: "2026-01-02T04:00:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            title: "Inbox thing".into(),
+            notes: None,
+            state: State::Inbox,
+            priority: Priority::P4,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: Some("2026-06-01T09:00:00Z".parse().unwrap()),
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
+        },
+    ];
+    let expected_events = vec![
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB4".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
+            kind: EventKind::Captured,
+            at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            reason: None,
+            before: None,
+            after: Some(serde_json::json!({"state": "inbox", "priority": "P4"})),
+        },
+        Event {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FB5".parse().unwrap(),
+            task_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap()),
+            kind: EventKind::Snoozed,
+            at: "2026-01-03T08:30:00Z".parse().unwrap(),
+            reason: Some("until later".into()),
+            before: Some(serde_json::json!({"snooze_until": null})),
+            after: Some(serde_json::json!({"snooze_until": "2026-06-01T09:00:00Z"})),
+        },
+    ];
+    let expected_project = Project {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap(),
+        name: "Work".into(),
+        color: Some("#3355ff".into()),
+        archived_at: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    let expected_section = Section {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap(),
+        project_id: "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap(),
+        name: "Now".into(),
+        position: 0,
+    };
+    let expected_person = Person {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB3".parse::<PersonId>().unwrap(),
+        name: "Priya".into(),
+        handle: Some("@priya".into()),
+        notes: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+
+    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.all().unwrap(), expected_tasks);
+    assert_eq!(store.events().unwrap(), expected_events);
+    assert_eq!(store.all_blocks().unwrap(), Vec::new());
+    assert_eq!(store.blocks_for_date(date(2026, 1, 2)).unwrap(), Vec::new());
+    for weekday in 1..=7_i8 {
+        assert_eq!(store.template_for(weekday).unwrap(), Vec::new());
+    }
+    assert_eq!(store.held_items().unwrap(), Vec::new());
+    assert_eq!(
+        store.all_projects().unwrap(),
+        vec![expected_project.clone()]
+    );
+    assert_eq!(store.all_sections().unwrap(), vec![expected_section]);
+    assert_eq!(store.all_persons().unwrap(), vec![expected_person]);
+    assert_eq!(
+        store.get_setting(settings_key()).unwrap().as_deref(),
+        Some("5")
+    );
+    drop(store);
+
+    // Reopening must not migrate again or change any row.
+    let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 3);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
+    assert_eq!(reopened.all_blocks().unwrap(), Vec::new());
+    assert_eq!(reopened.held_items().unwrap(), Vec::new());
+    assert_eq!(reopened.all_projects().unwrap(), vec![expected_project]);
+}
+
+#[test]
+fn overlapping_blocks_are_refused_and_leave_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let day = date(2026, 12, 1);
+    let first = Block::new(
+        day,
+        540,
+        600,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        ts(1),
+    )
+    .unwrap();
+    store.insert_block(&first).unwrap();
+
+    let overlapping = Block::new(
+        day,
+        570,
+        630,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        ts(2),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.insert_block(&overlapping),
+        Err(StoreError::BlockOverlap)
+    ));
+    assert_eq!(store.blocks_for_date(day).unwrap(), vec![first]);
+}
+
+#[test]
+fn default_template_is_seeded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    store.seed_default_template_if_empty().unwrap();
+    for weekday in 1..=5_i8 {
+        assert_eq!(
+            store.template_for(weekday).unwrap(),
+            default_template(jiff::civil::Weekday::Monday)
+        );
+    }
+    assert_eq!(store.template_for(6).unwrap(), Vec::new());
+    assert_eq!(store.template_for(7).unwrap(), Vec::new());
+
+    store.seed_default_template_if_empty().unwrap();
+    let total: usize = (1..=5_i8)
+        .map(|weekday| store.template_for(weekday).unwrap().len())
+        .sum();
+    assert_eq!(total, 20);
+}
+
+#[test]
+fn block_round_trips_through_the_store_and_tasks_in_block_follow_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+    let day = date(2026, 12, 1);
+    let mut block = Block::new(
+        day,
+        540,
+        660,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        ts(1),
+    )
+    .unwrap();
+    block.note = Some("deep work".into());
+    store.insert_block(&block).unwrap();
+
+    let mut second = Task::new("second", ts(1)).unwrap();
+    second.plan(Some(block.id), Some(1), ts(2)).unwrap();
+    let mut first = Task::new("first", ts(1)).unwrap();
+    first.plan(Some(block.id), Some(0), ts(2)).unwrap();
+    let unplanned = Task::new("unplanned", ts(1)).unwrap();
+    for task in [&second, &unplanned, &first] {
+        store.insert(task).unwrap();
+    }
+
+    let ids: Vec<_> = store
+        .tasks_in_block(block.id)
+        .unwrap()
+        .iter()
+        .map(|task| task.id)
+        .collect();
+    assert_eq!(ids, vec![first.id, second.id]);
+    assert_eq!(store.all_blocks().unwrap(), vec![block]);
 }
