@@ -124,6 +124,13 @@ impl MemSink {
         self
     }
 
+    /// Adds the journal a reloaded store would already hold.
+    #[must_use]
+    pub fn with_undo_entries(mut self, entries: Vec<UndoEntry>) -> Self {
+        self.undo_log = entries;
+        self
+    }
+
     /// Returns the task with `id` as the sink last saw it.
     ///
     /// An update wins over the original insert.
@@ -498,7 +505,7 @@ impl TaskSink for MemSink {
         if !self.undo_log.iter().any(|entry| entry.id == id) {
             return Err(SinkError::Backend(format!("no undo entry with id {id}")));
         }
-        apply_mem_ops(self, ops);
+        apply_mem_ops(self, ops)?;
         if let Some(entry) = self.undo_log.iter_mut().find(|entry| entry.id == id) {
             entry.undone = undone;
         }
@@ -508,24 +515,11 @@ impl TaskSink for MemSink {
 }
 
 /// Applies `ops` to a [`MemSink`] in the store's phase order.
-fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) {
-    for op in ops {
-        if let UndoOp::DeleteTask(id) = op {
-            sink.inserted.retain(|task| task.id != *id);
-            sink.updated.retain(|task| task.id != *id);
-            sink.held.retain(|item| item.task_id != *id);
-        }
-    }
-    for op in ops {
-        if let UndoOp::DeleteBlock(id) = op {
-            sink.blocks.retain(|block| block.id != *id);
-        }
-    }
-    for op in ops {
-        if let UndoOp::DeleteHeld(id) = op {
-            sink.held.retain(|item| item.id != *id);
-        }
-    }
+///
+/// Restores run before the matching deletes: a restored block must exist before
+/// its task, and a task must be unplanned before its block can be deleted.
+/// `DeleteBlock` refuses a populated block exactly as the store does.
+fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     for op in ops {
         if let UndoOp::RestoreBlock(block) = op {
             if let Some(slot) = sink.blocks.iter_mut().find(|other| other.id == block.id) {
@@ -541,12 +535,32 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) {
         }
     }
     for op in ops {
+        if let UndoOp::DeleteBlock(id) = op {
+            if sink.block_has_tasks(*id) {
+                return Err(SinkError::BlockNotEmpty);
+            }
+            sink.blocks.retain(|block| block.id != *id);
+        }
+    }
+    for op in ops {
+        if let UndoOp::DeleteTask(id) = op {
+            sink.inserted.retain(|task| task.id != *id);
+            sink.updated.retain(|task| task.id != *id);
+            sink.held.retain(|item| item.task_id != *id);
+        }
+    }
+    for op in ops {
         if let UndoOp::RestoreHeld(item) = op {
             if let Some(slot) = sink.held.iter_mut().find(|other| other.id == item.id) {
                 *slot = item.clone();
             } else {
                 sink.held.push(item.clone());
             }
+        }
+    }
+    for op in ops {
+        if let UndoOp::DeleteHeld(id) = op {
+            sink.held.retain(|item| item.id != *id);
         }
     }
     for op in ops {
@@ -557,6 +571,7 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) {
             }
         }
     }
+    Ok(())
 }
 
 /// Builds an active task that has already been started.

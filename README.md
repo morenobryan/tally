@@ -412,9 +412,14 @@ blocks. Dismiss removes only the held item and leaves the plan untouched.
 
 Defer plans the task into the next block **today** that has free compatible
 minutes and ends after the current local minute; a block that has already ended
-is never a defer target. If no such block exists, the item leaves the lane with
-the task still unplanned and a notice says no compatible block was found.
-Next-day defer needs the calendar with its next-day blocks and arrives in v2b.
+is never a defer target. When no block today fits, defer repairs tomorrow's
+stored weekday template — creating only the template intervals the day is
+missing — and plans the task from the start of tomorrow. If tomorrow's template
+is empty, or no block there can take the task, the item leaves the lane with the
+task still unplanned and a notice says no compatible block was found. In that
+case the repaired template blocks stay in place, so a later defer or Day view
+does not repeat the work. The whole defer, including template materialisation,
+is one undo unit.
 
 A held item expires at the end of the block containing the current local minute,
 or at 23:59 local when no block contains it. Expiry is swept at startup and on
@@ -463,8 +468,8 @@ removes the task from the queue and shows the next one.
 - **No date navigation.** The four-block weekday template is seeded in the store,
   loaded for all seven days, and applied to an empty today at startup, when Day
   opens, or after a midnight rollover, but the Day view is today only. There is
-  no previous/next-day view, so a template for another date is not created from
-  the UI.
+  no previous/next-day view; next-day defer is the only path that creates a
+  template for another date.
 - **Block editing covers kind, flexibility, and delete.** `n` always creates a
   60-minute Admin/Flexible block at the first free hour, `t` cycles its kind,
   `c` toggles Committed/Flexible, and `d` deletes an empty block. `[`/`]` select
@@ -475,8 +480,9 @@ removes the task from the queue and shows the next one.
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.
 - **Calendar and focus mode are still to come.** There is no calendar
-  integration, no focus view, and no week planner. Next-day defer belongs to the
-  calendar work; this slice has no UI for creating tomorrow's blocks.
+  integration, no focus view, and no week planner. Next-day defer materialises
+  tomorrow's template for held work, but there is no UI for creating arbitrary
+  future blocks.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.

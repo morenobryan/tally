@@ -188,12 +188,16 @@ pub fn mark_undone(conn: &Connection, id: UndoId, undone: bool) -> Result<(), St
 /// Applies every operation in `ops`, in one transaction.
 ///
 /// Operations are grouped and applied in this order regardless of where they
-/// appear in `ops`: task deletes, block deletes, held deletes, block restores,
-/// task restores, held restores, then setting restores. Within a group the
-/// caller's relative order is preserved. Deletes run before restores, blocks
-/// are restored before the tasks that name them, and a restored task therefore
-/// requires its block either to exist already or to be restored in the same
-/// batch.
+/// appear in `ops`: block restores, task restores, block deletes, task
+/// deletes, held restores, held deletes, then setting restores. Within a group
+/// the caller's relative order is preserved.
+///
+/// The order is chosen so that both directions of a plan change work in one
+/// batch. Restoring a block before the task that names it satisfies the task's
+/// block reference. Restoring a task before deleting its block unhooks the
+/// task first, so [`crate::day_repo::delete_block_in`] no longer sees it as
+/// populated. A defer undo relies on the second ordering: it restores the
+/// unplanned task and deletes the blocks materialised for it.
 ///
 /// # Errors
 ///
@@ -271,15 +275,15 @@ pub fn apply_ops_mark_and_event(
 /// One predicate selecting a phase of [`apply_ops_in`].
 type Phase = fn(&UndoOp) -> bool;
 
-/// Phases in application order: deletes, then restores blocks → tasks → held →
-/// settings.
+/// Phases in application order: restore blocks → tasks, delete blocks → tasks,
+/// then restore/delete held and restore settings.
 const PHASES: [Phase; 7] = [
-    |op| matches!(op, UndoOp::DeleteTask(_)),
-    |op| matches!(op, UndoOp::DeleteBlock(_)),
-    |op| matches!(op, UndoOp::DeleteHeld(_)),
     |op| matches!(op, UndoOp::RestoreBlock(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
+    |op| matches!(op, UndoOp::DeleteBlock(_)),
+    |op| matches!(op, UndoOp::DeleteTask(_)),
     |op| matches!(op, UndoOp::RestoreHeld(_)),
+    |op| matches!(op, UndoOp::DeleteHeld(_)),
     |op| matches!(op, UndoOp::RestoreSetting { .. }),
 ];
 
@@ -647,6 +651,57 @@ mod tests {
 
         assert_eq!(store.all_blocks().unwrap(), vec![b]);
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
+    }
+
+    #[test]
+    fn unplanning_a_task_and_deleting_its_block_succeeds_in_one_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block();
+        let mut planned = Task::new("planned", ts(1)).unwrap();
+        planned.block_id = Some(b.id);
+        planned.planned_order = Some(0);
+        planned.updated_at = ts(2);
+        store.insert_block(&b).unwrap();
+        store.insert(&planned).unwrap();
+
+        let mut unplanned = planned.clone();
+        unplanned.block_id = None;
+        unplanned.planned_order = None;
+        unplanned.updated_at = ts(3);
+
+        // The block is listed first, but the task restore must run before the
+        // delete so the block is no longer populated when it is removed.
+        store
+            .apply_ops(&[
+                UndoOp::DeleteBlock(b.id),
+                UndoOp::RestoreTask(unplanned.clone()),
+            ])
+            .unwrap();
+
+        assert_eq!(store.all_blocks().unwrap(), Vec::new());
+        assert_eq!(store.get(&planned.id).unwrap(), Some(unplanned));
+    }
+
+    #[test]
+    fn restoring_a_block_and_its_planned_task_succeeds_in_one_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let b = block();
+        let mut planned = Task::new("planned", ts(1)).unwrap();
+        planned.block_id = Some(b.id);
+        planned.planned_order = Some(0);
+        planned.updated_at = ts(2);
+
+        store
+            .apply_ops(&[
+                UndoOp::RestoreTask(planned.clone()),
+                UndoOp::RestoreBlock(b.clone()),
+            ])
+            .unwrap();
+
+        assert_eq!(store.all_blocks().unwrap(), vec![b]);
+        assert_eq!(store.get(&planned.id).unwrap(), Some(planned));
     }
 
     #[test]
