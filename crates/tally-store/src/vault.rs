@@ -12,7 +12,22 @@ use crate::{KeyProvider, StoreError, TaskStore, resolve_key};
 #[derive(Debug)]
 pub struct VaultLock {
     path: PathBuf,
-    _file: File,
+    file: File,
+}
+
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        // `flock` belongs to the open file description, and a child forked
+        // while this lock is held inherits that description. The descriptor is
+        // close-on-exec, so the child's copy disappears at exec, but closing
+        // ours first would otherwise leave the lock held until that exec
+        // completes. Unlocking explicitly releases it immediately, independent
+        // of any concurrent short-lived child (such as the store's subprocess
+        // integration test).
+        if let Err(error) = self.file.unlock() {
+            eprintln!("tally: could not release the vault lock: {error}");
+        }
+    }
 }
 
 impl VaultLock {
@@ -39,7 +54,7 @@ impl VaultLock {
         match file.try_lock() {
             Ok(()) => Ok(Self {
                 path: path.to_owned(),
-                _file: file,
+                file,
             }),
             Err(TryLockError::WouldBlock) => Err(StoreError::AlreadyRunning),
             Err(TryLockError::Error(error)) => Err(error.into()),
@@ -96,5 +111,34 @@ impl VaultLock {
             }
             Err(error) => Err(error.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VaultLock;
+
+    /// A forked child inherits the lock's open file description until `exec`
+    /// closes the descriptor. Dropping the guard must release the lock even
+    /// while such a copy exists, or an immediate reopen reports
+    /// [`StoreError::AlreadyRunning`](crate::StoreError::AlreadyRunning).
+    #[test]
+    fn dropping_the_lock_releases_it_even_when_a_copy_shares_the_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let lock = VaultLock::acquire(&path).unwrap();
+        // `try_clone` duplicates the descriptor, which shares the `flock`
+        // open file description exactly as a pre-exec fork child would.
+        let inherited = lock.file.try_clone().unwrap();
+
+        drop(lock);
+
+        let reacquired = VaultLock::acquire(&path);
+        assert!(
+            reacquired.is_ok(),
+            "the dropped lock must be released immediately: {reacquired:?}"
+        );
+        drop(reacquired);
+        drop(inherited);
     }
 }
