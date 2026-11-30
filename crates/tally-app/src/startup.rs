@@ -16,6 +16,8 @@ pub(crate) struct StartupTrace {
     pub(crate) open_ms: u128,
     /// Reading every task and building the in-memory index.
     pub(crate) index_ms: u128,
+    /// Materialising today's template blocks, when the date was empty.
+    pub(crate) template_ms: u128,
     /// Creating and refreshing the initial view model.
     pub(crate) view_model_ms: u128,
     started: Instant,
@@ -42,6 +44,7 @@ impl StartupTrace {
             key_ms: 0,
             open_ms: 0,
             index_ms: 0,
+            template_ms: 0,
             view_model_ms: 0,
             started,
             render_entry_ms: None,
@@ -75,13 +78,14 @@ impl StartupTrace {
             && trace_enabled()
         {
             eprintln!(
-                "tally startup phases: vault={}ms key={}ms open={}ms index={}ms view_model={}ms \
-                 gpui_init={}ms gpui_ready={}ms list_window={}ms capture_setup={}ms \
-                 render_entry={render_entry_ms}ms",
+                "tally startup phases: vault={}ms key={}ms open={}ms index={}ms \
+                 template={}ms view_model={}ms gpui_init={}ms gpui_ready={}ms \
+                 list_window={}ms capture_setup={}ms render_entry={render_entry_ms}ms",
                 self.vault_ms,
                 self.key_ms,
                 self.open_ms,
                 self.index_ms,
+                self.template_ms,
                 self.view_model_ms,
                 setup.gpui_init.as_millis(),
                 setup.gpui_ready.as_millis(),

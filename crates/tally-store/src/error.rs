@@ -59,6 +59,27 @@ pub enum StoreError {
     #[error("a task's section does not belong to its project")]
     SectionProjectMismatch,
 
+    /// A block is not a half-open interval ending by the end of the day.
+    #[error("a block must start before it ends and end by the end of the day")]
+    InvalidBlockTime,
+
+    /// A block on the same date shares a minute with another block.
+    #[error("blocks on the same date cannot overlap")]
+    BlockOverlap,
+
+    /// A block still holds planned tasks and cannot be deleted.
+    #[error("a block with planned tasks cannot be deleted")]
+    BlockNotEmpty,
+
+    /// A task has a planned order but no block.
+    #[error("a planned order requires a block")]
+    BlockOrderRequiresBlock,
+
+    /// A plan assigns two tasks to one slot, or lists a block's slots out of
+    /// order.
+    #[error("a plan assigns two tasks to the same block slot")]
+    BlockOrderConflict,
+
     /// A write targeted a row that does not exist.
     #[error("no row with id {id} exists")]
     NotFound {

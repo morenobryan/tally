@@ -17,10 +17,13 @@
 pub mod calendar;
 pub mod capture;
 pub mod controller;
+pub mod day;
 pub mod entities;
 pub mod error;
+pub mod held;
 pub mod ids;
 pub mod index;
+pub mod planner;
 pub mod ports;
 pub mod query;
 pub mod search;
@@ -33,13 +36,22 @@ pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
-pub use controller::{Change, Command, Controller};
+pub use controller::{Change, Command, Controller, ControllerSeed};
+pub use day::{
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+    blocks_overlap, default_template,
+};
 pub use entities::{
     MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
 };
 pub use error::DomainError;
+pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_hold};
 pub use ids::TaskId;
 pub use index::TaskIndex;
+pub use planner::{
+    BlockProposal, DayProposal, ProposalItem, ScoredTask, explain, find_slot, next_fit, propose,
+    score_task, sort_key, task_fits,
+};
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};

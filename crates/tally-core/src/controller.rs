@@ -9,15 +9,23 @@
 
 use std::fmt;
 
+use jiff::ToSpan;
 use serde::Serialize;
 use serde_json::Value;
 
+use std::collections::{HashMap, HashSet};
+
 use crate::capture::{NameResolver, Resolved, parse_capture};
+use crate::day::{
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+};
 use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::error::DomainError;
+use crate::held::{self, ExpireHeldError, HeldResolution, SwapPreview, should_hold};
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
-use crate::ports::{Event, EventKind, TaskSink};
+use crate::planner::{self, DayProposal};
+use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
 use crate::task::{Priority, State, Task};
 use crate::time::{Clock, LocalDate, Timestamp};
@@ -68,6 +76,68 @@ pub enum Command {
     },
     /// Set the task's due date to today in the local calendar.
     SetDueToday(TaskId),
+    /// Put the task in the held lane explicitly.
+    Hold(TaskId),
+    /// Resolve a held item by swapping, deferring, or dismissing it.
+    ResolveHeld {
+        /// Item to resolve.
+        id: HeldId,
+        /// What resolving it should do to the plan.
+        action: HeldResolution,
+    },
+    /// Accept the whole proposal for `date`.
+    AcceptPlan {
+        /// Day whose proposal is accepted.
+        date: LocalDate,
+    },
+    /// Accept the proposal for one block.
+    AcceptBlock(BlockId),
+    /// Remove a task from its block.
+    UnplanTask(TaskId),
+    /// Create a time block.
+    CreateBlock {
+        /// Day the block belongs to.
+        date: LocalDate,
+        /// First minute, counted from local midnight.
+        start_min: u16,
+        /// One past the last minute, counted from local midnight.
+        end_min: u16,
+        /// Type of work the block is meant to hold.
+        kind: BlockKind,
+        /// Whether the planner may move the block.
+        flexibility: Flexibility,
+        /// Project the block focuses on, if any.
+        project: Option<ProjectId>,
+        /// Section within `project`, if any.
+        section: Option<SectionId>,
+    },
+    /// Move a block to a new interval on its current date.
+    MoveBlock {
+        /// Block to move.
+        block: BlockId,
+        /// New first minute.
+        start_min: u16,
+        /// New one-past-last minute.
+        end_min: u16,
+    },
+    /// Change the kind of work a block is meant to hold.
+    SetBlockKind {
+        /// Block to change.
+        block: BlockId,
+        /// New kind.
+        kind: BlockKind,
+    },
+    /// Change whether the planner may move a block.
+    SetBlockFlexibility {
+        /// Block to change.
+        block: BlockId,
+        /// New flexibility.
+        flexibility: Flexibility,
+    },
+    /// Delete a block that holds no planned tasks.
+    DeleteBlock(BlockId),
+    /// Move every flexible block on `date` into its earliest free slot.
+    ReflowDay(LocalDate),
     /// Create a project.
     CreateProject {
         /// Name, trimmed by the domain; internal whitespace is refused.
@@ -123,6 +193,55 @@ impl fmt::Debug for Command {
                 .field("priority", priority)
                 .finish(),
             Self::SetDueToday(id) => f.debug_tuple("SetDueToday").field(id).finish(),
+            Self::Hold(id) => f.debug_tuple("Hold").field(id).finish(),
+            Self::ResolveHeld { id, action } => f
+                .debug_struct("ResolveHeld")
+                .field("id", id)
+                .field("action", action)
+                .finish(),
+            Self::AcceptPlan { date } => f.debug_struct("AcceptPlan").field("date", date).finish(),
+            Self::AcceptBlock(block) => f.debug_tuple("AcceptBlock").field(block).finish(),
+            Self::UnplanTask(id) => f.debug_tuple("UnplanTask").field(id).finish(),
+            Self::CreateBlock {
+                date,
+                start_min,
+                end_min,
+                kind,
+                flexibility,
+                project,
+                section,
+            } => f
+                .debug_struct("CreateBlock")
+                .field("date", date)
+                .field("start_min", start_min)
+                .field("end_min", end_min)
+                .field("kind", kind)
+                .field("flexibility", flexibility)
+                .field("project", project)
+                .field("section", section)
+                .finish(),
+            Self::MoveBlock {
+                block,
+                start_min,
+                end_min,
+            } => f
+                .debug_struct("MoveBlock")
+                .field("block", block)
+                .field("start_min", start_min)
+                .field("end_min", end_min)
+                .finish(),
+            Self::SetBlockKind { block, kind } => f
+                .debug_struct("SetBlockKind")
+                .field("block", block)
+                .field("kind", kind)
+                .finish(),
+            Self::SetBlockFlexibility { block, flexibility } => f
+                .debug_struct("SetBlockFlexibility")
+                .field("block", block)
+                .field("flexibility", flexibility)
+                .finish(),
+            Self::DeleteBlock(block) => f.debug_tuple("DeleteBlock").field(block).finish(),
+            Self::ReflowDay(date) => f.debug_struct("ReflowDay").field("date", date).finish(),
             Self::CreateProject { .. } => f.write_str("CreateProject(<redacted>)"),
             Self::ArchiveProject(id) => f.debug_tuple("ArchiveProject").field(id).finish(),
             Self::CreateSection { project, .. } => f
@@ -162,6 +281,35 @@ pub enum Change {
     PersonCreated(PersonId),
     /// The WIP cap changed.
     WipCapSet(WipCap),
+    /// A day's proposal was accepted.
+    PlanAccepted(LocalDate),
+    /// A task's block placement changed.
+    TaskPlanned(TaskId),
+    /// A block was created.
+    BlockCreated(BlockId),
+    /// A block moved to a new interval.
+    BlockMoved(BlockId),
+    /// A block's kind or flexibility changed.
+    BlockChanged(BlockId),
+    /// A block was deleted.
+    BlockDeleted(BlockId),
+    /// A day's flexible blocks were re-flowed into free time.
+    DayReflowed {
+        /// Day that was re-flowed.
+        date: LocalDate,
+        /// Explanation when at least one flexible block had no free slot and
+        /// stayed where it was.
+        notice: Option<&'static str>,
+    },
+    /// A task entered the held lane.
+    Held(HeldId),
+    /// A held item was resolved.
+    HeldResolved {
+        /// Item that was resolved.
+        id: HeldId,
+        /// Optional explanation when the task was left unplanned.
+        notice: Option<&'static str>,
+    },
 }
 
 /// Resolves `@` and `#` names from the controller's own entity lists.
@@ -227,12 +375,33 @@ fn unique<T: Copy>(mut matches: impl Iterator<Item = T>) -> Resolved<T> {
     }
 }
 
+/// The initial state a [`Controller`] starts from.
+#[derive(Debug)]
+pub struct ControllerSeed {
+    /// Tasks in the initial index.
+    pub tasks: Vec<Task>,
+    /// Projects available to capture and assignment.
+    pub projects: Vec<Project>,
+    /// Sections available to capture and assignment.
+    pub sections: Vec<Section>,
+    /// People known to the controller.
+    pub persons: Vec<Person>,
+    /// Time blocks, on any date.
+    pub blocks: Vec<Block>,
+    /// Items waiting in the held lane.
+    pub held: Vec<HeldItem>,
+    /// The WIP cap.
+    pub cap: WipCap,
+}
+
 /// Applies commands to the domain and persists them before the index moves.
 pub struct Controller<S: TaskSink> {
     index: TaskIndex,
     projects: Vec<Project>,
     sections: Vec<Section>,
     persons: Vec<Person>,
+    blocks: Vec<Block>,
+    held: Vec<HeldItem>,
     cap: WipCap,
     sink: S,
     clock: Box<dyn Clock>,
@@ -245,23 +414,42 @@ impl<S: TaskSink> fmt::Debug for Controller<S> {
 }
 
 impl<S: TaskSink> Controller<S> {
-    /// Builds a controller whose state starts from `tasks`, the entity lists,
-    /// and the WIP `cap`.
+    /// Builds a controller from `seed`, with `sink` and `clock` injected.
     #[must_use]
-    pub fn new(
-        tasks: Vec<Task>,
-        projects: Vec<Project>,
-        sections: Vec<Section>,
-        persons: Vec<Person>,
-        cap: WipCap,
-        sink: S,
-        clock: Box<dyn Clock>,
-    ) -> Self {
+    pub fn new(seed: ControllerSeed, sink: S, clock: Box<dyn Clock>) -> Self {
+        let ControllerSeed {
+            tasks,
+            projects,
+            sections,
+            persons,
+            blocks,
+            mut held,
+            cap,
+        } = seed;
+        held.sort_by_key(|item| (item.arrived_at, item.id));
+        // Keep every stale row for expiry cleanup, but clamp the live set. A
+        // terminal or missing-task row must never push a live row out of
+        // memory, or that live task would become plannable while still stored.
+        let live_tasks: HashSet<TaskId> = tasks
+            .iter()
+            .filter(|task| !task.is_terminal())
+            .map(|task| task.id)
+            .collect();
+        let mut live_seen = 0_usize;
+        held.retain(|item| {
+            if !live_tasks.contains(&item.task_id) {
+                return true;
+            }
+            live_seen += 1;
+            live_seen <= held::HELD_MAX
+        });
         Self {
             index: TaskIndex::new(tasks),
             projects,
             sections,
             persons,
+            blocks,
+            held,
             cap,
             sink,
             clock,
@@ -292,22 +480,40 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
     /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
     /// [`DomainError::DuplicateName`] when it is already used,
-    /// [`DomainError::ProjectNotFound`] or [`DomainError::SectionNotFound`] when
-    /// an assignment names an unknown entity,
-    /// [`DomainError::ArchivedProject`] when a command targets an archived
-    /// project, [`DomainError::SectionProjectMismatch`] when a section belongs
-    /// to another project, and [`DomainError::Persistence`] when the sink fails.
+    /// [`DomainError::ProjectNotFound`], [`DomainError::SectionNotFound`], or
+    /// [`DomainError::BlockNotFound`] when an assignment names an unknown
+    /// entity, [`DomainError::ArchivedProject`] when a command targets an
+    /// archived project, [`DomainError::SectionProjectMismatch`] when a section
+    /// belongs to another project, [`DomainError::BlockNotEmpty`] when a
+    /// populated block is deleted, [`DomainError::BlockTooSmall`] when a move
+    /// would shrink a block below its planned minutes,
+    /// [`DomainError::InvalidBlockTime`] or [`DomainError::BlocksOverlap`] when
+    /// a block interval is refused, [`DomainError::PlanStale`] when a proposal
+    /// no longer fits, [`DomainError::HeldFull`] when the held lane is full,
+    /// [`DomainError::HeldNotFound`] when a held item is unknown,
+    /// [`DomainError::NotUrgent`] when a finished or planned task is held, and
+    /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
         match cmd {
             Command::Capture(input) => self.capture(&input, now),
-            Command::Complete(id) => self.transition(
-                id,
-                now,
-                EventKind::Completed,
-                Change::Completed(id),
-                Task::complete,
-            ),
+            Command::Complete(id) => {
+                let day = self.block_date(id);
+                let change = self.transition(
+                    id,
+                    now,
+                    EventKind::Completed,
+                    Change::Completed(id),
+                    Task::complete,
+                )?;
+                // Completing a planned task can free room. Re-flowing is a
+                // convenience after the completion is already durable, so a
+                // block failure here never turns a completed task into an error.
+                if let Some(date) = day {
+                    let _ = self.reflow_day(date);
+                }
+                Ok(change)
+            }
             Command::Drop(id) => self.transition(
                 id,
                 now,
@@ -331,6 +537,48 @@ impl<S: TaskSink> Controller<S> {
             Command::AssignSection { id, section } => self.assign_section(id, section, now),
             Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
             Command::SetDueToday(id) => self.set_due_today(id, now),
+            Command::Hold(id) => self.hold(id, now),
+            Command::ResolveHeld { id, action } => self.resolve_held(id, action, now),
+            Command::AcceptPlan { date } => self.accept_plan(date, now),
+            Command::AcceptBlock(block) => self.accept_block(block, now),
+            Command::UnplanTask(id) => self.unplan_task(id, now),
+            Command::CreateBlock {
+                date,
+                start_min,
+                end_min,
+                kind,
+                flexibility,
+                project,
+                section,
+            } => self.create_block(
+                NewBlock {
+                    date,
+                    start_min,
+                    end_min,
+                    kind,
+                    flexibility,
+                    project,
+                    section,
+                },
+                now,
+            ),
+            Command::MoveBlock {
+                block,
+                start_min,
+                end_min,
+            } => self.move_block(block, start_min, end_min, now),
+            Command::SetBlockKind { block, kind } => self.set_block_kind(block, kind, now),
+            Command::SetBlockFlexibility { block, flexibility } => {
+                self.set_block_flexibility(block, flexibility, now)
+            }
+            Command::DeleteBlock(block) => self.delete_block(block, now),
+            Command::ReflowDay(date) => {
+                let (_, stranded) = self.reflow_day_report(date)?;
+                Ok(Change::DayReflowed {
+                    date,
+                    notice: stranded.then_some(REFLOW_NOTICE),
+                })
+            }
             Command::CreateProject { name } => self.create_project(&name, now),
             Command::ArchiveProject(id) => self.archive_project(id, now),
             Command::CreateSection { project, name } => self.create_section(project, &name, now),
@@ -357,6 +605,18 @@ impl<S: TaskSink> Controller<S> {
         self.index.query_with_next_wake(q)
     }
 
+    /// Returns the non-terminal tasks planned into `id`, in plan order.
+    #[must_use]
+    pub fn tasks_in_block(&self, id: BlockId) -> Vec<&Task> {
+        self.index.tasks_in_block(id)
+    }
+
+    /// Returns the active tasks that have no block, hiding future snoozes.
+    #[must_use]
+    pub fn unscheduled_active(&self) -> Vec<&Task> {
+        self.index.unscheduled_active(self.now())
+    }
+
     /// Returns the inbox tasks, oldest first, hiding future snoozes.
     #[must_use]
     pub fn inbox_queue(&self) -> Vec<&Task> {
@@ -379,6 +639,115 @@ impl<S: TaskSink> Controller<S> {
     #[must_use]
     pub fn persons(&self) -> Vec<&Person> {
         self.persons.iter().collect()
+    }
+
+    /// Returns the blocks on `date`, ordered by start, end, then id.
+    #[must_use]
+    pub fn blocks(&self, date: LocalDate) -> Vec<&Block> {
+        let mut blocks: Vec<&Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date == date)
+            .collect();
+        blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+        blocks
+    }
+
+    /// Returns the held lane, oldest arrival first.
+    ///
+    /// Rows for tasks that are finished, dropped, or gone are not shown; they
+    /// do not occupy a slot and wait only for cleanup.
+    #[must_use]
+    pub fn held(&self) -> Vec<&HeldItem> {
+        self.live_held().collect()
+    }
+
+    /// Returns the cost of swapping `id` into today's plan.
+    ///
+    /// Returns [`None`] when the item is unknown, its task is terminal or
+    /// already planned, or no block today can take the task. In that last case
+    /// the only viable resolution is [`HeldResolution::Defer`].
+    #[must_use]
+    pub fn hold_preview(&self, id: HeldId) -> Option<SwapPreview> {
+        let item = self.held.iter().find(|item| item.id == id)?;
+        let task = self.index.get(item.task_id)?;
+        let now = self.now();
+        let (today, zone) = self.clock.local_calendar(now);
+        self.swap_preview(task, today, now, &zone)
+    }
+
+    /// Resolves every held item whose expiry is at or before `now` as
+    /// [`HeldResolution::Defer`].
+    ///
+    /// Expired items are never deleted outright: deferring plans the task when
+    /// a block has room and otherwise leaves it active and unplanned. A row
+    /// whose task no longer exists is dismissed and skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpireHeldError::error`] when the sink rejects a resolution,
+    /// together with the ids resolved before the failure.
+    pub fn expire_held(&mut self, now: Timestamp) -> Result<Vec<HeldId>, ExpireHeldError> {
+        let mut expired: Vec<HeldItem> = self
+            .held
+            .iter()
+            .filter(|item| item.expires_at <= now)
+            .cloned()
+            .collect();
+        expired.sort_by_key(|item| (item.arrived_at, item.id));
+        let mut resolved = Vec::with_capacity(expired.len());
+        for item in expired {
+            let action = if self.index.get(item.task_id).is_some() {
+                HeldResolution::Defer
+            } else {
+                HeldResolution::Dismiss
+            };
+            match self.resolve_held(item.id, action, now) {
+                Ok(_) => resolved.push(item.id),
+                Err(error) => return Err(ExpireHeldError { resolved, error }),
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Builds a swap preview for `task` from the current index.
+    fn swap_preview(
+        &self,
+        task: &Task,
+        today: LocalDate,
+        now: Timestamp,
+        zone: &jiff::tz::TimeZone,
+    ) -> Option<SwapPreview> {
+        let blocks: Vec<Block> = self.blocks(today).into_iter().cloned().collect();
+        let planned: Vec<Task> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|candidate| !candidate.is_terminal() && candidate.block_id.is_some())
+            .cloned()
+            .collect();
+        let idle_days = self.project_idle_days(today);
+        let minute = held::minute_of_day(now, zone);
+        held::swap_preview(task, &blocks, &planned, minute, today, now, &idle_days)
+    }
+
+    /// Builds the planner's proposal for `date` from the current state.
+    ///
+    /// Only active tasks that have no block and are not snoozed into the
+    /// future are candidates. Inbox and waiting tasks are never proposed.
+    /// Blocks start with the minutes already committed by planned tasks, so the
+    /// proposal never overfills a partially planned block.
+    ///
+    /// Project starvation is measured from the most recent block for the
+    /// task's project on or before `date`. A project that has never had a block
+    /// receives no starvation bonus.
+    #[must_use]
+    pub fn proposal(&self, date: LocalDate) -> DayProposal {
+        let now = self.now();
+        let candidates = self.planning_candidates(now);
+        let idle_days = self.project_idle_days(date);
+        let used_min = self.planned_minutes();
+        planner::propose(&candidates, &self.blocks, date, now, &idle_days, &used_min)
     }
 
     /// Returns the number of started active tasks and the configured cap.
@@ -409,20 +778,629 @@ impl<S: TaskSink> Controller<S> {
         self.clock.today()
     }
 
+    /// Clears every plan that does not belong to `today`.
+    ///
+    /// A task is stale when its `block_id` names a block that no longer exists
+    /// or a block on another date. Each stale task is unplanned with one
+    /// [`EventKind::TaskPlanned`] event carrying its before and after snapshot,
+    /// and the index is updated after every write.
+    ///
+    /// Startup and every local-date change call this before materialising the
+    /// new day, so yesterday's plan never leaks into today's proposal or WIP
+    /// calculations. It is safe to call when nothing is stale: no writes and no
+    /// events happen then. The caller may repeat the call; a task already
+    /// unplanned is not touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a write. Tasks
+    /// cleared before the failure stay cleared in the store and in memory.
+    pub fn rollover(&mut self, today: LocalDate) -> Result<Vec<TaskId>, DomainError> {
+        let now = self.now();
+        let stale: Vec<Task> = self
+            .index
+            .query(&Query {
+                include_snoozed: true,
+                ..all_tasks_query(now)
+            })
+            .into_iter()
+            .filter(|task| {
+                task.block_id
+                    .is_some_and(|block| self.block_date_of(block) != Some(today))
+            })
+            .cloned()
+            .collect();
+        let mut unplanned = Vec::with_capacity(stale.len());
+        for task in stale {
+            let before = snapshot(&task);
+            let mut updated = task.clone();
+            updated.plan(None, None, now);
+            let event = audit_event(
+                Some(task.id),
+                EventKind::TaskPlanned,
+                now,
+                Some(before),
+                Some(snapshot(&updated)),
+            );
+            self.sink.commit_update(&updated, &event)?;
+            self.index.upsert(updated);
+            unplanned.push(task.id);
+        }
+        Ok(unplanned)
+    }
+
     /// Test-only read access to the sink.
     #[cfg(test)]
-    const fn sink(&self) -> &S {
+    pub(crate) const fn sink(&self) -> &S {
         &self.sink
     }
 
     /// Test-only write access to the sink.
     #[cfg(test)]
-    const fn sink_mut(&mut self) -> &mut S {
+    pub(crate) const fn sink_mut(&mut self) -> &mut S {
         &mut self.sink
     }
 
     fn started_count(&self) -> u32 {
         wip::started_count(self.index.query(&all_tasks_query(self.now())))
+    }
+
+    /// Returns held rows whose task still exists and is not terminal.
+    fn live_held(&self) -> impl Iterator<Item = &HeldItem> + '_ {
+        self.held.iter().filter(|item| {
+            self.index
+                .get(item.task_id)
+                .is_some_and(|task| !task.is_terminal())
+        })
+    }
+
+    /// Returns the held row for `id`, if any.
+    fn held_for_task(&self, id: TaskId) -> Option<HeldId> {
+        self.held
+            .iter()
+            .find(|item| item.task_id == id)
+            .map(|item| item.id)
+    }
+
+    /// Returns whether `id` currently has a held row.
+    fn is_held(&self, id: TaskId) -> bool {
+        self.held.iter().any(|item| item.task_id == id)
+    }
+
+    /// Returns the tasks the planner may place: active, unplanned, visible, and
+    /// not waiting in the held lane.
+    fn planning_candidates(&self, now: Timestamp) -> Vec<&Task> {
+        let query = Query {
+            states: vec![State::Active],
+            ..Query::new(now)
+        };
+        self.index
+            .query(&query)
+            .into_iter()
+            .filter(|task| task.block_id.is_none() && !self.is_held(task.id))
+            .collect()
+    }
+
+    /// Returns the minutes already committed to each block by planned tasks.
+    fn planned_minutes(&self) -> HashMap<BlockId, u16> {
+        let mut used: HashMap<BlockId, u16> = HashMap::new();
+        for task in self.index.query(&all_tasks_query(self.now())) {
+            if task.is_terminal() {
+                continue;
+            }
+            let Some(block_id) = task.block_id else {
+                continue;
+            };
+            let minutes = task
+                .estimate_min
+                .unwrap_or_else(|| task.kind.default_estimate_min());
+            let entry = used.entry(block_id).or_insert(0);
+            *entry = entry.saturating_add(minutes);
+        }
+        used
+    }
+
+    /// Returns whole days since each project last had a block on or before
+    /// `date`, for every project that has at least one such block.
+    ///
+    /// A project that has never had a block is absent from the map and receives
+    /// no starvation bonus.
+    fn project_idle_days(&self, date: LocalDate) -> HashMap<ProjectId, u32> {
+        let mut latest: HashMap<ProjectId, LocalDate> = HashMap::new();
+        for block in &self.blocks {
+            let Some(project) = block.project_id else {
+                continue;
+            };
+            if block.date > date {
+                continue;
+            }
+            latest
+                .entry(project)
+                .and_modify(|current| *current = (*current).max(block.date))
+                .or_insert(block.date);
+        }
+        latest
+            .into_iter()
+            .map(|(project, last)| {
+                let days = (date - last).get_days().max(0);
+                (project, u32::try_from(days).unwrap_or(0))
+            })
+            .collect()
+    }
+
+    /// Builds the assignments and orders for one day's proposal.
+    ///
+    /// Tasks already planned into a block keep their slots and minutes. If a
+    /// proposal item no longer fits after recomputation, the plan is stale and
+    /// nothing is written.
+    fn plan_assignments(
+        &self,
+        date: LocalDate,
+    ) -> Result<Vec<(TaskId, BlockId, u16)>, DomainError> {
+        let proposal = self.proposal(date);
+        let mut assignments = Vec::new();
+        for block in &proposal.blocks {
+            assignments.extend(self.assignments_for(block)?);
+        }
+        Ok(assignments)
+    }
+
+    /// Returns the proposal items in `block` ordered after any tasks already
+    /// planned into it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::PlanStale`] when the proposal items no longer fit
+    /// the block's remaining capacity.
+    fn assignments_for(
+        &self,
+        block: &crate::planner::BlockProposal,
+    ) -> Result<Vec<(TaskId, BlockId, u16)>, DomainError> {
+        let mut used_min: u16 = 0;
+        let mut next_order: u16 = 0;
+        for task in self.index.query(&all_tasks_query(self.now())) {
+            if task.is_terminal() || task.block_id != Some(block.block_id) {
+                continue;
+            }
+            let minutes = task
+                .estimate_min
+                .unwrap_or_else(|| task.kind.default_estimate_min());
+            used_min = used_min.saturating_add(minutes);
+            if let Some(order) = task.planned_order {
+                next_order = next_order.max(order.saturating_add(1));
+            }
+        }
+        let proposed_min = block
+            .items
+            .iter()
+            .try_fold(0_u16, |total, item| total.checked_add(item.minutes))
+            .ok_or(DomainError::PlanStale)?;
+        let total = used_min
+            .checked_add(proposed_min)
+            .ok_or(DomainError::PlanStale)?;
+        if total > block.capacity_min {
+            return Err(DomainError::PlanStale);
+        }
+        let mut assignments = Vec::with_capacity(block.items.len());
+        for item in &block.items {
+            assignments.push((item.task_id, block.block_id, next_order));
+            next_order = next_order.saturating_add(1);
+        }
+        Ok(assignments)
+    }
+
+    /// Writes every assignment and the plan event in one sink call, then
+    /// updates the index.
+    fn commit_plan(
+        &mut self,
+        date: LocalDate,
+        assignments: &[(TaskId, BlockId, u16)],
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        // A held task is never planned. The candidate set already excludes the
+        // lane; this filter is the last line of defence for direct callers.
+        let assignments: Vec<(TaskId, BlockId, u16)> = assignments
+            .iter()
+            .copied()
+            .filter(|(task_id, _, _)| !self.is_held(*task_id))
+            .collect();
+        if assignments.is_empty() {
+            return Ok(Change::PlanAccepted(date));
+        }
+        let items: Vec<Value> = assignments
+            .iter()
+            .map(|(task, block, order)| {
+                serde_json::json!({
+                    "task_id": task.to_string(),
+                    "block_id": block.to_string(),
+                    "planned_order": order,
+                })
+            })
+            .collect();
+        let event = entity_event(
+            EventKind::PlanAccepted,
+            now,
+            None,
+            Some(serde_json::json!({
+                "date": date.to_string(),
+                "assignments": items,
+            })),
+        );
+        self.sink
+            .commit_plan(&assignments, &event)
+            .map_err(block_failure)?;
+        for (task_id, block_id, order) in &assignments {
+            if let Some(mut task) = self.index.get(*task_id).cloned() {
+                task.plan(Some(*block_id), Some(*order), now);
+                self.index.upsert(task);
+            }
+        }
+        Ok(Change::PlanAccepted(date))
+    }
+
+    fn accept_plan(&mut self, date: LocalDate, now: Timestamp) -> Result<Change, DomainError> {
+        let assignments = self.plan_assignments(date)?;
+        self.commit_plan(date, &assignments, now)
+    }
+
+    fn accept_block(&mut self, block_id: BlockId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(block) = self.blocks.iter().find(|block| block.id == block_id) else {
+            return Err(DomainError::BlockNotFound(block_id));
+        };
+        let date = block.date;
+        let proposal = self.proposal(date);
+        let assignments = match proposal
+            .blocks
+            .iter()
+            .find(|candidate| candidate.block_id == block_id)
+        {
+            Some(candidate) => self.assignments_for(candidate)?,
+            None => Vec::new(),
+        };
+        self.commit_plan(date, &assignments, now)
+    }
+
+    fn unplan_task(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        if current.block_id.is_none() && current.planned_order.is_none() {
+            return Ok(Change::TaskPlanned(id));
+        }
+        let before = snapshot(current);
+        let mut updated = current.clone();
+        updated.plan(None, None, now);
+        let event = audit_event(
+            Some(id),
+            EventKind::TaskPlanned,
+            now,
+            Some(before),
+            Some(snapshot(&updated)),
+        );
+        self.sink.commit_update(&updated, &event)?;
+        self.index.upsert(updated);
+        Ok(Change::TaskPlanned(id))
+    }
+
+    fn create_block(&mut self, new: NewBlock, now: Timestamp) -> Result<Change, DomainError> {
+        let NewBlock {
+            date,
+            start_min,
+            end_min,
+            kind,
+            flexibility,
+            project,
+            section,
+        } = new;
+        let mut block = Block::new(date, start_min, end_min, kind, flexibility, now)?;
+        if let Some(section_id) = section {
+            let Some(found) = self
+                .sections
+                .iter()
+                .find(|candidate| candidate.id == section_id)
+            else {
+                return Err(DomainError::SectionNotFound(section_id));
+            };
+            let owner = found.project_id;
+            self.require_active_project(owner)?;
+            if project != Some(owner) {
+                return Err(DomainError::SectionProjectMismatch);
+            }
+        }
+        if let Some(project_id) = project {
+            self.require_active_project(project_id)?;
+        }
+        block.project_id = project;
+        block.section_id = section;
+        let event = entity_event(
+            EventKind::BlockCreated,
+            now,
+            None,
+            Some(entity_snapshot(&block)),
+        );
+        self.sink
+            .commit_block(&block, &event)
+            .map_err(block_failure)?;
+        let id = block.id;
+        self.blocks.push(block);
+        Ok(Change::BlockCreated(id))
+    }
+
+    fn move_block(
+        &mut self,
+        id: BlockId,
+        start_min: u16,
+        end_min: u16,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let before = entity_snapshot(current);
+        let mut moved = current.clone();
+        moved.set_times(start_min, end_min)?;
+        let committed = self.planned_minutes().get(&id).copied().unwrap_or(0);
+        if moved.duration_min() < committed {
+            return Err(DomainError::BlockTooSmall);
+        }
+        let event = entity_event(
+            EventKind::BlockMoved,
+            now,
+            Some(before),
+            Some(entity_snapshot(&moved)),
+        );
+        self.sink
+            .commit_block(&moved, &event)
+            .map_err(block_failure)?;
+        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+            *slot = moved;
+        }
+        Ok(Change::BlockMoved(id))
+    }
+
+    /// Changes the selected block's kind, writing one [`EventKind::BlockChanged`].
+    ///
+    /// A block that already holds planned work cannot change to a kind that
+    /// would exclude it. Flexible blocks accept every kind, so they always
+    /// change; this mirrors the capacity rule for resizing.
+    fn set_block_kind(
+        &mut self,
+        id: BlockId,
+        kind: BlockKind,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let mut changed = current.clone();
+        changed.kind = kind;
+        if self
+            .tasks_in_block(id)
+            .into_iter()
+            .any(|task| !planner::task_fits(task, &changed))
+        {
+            return Err(DomainError::BlockKindMismatch);
+        }
+        self.update_block(id, now, |block| block.kind = kind)
+    }
+
+    /// Changes whether the planner may move `id`, writing one
+    /// [`EventKind::BlockChanged`].
+    fn set_block_flexibility(
+        &mut self,
+        id: BlockId,
+        flexibility: Flexibility,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.update_block(id, now, |block| block.flexibility = flexibility)
+    }
+
+    /// Applies `update` to block `id` and commits it with its audit event.
+    ///
+    /// An update that leaves the block unchanged writes nothing and returns
+    /// [`Change::BlockChanged`] without an event.
+    fn update_block(
+        &mut self,
+        id: BlockId,
+        now: Timestamp,
+        update: impl FnOnce(&mut Block),
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let before = entity_snapshot(current);
+        let mut updated = current.clone();
+        update(&mut updated);
+        if updated == *current {
+            return Ok(Change::BlockChanged(id));
+        }
+        let event = entity_event(
+            EventKind::BlockChanged,
+            now,
+            Some(before),
+            Some(entity_snapshot(&updated)),
+        );
+        self.sink
+            .commit_block(&updated, &event)
+            .map_err(block_failure)?;
+        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+            *slot = updated;
+        }
+        Ok(Change::BlockChanged(id))
+    }
+
+    /// Materialises `template` into `date` when the date has no blocks yet.
+    ///
+    /// Every entry becomes one block through the normal command path, so each
+    /// writes one [`EventKind::BlockCreated`]. A date that already has any block
+    /// is left untouched, which makes this safe to call whenever the Day view
+    /// opens. An empty template, such as a weekend's, creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from creating a block. Blocks created before the
+    /// failure stay in the store and in memory: blocks are independent, so a
+    /// partial template is still a usable day.
+    pub fn materialise_template(
+        &mut self,
+        date: LocalDate,
+        template: &[TemplateBlock],
+    ) -> Result<Vec<BlockId>, DomainError> {
+        if template.is_empty() || !self.blocks(date).is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut created = Vec::with_capacity(template.len());
+        for entry in template {
+            let change = self.dispatch(Command::CreateBlock {
+                date,
+                start_min: entry.start_min,
+                end_min: entry.end_min,
+                kind: entry.kind,
+                flexibility: entry.flexibility,
+                project: None,
+                section: None,
+            })?;
+            if let Change::BlockCreated(id) = change {
+                created.push(id);
+            }
+        }
+        Ok(created)
+    }
+
+    /// Re-flows the flexible blocks on `date` into their earliest free slots.
+    ///
+    /// Flexible blocks are visited in start, end, and id order. Each one moves
+    /// to the first 07:00–21:00 gap of its own length that overlaps neither a
+    /// committed block, nor a flexible block already moved by this pass, nor a
+    /// flexible block still waiting to move. A block already in that slot stays
+    /// put. When no slot exists the block stays where it is and the command's
+    /// [`Change::DayReflowed`] carries a notice.
+    ///
+    /// Moving a block never touches the tasks planned into it: `block_id` and
+    /// `planned_order` are unchanged, and proposals are recomputed on read.
+    /// Every move is one atomic block write plus one [`EventKind::BlockMoved`].
+    /// A day with no moves writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::BlocksOverlap`] when the precomputed target layout
+    /// would overlap, before any write happens, and [`DomainError::Persistence`]
+    /// when the sink rejects a move. A failure partway through leaves the moves
+    /// already written applied, both in the store and in memory.
+    pub fn reflow_day(&mut self, date: LocalDate) -> Result<Vec<BlockId>, DomainError> {
+        let (moved, _) = self.reflow_day_report(date)?;
+        Ok(moved)
+    }
+
+    /// Re-flows `date` and also reports whether any block was stranded.
+    fn reflow_day_report(&mut self, date: LocalDate) -> Result<(Vec<BlockId>, bool), DomainError> {
+        let now = self.now();
+        let mut flexible: Vec<Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date == date && block.flexibility == Flexibility::Flexible)
+            .cloned()
+            .collect();
+        if flexible.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        flexible.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+
+        // The working layout starts at every block's current interval. As each
+        // flexible block is placed, its entry moves to the target slot, so later
+        // blocks see the earlier moves and cannot land on top of them.
+        let mut layout: Vec<Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date == date)
+            .cloned()
+            .collect();
+        let mut plans: Vec<(BlockId, u16, u16)> = Vec::new();
+        let mut stranded = false;
+        for block in &flexible {
+            let others: Vec<Block> = layout
+                .iter()
+                .filter(|other| other.id != block.id)
+                .cloned()
+                .collect();
+            let Some((start, end)) = planner::find_slot(&others, block.duration_min(), date) else {
+                stranded = true;
+                continue;
+            };
+            if (start, end) == (block.start_min, block.end_min) {
+                continue;
+            }
+            let Some(slot) = layout.iter_mut().find(|other| other.id == block.id) else {
+                continue;
+            };
+            slot.set_times(start, end)?;
+            plans.push((block.id, start, end));
+        }
+
+        // Precomputed targets must not collide anywhere in the day. Block writes
+        // are sequential, so this is the only point where a partial re-flow can
+        // be avoided on a layout error.
+        for (index, block) in layout.iter().enumerate() {
+            if layout
+                .iter()
+                .skip(index + 1)
+                .any(|other| crate::day::blocks_overlap(block, other))
+            {
+                return Err(DomainError::BlocksOverlap);
+            }
+        }
+
+        let mut moved = Vec::with_capacity(plans.len());
+        for (id, start, end) in plans {
+            let current = self
+                .blocks
+                .iter()
+                .find(|block| block.id == id)
+                .cloned()
+                .ok_or(DomainError::BlockNotFound(id))?;
+            let before = entity_snapshot(&current);
+            let mut updated = current;
+            updated.set_times(start, end)?;
+            let event = entity_event(
+                EventKind::BlockMoved,
+                now,
+                Some(before),
+                Some(entity_snapshot(&updated)),
+            );
+            self.sink
+                .commit_block(&updated, &event)
+                .map_err(block_failure)?;
+            if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+                *slot = updated;
+            }
+            moved.push(id);
+        }
+        Ok((moved, stranded))
+    }
+
+    /// Returns the date of the block `task_id` is planned into, if any.
+    fn block_date(&self, task_id: TaskId) -> Option<LocalDate> {
+        let block_id = self.index.get(task_id)?.block_id?;
+        self.block_date_of(block_id)
+    }
+
+    /// Returns the date of block `block_id`, or [`None`] when it is missing.
+    fn block_date_of(&self, block_id: BlockId) -> Option<LocalDate> {
+        self.blocks
+            .iter()
+            .find(|block| block.id == block_id)
+            .map(|block| block.date)
+    }
+
+    fn delete_block(&mut self, id: BlockId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let before = entity_snapshot(current);
+        let event = entity_event(EventKind::BlockDeleted, now, Some(before), None);
+        self.sink.delete_block(id, &event).map_err(block_failure)?;
+        self.blocks.retain(|block| block.id != id);
+        Ok(Change::BlockDeleted(id))
     }
 
     fn capture(&mut self, input: &str, now: Timestamp) -> Result<Change, DomainError> {
@@ -452,6 +1430,7 @@ impl<S: TaskSink> Controller<S> {
         self.sink.commit_insert(&task, &event)?;
         let id = task.id;
         self.index.upsert(task);
+        self.maybe_auto_hold(id, now);
         Ok(Change::Captured(id))
     }
 
@@ -479,7 +1458,7 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn accept(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
-        self.transition(
+        let change = self.transition(
             id,
             now,
             EventKind::Triaged,
@@ -492,10 +1471,13 @@ impl<S: TaskSink> Controller<S> {
                     });
                 }
                 task.state = State::Active;
+                task.activated_at.get_or_insert(now);
                 task.updated_at = now;
                 Ok(())
             },
-        )
+        )?;
+        self.maybe_auto_hold(id, now);
+        Ok(change)
     }
 
     fn start(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
@@ -523,6 +1505,7 @@ impl<S: TaskSink> Controller<S> {
                 }
                 task.state = State::Active;
                 task.started_at.get_or_insert(now);
+                task.activated_at.get_or_insert(now);
                 task.updated_at = now;
                 Ok(())
             },
@@ -589,7 +1572,7 @@ impl<S: TaskSink> Controller<S> {
         priority: Priority,
         now: Timestamp,
     ) -> Result<Change, DomainError> {
-        self.transition(
+        let change = self.transition(
             id,
             now,
             EventKind::PriorityChanged,
@@ -599,7 +1582,9 @@ impl<S: TaskSink> Controller<S> {
                 task.updated_at = now;
                 Ok(())
             },
-        )
+        )?;
+        self.maybe_auto_hold(id, now);
+        Ok(change)
     }
 
     fn set_due_today(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
@@ -621,6 +1606,233 @@ impl<S: TaskSink> Controller<S> {
                 Ok(())
             },
         )
+    }
+
+    fn hold(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        if task.is_terminal() {
+            return Err(DomainError::NotUrgent);
+        }
+        // R5: one item per task. A repeated hold keeps the original entry.
+        if let Some(existing) = self.held_for_task(id) {
+            return Ok(Change::Held(existing));
+        }
+        if task.block_id.is_some() {
+            return Err(DomainError::NotUrgent);
+        }
+        if self.live_held().count() >= held::HELD_MAX {
+            return Err(DomainError::HeldFull);
+        }
+
+        let (today, zone) = self.clock.local_calendar(now);
+        let blocks: Vec<Block> = self.blocks(today).into_iter().cloned().collect();
+        let expires_at = held::expires_at(&blocks, today, now, &zone);
+        let proposed_action = if self.swap_preview(&task, today, now, &zone).is_some() {
+            ProposedAction::Swap
+        } else {
+            ProposedAction::Defer
+        };
+        let item = HeldItem {
+            id: HeldId::new(),
+            task_id: id,
+            arrived_at: now,
+            expires_at,
+            proposed_action,
+            created_at: now,
+        };
+        let event = audit_event(
+            Some(id),
+            EventKind::HeldArrived,
+            now,
+            None,
+            Some(snapshot(&task)),
+        );
+        self.sink.commit_hold(&item, &event)?;
+        self.held.push(item.clone());
+        self.held.sort_by_key(|entry| (entry.arrived_at, entry.id));
+        Ok(Change::Held(item.id))
+    }
+
+    /// Adds a newly urgent task to the lane without failing its command.
+    ///
+    /// Capture, triage, and a priority change have already committed when this
+    /// runs. A full lane or a rejected held write leaves the task out of the
+    /// lane; the primary command still succeeds.
+    fn maybe_auto_hold(&mut self, id: TaskId, now: Timestamp) {
+        let today = self.clock.local_calendar(now).0;
+        let qualifies = self
+            .index
+            .get(id)
+            .is_some_and(|task| should_hold(task, today))
+            && !self.blocks(today).is_empty();
+        if qualifies {
+            let _ = self.hold(id, now);
+        }
+    }
+
+    fn resolve_held(
+        &mut self,
+        id: HeldId,
+        action: HeldResolution,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(item) = self.held.iter().find(|item| item.id == id).cloned() else {
+            return Err(DomainError::HeldNotFound(id));
+        };
+        let task = self.index.get(item.task_id).cloned();
+        if task.is_none() && action != HeldResolution::Dismiss {
+            return Err(DomainError::NotFound(item.task_id));
+        }
+        let (today, zone) = self.clock.local_calendar(now);
+
+        let mut unplan: Vec<TaskId> = Vec::new();
+        let mut assignments: Vec<(TaskId, BlockId, u16)> = Vec::new();
+        let mut notice = None;
+
+        if let Some(task) = task.as_ref() {
+            if task.is_terminal() {
+                if action != HeldResolution::Dismiss {
+                    notice = Some("the task is already finished; nothing was planned");
+                }
+            } else {
+                match action {
+                    HeldResolution::Swap => {
+                        let Some(preview) = self.swap_preview(task, today, now, &zone) else {
+                            return Err(DomainError::PlanStale);
+                        };
+                        unplan = preview
+                            .displaced
+                            .iter()
+                            .map(|(task_id, _)| *task_id)
+                            .collect();
+                        let order = self.next_order(preview.block_id, now, &unplan);
+                        assignments.push((task.id, preview.block_id, order));
+                    }
+                    HeldResolution::Defer => {
+                        let used_min = self.planned_minutes();
+                        let tomorrow = today.saturating_add(1.day());
+                        let minute = held::minute_of_day(now, &zone);
+                        let fit =
+                            planner::next_fit(&self.blocks, task, today, &used_min, Some(minute))
+                                .or_else(|| {
+                                    planner::next_fit(&self.blocks, task, tomorrow, &used_min, None)
+                                });
+                        if let Some((block, _)) = fit {
+                            let order = self.next_order(block, now, &[]);
+                            assignments.push((task.id, block, order));
+                        } else {
+                            notice = Some("no compatible block today or tomorrow; left unplanned");
+                        }
+                    }
+                    HeldResolution::Dismiss => {}
+                }
+            }
+        } else {
+            notice = Some("the task no longer exists; removed from the held lane");
+        }
+
+        let event =
+            self.held_resolved_event(&item, task.as_ref(), action, &unplan, &assignments, now);
+        self.sink
+            .commit_held_resolution(id, &unplan, &assignments, &event)?;
+
+        self.held.retain(|entry| entry.id != id);
+        for task_id in &unplan {
+            if let Some(mut displaced) = self.index.get(*task_id).cloned() {
+                displaced.plan(None, None, now);
+                self.index.upsert(displaced);
+            }
+        }
+        for (task_id, block, order) in &assignments {
+            if let Some(mut planned) = self.index.get(*task_id).cloned() {
+                planned.plan(Some(*block), Some(*order), now);
+                self.index.upsert(planned);
+            }
+        }
+        Ok(Change::HeldResolved { id, notice })
+    }
+
+    /// Builds the held-resolution event with enough detail to reconstruct the
+    /// decision.
+    fn held_resolved_event(
+        &self,
+        item: &HeldItem,
+        task: Option<&Task>,
+        action: HeldResolution,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        now: Timestamp,
+    ) -> Event {
+        let after_task = task.cloned().map(|mut planned| {
+            if let Some((_, block, order)) = assignments.first() {
+                planned.plan(Some(*block), Some(*order), now);
+            }
+            planned
+        });
+        let action = match action {
+            HeldResolution::Swap => "swap",
+            HeldResolution::Defer => "defer",
+            HeldResolution::Dismiss => "dismiss",
+        };
+        let displaced: Vec<Value> = unplan
+            .iter()
+            .filter_map(|task_id| {
+                self.index.get(*task_id).map(|displaced| {
+                    serde_json::json!({
+                        "task_id": task_id.to_string(),
+                        "block_id": displaced.block_id.map(|block| block.to_string()),
+                        "planned_order": displaced.planned_order,
+                    })
+                })
+            })
+            .collect();
+        let assigned: Vec<Value> = assignments
+            .iter()
+            .map(|(task_id, block, order)| {
+                serde_json::json!({
+                    "task_id": task_id.to_string(),
+                    "block_id": block.to_string(),
+                    "planned_order": order,
+                })
+            })
+            .collect();
+        let before = serde_json::json!({
+            "held_id": item.id.to_string(),
+            "action": action,
+            "task": task.map_or(Value::Null, snapshot),
+            "displaced": displaced,
+            "assignments": Vec::<Value>::new(),
+        });
+        let after = serde_json::json!({
+            "held_id": item.id.to_string(),
+            "action": action,
+            "task": after_task.as_ref().map_or(Value::Null, snapshot),
+            "displaced": displaced,
+            "assignments": assigned,
+        });
+        audit_event(
+            Some(item.task_id),
+            EventKind::HeldResolved,
+            now,
+            Some(before),
+            Some(after),
+        )
+    }
+
+    /// Returns the next free order in `block`, ignoring `excluded` tasks.
+    fn next_order(&self, block: BlockId, now: Timestamp, excluded: &[TaskId]) -> u16 {
+        let mut next = 0_u16;
+        for task in self.index.query(&all_tasks_query(now)) {
+            if task.is_terminal() || task.block_id != Some(block) || excluded.contains(&task.id) {
+                continue;
+            }
+            if let Some(order) = task.planned_order {
+                next = next.max(order.saturating_add(1));
+            }
+        }
+        next
     }
 
     fn create_project(&mut self, name: &str, now: Timestamp) -> Result<Change, DomainError> {
@@ -770,9 +1982,44 @@ impl<S: TaskSink> Controller<S> {
         apply(&mut updated, now)?;
 
         let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
-        self.sink.commit_update(&updated, &event)?;
+        let held = if updated.is_terminal() {
+            self.held_for_task(id)
+        } else {
+            None
+        };
+        if let Some(held) = held {
+            self.sink
+                .commit_update_unhold(&updated, Some(held), &event)?;
+            self.held.retain(|item| item.id != held);
+        } else {
+            self.sink.commit_update(&updated, &event)?;
+        }
         self.index.upsert(updated);
         Ok(change)
+    }
+}
+
+/// Notice returned when a flexible block had no free slot during re-flow.
+const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
+
+/// The fields [`Command::CreateBlock`] carries, grouped for the handler.
+#[derive(Clone, Copy)]
+struct NewBlock {
+    date: LocalDate,
+    start_min: u16,
+    end_min: u16,
+    kind: BlockKind,
+    flexibility: Flexibility,
+    project: Option<ProjectId>,
+    section: Option<SectionId>,
+}
+
+/// Maps a sink failure caused by a block write to the matching domain error.
+fn block_failure(error: SinkError) -> DomainError {
+    match error {
+        SinkError::BlockNotEmpty => DomainError::BlockNotEmpty,
+        SinkError::BlockOverlap => DomainError::BlocksOverlap,
+        other @ SinkError::Backend(_) => DomainError::Persistence(other),
     }
 }
 
@@ -786,6 +2033,7 @@ const fn all_tasks_query(now: Timestamp) -> Query {
         now,
         project: None,
         section: None,
+        block: None,
     }
 }
 
@@ -839,9 +2087,11 @@ mod tests {
     use crate::test_support::*;
     use crate::time::{Clock, LocalDate, Timestamp};
     use crate::{
-        Change, Command, Controller, DomainError, EventKind, Person, Priority, Project, ProjectId,
-        Query, Section, SectionId, State, Task, TaskId, WipCap, settings_key,
+        Block, BlockId, BlockKind, Change, Command, Controller, ControllerSeed, DomainError,
+        EventKind, Flexibility, Kind, Person, Priority, Project, ProjectId, Query, Section,
+        SectionId, State, Task, TaskId, WipCap, blocks_overlap, settings_key,
     };
+    use proptest::prelude::*;
 
     /// A fake clock whose instant can be moved while a controller borrows it.
     #[derive(Debug, Clone)]
@@ -888,6 +2138,15 @@ mod tests {
             Err(SinkError::Backend("injected update failure".into()))
         }
 
+        fn commit_update_unhold(
+            &mut self,
+            _task: &Task,
+            _held: Option<crate::day::HeldId>,
+            _event: &Event,
+        ) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
         fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
             self.inner.commit_project(project, event)
         }
@@ -903,6 +2162,41 @@ mod tests {
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
             self.inner.set_setting(key, value, event)
         }
+
+        fn commit_plan(
+            &mut self,
+            _assignments: &[(TaskId, BlockId, u16)],
+            _event: &Event,
+        ) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected plan failure".into()))
+        }
+
+        fn commit_block(&mut self, block: &Block, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_block(block, event)
+        }
+
+        fn delete_block(&mut self, id: BlockId, event: &Event) -> Result<(), SinkError> {
+            self.inner.delete_block(id, event)
+        }
+
+        fn commit_hold(
+            &mut self,
+            item: &crate::day::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: crate::day::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
     }
 
     fn test_clock() -> FixedClock {
@@ -911,11 +2205,15 @@ mod tests {
 
     fn empty_controller() -> Controller<MemSink> {
         Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         )
@@ -961,6 +2259,58 @@ mod tests {
 
     fn started_tasks(count: usize) -> Vec<Task> {
         (0..count).map(|_| started_task()).collect()
+    }
+
+    fn active_candidate(title: &str, priority: Priority, kind: Kind) -> Task {
+        let now = test_clock().now;
+        let mut task = Task::new(title, now).unwrap();
+        task.state = State::Active;
+        task.activated_at = Some(now);
+        task.priority = priority;
+        task.kind = kind;
+        task.estimate_min = Some(30);
+        task
+    }
+
+    fn block_on(day: LocalDate, start_min: u16, end_min: u16, kind: BlockKind) -> Block {
+        Block::new(
+            day,
+            start_min,
+            end_min,
+            kind,
+            Flexibility::Committed,
+            test_clock().now,
+        )
+        .unwrap()
+    }
+
+    fn flexible_block_on(day: LocalDate, start_min: u16, end_min: u16, kind: BlockKind) -> Block {
+        Block::new(
+            day,
+            start_min,
+            end_min,
+            kind,
+            Flexibility::Flexible,
+            test_clock().now,
+        )
+        .unwrap()
+    }
+
+    fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
+        let sink = MemSink::seeded(tasks.clone(), blocks.clone());
+        Controller::new(
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(test_clock()),
+        )
     }
 
     #[test]
@@ -1039,11 +2389,15 @@ mod tests {
         }
         let fresh_clock = || Box::new(MidnightClock(AtomicUsize::new(0)));
         let mut controller = Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             fresh_clock(),
         );
@@ -1059,11 +2413,15 @@ mod tests {
         assert_eq!(task.due_on, Some(date(2026, 3, 7)));
 
         let mut controller = Controller::new(
-            vec![task],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             fresh_clock(),
         );
@@ -1231,11 +2589,15 @@ mod tests {
     fn a_failed_update_leaves_the_index_and_the_event_log_untouched() {
         let clock = FixedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
-            vec![],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(clock),
         );
@@ -1329,11 +2691,15 @@ mod tests {
     fn inbox_queue_is_oldest_first_and_hides_future_snoozes() {
         let clock = SharedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(clock.clone()),
         );
@@ -1429,11 +2795,15 @@ mod tests {
     #[test]
     fn start_at_cap_writes_nothing() {
         let mut c = Controller::new(
-            started_tasks(8),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks: started_tasks(8),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1454,11 +2824,15 @@ mod tests {
     #[test]
     fn start_below_the_cap_is_allowed() {
         let mut c = Controller::new(
-            started_tasks(7),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks: started_tasks(7),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1478,11 +2852,15 @@ mod tests {
         let mut tasks = started_tasks(8);
         tasks.push(done);
         let mut c = Controller::new(
-            tasks,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1505,11 +2883,15 @@ mod tests {
         let mut done = started_task();
         done.complete(ts(30)).unwrap();
         let c = Controller::new(
-            vec![started_task(), started_task(), unstarted, done],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(4).unwrap(),
+            ControllerSeed {
+                tasks: vec![started_task(), started_task(), unstarted, done],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(4).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -2024,14 +3406,18 @@ mod tests {
         assert_eq!(c.get(unknown).unwrap().project_id, None);
 
         let mut ambiguous = Controller::new(
-            Vec::new(),
-            vec![
-                Project::new("Work", ts(1)).unwrap(),
-                Project::new("work", ts(1)).unwrap(),
-            ],
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![
+                    Project::new("Work", ts(1)).unwrap(),
+                    Project::new("work", ts(1)).unwrap(),
+                ],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -2113,6 +3499,1072 @@ mod tests {
     }
 
     #[test]
+    fn accept_plan_writes_block_and_order_for_every_item() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let admin = block_on(day, 660, 720, BlockKind::Admin);
+        let first = active_candidate("first", Priority::P1, Kind::Deep);
+        let second = active_candidate("second", Priority::P2, Kind::Deep);
+        let third = active_candidate("third", Priority::P1, Kind::Admin);
+        let mut c = controller_with_blocks(
+            vec![first.clone(), second.clone(), third.clone()],
+            vec![admin.clone(), deep.clone()],
+        );
+
+        assert_eq!(
+            c.dispatch(Command::AcceptPlan { date: day }).unwrap(),
+            Change::PlanAccepted(day)
+        );
+
+        let planned = c.get(first.id).unwrap();
+        assert_eq!(planned.block_id, Some(deep.id));
+        assert_eq!(planned.planned_order, Some(0));
+        let planned = c.get(second.id).unwrap();
+        assert_eq!(planned.block_id, Some(deep.id));
+        assert_eq!(planned.planned_order, Some(1));
+        let planned = c.get(third.id).unwrap();
+        assert_eq!(planned.block_id, Some(admin.id));
+        assert_eq!(planned.planned_order, Some(0));
+
+        assert_eq!(c.sink().stored(first.id).unwrap().block_id, Some(deep.id));
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::PlanAccepted);
+        assert_eq!(events[0].task_id, None);
+        assert_eq!(events[0].after.as_ref().unwrap()["date"], "2026-11-25");
+        assert_eq!(
+            events[0].after.as_ref().unwrap()["assignments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn accept_plan_places_work_in_an_empty_block_instead_of_dropping_it() {
+        let day = date(2026, 11, 25);
+        let first_block = block_on(day, 540, 600, BlockKind::Deep);
+        let empty_block = block_on(day, 660, 720, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(first_block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P1, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![planned.clone(), loose.clone()],
+            vec![first_block.clone(), empty_block.clone()],
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks.len(), 2);
+        assert_eq!(proposal.blocks[0].used_min, 45);
+        assert_eq!(proposal.blocks[0].items.len(), 0);
+        assert_eq!(proposal.blocks[1].items.len(), 1);
+        assert_eq!(proposal.blocks[1].items[0].task_id, loose.id);
+        assert_eq!(proposal.unplanned.len(), 0);
+
+        assert_eq!(
+            c.dispatch(Command::AcceptPlan { date: day }).unwrap(),
+            Change::PlanAccepted(day)
+        );
+        assert_eq!(c.get(loose.id).unwrap().block_id, Some(empty_block.id));
+        assert_eq!(c.get(loose.id).unwrap().planned_order, Some(0));
+        assert_eq!(c.get(planned.id).unwrap().block_id, Some(first_block.id));
+        assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn a_proposal_item_that_no_longer_fits_is_stale() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+        let stale = crate::planner::BlockProposal {
+            block_id: block.id,
+            items: vec![crate::planner::ProposalItem {
+                task_id: TaskId::new(),
+                minutes: 60,
+                explanation: String::new(),
+            }],
+            used_min: 0,
+            capacity_min: 30,
+            oversized: Vec::new(),
+        };
+
+        assert_eq!(c.assignments_for(&stale), Err(DomainError::PlanStale));
+    }
+
+    #[test]
+    fn accept_plan_fills_only_the_remaining_room_and_never_reuses_a_slot() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let first = active_candidate("first", Priority::P1, Kind::Deep);
+        let second = active_candidate("second", Priority::P2, Kind::Deep);
+        let third = active_candidate("third", Priority::P3, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![first.clone(), second.clone(), third.clone()],
+            vec![deep],
+        );
+        c.dispatch(Command::AcceptPlan { date: day }).unwrap();
+        assert_eq!(c.get(first.id).unwrap().planned_order, Some(0));
+        assert_eq!(c.get(second.id).unwrap().planned_order, Some(1));
+        assert_eq!(c.get(third.id).unwrap().block_id, None);
+        let events = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::AcceptPlan { date: day }).unwrap(),
+            Change::PlanAccepted(day)
+        );
+        assert_eq!(c.get(third.id).unwrap().block_id, None);
+        assert_eq!(c.sink().events().len(), events);
+    }
+
+    #[test]
+    fn accept_plan_is_atomic_when_one_task_fails() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let first = active_candidate("first", Priority::P1, Kind::Deep);
+        let second = active_candidate("second", Priority::P2, Kind::Deep);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![first.clone(), second.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![deep],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            UpdateFails::default(),
+            Box::new(test_clock()),
+        );
+        let proposal = c.proposal(day);
+
+        let err = c.dispatch(Command::AcceptPlan { date: day });
+        assert!(matches!(err, Err(DomainError::Persistence(_))));
+        assert_eq!(c.get(first.id).unwrap().block_id, None);
+        assert_eq!(c.get(second.id).unwrap().block_id, None);
+        assert_eq!(c.sink().inner().events().len(), 0);
+        assert_eq!(c.proposal(day), proposal);
+    }
+
+    #[test]
+    fn deleting_a_block_with_tasks_is_refused() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let task = active_candidate("planned", Priority::P1, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task], vec![deep.clone()]);
+        c.dispatch(Command::AcceptPlan { date: day }).unwrap();
+        let events = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::DeleteBlock(deep.id)),
+            Err(DomainError::BlockNotEmpty)
+        );
+        assert_eq!(c.blocks(day).len(), 1);
+        assert_eq!(c.sink().events().len(), events);
+    }
+
+    #[test]
+    fn accepting_an_empty_proposal_writes_nothing() {
+        let day = date(2026, 11, 25);
+        let mut c = controller_with_blocks(Vec::new(), Vec::new());
+        assert_eq!(
+            c.dispatch(Command::AcceptPlan { date: day }).unwrap(),
+            Change::PlanAccepted(day)
+        );
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn accept_block_plans_only_that_blocks_items() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let admin = block_on(day, 660, 720, BlockKind::Admin);
+        let deep_task = active_candidate("deep", Priority::P1, Kind::Deep);
+        let admin_task = active_candidate("admin", Priority::P1, Kind::Admin);
+        let mut c = controller_with_blocks(
+            vec![deep_task.clone(), admin_task.clone()],
+            vec![deep.clone(), admin],
+        );
+
+        assert_eq!(
+            c.dispatch(Command::AcceptBlock(deep.id)).unwrap(),
+            Change::PlanAccepted(day)
+        );
+        assert_eq!(c.get(deep_task.id).unwrap().block_id, Some(deep.id));
+        assert_eq!(c.get(admin_task.id).unwrap().block_id, None);
+        assert_eq!(c.sink().events().len(), 1);
+        assert_eq!(c.sink().events()[0].kind, EventKind::PlanAccepted);
+    }
+
+    #[test]
+    fn unplan_task_clears_the_plan_and_records_before_and_after() {
+        let day = date(2026, 11, 25);
+        let deep = block_on(day, 540, 600, BlockKind::Deep);
+        let task = active_candidate("planned", Priority::P1, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![deep.clone()]);
+        c.dispatch(Command::AcceptPlan { date: day }).unwrap();
+
+        assert_eq!(
+            c.dispatch(Command::UnplanTask(task.id)).unwrap(),
+            Change::TaskPlanned(task.id)
+        );
+        let unplanned = c.get(task.id).unwrap();
+        assert_eq!(unplanned.block_id, None);
+        assert_eq!(unplanned.planned_order, None);
+        let events = c.sink().events();
+        let event = events.last().unwrap();
+        assert_eq!(event.kind, EventKind::TaskPlanned);
+        assert_eq!(
+            event.before.as_ref().unwrap()["block_id"],
+            deep.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["block_id"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn create_block_persists_and_rejects_invalid_or_overlapping_times() {
+        let day = date(2026, 11, 25);
+        let mut c = empty_controller();
+        let Change::BlockCreated(id) = c
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 540,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(c.blocks(day).len(), 1);
+        assert_eq!(c.blocks(day)[0].id, id);
+        assert_eq!(c.sink().block(id).unwrap().start_min, 540);
+        assert_eq!(c.sink().events()[0].kind, EventKind::BlockCreated);
+
+        assert_eq!(
+            c.dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 600,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            }),
+            Err(DomainError::InvalidBlockTime)
+        );
+        assert_eq!(
+            c.dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 570,
+                end_min: 630,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            }),
+            Err(DomainError::BlocksOverlap)
+        );
+        assert_eq!(c.blocks(day).len(), 1);
+        assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn move_block_persists_and_rejects_invalid_or_overlapping_times() {
+        let day = date(2026, 11, 25);
+        let morning = block_on(day, 540, 600, BlockKind::Deep);
+        let evening = block_on(day, 900, 960, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![morning.clone(), evening]);
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: morning.id,
+                start_min: 600,
+                end_min: 660,
+            })
+            .unwrap(),
+            Change::BlockMoved(morning.id)
+        );
+        let moved = c.blocks(day);
+        assert_eq!((moved[0].start_min, moved[0].end_min), (600, 660));
+        assert_eq!(
+            c.sink().block(morning.id).map(|block| block.start_min),
+            Some(600)
+        );
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::BlockMoved
+        );
+
+        let events = c.sink().events().len();
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: morning.id,
+                start_min: 0,
+                end_min: 1441,
+            }),
+            Err(DomainError::InvalidBlockTime)
+        );
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: morning.id,
+                start_min: 900,
+                end_min: 960,
+            }),
+            Err(DomainError::BlocksOverlap)
+        );
+        let unchanged = c.blocks(day);
+        assert_eq!((unchanged[0].start_min, unchanged[0].end_min), (600, 660));
+        assert_eq!(c.sink().events().len(), events);
+    }
+
+    #[test]
+    fn move_block_cannot_shrink_below_planned_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let mut c = controller_with_blocks(vec![planned], vec![block.clone()]);
+        let events = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
+            }),
+            Err(DomainError::BlockTooSmall)
+        );
+        let unchanged = c.blocks(day);
+        assert_eq!((unchanged[0].start_min, unchanged[0].end_min), (540, 600));
+        assert_eq!(c.sink().events().len(), events);
+
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 600,
+                end_min: 660,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
+    }
+
+    #[test]
+    fn completing_a_planned_task_clears_its_block_and_frees_the_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P2, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![planned.clone(), loose.clone()], vec![block.clone()]);
+        assert_eq!(c.proposal(day).blocks[0].used_min, 45);
+
+        c.dispatch(Command::Complete(planned.id)).unwrap();
+
+        let done = c.get(planned.id).unwrap();
+        assert_eq!(done.state, State::Done);
+        assert_eq!(done.block_id, None);
+        assert_eq!(done.planned_order, None);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::Completed);
+        assert_eq!(
+            event.before.as_ref().unwrap()["block_id"],
+            block.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["block_id"],
+            serde_json::Value::Null
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks[0].used_min, 30);
+        assert_eq!(proposal.blocks[0].items[0].task_id, loose.id);
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
+    }
+
+    #[test]
+    fn day_reads_delegate_to_the_index_and_clock() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 660, BlockKind::Deep);
+
+        let mut planned = active_candidate("planned", Priority::P2, Kind::Deep);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P1, Kind::Deep);
+
+        let mut snoozed = active_candidate("snoozed", Priority::P1, Kind::Deep);
+        snoozed
+            .snooze(test_clock().now, ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+
+        let c = controller_with_blocks(
+            vec![planned.clone(), loose.clone(), snoozed],
+            vec![block.clone()],
+        );
+
+        let ids: Vec<_> = c
+            .tasks_in_block(block.id)
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [planned.id]);
+
+        let ids: Vec<_> = c.unscheduled_active().iter().map(|task| task.id).collect();
+        assert_eq!(ids, [loose.id]);
+    }
+
+    #[test]
+    fn dropping_a_planned_task_clears_its_block_and_frees_the_minutes() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(block.id);
+        planned.planned_order = Some(0);
+        let loose = active_candidate("loose", Priority::P2, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![planned.clone(), loose.clone()], vec![block.clone()]);
+
+        c.dispatch(Command::Drop(planned.id)).unwrap();
+
+        let dropped = c.get(planned.id).unwrap();
+        assert_eq!(dropped.state, State::Dropped);
+        assert_eq!(dropped.block_id, None);
+        assert_eq!(dropped.planned_order, None);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::Dropped);
+        assert_eq!(
+            event.before.as_ref().unwrap()["block_id"],
+            block.id.to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["block_id"],
+            serde_json::Value::Null
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks[0].used_min, 30);
+        assert_eq!(proposal.blocks[0].items[0].task_id, loose.id);
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: block.id,
+                start_min: 540,
+                end_min: 570,
+            })
+            .unwrap(),
+            Change::BlockMoved(block.id)
+        );
+    }
+
+    #[test]
+    fn delete_block_removes_an_empty_block_and_reports_unknown_ones() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+        assert_eq!(
+            c.dispatch(Command::DeleteBlock(block.id)).unwrap(),
+            Change::BlockDeleted(block.id)
+        );
+        assert_eq!(c.blocks(day).len(), 0);
+        assert!(c.sink().block(block.id).is_none());
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::BlockDeleted
+        );
+
+        let ghost = BlockId::new();
+        assert_eq!(
+            c.dispatch(Command::DeleteBlock(ghost)),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::MoveBlock {
+                block: ghost,
+                start_min: 540,
+                end_min: 600,
+            }),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::AcceptBlock(ghost)),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn set_block_kind_and_flexibility_persist_and_log_before_and_after() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        let changed = c.blocks(day)[0];
+        assert_eq!(changed.kind, BlockKind::Reactive);
+        assert_eq!(c.sink().block(block.id).unwrap().kind, BlockKind::Reactive);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::BlockChanged);
+        assert_eq!(event.before.as_ref().unwrap()["kind"], "deep");
+        assert_eq!(event.after.as_ref().unwrap()["kind"], "reactive");
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: block.id,
+                flexibility: Flexibility::Flexible,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        let changed = c.blocks(day)[0];
+        assert_eq!(changed.flexibility, Flexibility::Flexible);
+        assert_eq!(
+            c.sink().block(block.id).unwrap().flexibility,
+            Flexibility::Flexible
+        );
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::BlockChanged);
+        assert_eq!(event.before.as_ref().unwrap()["flexibility"], "committed");
+        assert_eq!(event.after.as_ref().unwrap()["flexibility"], "flexible");
+
+        let ghost = BlockId::new();
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: ghost,
+                kind: BlockKind::Admin,
+            }),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: ghost,
+                flexibility: Flexibility::Flexible,
+            }),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn changing_kind_is_refused_when_planned_work_would_no_longer_fit() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut task = active_candidate("deep planned", Priority::P3, Kind::Deep);
+        task.block_id = Some(block.id);
+        task.planned_order = Some(0);
+        let task_id = task.id;
+        let mut c = controller_with_blocks(vec![task], vec![block.clone()]);
+        let events_before = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            }),
+            Err(DomainError::BlockKindMismatch)
+        );
+        assert_eq!(c.blocks(day)[0].kind, BlockKind::Deep);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: block.id,
+                flexibility: Flexibility::Flexible,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        assert_eq!(c.blocks(day)[0].kind, BlockKind::Reactive);
+        assert_eq!(c.get(task_id).unwrap().block_id, Some(block.id));
+    }
+
+    #[test]
+    fn a_no_op_block_change_writes_no_event() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Deep,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn committing_a_planned_block_leaves_its_tasks_and_reflow_alone() {
+        let day = date(2026, 11, 25);
+        let block = flexible_block_on(day, 900, 960, BlockKind::Admin);
+        let mut task = active_candidate("planned", Priority::P3, Kind::Admin);
+        task.block_id = Some(block.id);
+        task.planned_order = Some(0);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![block.clone()]);
+
+        c.dispatch(Command::SetBlockFlexibility {
+            block: block.id,
+            flexibility: Flexibility::Committed,
+        })
+        .unwrap();
+        assert_eq!(c.reflow_day(day).unwrap(), Vec::new());
+
+        let after = c.blocks(day)[0];
+        assert_eq!((after.start_min, after.end_min), (900, 960));
+        assert_eq!(after.flexibility, Flexibility::Committed);
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(block.id));
+    }
+
+    #[test]
+    fn materialise_template_creates_one_event_per_block_and_skips_an_occupied_date() {
+        let day = date(2026, 11, 25);
+        let template = crate::day::default_template(jiff::civil::Weekday::Wednesday);
+        let mut c = empty_controller();
+
+        let created = c.materialise_template(day, &template).unwrap();
+
+        assert_eq!(created.len(), 4);
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 4);
+        let kinds: Vec<(u16, u16, BlockKind, Flexibility)> = blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.start_min,
+                    block.end_min,
+                    block.kind,
+                    block.flexibility,
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (540, 660, BlockKind::Deep, Flexibility::Committed),
+                (660, 720, BlockKind::Reactive, Flexibility::Flexible),
+                (780, 900, BlockKind::Deep, Flexibility::Committed),
+                (900, 1020, BlockKind::Admin, Flexibility::Flexible),
+            ]
+        );
+        assert_eq!(
+            c.sink()
+                .events()
+                .iter()
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            vec![EventKind::BlockCreated; 4]
+        );
+
+        assert_eq!(c.materialise_template(day, &template).unwrap(), Vec::new());
+        assert_eq!(c.blocks(day).len(), 4);
+        assert_eq!(c.sink().events().len(), 4, "reopening must not duplicate");
+
+        let weekend = crate::day::default_template(jiff::civil::Weekday::Saturday);
+        assert_eq!(
+            c.materialise_template(date(2026, 11, 28), &weekend),
+            Ok(Vec::new())
+        );
+        assert_eq!(c.blocks(date(2026, 11, 28)).len(), 0);
+        assert_eq!(c.sink().events().len(), 4);
+    }
+
+    #[test]
+    fn materialise_template_keeps_the_blocks_created_before_a_failure() {
+        let day = date(2026, 11, 25);
+        let template = [
+            crate::day::TemplateBlock {
+                start_min: 540,
+                end_min: 660,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                position: 0,
+            },
+            crate::day::TemplateBlock {
+                start_min: 600,
+                end_min: 660,
+                kind: BlockKind::Admin,
+                flexibility: Flexibility::Flexible,
+                position: 1,
+            },
+        ];
+        let mut c = empty_controller();
+
+        assert_eq!(
+            c.materialise_template(day, &template),
+            Err(DomainError::BlocksOverlap)
+        );
+
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 1, "the first block is independent and stays");
+        assert_eq!((blocks[0].start_min, blocks[0].end_min), (540, 660));
+        assert_eq!(c.sink().blocks().len(), 1);
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::BlockCreated
+        );
+    }
+
+    #[test]
+    fn reflow_moves_only_flexible_blocks_and_logs_one_event() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed.clone(), flexible.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::ReflowDay(day)).unwrap(),
+            Change::DayReflowed {
+                date: day,
+                notice: None
+            }
+        );
+
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 2);
+        let committed_after = blocks
+            .iter()
+            .find(|block| block.id == committed.id)
+            .unwrap();
+        assert_eq!(
+            (committed_after.start_min, committed_after.end_min),
+            (540, 600)
+        );
+        let moved = blocks.iter().find(|block| block.id == flexible.id).unwrap();
+        assert_eq!((moved.start_min, moved.end_min), (420, 480));
+        assert_eq!(c.sink().block(flexible.id).unwrap().start_min, 420);
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::BlockMoved);
+        assert_eq!(events[0].before.as_ref().unwrap()["start_min"], 660);
+        assert_eq!(events[0].after.as_ref().unwrap()["start_min"], 420);
+    }
+
+    #[test]
+    fn reflow_processes_blocks_in_start_order_without_overlapping_them() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 600, 660, BlockKind::Deep);
+        let first = flexible_block_on(day, 720, 780, BlockKind::Admin);
+        let second = flexible_block_on(day, 900, 960, BlockKind::Reactive);
+        let mut c =
+            controller_with_blocks(Vec::new(), vec![committed, first.clone(), second.clone()]);
+
+        let moved = c.reflow_day(day).unwrap();
+        assert_eq!(moved, vec![first.id, second.id]);
+
+        let blocks = c.blocks(day);
+        let first_after = blocks.iter().find(|block| block.id == first.id).unwrap();
+        assert_eq!((first_after.start_min, first_after.end_min), (420, 480));
+        let second_after = blocks.iter().find(|block| block.id == second.id).unwrap();
+        assert_eq!((second_after.start_min, second_after.end_min), (480, 540));
+        for (index, block) in blocks.iter().enumerate() {
+            for other in blocks.iter().skip(index + 1) {
+                assert!(!blocks_overlap(block, other));
+            }
+        }
+        assert_eq!(c.sink().events().len(), 2);
+    }
+
+    #[test]
+    fn reflow_day_returns_only_the_ids_it_moved() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed, flexible.clone()]);
+
+        assert_eq!(c.reflow_day(day).unwrap(), vec![flexible.id]);
+        assert_eq!(c.reflow_day(day).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn reflow_keeps_a_moved_blocks_tasks_in_place() {
+        let day = date(2026, 11, 25);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Admin);
+        planned.block_id = Some(flexible.id);
+        planned.planned_order = Some(3);
+        let mut c = controller_with_blocks(vec![planned.clone()], vec![flexible.clone()]);
+
+        c.dispatch(Command::ReflowDay(day)).unwrap();
+
+        let task = c.get(planned.id).unwrap();
+        assert_eq!(task.block_id, Some(flexible.id));
+        assert_eq!(task.planned_order, Some(3));
+        assert_eq!(
+            c.sink().stored(planned.id).unwrap().block_id,
+            Some(flexible.id)
+        );
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::BlockMoved);
+    }
+
+    #[test]
+    fn reflow_leaves_a_block_without_a_free_slot_and_reports_it() {
+        let day = date(2026, 11, 25);
+        let full = block_on(day, 420, 1260, BlockKind::Admin);
+        let stranded = flexible_block_on(day, 0, 60, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![full, stranded.clone()]);
+
+        let change = c.dispatch(Command::ReflowDay(day)).unwrap();
+        assert!(matches!(
+            change,
+            Change::DayReflowed {
+                date,
+                notice: Some(_)
+            } if date == day
+        ));
+        let after = c.blocks(day);
+        let stranded_after = after.iter().find(|block| block.id == stranded.id).unwrap();
+        assert_eq!((stranded_after.start_min, stranded_after.end_min), (0, 60));
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn reflow_without_flexible_blocks_is_a_no_op() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 660, 720, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::ReflowDay(day)).unwrap(),
+            Change::DayReflowed {
+                date: day,
+                notice: None
+            }
+        );
+        let after = c.blocks(day);
+        assert_eq!(
+            (after[0].start_min, after[0].end_min),
+            (committed.start_min, committed.end_min)
+        );
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn completing_a_planned_task_reflows_the_days_flexible_blocks() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(committed.id);
+        planned.planned_order = Some(0);
+        let mut c = controller_with_blocks(
+            vec![planned.clone()],
+            vec![committed.clone(), flexible.clone()],
+        );
+
+        c.dispatch(Command::Complete(planned.id)).unwrap();
+
+        let blocks = c.blocks(day);
+        let committed_after = blocks
+            .iter()
+            .find(|block| block.id == committed.id)
+            .unwrap();
+        assert_eq!(
+            (committed_after.start_min, committed_after.end_min),
+            (540, 600)
+        );
+        let flexible_after = blocks.iter().find(|block| block.id == flexible.id).unwrap();
+        assert_eq!(
+            (flexible_after.start_min, flexible_after.end_min),
+            (420, 480)
+        );
+        let kinds: Vec<EventKind> = c.sink().events().iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, vec![EventKind::Completed, EventKind::BlockMoved]);
+    }
+
+    fn reflow_block_strategy() -> impl Strategy<Value = Vec<Block>> {
+        prop::collection::vec(
+            (0_u16..1400, 1_u16..40, any::<bool>()).prop_map(|(start_min, length, flexible)| {
+                let flexibility = if flexible {
+                    Flexibility::Flexible
+                } else {
+                    Flexibility::Committed
+                };
+                Block::new(
+                    test_clock().date,
+                    start_min,
+                    start_min + length,
+                    BlockKind::Admin,
+                    flexibility,
+                    test_clock().now,
+                )
+                .unwrap()
+            }),
+            0..6,
+        )
+        .prop_filter("blocks must not overlap", |blocks| {
+            blocks.iter().enumerate().all(|(index, block)| {
+                blocks
+                    .iter()
+                    .skip(index + 1)
+                    .all(|other| !blocks_overlap(block, other))
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn reflow_never_overlaps_or_moves_committed(blocks in reflow_block_strategy()) {
+            let day = test_clock().date;
+            let committed: Vec<(BlockId, u16, u16)> = blocks
+                .iter()
+                .filter(|block| block.flexibility == Flexibility::Committed)
+                .map(|block| (block.id, block.start_min, block.end_min))
+                .collect();
+            let flexible: Vec<BlockId> = blocks
+                .iter()
+                .filter(|block| block.flexibility == Flexibility::Flexible)
+                .map(|block| block.id)
+                .collect();
+            let durations: Vec<(BlockId, u16)> = blocks
+                .iter()
+                .map(|block| (block.id, block.duration_min()))
+                .collect();
+
+            let mut c = controller_with_blocks(Vec::new(), blocks);
+            let moved = c.reflow_day(day).unwrap();
+            prop_assert!(moved.iter().all(|id| flexible.contains(id)));
+
+            let after = c.blocks(day);
+            for (index, block) in after.iter().enumerate() {
+                for other in after.iter().skip(index + 1) {
+                    prop_assert!(!blocks_overlap(block, other));
+                }
+            }
+            for (id, start, end) in committed {
+                let block = after.iter().find(|block| block.id == id).unwrap();
+                prop_assert_eq!((block.start_min, block.end_min), (start, end));
+            }
+            for (id, duration) in durations {
+                let block = after.iter().find(|block| block.id == id).unwrap();
+                prop_assert_eq!(block.duration_min(), duration);
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_skips_inbox_waiting_planned_and_future_snoozed_tasks() {
+        let day = date(2026, 11, 25);
+        let active = active_candidate("active", Priority::P1, Kind::Deep);
+        let mut inbox = active_candidate("inbox", Priority::P1, Kind::Deep);
+        inbox.state = State::Inbox;
+        let mut waiting = active_candidate("waiting", Priority::P1, Kind::Deep);
+        waiting.state = State::Waiting;
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.block_id = Some(BlockId::new());
+        planned.planned_order = Some(0);
+        let mut snoozed = active_candidate("snoozed", Priority::P1, Kind::Deep);
+        snoozed.snooze_until = Some(ts_within(date(2026, 11, 26), 9, 0));
+        let c = controller_with_blocks(
+            vec![active.clone(), inbox, waiting, planned, snoozed],
+            vec![],
+        );
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.blocks.len(), 0);
+        let unplanned: Vec<TaskId> = proposal.unplanned.iter().map(|item| item.task_id).collect();
+        assert_eq!(unplanned, vec![active.id]);
+    }
+
+    #[test]
+    fn blocks_are_sorted_by_start_for_the_requested_date() {
+        let day = date(2026, 11, 25);
+        let evening = block_on(day, 900, 960, BlockKind::Deep);
+        let morning = block_on(day, 540, 600, BlockKind::Deep);
+        let other_day = block_on(date(2026, 11, 26), 540, 600, BlockKind::Deep);
+        let c = controller_with_blocks(
+            Vec::new(),
+            vec![evening.clone(), other_day, morning.clone()],
+        );
+
+        let ids: Vec<BlockId> = c.blocks(day).iter().map(|block| block.id).collect();
+        assert_eq!(ids, vec![morning.id, evening.id]);
+    }
+
+    #[test]
+    fn proposal_uses_the_last_block_date_for_project_starvation() {
+        let day = date(2026, 11, 25);
+        let project = ProjectId::new();
+        let mut task = active_candidate("starved", Priority::P4, Kind::Deep);
+        task.project_id = Some(project);
+        let mut yesterday = block_on(date(2026, 11, 24), 540, 600, BlockKind::Deep);
+        yesterday.project_id = Some(project);
+        let c = controller_with_blocks(vec![task], vec![yesterday]);
+
+        let proposal = c.proposal(day);
+        assert_eq!(proposal.unplanned.len(), 1);
+        assert!(
+            proposal.unplanned[0]
+                .explanation
+                .contains("project idle for 1 day"),
+            "unexpected explanation: {}",
+            proposal.unplanned[0].explanation
+        );
+    }
+
+    #[test]
+    fn start_from_none_stamps_activation() {
+        let (mut c, id) = one_inbox_task();
+        assert_eq!(c.get(id).unwrap().activated_at, None);
+
+        c.dispatch(Command::Start(id)).unwrap();
+        assert_eq!(c.get(id).unwrap().activated_at, Some(test_clock().now));
+    }
+
+    #[test]
+    fn accept_and_start_stamp_activation_only_when_absent() {
+        let (mut c, id) = one_inbox_task();
+        c.dispatch(Command::Accept(id)).unwrap();
+        assert_eq!(c.get(id).unwrap().activated_at, Some(test_clock().now));
+
+        let mut already = active_candidate("already", Priority::P4, Kind::Admin);
+        already.activated_at = Some(ts(5));
+        let mut c = controller_with(vec![already.clone()], test_clock());
+        c.dispatch(Command::Start(already.id)).unwrap();
+        let task = c.get(already.id).unwrap();
+        assert_eq!(task.activated_at, Some(ts(5)));
+        assert_eq!(task.started_at, Some(test_clock().now));
+    }
+
+    #[test]
     fn routine_debug_redacts_entity_names() {
         let private = "PRIVATE_TALLY_CANARY";
         for command in [
@@ -2130,5 +4582,94 @@ mod tests {
         ] {
             assert!(!format!("{command:?}").contains(private));
         }
+    }
+
+    #[test]
+    fn rollover_clears_another_days_plan_and_reproposes_the_task() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = SharedClock::at(day1);
+        let block1 = block_on(day1, 540, 660, BlockKind::Admin);
+        let block2 = block_on(day2, 540, 660, BlockKind::Admin);
+        let mut carried = active_candidate("carried", Priority::P2, Kind::Admin);
+        carried.plan(Some(block1.id), Some(0), ts(1));
+        let sink = MemSink::seeded(vec![carried.clone()], vec![block1.clone(), block2.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![carried.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block1.clone(), block2],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        clock.advance(ts_within(day2, 0, 1), day2);
+
+        assert_eq!(c.rollover(day2), Ok(vec![carried.id]));
+
+        let task = c.get(carried.id).unwrap();
+        assert_eq!(task.block_id, None, "yesterday's block must be cleared");
+        assert_eq!(task.planned_order, None);
+        let proposal = c.proposal(day2);
+        assert!(
+            proposal
+                .blocks
+                .iter()
+                .any(|block| block.items.iter().any(|item| item.task_id == carried.id)),
+            "the carried task is proposed into today's block"
+        );
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1, "one TaskPlanned event per cleared task");
+        assert_eq!(events[0].kind, EventKind::TaskPlanned);
+        let before = events[0].before.as_ref().unwrap();
+        assert_eq!(before["block_id"], block1.id.to_string());
+        assert_eq!(before["planned_order"], 0);
+        let after = events[0].after.as_ref().unwrap();
+        assert_eq!(after["block_id"], serde_json::Value::Null);
+        assert_eq!(after["planned_order"], serde_json::Value::Null);
+
+        assert_eq!(c.rollover(day2), Ok(Vec::new()), "rollover is repeatable");
+        assert_eq!(c.sink().events().len(), 1, "nothing stale means no writes");
+    }
+
+    #[test]
+    fn a_p1_task_carried_across_the_rollover_can_enter_the_held_lane() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = SharedClock::at(day1);
+        let block1 = block_on(day1, 540, 660, BlockKind::Admin);
+        let block2 = block_on(day2, 540, 660, BlockKind::Admin);
+        let mut urgent = active_candidate("urgent", Priority::P1, Kind::Admin);
+        urgent.plan(Some(block1.id), Some(0), ts(1));
+        let sink = MemSink::seeded(vec![urgent.clone()], vec![block1.clone(), block2.clone()]);
+        let mut c = Controller::new(
+            ControllerSeed {
+                tasks: vec![urgent.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block1, block2],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(clock.clone()),
+        );
+        clock.advance(ts_within(day2, 0, 1), day2);
+
+        assert_eq!(
+            c.dispatch(Command::Hold(urgent.id)),
+            Err(DomainError::NotUrgent)
+        );
+        c.rollover(day2).unwrap();
+        assert!(matches!(
+            c.dispatch(Command::Hold(urgent.id)),
+            Ok(Change::Held(_))
+        ));
+        assert_eq!(c.held().len(), 1);
     }
 }

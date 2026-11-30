@@ -14,15 +14,16 @@ use gpui::{
 use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
 
-use crate::app::TallyApp;
+use crate::app::{AppMode, TallyApp};
+use crate::ui::day::day_screen;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
 use crate::view_model::{
-    ManagementAction, ManagementCreated, ManagementKey, ManagementMode, SidebarKind, TaskListRow,
-    TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey,
-    management_text, route_triage_key,
+    DayAction, DayKey, ManagementAction, ManagementCreated, ManagementKey, ManagementMode,
+    SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
+    ViewFilter, ViewKey, day_key_for, management_text, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -88,9 +89,9 @@ impl TaskListView {
             self.on_management_key(event, cx);
             return;
         }
-        let triage_active = self.triage_active(cx);
+        let mode = self.app.read(cx).mode;
         if keystroke.modifiers.platform {
-            if !triage_active && keystroke.key.eq_ignore_ascii_case("k") {
+            if mode == AppMode::List && keystroke.key.eq_ignore_ascii_case("k") {
                 self.apply(ViewKey::CmdK, window, cx);
             }
             return;
@@ -103,9 +104,14 @@ impl TaskListView {
             self.toggle_triage(window, cx);
             return;
         }
-        if triage_active {
+        if mode == AppMode::Triage {
             cx.stop_propagation();
             self.on_triage_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Day {
+            cx.stop_propagation();
+            self.on_day_key(event, cx);
             return;
         }
 
@@ -214,14 +220,13 @@ impl TaskListView {
                     app.view_model.refresh(controller, controller.now());
                 }
             }
+            if app.mode == AppMode::Day {
+                app.day.refresh(controller);
+            }
         });
         self.notice = None;
         self.reveal_selection(cx);
         cx.notify();
-    }
-
-    fn triage_active(&self, cx: &App) -> bool {
-        self.app.read(cx).triage_active
     }
 
     /// Sends one key to the triage model, or edits an open picker's filter.
@@ -287,21 +292,60 @@ impl TaskListView {
 
     /// Switches screens. Triage always starts from a fresh inbox queue.
     fn toggle_triage(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let active = self.app.update(cx, |app, _| {
+        let triage_active = self.app.update(cx, |app, _| {
             app.toggle_triage();
-            app.triage_active
+            app.mode == AppMode::Triage
         });
         self.search_focused = false;
-        self.notice = if active {
+        self.notice = if triage_active {
             self.app.read(cx).triage.error().map(str::to_owned)
         } else {
             None
         };
-        if active {
+        if triage_active {
             window.focus(&self.focus);
         } else {
             self.reveal_selection(cx);
         }
+        cx.notify();
+    }
+
+    /// Sends one day key to the day view model and applies its answer.
+    fn on_day_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let held_focused = self.app.read(cx).day.held_focused;
+        let Some(key) = day_key_for(held_focused, event.keystroke.key.as_str()) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.apply_day(key, cx);
+    }
+
+    fn apply_day(&mut self, key: DayKey, cx: &mut Context<'_, Self>) {
+        let action = self.app.update(cx, |app, _| {
+            let controller = app.controller.as_mut()?;
+            app.day.handle(key, controller)
+        });
+        match action {
+            Some(DayAction::Leave) => {
+                self.app.update(cx, |app, _| app.show_list());
+                self.search_focused = false;
+                self.notice = None;
+                self.reveal_selection(cx);
+            }
+            Some(DayAction::Changed) | None => {
+                self.notice = self.app.read(cx).day.notice.clone();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the day plan from a sidebar click.
+    pub(crate) fn open_day(&mut self, cx: &mut Context<'_, Self>) {
+        self.app.update(cx, |app, _| app.show_day());
+        self.search_focused = false;
+        self.notice = self.app.read(cx).day.notice.clone();
         cx.notify();
     }
 
@@ -415,6 +459,9 @@ impl TaskListView {
     /// Applies a sidebar click by changing the project filter and reloading.
     pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
         let action = self.app.update(cx, |app, _| {
+            if app.mode != AppMode::List {
+                app.show_list();
+            }
             let controller = app.controller.as_ref()?;
             app.view_model.handle_sidebar(kind, controller)
         });
@@ -523,7 +570,7 @@ impl Render for TaskListView {
             }
         }
         let theme = Theme::dark();
-        if app.triage_active {
+        if app.mode == AppMode::Triage {
             let notice = self.notice.clone();
             let content = app.controller.as_ref().map_or_else(
                 || {
@@ -548,6 +595,34 @@ impl Render for TaskListView {
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
+        if app.mode == AppMode::Day {
+            let content = app.controller.as_ref().map_or_else(
+                || {
+                    div()
+                        .text_sm()
+                        .child("Tally is quitting")
+                        .into_any_element()
+                },
+                |_| day_screen(theme, &app.day).into_any_element(),
+            );
+            return div()
+                .id("tally-day-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .flex()
+                .flex_row()
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.text)
+                .child(sidebar(
+                    theme,
+                    &app.view_model.sidebar,
+                    view_filter,
+                    app.mode,
+                    &entity,
+                ))
+                .child(div().flex().flex_1().min_w_0().child(content));
+        }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
         let main = list_panel(
@@ -573,6 +648,7 @@ impl Render for TaskListView {
                 theme,
                 &app.view_model.sidebar,
                 view_filter,
+                app.mode,
                 &entity,
             ))
             .child(main);

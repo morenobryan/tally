@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::day::BlockId;
 use crate::entities::{ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
@@ -143,6 +144,15 @@ pub struct Task {
     /// Section within [`Task::project_id`], if any.
     #[serde(default)]
     pub section_id: Option<SectionId>,
+    /// Day block this task is planned into, if any.
+    ///
+    /// Rows written before this field existed decode as [`None`].
+    #[serde(default)]
+    pub block_id: Option<BlockId>,
+    /// Position within [`Task::block_id`]; [`None`] when the task has no block
+    /// or was placed in one without an order.
+    #[serde(default)]
+    pub planned_order: Option<u16>,
     /// Soft intention date.
     pub due_on: Option<LocalDate>,
     /// Hard deadline date.
@@ -153,6 +163,12 @@ pub struct Task {
     pub snooze_until: Option<Timestamp>,
     /// Set on the first explicit start.
     pub started_at: Option<Timestamp>,
+    /// Set when the task most recently entered `active`.
+    ///
+    /// Rows written before this field existed decode as [`None`]; readers that
+    /// need an activation instant fall back to [`Task::created_at`].
+    #[serde(default)]
+    pub activated_at: Option<Timestamp>,
     /// Set when the task is completed.
     pub completed_at: Option<Timestamp>,
     /// Set when the task is dropped.
@@ -202,11 +218,14 @@ impl Task {
             kind: Kind::Admin,
             project_id: None,
             section_id: None,
+            block_id: None,
+            planned_order: None,
             due_on: None,
             deadline_on: None,
             estimate_min: None,
             snooze_until: None,
             started_at: None,
+            activated_at: None,
             completed_at: None,
             dropped_at: None,
             created_at: now,
@@ -260,7 +279,29 @@ impl Task {
         Ok(())
     }
 
-    /// Marks the task done at `at`.
+    /// Plans the task into `block` at `order`, or clears its plan when `block`
+    /// is [`None`].
+    ///
+    /// Clearing the block clears the order as well, even when an order is
+    /// supplied.
+    pub const fn plan(&mut self, block: Option<BlockId>, order: Option<u16>, now: Timestamp) {
+        match block {
+            None => {
+                self.block_id = None;
+                self.planned_order = None;
+            }
+            Some(block) => {
+                self.block_id = Some(block);
+                self.planned_order = order;
+            }
+        }
+        self.updated_at = now;
+    }
+
+    /// Marks the task done at `at`, clearing its block and planned order.
+    ///
+    /// A terminal task never holds a plan slot, so finishing it frees the
+    /// block's minutes for other work.
     ///
     /// # Errors
     ///
@@ -274,11 +315,16 @@ impl Task {
         }
         self.state = State::Done;
         self.completed_at = Some(at);
+        self.block_id = None;
+        self.planned_order = None;
         self.updated_at = at;
         Ok(())
     }
 
-    /// Marks the task dropped at `at`.
+    /// Marks the task dropped at `at`, clearing its block and planned order.
+    ///
+    /// A terminal task never holds a plan slot, so dropping it frees the
+    /// block's minutes for other work.
     ///
     /// # Errors
     ///
@@ -292,6 +338,8 @@ impl Task {
         }
         self.state = State::Dropped;
         self.dropped_at = Some(at);
+        self.block_id = None;
+        self.planned_order = None;
         self.updated_at = at;
         Ok(())
     }
@@ -324,6 +372,7 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::day::BlockId;
     use crate::time::Timestamp;
 
     fn ts(millis: i64) -> Timestamp {
@@ -383,6 +432,22 @@ mod tests {
         assert_eq!(t.dropped_at, Some(ts(20)));
         assert!(t.is_terminal());
         assert!(t.drop_task(ts(30)).is_err());
+    }
+
+    #[test]
+    fn completing_and_dropping_clear_the_plan_slot() {
+        let block = BlockId::new();
+        let mut done = Task::new("done", ts(10)).unwrap();
+        done.plan(Some(block), Some(3), ts(15));
+        done.complete(ts(20)).unwrap();
+        assert_eq!(done.block_id, None);
+        assert_eq!(done.planned_order, None);
+
+        let mut dropped = Task::new("dropped", ts(10)).unwrap();
+        dropped.plan(Some(block), Some(7), ts(15));
+        dropped.drop_task(ts(20)).unwrap();
+        assert_eq!(dropped.block_id, None);
+        assert_eq!(dropped.planned_order, None);
     }
 
     #[test]
@@ -494,6 +559,29 @@ mod tests {
         assert_eq!(task.title, "legacy task");
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
+        assert_eq!(task.activated_at, None);
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+    }
+
+    #[test]
+    fn plan_sets_the_block_and_order_together() {
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        let block = BlockId::new();
+        task.plan(Some(block), Some(3), ts(2));
+        assert_eq!(task.block_id, Some(block));
+        assert_eq!(task.planned_order, Some(3));
+        assert_eq!(task.updated_at, ts(2));
+    }
+
+    #[test]
+    fn planning_without_a_block_clears_both() {
+        let mut task = Task::new("planned", ts(1)).unwrap();
+        task.plan(Some(BlockId::new()), Some(1), ts(2));
+        task.plan(None, Some(4), ts(3));
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+        assert_eq!(task.updated_at, ts(3));
     }
 
     #[test]

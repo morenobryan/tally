@@ -71,6 +71,14 @@ pub enum DomainError {
         value: u8,
     },
 
+    /// A block did not satisfy `start < end <= 1440`.
+    #[error("a block must start before it ends and end by the end of the day")]
+    InvalidBlockTime,
+
+    /// Two blocks on the same date shared a minute.
+    #[error("blocks on the same date cannot overlap")]
+    BlocksOverlap,
+
     /// A section was assigned without the project it belongs to.
     #[error("a section requires a project")]
     SectionRequiresProject,
@@ -86,6 +94,38 @@ pub enum DomainError {
     /// A command named a section the controller does not know.
     #[error("no section with id {0}")]
     SectionNotFound(crate::entities::SectionId),
+
+    /// A command named a block the controller does not know.
+    #[error("no block with id {0}")]
+    BlockNotFound(crate::day::BlockId),
+
+    /// A block still holds planned tasks and was not deleted.
+    #[error("a block with planned tasks cannot be deleted")]
+    BlockNotEmpty,
+
+    /// A block would shrink below the minutes already planned into it.
+    #[error("a block cannot be shrunk below the work already planned into it")]
+    BlockTooSmall,
+
+    /// A block's new kind would exclude work already planned into it.
+    #[error("a block's kind cannot exclude work already planned into it")]
+    BlockKindMismatch,
+
+    /// The held lane already holds its maximum number of items.
+    #[error("the held lane is full")]
+    HeldFull,
+
+    /// A command named a held item the controller does not know.
+    #[error("no held item with id {0}")]
+    HeldNotFound(crate::day::HeldId),
+
+    /// A task cannot enter the held lane because it is finished or planned.
+    #[error("only unplanned, unfinished tasks can be held")]
+    NotUrgent,
+
+    /// The proposal no longer fits the day's blocks and must be recomputed.
+    #[error("the day plan changed; recompute the proposal")]
+    PlanStale,
 
     /// A command tried to use an archived project.
     #[error("that project is archived")]

@@ -1,5 +1,6 @@
 //! Query filters for the in-memory task index.
 
+use crate::day::BlockId;
 use crate::entities::{ProjectId, SectionId};
 use crate::task::State;
 use crate::time::Timestamp;
@@ -23,6 +24,8 @@ pub struct Query {
     ///
     /// When [`Query::project`] is also set, both fields must match.
     pub section: Option<SectionId>,
+    /// Keep only tasks planned into this block.
+    pub block: Option<BlockId>,
 }
 
 impl Query {
@@ -36,6 +39,7 @@ impl Query {
             now,
             project: None,
             section: None,
+            block: None,
         }
     }
 }
@@ -48,6 +52,7 @@ impl core::fmt::Debug for Query {
             .field("now", &self.now)
             .field("project", &self.project)
             .field("section", &self.section)
+            .field("block", &self.block)
             .finish_non_exhaustive()
     }
 }

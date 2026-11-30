@@ -9,6 +9,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::day::BlockId;
 use crate::entities::ProjectId;
 use crate::ids::TaskId;
 use crate::query::Query;
@@ -76,9 +77,9 @@ impl TaskIndex {
     /// Returns the tasks matching `q`, in the documented total order.
     ///
     /// An empty [`Query::states`] means every state. Future snoozes are hidden
-    /// unless [`Query::include_snoozed`] is set. [`Query::project`] and
-    /// [`Query::section`] each constrain the result, and both must match when
-    /// both are set.
+    /// unless [`Query::include_snoozed`] is set. [`Query::project`],
+    /// [`Query::section`], and [`Query::block`] each constrain the result, and
+    /// every set filter must match.
     #[must_use]
     pub fn query(&self, q: &Query) -> Vec<&Task> {
         self.query_with_next_wake(q).0
@@ -111,6 +112,7 @@ impl TaskIndex {
                 q.section
                     .is_none_or(|section| task.section_id == Some(section))
             })
+            .filter(|task| q.block.is_none_or(|block| task.block_id == Some(block)))
             .filter(|task| {
                 text.as_ref()
                     .is_none_or(|text| search::matches_text(task, text))
@@ -118,6 +120,37 @@ impl TaskIndex {
             .collect();
         matches.sort_by(|a, b| compare(a, b));
         (matches, next_wake)
+    }
+
+    /// Returns the non-terminal tasks planned into `id`.
+    ///
+    /// Order is [`Task::planned_order`] with unordered tasks last, then id.
+    /// That matches the store's `tasks_in_block`, so a rebuild and a reload
+    /// agree on the row order.
+    #[must_use]
+    pub fn tasks_in_block(&self, id: BlockId) -> Vec<&Task> {
+        let mut matches: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|task| task.block_id == Some(id) && !task.is_terminal())
+            .collect();
+        matches.sort_by_key(|task| (task.planned_order.is_none(), task.planned_order, task.id));
+        matches
+    }
+
+    /// Returns the active tasks with no block, hiding future snoozes at `now`.
+    ///
+    /// Order is the same total order as [`query`](Self::query).
+    #[must_use]
+    pub fn unscheduled_active(&self, now: Timestamp) -> Vec<&Task> {
+        let query = Query {
+            states: vec![State::Active],
+            ..Query::new(now)
+        };
+        self.query(&query)
+            .into_iter()
+            .filter(|task| task.block_id.is_none())
+            .collect()
     }
 
     /// Returns the tasks whose title or notes contain `term`, ignoring case.
@@ -206,6 +239,7 @@ fn due_key(due: Option<LocalDate>) -> (bool, LocalDate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::day::BlockId;
     use crate::entities::{ProjectId, SectionId};
     use crate::query::Query;
     use crate::task::{Priority, State, Task};
@@ -495,6 +529,114 @@ mod tests {
             .map(|task| task.title.as_str())
             .collect();
         assert_eq!(titles, ["now"]);
+    }
+
+    #[test]
+    fn block_filter_matches_only_that_block() {
+        let wanted = BlockId::new();
+        let other = BlockId::new();
+
+        let mut in_wanted = titled("wanted", 10);
+        in_wanted.plan(Some(wanted), Some(0), ts(2));
+
+        let mut in_other = titled("other", 20);
+        in_other.plan(Some(other), Some(0), ts(2));
+
+        let unplanned = titled("unplanned", 30);
+
+        let idx = TaskIndex::new([in_other, unplanned, in_wanted]);
+
+        let q = Query {
+            block: Some(wanted),
+            ..q_at(ts(50))
+        };
+        let titles: Vec<&str> = idx
+            .query(&q)
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["wanted"]);
+
+        let q = Query {
+            block: Some(BlockId::new()),
+            ..q_at(ts(50))
+        };
+        assert_eq!(idx.query(&q).len(), 0);
+    }
+
+    #[test]
+    fn tasks_in_block_follow_planned_order_and_skip_terminal() {
+        let block = BlockId::new();
+        let other = BlockId::new();
+
+        let mut third = titled("third", 1);
+        third.plan(Some(block), None, ts(2));
+
+        let mut second = titled("second", 1);
+        second.plan(Some(block), Some(2), ts(2));
+
+        let mut first = titled("first", 1);
+        first.plan(Some(block), Some(0), ts(2));
+
+        // A stale terminal row can still carry a block; the day read drops it.
+        let mut terminal = titled("terminal", 1);
+        terminal.plan(Some(block), Some(1), ts(2));
+        terminal.state = State::Done;
+
+        let mut elsewhere = titled("elsewhere", 1);
+        elsewhere.plan(Some(other), Some(0), ts(2));
+
+        let idx = TaskIndex::new([
+            third.clone(),
+            terminal,
+            elsewhere,
+            second.clone(),
+            first.clone(),
+        ]);
+
+        let ids: Vec<_> = idx
+            .tasks_in_block(block)
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [first.id, second.id, third.id]);
+        assert_eq!(idx.tasks_in_block(BlockId::new()).len(), 0);
+    }
+
+    #[test]
+    fn unscheduled_active_keeps_only_visible_active_unplanned_tasks() {
+        let mut planned = titled("planned", 1);
+        planned.state = State::Active;
+        planned.plan(Some(BlockId::new()), Some(0), ts(2));
+
+        let mut done = titled("done", 1);
+        done.state = State::Done;
+
+        let inbox = titled("inbox", 1);
+
+        let mut urgent = titled("urgent", 5);
+        urgent.state = State::Active;
+        urgent.priority = Priority::P1;
+
+        let mut snoozed = titled("snoozed", 5);
+        snoozed.state = State::Active;
+        snoozed.snooze(ts(5), ts(100)).unwrap();
+
+        let idx = TaskIndex::new([planned, done, inbox, snoozed.clone(), urgent.clone()]);
+
+        let ids: Vec<_> = idx
+            .unscheduled_active(ts(50))
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [urgent.id]);
+
+        let ids: Vec<_> = idx
+            .unscheduled_active(ts(100))
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [urgent.id, snoozed.id]);
     }
 
     #[test]

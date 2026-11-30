@@ -6,14 +6,15 @@
 //! [`StoreError::Corrupt`] rather than defaulted, so a damaged row is never
 //! silently rewritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Event, Kind, LocalDate, Person, Priority, Project, ProjectId, Section, SectionId, SinkError,
-    State, Task, TaskId, TaskSink, Timestamp,
+    Block, BlockId, Event, HeldId, HeldItem, Kind, LocalDate, Person, Priority, Project, ProjectId,
+    Section, SectionId, SinkError, State, Task, TaskId, TaskSink, TemplateBlock, Timestamp,
 };
 
 use crate::error::StoreError;
@@ -22,11 +23,12 @@ use crate::person_repo;
 use crate::project_repo;
 use crate::settings_repo;
 use crate::vault::VaultLock;
+use crate::{day_repo, held_repo};
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-     project_id, section_id";
+     project_id, section_id, activated_at, block_id, planned_order";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -245,6 +247,160 @@ impl TaskStore {
         person_repo::all_persons(&self.conn)
     }
 
+    /// Inserts `block` when it does not overlap another block on its date.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::InvalidBlockTime`] when the block is not a
+    /// half-open interval ending by the end of the day,
+    /// [`StoreError::BlockOverlap`] when it shares a minute with an existing
+    /// block on the same date, and [`StoreError::Sqlite`] for any other write
+    /// failure.
+    pub fn insert_block(&self, block: &Block) -> Result<(), StoreError> {
+        day_repo::insert_block(&self.conn, block)
+    }
+
+    /// Rewrites every non-key column of `block`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the block does not exist,
+    /// [`StoreError::InvalidBlockTime`] when its times are invalid,
+    /// [`StoreError::BlockOverlap`] when the new times share a minute with
+    /// another block on the same date, and [`StoreError::Sqlite`] for any
+    /// other write failure.
+    pub fn update_block(&self, block: &Block) -> Result<(), StoreError> {
+        day_repo::update_block(&self.conn, block)
+    }
+
+    /// Deletes `id` when no task is planned into it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BlockNotEmpty`] when a task still references the
+    /// block, [`StoreError::NotFound`] when the block does not exist, and
+    /// [`StoreError::Sqlite`] when the write fails.
+    pub fn delete_block(&self, id: BlockId) -> Result<(), StoreError> {
+        day_repo::delete_block(&self.conn, id)
+    }
+
+    /// Returns the blocks on `date`, ordered by start minute, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn blocks_for_date(&self, date: LocalDate) -> Result<Vec<Block>, StoreError> {
+        day_repo::blocks_for_date(&self.conn, date)
+    }
+
+    /// Returns every block, ordered by date, start minute, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_blocks(&self) -> Result<Vec<Block>, StoreError> {
+        day_repo::all_blocks(&self.conn)
+    }
+
+    /// Returns the template rows for `weekday`, ordered by position.
+    ///
+    /// Weekends and weekdays with no seeded rows return an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn template_for(&self, weekday: Weekday) -> Result<Vec<TemplateBlock>, StoreError> {
+        day_repo::template_for(&self.conn, weekday)
+    }
+
+    /// Seeds the default Monday-through-Friday template when none exists, then
+    /// returns every weekday's template, Monday through Sunday.
+    ///
+    /// Seeding is part of the read so a fresh vault can never look like a
+    /// weekend on a weekday. Existing rows are never changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when seeding fails and
+    /// [`StoreError::Corrupt`] when a stored template row cannot be decoded.
+    pub fn day_templates(&self) -> Result<Vec<(Weekday, Vec<TemplateBlock>)>, StoreError> {
+        self.seed_default_template_if_empty()?;
+        let weekdays = [
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
+        ];
+        let mut templates = Vec::with_capacity(weekdays.len());
+        for weekday in weekdays {
+            templates.push((weekday, self.template_for(weekday)?));
+        }
+        Ok(templates)
+    }
+
+    /// Seeds the default Monday-through-Friday template when none exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the write fails.
+    pub fn seed_default_template_if_empty(&self) -> Result<(), StoreError> {
+        day_repo::seed_default_template_if_empty(&self.conn)
+    }
+
+    /// Inserts `item` into the held lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the row cannot be written.
+    pub fn insert_held(&self, item: &HeldItem) -> Result<(), StoreError> {
+        held_repo::insert_held(&self.conn, item)
+    }
+
+    /// Returns every held item, ordered by arrival instant, then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn held_items(&self) -> Result<Vec<HeldItem>, StoreError> {
+        held_repo::held_items(&self.conn)
+    }
+
+    /// Deletes `id` from the held lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the item does not exist.
+    pub fn delete_held(&self, id: HeldId) -> Result<(), StoreError> {
+        held_repo::delete_held(&self.conn, id)
+    }
+
+    /// Returns the tasks planned into `id`, ordered by `planned_order`, then
+    /// id.
+    ///
+    /// A task with a block but no order sorts after every ordered task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when a task's section does not belong to its project.
+    pub fn tasks_in_block(&self, id: BlockId) -> Result<Vec<Task>, StoreError> {
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE block_id = ?1 \
+             ORDER BY planned_order IS NULL, planned_order, id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([id.to_string()], RawTask::from_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            tasks.push(decode_task(row?)?);
+        }
+        validate_task_sections(&self.conn, &tasks)?;
+        Ok(tasks)
+    }
+
     /// Returns the stored value for `key`, or `None` when it is unset.
     ///
     /// # Errors
@@ -326,6 +482,21 @@ impl TaskSink for TaskStore {
         tx.commit().map_err(|error| sink_error(&error))
     }
 
+    fn commit_update_unhold(
+        &mut self,
+        task: &Task,
+        held: Option<HeldId>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        rewrite_task(&tx, task).map_err(|error| sink_error(&error))?;
+        if let Some(held) = held {
+            held_repo::delete_held_if_present(&tx, held).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
     fn commit_project(&mut self, project: &Project, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         if project_exists(&tx, project.id).map_err(|error| sink_error(&error))? {
@@ -356,6 +527,133 @@ impl TaskSink for TaskStore {
         settings_repo::set_setting(&tx, key, value).map_err(|error| sink_error(&error))?;
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_plan(
+        &mut self,
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        validate_plan_assignments(assignments).map_err(|error| sink_error(&error))?;
+        for (task_id, block_id, order) in assignments {
+            write_assignment(&tx, *task_id, *block_id, *order, event.at)
+                .map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_block(&mut self, block: &Block, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        let existing = day_repo::block_exists(&tx, block.id).map_err(|error| sink_error(&error))?;
+        let written = if existing {
+            day_repo::rewrite_block(&tx, block)
+        } else {
+            day_repo::write_block(&tx, block)
+        };
+        written.map_err(|error| block_sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn delete_block(&mut self, id: BlockId, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        day_repo::delete_block_in(&tx, id).map_err(|error| block_sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_hold(&mut self, item: &HeldItem, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        held_repo::insert_held(&tx, item).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_held_resolution(
+        &mut self,
+        id: HeldId,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        validate_plan_assignments(assignments).map_err(|error| sink_error(&error))?;
+        for task_id in unplan {
+            let changed = tx
+                .execute(
+                    "UPDATE tasks SET block_id = NULL, planned_order = NULL, updated_at = ?1 \
+                     WHERE id = ?2",
+                    params![event.at.to_string(), task_id.to_string()],
+                )
+                .map_err(|error| sink_error(&error))?;
+            if changed == 0 {
+                return Err(sink_error(&StoreError::NotFound {
+                    id: task_id.to_string(),
+                }));
+            }
+        }
+        for (task_id, block_id, order) in assignments {
+            write_assignment(&tx, *task_id, *block_id, *order, event.at)
+                .map_err(|error| sink_error(&error))?;
+        }
+        held_repo::delete_held(&tx, id).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+}
+
+/// Writes one plan assignment, failing when the task row does not exist.
+fn write_assignment(
+    conn: &Connection,
+    task_id: TaskId,
+    block_id: BlockId,
+    order: u16,
+    at: Timestamp,
+) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE tasks SET block_id = ?1, planned_order = ?2, updated_at = ?3 WHERE id = ?4",
+        params![
+            block_id.to_string(),
+            i64::from(order),
+            at.to_string(),
+            task_id.to_string(),
+        ],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            id: task_id.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses a plan that names one task twice or lists a block's orders in
+/// anything but strictly increasing order.
+fn validate_plan_assignments(assignments: &[(TaskId, BlockId, u16)]) -> Result<(), StoreError> {
+    let mut tasks: HashSet<TaskId> = HashSet::new();
+    let mut last_order: HashMap<BlockId, u16> = HashMap::new();
+    for (task_id, block_id, order) in assignments {
+        if !tasks.insert(*task_id) {
+            return Err(StoreError::BlockOrderConflict);
+        }
+        if let Some(previous) = last_order.get(block_id)
+            && *order <= *previous
+        {
+            return Err(StoreError::BlockOrderConflict);
+        }
+        last_order.insert(*block_id, *order);
+    }
+    Ok(())
+}
+
+/// Maps a block write failure to the matching sink error.
+fn block_sink_error(error: &StoreError) -> SinkError {
+    match error {
+        StoreError::BlockNotEmpty => SinkError::BlockNotEmpty,
+        StoreError::BlockOverlap => SinkError::BlockOverlap,
+        other => sink_error(other),
     }
 }
 
@@ -399,11 +697,13 @@ fn validate_task_section_owner(conn: &Connection, task: &Task) -> Result<(), Sto
 /// Inserts `task` on `conn`, which must already be inside a transaction.
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
+    validate_task_plan(task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-         project_id, section_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18, ?19, ?20)",
         params![
             task.id.to_string(),
             task.title,
@@ -422,6 +722,9 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.updated_at.to_string(),
             task.project_id.map(|id| id.to_string()),
             task.section_id.map(|id| id.to_string()),
+            task.activated_at.map(|at| at.to_string()),
+            task.block_id.map(|id| id.to_string()),
+            task.planned_order,
         ],
     )?;
     Ok(())
@@ -431,11 +734,13 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 /// inside a transaction.
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
+    validate_task_plan(task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
-         project_id = ?15, section_id = ?16 WHERE id = ?17",
+         project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
+         planned_order = ?19 WHERE id = ?20",
         params![
             task.title,
             task.notes,
@@ -453,6 +758,9 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.updated_at.to_string(),
             task.project_id.map(|id| id.to_string()),
             task.section_id.map(|id| id.to_string()),
+            task.activated_at.map(|at| at.to_string()),
+            task.block_id.map(|id| id.to_string()),
+            task.planned_order,
             task.id.to_string(),
         ],
     )?;
@@ -460,6 +768,14 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
         return Err(StoreError::NotFound {
             id: task.id.to_string(),
         });
+    }
+    Ok(())
+}
+
+/// Refuses a planned order that has no block to hold it.
+const fn validate_task_plan(task: &Task) -> Result<(), StoreError> {
+    if task.block_id.is_none() && task.planned_order.is_some() {
+        return Err(StoreError::BlockOrderRequiresBlock);
     }
     Ok(())
 }
@@ -483,6 +799,9 @@ struct RawTask {
     updated_at: String,
     project_id: Option<String>,
     section_id: Option<String>,
+    activated_at: Option<String>,
+    block_id: Option<String>,
+    planned_order: Option<i64>,
 }
 
 impl RawTask {
@@ -505,6 +824,9 @@ impl RawTask {
             updated_at: row.get(14)?,
             project_id: row.get(15)?,
             section_id: row.get(16)?,
+            activated_at: row.get(17)?,
+            block_id: row.get(18)?,
+            planned_order: row.get(19)?,
         })
     }
 }
@@ -519,11 +841,14 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         kind: decode_kind(raw.kind)?,
         project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
         section_id: decode_id(raw.section_id.as_deref(), "section_id")?,
+        block_id: decode_id(raw.block_id.as_deref(), "block_id")?,
+        planned_order: decode_planned_order(raw.planned_order)?,
         due_on: decode_date(raw.due_on.as_deref(), "due_on")?,
         deadline_on: decode_date(raw.deadline_on.as_deref(), "deadline_on")?,
         estimate_min: decode_estimate(raw.estimate_min)?,
         snooze_until: decode_timestamp(raw.snooze_until.as_deref(), "snooze_until")?,
         started_at: decode_timestamp(raw.started_at.as_deref(), "started_at")?,
+        activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
@@ -606,6 +931,12 @@ fn decode_estimate(value: Option<i64>) -> Result<Option<u16>, StoreError> {
         .transpose()
 }
 
+fn decode_planned_order(value: Option<i64>) -> Result<Option<u16>, StoreError> {
+    value
+        .map(|order| u16::try_from(order).map_err(|_| corrupt("planned_order")))
+        .transpose()
+}
+
 fn decode_date(value: Option<&str>, column: &'static str) -> Result<Option<LocalDate>, StoreError> {
     value
         .map(|text| text.parse().map_err(|_| corrupt(column)))
@@ -654,8 +985,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Event, EventKind, Kind, Priority, Project, ProjectId, Section, SectionId, SinkError, State,
-        Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority, Project,
+        ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -668,6 +999,36 @@ mod tests {
 
     fn open(dir: &tempfile::TempDir) -> TaskStore {
         TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap()
+    }
+
+    fn audit_event(kind: EventKind, at: i64) -> Event {
+        Event {
+            id: TaskId::new().into(),
+            task_id: None,
+            kind,
+            at: ts(at),
+            reason: None,
+            before: None,
+            after: None,
+        }
+    }
+
+    fn active_task(title: &str) -> Task {
+        let mut task = Task::new(title, ts(1)).unwrap();
+        task.state = State::Active;
+        task.activated_at = Some(ts(1));
+        task
+    }
+
+    fn held_item(task_id: TaskId, at: i64) -> HeldItem {
+        HeldItem {
+            id: HeldId::new(),
+            task_id,
+            arrived_at: ts(at),
+            expires_at: ts(at + 60),
+            proposed_action: ProposedAction::Swap,
+            created_at: ts(at),
+        }
     }
 
     #[test]
@@ -1052,6 +1413,361 @@ mod tests {
         assert_eq!(store.events().unwrap().len(), 0);
     }
 
+    #[test]
+    fn commit_plan_writes_every_row_and_one_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let block = Block::new(
+            day,
+            540,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let first = active_task("first");
+        let second = active_task("second");
+        store.insert(&first).unwrap();
+        store.insert(&second).unwrap();
+        let event = audit_event(EventKind::PlanAccepted, 2);
+
+        TaskSink::commit_plan(
+            &mut store,
+            &[(first.id, block.id, 0), (second.id, block.id, 1)],
+            &event,
+        )
+        .unwrap();
+
+        let stored = store.get(&first.id).unwrap().unwrap();
+        assert_eq!(stored.block_id, Some(block.id));
+        assert_eq!(stored.planned_order, Some(0));
+        assert_eq!(stored.updated_at, ts(2));
+        let order: Vec<TaskId> = store
+            .tasks_in_block(block.id)
+            .unwrap()
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(order, vec![first.id, second.id]);
+        let events = store.events().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::PlanAccepted);
+    }
+
+    #[test]
+    fn commit_plan_rolls_back_every_row_when_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let block = Block::new(
+            day,
+            540,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let first = active_task("first");
+        store.insert(&first).unwrap();
+        let ghost = TaskId::new();
+
+        let result = TaskSink::commit_plan(
+            &mut store,
+            &[(first.id, block.id, 0), (ghost, block.id, 1)],
+            &audit_event(EventKind::PlanAccepted, 2),
+        );
+
+        assert!(result.is_err());
+        assert_eq!(store.get(&first.id).unwrap().unwrap().block_id, None);
+        assert_eq!(store.events().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn commit_plan_rejects_duplicate_slots_and_out_of_order_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let block = Block::new(
+            day,
+            540,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let first = active_task("first");
+        let second = active_task("second");
+        store.insert(&first).unwrap();
+        store.insert(&second).unwrap();
+        let event = audit_event(EventKind::PlanAccepted, 2);
+
+        assert!(
+            TaskSink::commit_plan(
+                &mut store,
+                &[(first.id, block.id, 0), (second.id, block.id, 0)],
+                &event,
+            )
+            .is_err()
+        );
+        assert!(
+            TaskSink::commit_plan(
+                &mut store,
+                &[(first.id, block.id, 1), (second.id, block.id, 0)],
+                &event,
+            )
+            .is_err()
+        );
+        assert_eq!(store.events().unwrap().len(), 0);
+        assert_eq!(store.get(&first.id).unwrap().unwrap().block_id, None);
+        assert_eq!(store.get(&second.id).unwrap().unwrap().block_id, None);
+    }
+
+    #[test]
+    fn commit_hold_writes_the_item_and_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = active_task("urgent");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        let event = audit_event(EventKind::HeldArrived, 2);
+
+        TaskSink::commit_hold(&mut store, &item, &event).unwrap();
+
+        assert_eq!(store.held_items().unwrap(), vec![item]);
+        let events = store.events().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::HeldArrived);
+    }
+
+    #[test]
+    fn commit_update_unhold_removes_the_held_row_in_the_same_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut task = active_task("finish me");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+
+        task.complete(ts(3)).unwrap();
+        TaskSink::commit_update_unhold(
+            &mut store,
+            &task,
+            Some(item.id),
+            &audit_event(EventKind::Completed, 3),
+        )
+        .unwrap();
+
+        assert_eq!(store.held_items().unwrap(), Vec::new());
+        assert_eq!(store.get(&task.id).unwrap().unwrap().state, State::Done);
+        assert_eq!(
+            store.events().unwrap().last().unwrap().kind,
+            EventKind::Completed
+        );
+    }
+
+    #[test]
+    fn commit_held_resolution_unplans_and_plans_in_one_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let first_block = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        let second_block = Block::new(
+            day,
+            600,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&first_block).unwrap();
+        store.insert_block(&second_block).unwrap();
+
+        let mut displaced = active_task("displaced");
+        displaced.block_id = Some(first_block.id);
+        displaced.planned_order = Some(0);
+        store.insert(&displaced).unwrap();
+        let incoming = active_task("incoming");
+        store.insert(&incoming).unwrap();
+        let item = held_item(incoming.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+        let events_before = store.events().unwrap().len();
+
+        TaskSink::commit_held_resolution(
+            &mut store,
+            item.id,
+            &[displaced.id],
+            &[(incoming.id, second_block.id, 0)],
+            &audit_event(EventKind::HeldResolved, 3),
+        )
+        .unwrap();
+
+        assert_eq!(store.held_items().unwrap(), Vec::new());
+        assert_eq!(store.get(&displaced.id).unwrap().unwrap().block_id, None);
+        let planned = store.get(&incoming.id).unwrap().unwrap();
+        assert_eq!(planned.block_id, Some(second_block.id));
+        assert_eq!(planned.planned_order, Some(0));
+        let events = store.events().unwrap();
+        assert_eq!(events.len(), events_before + 1);
+        assert_eq!(events.last().unwrap().kind, EventKind::HeldResolved);
+    }
+
+    #[test]
+    fn commit_held_resolution_rolls_back_when_a_task_or_item_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = active_task("incoming");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+        let events_before = store.events().unwrap().len();
+        let ghost = TaskId::new();
+
+        let result = TaskSink::commit_held_resolution(
+            &mut store,
+            item.id,
+            &[],
+            &[(ghost, BlockId::new(), 0)],
+            &audit_event(EventKind::HeldResolved, 3),
+        );
+        assert!(result.is_err());
+        assert_eq!(store.held_items().unwrap(), vec![item.clone()]);
+        assert_eq!(store.events().unwrap().len(), events_before);
+
+        let missing = HeldId::new();
+        let result = TaskSink::commit_held_resolution(
+            &mut store,
+            missing,
+            &[],
+            &[],
+            &audit_event(EventKind::HeldResolved, 3),
+        );
+        assert!(result.is_err());
+        assert_eq!(store.held_items().unwrap(), vec![item]);
+        assert_eq!(store.events().unwrap().len(), events_before);
+    }
+
+    #[test]
+    fn commit_block_inserts_moves_and_deletes_with_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let block = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+
+        TaskSink::commit_block(&mut store, &block, &audit_event(EventKind::BlockCreated, 1))
+            .unwrap();
+        let mut moved = block.clone();
+        moved.set_times(600, 660).unwrap();
+        TaskSink::commit_block(&mut store, &moved, &audit_event(EventKind::BlockMoved, 2)).unwrap();
+        assert_eq!(store.blocks_for_date(day).unwrap(), vec![moved.clone()]);
+        let kinds: Vec<EventKind> = store
+            .events()
+            .unwrap()
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(kinds, vec![EventKind::BlockCreated, EventKind::BlockMoved]);
+
+        TaskSink::delete_block(
+            &mut store,
+            moved.id,
+            &audit_event(EventKind::BlockDeleted, 3),
+        )
+        .unwrap();
+        assert_eq!(store.blocks_for_date(day).unwrap(), Vec::new());
+        assert_eq!(store.events().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn commit_block_refuses_an_overlap_and_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let first = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        TaskSink::commit_block(&mut store, &first, &audit_event(EventKind::BlockCreated, 1))
+            .unwrap();
+        let overlapping = Block::new(
+            day,
+            570,
+            630,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+
+        let result = TaskSink::commit_block(
+            &mut store,
+            &overlapping,
+            &audit_event(EventKind::BlockCreated, 2),
+        );
+        assert!(matches!(result, Err(SinkError::BlockOverlap)));
+        assert_eq!(store.blocks_for_date(day).unwrap(), vec![first]);
+        assert_eq!(store.events().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delete_block_sink_refuses_a_populated_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let block = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        TaskSink::commit_block(&mut store, &block, &audit_event(EventKind::BlockCreated, 1))
+            .unwrap();
+        let mut task = active_task("planned");
+        task.block_id = Some(block.id);
+        task.planned_order = Some(0);
+        store.insert(&task).unwrap();
+
+        let result = TaskSink::delete_block(
+            &mut store,
+            block.id,
+            &audit_event(EventKind::BlockDeleted, 2),
+        );
+        assert!(matches!(result, Err(SinkError::BlockNotEmpty)));
+        assert_eq!(store.blocks_for_date(day).unwrap(), vec![block]);
+        assert_eq!(store.events().unwrap().len(), 1);
+    }
+
     proptest! {
         #[test]
         fn store_round_trip_is_lossless(title in "\\S{1,80}", assignment in 0u8..3) {
@@ -1277,5 +1993,169 @@ mod tests {
         };
         store.append(&event).unwrap();
         assert_eq!(store.events().unwrap(), vec![event]);
+    }
+
+    fn block(start_min: u16, end_min: u16) -> Block {
+        Block::new(
+            date(2026, 12, 1),
+            start_min,
+            end_min,
+            BlockKind::Deep,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn round_trips_activation_plan_and_planned_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        store.insert_block(&b).unwrap();
+
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.activated_at = Some(ts(2));
+        t.plan(Some(b.id), Some(3), ts(3));
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn plan_columns_are_written_in_their_pinned_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        store.insert_block(&b).unwrap();
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.activated_at = Some(ts(2));
+        t.plan(Some(b.id), Some(5), ts(3));
+        store.insert(&t).unwrap();
+
+        let (block_id, planned_order, activated_at): (String, i64, String) = store
+            .conn
+            .query_row(
+                "SELECT block_id, planned_order, activated_at FROM tasks WHERE id = ?1",
+                [t.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(block_id, b.id.to_string());
+        assert_eq!(planned_order, 5);
+        assert_eq!(activated_at, ts(2).to_string());
+    }
+
+    #[test]
+    fn tasks_in_block_order_by_planned_order_then_id_with_unordered_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let b = block(540, 660);
+        let other = block(700, 760);
+        store.insert_block(&b).unwrap();
+        store.insert_block(&other).unwrap();
+
+        let mut second = Task::new("second", ts(1)).unwrap();
+        second.plan(Some(b.id), Some(2), ts(1));
+        let mut first = Task::new("first", ts(1)).unwrap();
+        first.plan(Some(b.id), Some(0), ts(1));
+        let mut unordered = Task::new("unordered", ts(1)).unwrap();
+        unordered.plan(Some(b.id), None, ts(1));
+        let mut elsewhere = Task::new("elsewhere", ts(1)).unwrap();
+        elsewhere.plan(Some(other.id), Some(0), ts(1));
+
+        for task in [&second, &unordered, &elsewhere, &first] {
+            store.insert(task).unwrap();
+        }
+
+        let ids: Vec<_> = store
+            .tasks_in_block(b.id)
+            .unwrap()
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, vec![first.id, second.id, unordered.id]);
+        assert_eq!(store.tasks_in_block(other.id).unwrap(), vec![elsewhere]);
+    }
+
+    #[test]
+    fn update_rewrites_and_clears_the_plan_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let old = block(540, 660);
+        let new = block(700, 760);
+        store.insert_block(&old).unwrap();
+        store.insert_block(&new).unwrap();
+        let mut t = Task::new("planned", ts(1)).unwrap();
+        t.plan(Some(old.id), Some(0), ts(1));
+        store.insert(&t).unwrap();
+
+        let mut moved = t.clone();
+        moved.plan(Some(new.id), Some(1), ts(2));
+        store.update(&moved).unwrap();
+        assert_eq!(store.get(&t.id).unwrap(), Some(moved.clone()));
+
+        let mut cleared = moved.clone();
+        cleared.plan(None, None, ts(3));
+        store.update(&cleared).unwrap();
+        assert_eq!(store.get(&t.id).unwrap(), Some(cleared));
+    }
+
+    #[test]
+    fn an_order_without_a_block_is_refused_and_leaves_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let mut t = Task::new("unmoored", ts(1)).unwrap();
+        t.planned_order = Some(1);
+        let err = store.insert(&t).unwrap_err();
+        assert!(
+            matches!(&err, SinkError::Backend(message) if message.contains("planned order")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(store.all().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_malformed_block_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,block_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt { column: "block_id" })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_planned_order_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,planned_order) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z',-1)",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "planned_order"
+            })
+        ));
     }
 }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ulid::Ulid;
 
+use crate::day::{Block, BlockId, HeldId, HeldItem};
 use crate::entities::{Person, Project, Section};
 use crate::ids::TaskId;
 use crate::task::Task;
@@ -22,6 +23,14 @@ pub enum SinkError {
     /// The backing store refused or failed the write.
     #[error("persistence backend error: {0}")]
     Backend(String),
+
+    /// The block still holds planned tasks, so it was not deleted.
+    #[error("a block with planned tasks cannot be deleted")]
+    BlockNotEmpty,
+
+    /// The block would share a minute with another block on its date.
+    #[error("blocks on the same date cannot overlap")]
+    BlockOverlap,
 }
 
 /// The kind of change an [`Event`] records.
@@ -56,6 +65,30 @@ pub enum EventKind {
     PersonCreated,
     /// A persisted setting changed.
     SettingChanged,
+    /// A day's proposal was accepted.
+    #[serde(rename = "plan_accepted")]
+    PlanAccepted,
+    /// A task's block placement changed.
+    #[serde(rename = "task_planned")]
+    TaskPlanned,
+    /// A block was created.
+    #[serde(rename = "block_created")]
+    BlockCreated,
+    /// A block moved to a new interval.
+    #[serde(rename = "block_moved")]
+    BlockMoved,
+    /// A block's kind or flexibility changed.
+    #[serde(rename = "block_changed")]
+    BlockChanged,
+    /// A block was deleted.
+    #[serde(rename = "block_deleted")]
+    BlockDeleted,
+    /// A task entered the held lane.
+    #[serde(rename = "held_arrived")]
+    HeldArrived,
+    /// A held item was resolved.
+    #[serde(rename = "held_resolved")]
+    HeldResolved,
 }
 
 /// One entry in the append-only audit log.
@@ -114,6 +147,23 @@ pub trait TaskSink {
     /// row or cannot append the event; neither change is kept.
     fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError>;
 
+    /// Rewrites `task`, deletes `held` when supplied, and appends `event`, all
+    /// in one write.
+    ///
+    /// This is the terminal path: finishing or dropping a task removes any
+    /// held-lane row for it in the same transaction as the task update.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the task row cannot be found or written, or
+    /// the event cannot be appended; the held row is left intact on failure.
+    fn commit_update_unhold(
+        &mut self,
+        task: &Task,
+        held: Option<HeldId>,
+        event: &Event,
+    ) -> Result<(), SinkError>;
+
     /// Stores a new project together with its event.
     ///
     /// The same method records an archived project: the sink decides whether
@@ -149,6 +199,72 @@ pub trait TaskSink {
     /// Returns [`SinkError`] when the backing store cannot write the setting or
     /// the event; neither is kept in that case.
     fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError>;
+
+    /// Plans every task in `assignments` into its block at its order, together
+    /// with one plan event.
+    ///
+    /// The whole plan is one atomic write: either every row and the event land
+    /// or none do. Assignments must name unique tasks, and the orders within
+    /// each block must be strictly increasing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when a task or block is missing, an assignment
+    /// conflicts, or the event cannot be appended; nothing is kept.
+    fn commit_plan(
+        &mut self,
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError>;
+
+    /// Inserts or rewrites `block` together with its event.
+    ///
+    /// The sink decides whether the row is new or already exists and writes it
+    /// accordingly, all in one transaction with the event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError::BlockOverlap`] when the block shares a minute with
+    /// another block on its date, and [`SinkError`] when the row or event
+    /// cannot be written; neither is kept.
+    fn commit_block(&mut self, block: &Block, event: &Event) -> Result<(), SinkError>;
+
+    /// Deletes `id` together with its event when no task is planned into it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError::BlockNotEmpty`] when a task still references the
+    /// block, and [`SinkError`] when the row or event cannot be written;
+    /// nothing is kept.
+    fn delete_block(&mut self, id: BlockId, event: &Event) -> Result<(), SinkError>;
+
+    /// Stores a new held item together with its event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the row or event cannot be written; neither
+    /// is kept.
+    fn commit_hold(&mut self, item: &HeldItem, event: &Event) -> Result<(), SinkError>;
+
+    /// Resolves held item `id` in one atomic write.
+    ///
+    /// The tasks in `unplan` lose their block and order, the tasks in
+    /// `assignments` are planned into their blocks at their orders, the held
+    /// row is deleted, and `event` is appended. Every row and the event land
+    /// together or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the held row is missing, a task is missing,
+    /// an assignment conflicts, or the event cannot be appended; nothing is
+    /// kept.
+    fn commit_held_resolution(
+        &mut self,
+        id: HeldId,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError>;
 }
 
 #[cfg(test)]
@@ -192,6 +308,26 @@ mod tests {
             (EventKind::SettingChanged, "settingchanged"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
+        }
+    }
+
+    #[test]
+    fn plan_event_kinds_serialize_with_underscores() {
+        for (kind, stored) in [
+            (EventKind::PlanAccepted, "plan_accepted"),
+            (EventKind::TaskPlanned, "task_planned"),
+            (EventKind::BlockCreated, "block_created"),
+            (EventKind::BlockMoved, "block_moved"),
+            (EventKind::BlockChanged, "block_changed"),
+            (EventKind::BlockDeleted, "block_deleted"),
+            (EventKind::HeldArrived, "held_arrived"),
+            (EventKind::HeldResolved, "held_resolved"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
+            assert_eq!(
+                serde_json::from_value::<EventKind>(json!(stored)).unwrap(),
+                kind
+            );
         }
     }
 }

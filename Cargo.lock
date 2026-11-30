@@ -5834,6 +5834,7 @@ dependencies = [
  "tally-core",
  "tally-platform",
  "tally-store",
+ "tempfile",
  "unicode-segmentation",
 ]
 
@@ -5868,6 +5869,7 @@ name = "tally-store"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "jiff",
  "proptest",
  "rusqlite",
  "serde_json",

@@ -18,7 +18,11 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock, TaskSink, WipCap, settings_key};
+use jiff::civil::Weekday;
+use tally_core::{
+    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock, WipCap,
+    settings_key,
+};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -27,7 +31,7 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::{ManagementViewModel, TaskListViewModel, TriageViewModel};
+use crate::view_model::{DayViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -117,6 +121,14 @@ impl StartupError {
                 "Reload Tally and choose a section inside the task's project. If the \
                  problem persists, restore the database from a backup.",
             ),
+            StoreError::InvalidBlockTime
+            | StoreError::BlockOverlap
+            | StoreError::BlockNotEmpty
+            | StoreError::BlockOrderRequiresBlock
+            | StoreError::BlockOrderConflict => Self::new(
+                format!("Tally could not read its day plan: {error}."),
+                "Reload Tally. If the problem persists, restore the database from a backup.",
+            ),
         }
     }
 }
@@ -127,14 +139,32 @@ impl fmt::Display for StartupError {
     }
 }
 
+/// Which screen the main window is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppMode {
+    /// The task list.
+    List,
+    /// The day plan.
+    Day,
+    /// The one-task-at-a-time triage queue.
+    Triage,
+}
+
 /// App-owned state, loaded before the event loop and shared by both windows.
 #[derive(Debug)]
 pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
+    pub(crate) day: DayViewModel,
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
-    pub(crate) triage_active: bool,
+    pub(crate) mode: AppMode,
+    /// The local date of the last wake, so a rollover runs exactly once per day.
+    pub(crate) last_date: LocalDate,
+    /// The default templates for all seven weekdays, loaded and seeded once.
+    pub(crate) templates: Vec<(Weekday, Vec<TemplateBlock>)>,
+    /// A template materialisation failure to report when the Day view opens.
+    pub(crate) template_notice: Option<String>,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -163,6 +193,13 @@ impl TallyApp {
             .map_err(|error| StartupError::from_store(&error))?;
         trace.open_ms = open_started.elapsed().as_millis();
 
+        // The default day template is stored data: seed it when the vault has
+        // none, then load all seven weekdays so a rollover can pick the right
+        // day without inventing one in the Day view.
+        let templates = store
+            .day_templates()
+            .map_err(|error| StartupError::from_store(&error))?;
+
         let index_started = Instant::now();
         let tasks = store
             .all()
@@ -176,6 +213,12 @@ impl TallyApp {
         let persons = store
             .all_persons()
             .map_err(|error| StartupError::from_store(&error))?;
+        let blocks = store
+            .all_blocks()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let held = store
+            .held_items()
+            .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
         // than blocking startup; the default cap keeps the app usable.
         let cap = parse_stored_cap(
@@ -183,16 +226,40 @@ impl TallyApp {
                 .get_setting(settings_key())
                 .map_err(|error| StartupError::from_store(&error))?,
         );
-        let controller = Controller::new(
-            tasks,
-            projects,
-            sections,
-            persons,
-            cap,
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks,
+                projects,
+                sections,
+                persons,
+                blocks,
+                held,
+                cap,
+            },
             store,
             Box::new(SystemClock),
         );
+        // Index construction ends before the template's fsyncs: those are a
+        // separate startup phase, not part of reading tasks.
         trace.index_ms = index_started.elapsed().as_millis();
+        // Clear any plan stored for another date before the new day's blocks
+        // exist, so yesterday's plan cannot leak into today's proposal.
+        let last_date = controller.today();
+        if let Err(error) = controller.rollover(last_date) {
+            eprintln!("tally: could not clear the previous day's plan: {error}");
+        }
+        // Materialise today's template before expiry, so an overnight held item
+        // can defer into the new morning blocks. A partial failure leaves the
+        // blocks already created.
+        let template_started = Instant::now();
+        let template_notice = materialise_day(&mut controller, &templates).err();
+        trace.template_ms = template_started.elapsed().as_millis();
+        if let Some(notice) = &template_notice {
+            eprintln!("tally: {notice}");
+        }
+        // Held items expire even if the first wake tick is delayed or the Day
+        // screen is opened immediately after launch.
+        expire_held_now(&mut controller);
 
         let view_model_started = Instant::now();
         let mut view_model = TaskListViewModel::new();
@@ -201,9 +268,13 @@ impl TallyApp {
         Ok(Self {
             controller: Some(controller),
             view_model,
+            day: DayViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
-            triage_active: false,
+            mode: AppMode::List,
+            last_date,
+            templates,
+            template_notice,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
@@ -216,8 +287,9 @@ impl TallyApp {
         capture_into(
             controller,
             &mut self.view_model,
+            &mut self.day,
             &mut self.triage,
-            self.triage_active,
+            self.mode,
             text,
         )?;
         cx.notify();
@@ -230,37 +302,85 @@ impl TallyApp {
         }
     }
 
-    /// Switches between the task list and the keyboard triage screen.
+    /// Shows the list, rebuilding its rows.
+    pub(crate) fn show_list(&mut self) {
+        self.mode = AppMode::List;
+        self.refresh_rows();
+    }
+
+    /// Shows the day plan, rebuilding its timeline from the controller.
+    ///
+    /// Opening the day applies the stored weekday template when the date has
+    /// no blocks yet. The guard is "empty date", so a day with blocks is never
+    /// duplicated and an emptied day gets the template back. Encoding the
+    /// date's weekday means a day opened after midnight uses that day's
+    /// template. The management modal belongs to the list, so entering the day
+    /// closes it instead of leaving an unreachable panel open.
+    pub(crate) fn show_day(&mut self) {
+        self.management.close();
+        let startup_notice = self.template_notice.take();
+        let notice = match self.materialise_today() {
+            Ok(true) => None,
+            Ok(false) => startup_notice,
+            Err(error) => Some(error),
+        };
+        if let Some(controller) = &self.controller {
+            self.day.refresh(controller);
+        }
+        self.day.notice = notice;
+        self.mode = AppMode::Day;
+    }
+
+    /// Creates today's template blocks when the date still has none.
+    ///
+    /// Returns [`Ok(true)`](Ok) when the empty date received its template,
+    /// `Ok(false)` when it already had blocks, and the notice to show when a
+    /// block write failed partway. Blocks already created before a failure stay
+    /// in place; the next open sees a day with blocks and does not retry.
+    fn materialise_today(&mut self) -> Result<bool, String> {
+        let Self {
+            controller: Some(controller),
+            templates,
+            ..
+        } = self
+        else {
+            return Ok(false);
+        };
+        materialise_day(controller, templates)
+    }
+
+    /// Switches between the keyboard triage screen and the previous list.
     ///
     /// Entering triage starts from a fresh inbox queue; leaving it rebuilds
     /// the list so accepted, dropped, and snoozed tasks are reflected there.
     pub(crate) fn toggle_triage(&mut self) {
-        if self.triage_active {
+        if self.mode == AppMode::Triage {
             self.leave_triage();
             return;
         }
+        // Triage does not render the management modal; close it so a hidden
+        // panel cannot swallow keys or keep a stale draft.
+        self.management.close();
         let Some(controller) = &self.controller else {
             return;
         };
         self.triage.refresh(controller);
-        self.triage_active = true;
+        self.mode = AppMode::Triage;
     }
 
     /// Returns to the task list, closing any picker and rebuilding rows.
     pub(crate) fn leave_triage(&mut self) {
-        if !self.triage_active {
+        if self.mode != AppMode::Triage {
             return;
         }
-        self.triage_active = false;
+        self.mode = AppMode::List;
         self.triage.picker = None;
-        if let Some(controller) = &self.controller {
-            self.view_model.refresh(controller, controller.now());
-        }
+        self.refresh_rows();
     }
 
     /// Rebuilds the triage queue after a snooze or a time wake.
     pub(crate) fn refresh_triage(&mut self) {
-        if !self.triage_active {
+        if self.mode != AppMode::Triage {
             return;
         }
         if let Some(controller) = &self.controller {
@@ -269,18 +389,49 @@ impl TallyApp {
     }
 
     pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
-        let Some(controller) = &self.controller else {
+        let Some(controller) = self.controller.as_mut() else {
             return Duration::from_secs(1);
         };
         let now = controller.now();
-        let refreshed = self.view_model.refresh_for_time(controller, now);
-        if refreshed {
-            if self.triage_active {
+        let today = controller.today();
+        let date_changed = self.last_date != today;
+        if date_changed {
+            self.last_date = today;
+            // The rollover runs in every mode, not only Day: a plan left from
+            // yesterday would otherwise keep the list's proposals stale.
+            if let Err(error) = controller.rollover(today) {
+                eprintln!("tally: could not clear the previous day's plan: {error}");
+            }
+        }
+        let day_stale = self.mode == AppMode::Day && self.day.date != today;
+        let template_notice = if day_stale {
+            let startup_notice = self.template_notice.take();
+            match materialise_day(controller, &self.templates) {
+                Ok(true) => None,
+                Ok(false) => startup_notice,
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        // Expiry runs after the new day's template exists, so an overnight
+        // held item can defer into the morning blocks.
+        let expired = expire_held_now(controller);
+        let refreshed = self.view_model.refresh_for_time(controller, now) || date_changed;
+        let delay = self.view_model.delay_until_recheck(now);
+        if wake_requires_refresh(refreshed, day_stale, expired) {
+            if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
+            }
+            if self.mode == AppMode::Day {
+                self.day.refresh(controller);
+                if day_stale {
+                    self.day.notice = template_notice;
+                }
             }
             cx.notify();
         }
-        self.view_model.delay_until_recheck(now)
+        delay
     }
 
     fn close_for_quit(&mut self) -> Option<VaultLock> {
@@ -292,6 +443,40 @@ impl TallyApp {
     }
 }
 
+/// Returns the template rows for `weekday`, or an empty slice when the cache
+/// has no entry.
+fn template_for(templates: &[(Weekday, Vec<TemplateBlock>)], weekday: Weekday) -> &[TemplateBlock] {
+    templates
+        .iter()
+        .find(|(day, _)| *day == weekday)
+        .map_or(&[], |(_, rows)| rows.as_slice())
+}
+
+/// Applies today's stored template when the date has no blocks.
+///
+/// This is the one path both startup, opening Day, and a cross-midnight wake
+/// use. The guard is "the date is empty", not a once-per-date marker: a day
+/// with blocks is left alone, while an emptied day gets the template back the
+/// next time this runs. An empty weekend template is still a successful
+/// application that creates nothing.
+///
+/// Returns [`Ok(true)`](Ok) when the empty date was applied (including an empty
+/// template), `Ok(false)` when the date already had blocks, and the notice to
+/// show when a block write failed partway, leaving earlier blocks in place.
+fn materialise_day<S: TaskSink>(
+    controller: &mut Controller<S>,
+    templates: &[(Weekday, Vec<TemplateBlock>)],
+) -> Result<bool, String> {
+    let today = controller.today();
+    if !controller.blocks(today).is_empty() {
+        return Ok(false);
+    }
+    controller
+        .materialise_template(today, template_for(templates, today.weekday()))
+        .map(|_| true)
+        .map_err(|error| format!("could not create today's template blocks: {error}"))
+}
+
 /// Captures through any controller and refreshes every visible screen.
 ///
 /// Extracted from [`TallyApp::capture`] so the triage-visible refresh can be
@@ -299,16 +484,19 @@ impl TallyApp {
 fn capture_into<S: TaskSink>(
     controller: &mut Controller<S>,
     view_model: &mut TaskListViewModel,
+    day: &mut DayViewModel,
     triage: &mut TriageViewModel,
-    triage_active: bool,
+    mode: AppMode,
     text: &str,
 ) -> Result<(), String> {
     controller
         .dispatch(Command::Capture(text.to_owned()))
         .map_err(|error| format!("could not capture the task: {error}"))?;
     view_model.refresh(controller, controller.now());
-    if triage_active {
-        triage.refresh(controller);
+    match mode {
+        AppMode::Day => day.refresh(controller),
+        AppMode::Triage => triage.refresh(controller),
+        AppMode::List => {}
     }
     Ok(())
 }
@@ -334,6 +522,30 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
+/// Resolves held items whose expiry has passed, returning whether any moved.
+///
+/// The held lane is swept on startup and on every wake tick, so the panel can
+/// never show an item that has already expired. A sink failure is reported but
+/// does not stop the app; the item stays in the lane for the next tick.
+fn expire_held_now<S: TaskSink>(controller: &mut Controller<S>) -> bool {
+    match controller.expire_held(controller.now()) {
+        Ok(resolved) => !resolved.is_empty(),
+        Err(error) => {
+            eprintln!("tally: could not expire the held lane: {error}");
+            // Items resolved before the failure still need a repaint.
+            !error.resolved.is_empty()
+        }
+    }
+}
+
+/// Whether a wake step has anything to repaint.
+///
+/// An expiry sweep that resolved nothing is not a reason to rebuild the Day
+/// view (or hold its selection) on the next tick.
+const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) -> bool {
+    refreshed || day_stale || expired
+}
+
 /// Reads the stored WIP cap, falling back to the default for a missing,
 /// malformed, blank, or out-of-range value.
 ///
@@ -350,7 +562,36 @@ fn parse_stored_cap(stored: Option<String>) -> WipCap {
 mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
-    use tally_core::test_support::{FixedClock, controller_with, date};
+    use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
+    use tally_core::{
+        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem,
+        LocalDate, Priority, ProposedAction, State, Task, TemplateBlock, Timestamp, WipCap,
+        default_template,
+    };
+
+    /// A clock a test can move while the controller holds a shared handle.
+    #[derive(Debug, Clone)]
+    struct MovableClock(Arc<std::sync::Mutex<FixedClock>>);
+
+    impl MovableClock {
+        fn at(day: LocalDate) -> Self {
+            Self(Arc::new(std::sync::Mutex::new(FixedClock::at(day))))
+        }
+
+        fn advance(&self, to: Timestamp, day: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date: day };
+        }
+    }
+
+    impl Clock for MovableClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now
+        }
+
+        fn local_calendar(&self, _instant: Timestamp) -> (LocalDate, jiff::tz::TimeZone) {
+            (self.0.lock().unwrap().date, jiff::tz::TimeZone::UTC)
+        }
+    }
 
     #[test]
     fn stored_cap_parsing_falls_back_for_missing_malformed_or_out_of_range_values() {
@@ -372,9 +613,474 @@ mod tests {
     }
 
     #[test]
+    fn materialising_today_applies_the_template_and_restores_an_emptied_day() {
+        let day = date(2026, 11, 25);
+        let templates = vec![(Weekday::Wednesday, default_template(Weekday::Wednesday))];
+        let mut controller = controller_with(vec![], FixedClock::at(day));
+
+        assert_eq!(materialise_day(&mut controller, &templates), Ok(true));
+        assert_eq!(controller.blocks(day).len(), 4);
+
+        assert_eq!(
+            materialise_day(&mut controller, &templates),
+            Ok(false),
+            "a day with blocks is left alone"
+        );
+        assert_eq!(
+            controller.blocks(day).len(),
+            4,
+            "reopening a day with blocks must not duplicate them"
+        );
+
+        let ids: Vec<_> = controller
+            .blocks(day)
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        for id in ids {
+            controller.dispatch(Command::DeleteBlock(id)).unwrap();
+        }
+        assert_eq!(
+            materialise_day(&mut controller, &templates),
+            Ok(true),
+            "the template is a default for an empty day, not a one-time marker"
+        );
+        assert_eq!(controller.blocks(day).len(), 4);
+
+        let saturday = date(2026, 11, 28);
+        let templates = vec![(Weekday::Saturday, default_template(Weekday::Saturday))];
+        let mut weekend = controller_with(vec![], FixedClock::at(saturday));
+        assert_eq!(materialise_day(&mut weekend, &templates), Ok(true));
+        assert_eq!(
+            weekend.blocks(saturday).len(),
+            0,
+            "a weekend template is empty"
+        );
+    }
+
+    #[test]
+    fn a_real_store_seeds_and_materialises_the_default_template() {
+        let day = date(2026, 11, 25);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let store = TaskStore::open(&path, &[9u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(FixedClock::at(day)),
+        );
+
+        assert_eq!(materialise_day(&mut controller, &templates), Ok(true));
+        assert_eq!(controller.blocks(day).len(), 4);
+        let shape: Vec<(u16, u16, BlockKind, Flexibility)> = controller
+            .blocks(day)
+            .iter()
+            .map(|block| {
+                (
+                    block.start_min,
+                    block.end_min,
+                    block.kind,
+                    block.flexibility,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (540, 660, BlockKind::Deep, Flexibility::Committed),
+                (660, 720, BlockKind::Reactive, Flexibility::Flexible),
+                (780, 900, BlockKind::Deep, Flexibility::Committed),
+                (900, 1020, BlockKind::Admin, Flexibility::Flexible),
+            ]
+        );
+        let store = controller.into_sink();
+        assert_eq!(store.all_blocks().unwrap().len(), 4);
+        assert_eq!(
+            store
+                .events()
+                .unwrap()
+                .iter()
+                .filter(|event| event.kind == EventKind::BlockCreated)
+                .count(),
+            4
+        );
+
+        let saturday = date(2026, 11, 28);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let store = TaskStore::open(&path, &[9u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(FixedClock::at(saturday)),
+        );
+
+        assert_eq!(materialise_day(&mut controller, &templates), Ok(true));
+        assert_eq!(controller.blocks(saturday).len(), 0);
+        let store = controller.into_sink();
+        assert_eq!(store.events().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_midnight_wake_materialises_the_new_day_once() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let store = TaskStore::open(&path, &[8u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let clock = MovableClock::at(day1);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(clock.clone()),
+        );
+        assert_eq!(materialise_day(&mut controller, &templates), Ok(true));
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::Day,
+            last_date: day1,
+            templates,
+            template_notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        let controller = app.controller.as_ref().unwrap();
+        app.day.refresh(controller);
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            assert_eq!(app.day.date, day2);
+            assert_eq!(app.day.timeline.blocks.len(), 4);
+            let controller = app.controller.as_ref().unwrap();
+            assert_eq!(controller.blocks(day2).len(), 4);
+            assert_eq!(controller.blocks(day1).len(), 4);
+        });
+        cx.update(|cx| {
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+        cx.update(|cx| {
+            assert_eq!(
+                handle
+                    .read(cx)
+                    .controller
+                    .as_ref()
+                    .unwrap()
+                    .blocks(day2)
+                    .len(),
+                4
+            );
+        });
+    }
+
+    #[test]
+    fn a_list_mode_wake_clears_a_plan_from_the_previous_day() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let mut store = TaskStore::open(&path, &[6u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let clock = MovableClock::at(day1);
+        let block = Block::new(
+            day1,
+            540,
+            660,
+            BlockKind::Admin,
+            Flexibility::Committed,
+            ts_within(day1, 8, 0),
+        )
+        .unwrap();
+        let mut task = Task::new("carried", ts_within(day1, 8, 0)).unwrap();
+        task.state = State::Active;
+        task.activated_at = Some(ts_within(day1, 8, 0));
+        task.priority = Priority::P2;
+        task.estimate_min = Some(30);
+        task.plan(Some(block.id), Some(0), ts_within(day1, 8, 0));
+        store.insert_block(&block).unwrap();
+        store.insert(&task).unwrap();
+        let task_id = task.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(clock.clone()),
+        );
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::List,
+            last_date: day1,
+            templates,
+            template_notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.refresh_rows();
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            let controller = app.controller.as_ref().unwrap();
+            let cleared = controller.get(task_id).unwrap();
+            assert_eq!(cleared.block_id, None, "a List-mode wake rolls over too");
+            assert_eq!(cleared.planned_order, None);
+            assert_eq!(app.last_date, day2);
+        });
+        cx.update(|cx| {
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            assert_eq!(
+                app.controller
+                    .as_ref()
+                    .unwrap()
+                    .get(task_id)
+                    .unwrap()
+                    .block_id,
+                None,
+                "the cleared plan is not restored by a later tick"
+            );
+        });
+    }
+
+    #[test]
+    fn only_a_successful_materialisation_clears_a_stale_startup_notice() {
+        let day = date(2026, 11, 25);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let store = TaskStore::open(&path, &[7u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(FixedClock::at(day)),
+        );
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::List,
+            last_date: day,
+            templates,
+            template_notice: Some("startup template failed".to_owned()),
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.show_day();
+        assert!(app.day.notice.is_none());
+        assert!(app.template_notice.is_none());
+        assert_eq!(app.day.timeline.blocks.len(), 4);
+
+        // An occupied day is not a materialisation: the startup notice is
+        // still shown, then removed.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let store = TaskStore::open(&path, &[7u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+            },
+            store,
+            Box::new(FixedClock::at(day)),
+        );
+        controller
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 540,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap();
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::List,
+            last_date: day,
+            templates,
+            template_notice: Some("startup template failed".to_owned()),
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.show_day();
+        assert_eq!(app.day.notice.as_deref(), Some("startup template failed"));
+        assert!(app.template_notice.is_none());
+    }
+
+    #[test]
+    fn a_partial_template_failure_reports_a_notice_and_keeps_the_created_block() {
+        let day = date(2026, 11, 25);
+        let templates = vec![(
+            Weekday::Wednesday,
+            vec![
+                TemplateBlock {
+                    start_min: 540,
+                    end_min: 660,
+                    kind: BlockKind::Deep,
+                    flexibility: Flexibility::Committed,
+                    position: 0,
+                },
+                TemplateBlock {
+                    start_min: 600,
+                    end_min: 660,
+                    kind: BlockKind::Admin,
+                    flexibility: Flexibility::Flexible,
+                    position: 1,
+                },
+            ],
+        )];
+        let mut controller = controller_with(vec![], FixedClock::at(day));
+
+        let notice = materialise_day(&mut controller, &templates).unwrap_err();
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        assert!(notice.contains("template blocks"), "unexpected: {notice}");
+    }
+
+    #[test]
+    fn the_wake_tick_expires_held_items_whose_deadline_passed() {
+        let day = date(2026, 11, 25);
+        let mut task = Task::new("urgent interruption", ts(10)).unwrap();
+        task.state = State::Active;
+        task.priority = Priority::P1;
+        let task_id = task.id;
+        let expired = HeldItem {
+            id: HeldId::new(),
+            task_id,
+            arrived_at: ts(10),
+            expires_at: ts_within(day, 8, 0),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(10),
+        };
+        let expired_id = expired.id;
+        let sink = MemSink::seeded(vec![task.clone()], Vec::new()).with_held(vec![expired.clone()]);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: vec![expired],
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(FixedClock::at(day)),
+        );
+        assert_eq!(controller.held().len(), 1);
+
+        assert!(expire_held_now(&mut controller));
+
+        assert_eq!(controller.held(), Vec::<&HeldItem>::new());
+        assert!(controller.get(task_id).is_some());
+        assert!(!expire_held_now(&mut controller), "nothing left to expire");
+        assert_eq!(
+            controller
+                .held()
+                .iter()
+                .filter(|item| item.id == expired_id)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn an_expiry_with_nothing_resolved_does_not_refresh_the_day() {
+        assert!(
+            !wake_requires_refresh(false, false, false),
+            "an empty sweep must not rebuild the Day view"
+        );
+        assert!(wake_requires_refresh(false, false, true));
+        assert!(wake_requires_refresh(true, false, false));
+        assert!(wake_requires_refresh(false, true, false));
+    }
+
+    #[test]
     fn capture_while_triage_is_active_refreshes_an_empty_queue() {
         let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
         let mut view_model = TaskListViewModel::new();
+        let mut day = DayViewModel::new();
         let mut triage = TriageViewModel::new();
         view_model.refresh(&controller, controller.now());
         triage.refresh(&controller);
@@ -384,8 +1090,9 @@ mod tests {
         capture_into(
             &mut controller,
             &mut view_model,
+            &mut day,
             &mut triage,
-            true,
+            AppMode::Triage,
             "new task",
         )
         .unwrap();
@@ -413,9 +1120,13 @@ mod tests {
             let app = cx.new(|_| TallyApp {
                 controller: None,
                 view_model: TaskListViewModel::new(),
+                day: DayViewModel::new(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
-                triage_active: false,
+                mode: AppMode::List,
+                last_date: date(2026, 11, 25),
+                templates: Vec::new(),
+                template_notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {
@@ -455,6 +1166,62 @@ mod tests {
 
         assert_eq!(window_ids(&cx), [list.window_id()]);
         assert!(cx.read(App::active_window) == Some(list));
+    }
+
+    #[test]
+    fn cmd_2_opens_the_day_and_cmd_1_returns_to_the_list() {
+        let (mut cx, list) = list_shell();
+        cx.simulate_keystrokes(list, "cmd-2");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Day
+        );
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+
+        cx.simulate_keystrokes(list, "cmd-1");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::List
+        );
+    }
+
+    #[test]
+    fn show_day_menu_action_notifies_the_open_app() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let notified = Rc::new(std::cell::Cell::new(0_u32));
+        let counter = Rc::clone(&notified);
+        let _subscription = cx.update(|cx| {
+            cx.observe(&app, move |_, _| {
+                counter.set(counter.get().saturating_add(1));
+            })
+        });
+        cx.run_until_parked();
+        notified.set(0);
+
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        assert!(
+            notified.get() > 0,
+            "the app must notify its window so the Day screen repaints"
+        );
+    }
+
+    #[test]
+    fn entering_day_or_triage_closes_the_management_panel() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| app.update(cx, |app, _| app.management.open_projects()));
+
+        cx.simulate_keystrokes(list, "cmd-2");
+        assert!(!cx.update(|cx| app.read(cx).management.is_open()));
+
+        cx.update(|cx| app.update(cx, |app, _| app.management.open_people()));
+        cx.update(|cx| app.update(cx, |app, _| app.toggle_triage()));
+        assert!(
+            !cx.update(|cx| app.read(cx).management.is_open()),
+            "entering triage must not leave the list-only modal open"
+        );
     }
 
     #[test]
@@ -512,6 +1279,8 @@ actions!(
     [
         #[derive(Eq)]
         ShowList,
+        #[derive(Eq)]
+        ShowDay,
         #[derive(Eq)]
         Capture,
         #[derive(Eq)]
@@ -606,10 +1375,29 @@ fn activate_existing_list(cx: &mut App) -> bool {
 }
 
 fn show_list(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.show_list();
+        // `Entity::update` does not notify by itself. Without this an already
+        // open window keeps painting the previous screen until another event.
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn show_day(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.show_day();
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn open_list(cx: &mut App, app: Entity<TallyApp>) {
     if activate_existing_list(cx) {
         return;
     }
-    let app = cx.global::<ShellState>().app.clone();
     app.update(cx, TallyApp::check_wakes);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -758,12 +1546,15 @@ fn install_menu(cx: &mut App, live: bool) {
         // During action dispatch GPUI temporarily takes the dispatching window
         // out of its slot. Check the list handle after GPUI puts it back.
         cx.on_action(|_: &ShowList, cx| cx.defer(show_list));
+        cx.on_action(|_: &ShowDay, cx| cx.defer(show_day));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
+            KeyBinding::new("cmd-2", ShowDay, None),
         ]);
         items.extend([
             MenuItem::action("Show List", ShowList),
+            MenuItem::action("Show Day", ShowDay),
             MenuItem::action("Capture…", Capture),
             MenuItem::separator(),
         ]);

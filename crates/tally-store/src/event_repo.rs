@@ -109,6 +109,14 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "sectioncreated" => Ok(EventKind::SectionCreated),
         "personcreated" => Ok(EventKind::PersonCreated),
         "settingchanged" => Ok(EventKind::SettingChanged),
+        "plan_accepted" => Ok(EventKind::PlanAccepted),
+        "task_planned" => Ok(EventKind::TaskPlanned),
+        "block_created" => Ok(EventKind::BlockCreated),
+        "block_moved" => Ok(EventKind::BlockMoved),
+        "block_changed" => Ok(EventKind::BlockChanged),
+        "block_deleted" => Ok(EventKind::BlockDeleted),
+        "held_arrived" => Ok(EventKind::HeldArrived),
+        "held_resolved" => Ok(EventKind::HeldResolved),
         _ => Err(corrupt("kind")),
     }
 }
@@ -138,6 +146,14 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::SectionCreated => "sectioncreated",
         EventKind::PersonCreated => "personcreated",
         EventKind::SettingChanged => "settingchanged",
+        EventKind::PlanAccepted => "plan_accepted",
+        EventKind::TaskPlanned => "task_planned",
+        EventKind::BlockCreated => "block_created",
+        EventKind::BlockMoved => "block_moved",
+        EventKind::BlockChanged => "block_changed",
+        EventKind::BlockDeleted => "block_deleted",
+        EventKind::HeldArrived => "held_arrived",
+        EventKind::HeldResolved => "held_resolved",
     }
 }
 
@@ -238,6 +254,14 @@ mod tests {
             EventKind::SectionCreated,
             EventKind::PersonCreated,
             EventKind::SettingChanged,
+            EventKind::PlanAccepted,
+            EventKind::TaskPlanned,
+            EventKind::BlockCreated,
+            EventKind::BlockMoved,
+            EventKind::BlockChanged,
+            EventKind::BlockDeleted,
+            EventKind::HeldArrived,
+            EventKind::HeldResolved,
         ];
         for (index, kind) in kinds.into_iter().enumerate() {
             append(&conn, &event(kind, i64::try_from(index).unwrap())).unwrap();

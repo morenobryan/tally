@@ -22,6 +22,16 @@
 //! reusable. Tasks gain nullable `project_id` and `section_id` references with
 //! indexes for list filters. Timestamps stay RFC 3339 text, optional values
 //! stay `NULL`, and the settings table stores opaque strings.
+//!
+//! # Version 3
+//!
+//! Adds day blocks, the weekday template, and the held lane. Block and
+//! template kinds and flexibilities store Task 1's integer discriminants;
+//! times are minutes from local midnight, dates are `YYYY-MM-DD`, and
+//! instants are RFC 3339. Tasks gain nullable `block_id`, `planned_order`, and
+//! `activated_at`. A task's planned order is meaningless without a block, and
+//! blocks on the same date may not share a minute; both rules are enforced by
+//! the repository inside its write transactions.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
@@ -58,5 +68,21 @@ ALTER TABLE tasks ADD COLUMN section_id TEXT REFERENCES sections(id);
 CREATE INDEX tasks_project_id ON tasks(project_id);
 CREATE INDEX tasks_section_id ON tasks(section_id);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+",
+    r"
+CREATE TABLE blocks (id TEXT PRIMARY KEY, date TEXT NOT NULL, start_min INTEGER NOT NULL,
+  end_min INTEGER NOT NULL, kind INTEGER NOT NULL, project_id TEXT REFERENCES projects(id),
+  section_id TEXT REFERENCES sections(id), flexibility INTEGER NOT NULL, note TEXT,
+  created_at TEXT NOT NULL);
+CREATE INDEX blocks_date ON blocks(date);
+CREATE TABLE day_templates (weekday INTEGER NOT NULL, position INTEGER NOT NULL,
+  start_min INTEGER NOT NULL, end_min INTEGER NOT NULL, kind INTEGER NOT NULL,
+  flexibility INTEGER NOT NULL, PRIMARY KEY (weekday, position));
+CREATE TABLE held_items (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, arrived_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL, proposed_action TEXT NOT NULL, created_at TEXT NOT NULL);
+ALTER TABLE tasks ADD COLUMN activated_at TEXT;
+ALTER TABLE tasks ADD COLUMN block_id TEXT REFERENCES blocks(id);
+ALTER TABLE tasks ADD COLUMN planned_order INTEGER;
+CREATE INDEX tasks_block ON tasks(block_id);
 ",
 ];

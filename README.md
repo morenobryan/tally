@@ -1,12 +1,14 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains **v1 triage**: capture a task from anywhere
-with a global hotkey, drain the inbox one task at a time, organise work into
-projects and sections, keep a visible WIP limit, and still complete, snooze and
-search the fast list from v0. There are no accounts, no sync, and no network
-calls. Vaults created by v0 are upgraded automatically to schema v2 (see
-[Upgrading from v0](#upgrading-from-v0)).
+slices; this repository contains **v2a day planning**: capture a task from
+anywhere with a global hotkey, drain the inbox one task at a time, organise work
+into projects and sections, keep a visible WIP limit, plan today into time
+blocks with accept-or-refuse proposals, and handle urgent interruptions in a
+held lane — while still completing, snoozing and searching the fast list from
+v0. There are no accounts, no sync, and no network calls. Vaults created by v0
+or v1 are upgraded automatically to schema v3 (see
+[Upgrading older vaults](#upgrading-older-vaults)).
 
 ## Requirements
 
@@ -82,21 +84,31 @@ mix sidecars from different copies. For an online backup, use a consistent
 encrypted snapshot of the SQLite files and preserve its matching key; Tally
 does not supply an online backup tool. Verify recovery on an isolated copy.
 
-## Upgrading from v0
+## Upgrading older vaults
 
-v1 uses **schema version 2**. On the first v1 launch against a v0 vault, Tally
-adds the `projects`, `sections`, `persons`, and `settings` tables and the
-nullable `project_id` and `section_id` columns on tasks. The upgrade runs in a
-transaction before any data is loaded, then records version 2, so a crash leaves
-the old database intact. Every existing task and event is preserved; migrated
-tasks start with no project or section. Reopening a v2 vault does nothing.
+v0 used **schema version 1**, v1 used **schema version 2**, and v2a uses **schema
+version 3**. A v0 vault takes both upgrades on first launch; a v1 (v2) vault
+takes the last one. The v2→v3 step adds the `blocks`, `day_templates`, and
+`held_items` tables and the nullable `block_id`, `planned_order`, and
+`activated_at` columns on tasks. The v0→v2 step added projects, sections,
+persons, settings, and the task's `project_id` and `section_id`.
 
-The migration only adds storage. It does not rewrite task rows or events, and it
-cannot be reversed by an older Tally: a v0 binary refuses a newer schema instead
-of damaging it. Back up the closed vault and its matching Keychain item before
-the first v1 launch if the data matters. The
-[v1 checklist](docs/qa/v1-checklist.md#1-migrate-a-copy-of-a-v0-vault) covers a
-rehearsal on a copy.
+Every upgrade runs in a transaction before any data is loaded, and each step
+records its version only after it succeeds, so a crash leaves the last good
+schema intact. Every existing task, event, project, section, person, and setting
+is preserved. Migrated tasks keep their project and section and start with no
+block: the day plan is empty until you accept a proposal. Today's weekday
+template materialises on the first v3 startup, so the Day view opens with its
+stored blocks and nothing scheduled. Reopening a v3 vault does nothing.
+
+The migrations only add storage. They do not rewrite task rows or events, and
+they cannot be reversed by an older Tally: an older binary refuses a newer schema
+instead of damaging it. Back up the closed vault and its matching Keychain item
+before the first v2a launch if the data matters. The
+[v2a checklist](docs/qa/v2a-checklist.md#1-migrate-a-copy-of-a-v2-vault) covers a
+rehearsal from a v2 copy; the [v1
+checklist](docs/qa/v1-checklist.md#1-migrate-a-copy-of-a-v0-vault) keeps the
+v0→v2 procedure for much older vaults.
 
 ## Recovering from a missing or wrong key
 
@@ -110,7 +122,7 @@ what is missing, its startup window (and stderr) says one of:
 | Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup with the matching key. |
 | Keychain item does not unlock the file | "The database key does not unlock the task database." | Restore the matching key. Without it the encrypted data cannot be recovered. |
 
-There is no in-app key export or re-entry screen in v1. Recovering the
+There is no in-app key export or re-entry screen in v2a. Recovering the
 keychain item requires a matching restorable Keychain backup. If the very
 first launch was interrupted before a database file was created, the leftover
 key looks identical to a missing database. Only if you are certain no tasks
@@ -195,7 +207,7 @@ panel: type a name and press `Enter`, or `Esc` to close.
   disappears from the sidebar, its existing tasks remain visible under **All**,
   and the name becomes available again for a new project. There is no
   unarchive. Capture and assignment refuse an archived project's name.
-- People are records in v1; the panel creates and lists names. Tasks are not
+- People are records in v2a; the panel creates and lists names. Tasks are not
   delegated to them yet.
 
 ### The list
@@ -208,6 +220,8 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
 | `x` | drop the selected task |
 | `Tab` | open the triage screen |
+| `⌘2` | open the day plan |
+| `⌘1` | return to the list from the day or triage |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
 
@@ -235,8 +249,141 @@ If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
 `tally: global hotkey alt+space is unavailable: …` to stderr and the list stays
 fully usable, including local **Capture…**. Free the shortcut in the other app
-and relaunch to restore the global hotkey; v1 has no hotkey-remapping UI.
+and relaunch to restore the global hotkey; v2a has no hotkey-remapping UI.
 The Carbon hotkey does not require Accessibility permission.
+
+### The day
+
+`⌘2` (or the sidebar's **Day** row) opens today's plan. The screen shows today's
+blocks on the left, the work each block proposes or already holds, and a **Not
+planned** column with the candidates that did not fit. `⌘1`, `Esc`, or the list
+row returns to the task list. The Day view is always today; there is no
+previous/next-day navigation in v2a.
+
+A block has a half-open time range, a kind (Deep, Reactive, or Admin), and a
+flexibility. A **Committed** block accepts only tasks of its own kind; a
+**Flexible** block accepts any kind. A task's minutes are its estimate, or the
+kind's default estimate when the estimate is absent. The planner never puts more
+minutes into a block than its length, and a task too large for every block stays
+in **Not planned**.
+
+The built-in weekday template is four blocks, Monday through Friday:
+
+| Time | Kind | Flexibility |
+| --- | --- | --- |
+| 09:00–11:00 | Deep | Committed |
+| 11:00–12:00 | Reactive | Flexible |
+| 13:00–15:00 | Deep | Committed |
+| 15:00–17:00 | Admin | Flexible |
+
+Weekends have an empty template. Tally seeds the default template when the store
+has none, loads all seven weekdays at startup, and applies the current day's
+template whenever a date has no blocks: on launch, when the Day screen opens,
+and when a midnight wake rolls the open Day onto a new date. The guard is the
+**empty date**, not a one-time marker: a day with blocks is never duplicated,
+while an emptied day gets the template back the next time it is opened or
+re-entered. Each created block is one `BlockCreated` event. If a block fails to
+write partway through, the blocks already created stay and the Day view shows a
+notice; the next open sees blocks and does not retry. Creating the four blocks
+costs four fsyncs on the first launch for a date, reported separately as
+`template_ms` in the `TALLY_TRACE=1` line.
+
+Nothing is scheduled until you accept. The planner ranks candidates
+deterministically by priority, deadlines and due dates, task age, and a
+recent-snooze penalty, fills each block in that order while it fits, and explains
+each row with its strongest reasons. The core also carries project-focus and
+idle-project-starvation terms, but v2a has no UI for attaching a project to a
+block, so those terms stay dormant until block project editing arrives in v2b.
+The proposal is only a proposal: tasks keep `block_id` and `planned_order` only
+after an accept.
+
+At startup and on every detected local-date change, any task planned into a
+block on another date is unplanned before the new day's template is applied, so
+yesterday's plan never appears in today's proposal.
+
+| Key | Action |
+| --- | --- |
+| `a` | accept the whole day's proposal |
+| `Enter` | accept the selected block's proposal |
+| `j` / `↓`, `↑` | move the block selection |
+| `k` | cycle the selected block's kind: Deep → Reactive → Admin |
+| `c` | toggle the selected block between Committed and Flexible |
+| `n` | add a 60-minute Admin/Flexible block at the first free 07:00–21:00 slot |
+| `[` / `]` | move the selected block 15 minutes earlier or later |
+| `d` | delete the selected block; refused while it holds planned tasks |
+| `h` | open or close the held lane |
+| `Esc` | cancel a held preview, close the held lane, then return to the list |
+
+Changing a block's kind immediately changes which work a Committed block can
+accept, and `c` flips flexibility both ways. Marking a block Committed while it
+already holds planned work is allowed: the work stays planned, and re-flow then
+leaves the block where it is. Changing the kind is refused when the new kind
+would exclude work already planned into a Committed block; the block and its
+tasks stay unchanged and the notice says why. The change writes one
+`BlockChanged` event with the block's before and after state. `k` and `c` are
+normal Day keys only; while the held lane owns the keys, `k` still moves the
+held selection.
+
+Accepting is atomic: one accept either writes every assignment it proposes plus
+one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
+proposal so an item no longer fits, the accept is refused and nothing moves.
+Accepting does not start work or touch the WIP meter; planned tasks remain open
+and still count in list badges.
+
+After you complete a planned task, the plan and proposal are recomputed and the
+day re-flows. Re-flow visits flexible blocks in start order and moves each into
+the earliest free 07:00–21:00 gap of its length; a block already there stays put.
+Committed blocks never move, and moving a block never moves its planned tasks:
+they keep their `block_id` and order. If no gap exists the block stays where it
+is and a notice says so. Flexible blocks also re-flow after a held item is
+deferred or swapped; dismissing an item never re-flows the day.
+
+#### Held lane
+
+An interruption is held when it is not finished, has no block, and is urgent:
+priority **P1**, or a deadline today or tomorrow. Urgent work that arrives by
+capture, triage accept, or a priority change enters the lane automatically when
+today already has at least one block; otherwise the task simply stays unplanned.
+The lane holds at most **5** live items, at most one per task. A sixth urgent
+arrival still captures successfully but is not held, and holding a task that is
+already held returns the existing item instead of duplicating it. Held tasks are
+excluded from proposals and from **accept all**.
+
+`h` opens the lane and gives it the keys; `h` again closes it. `j`/`↓` and
+`k`/`↑` move the held selection.
+
+| Key | Action |
+| --- | --- |
+| `s` | preview the selected swap; press `s` again to confirm |
+| `f` | defer the selected item to its next fitting block |
+| `x` | dismiss the selected item without changing the plan |
+| `Esc` | cancel the preview, close the lane, or leave the Day view |
+| `j` / `↓`, `k` / `↑` | move the held selection |
+
+`f` is the only defer key. While the held lane owns the keys, `d` is unbound; it
+deletes a block only in the normal Day view. The footer switches to the held
+legend, so the visible hints match the active mode.
+
+The swap preview names the target block and one of three costs: **fits without
+displacing**, **displaces N min**, or, when no block can ever take the task,
+`no swap fits today; defer instead` and no preview. A displacing swap lists each
+task that would leave, its minutes, and the next block that could take it, or
+**no fit**. Displaced tasks are chosen cheapest first until the incoming task
+fits; swaps are atomic and a preview is invalidated by any refresh. Confirming a
+swap unplans the displaced tasks, plans the incoming one, and re-flows flexible
+blocks. Dismiss removes only the held item and leaves the plan untouched.
+
+Defer plans the task into the next block **today** that has free compatible
+minutes and ends after the current local minute; a block that has already ended
+is never a defer target. If no such block exists, the item leaves the lane with
+the task still unplanned and a notice says no compatible block was found.
+Next-day defer needs the calendar with its next-day blocks and arrives in v2b.
+
+A held item expires at the end of the block containing the current local minute,
+or at 23:59 local when no block contains it. Expiry is swept at startup and on
+wake ticks; an expired item is resolved by **defer**, so urgent work is not
+silently dropped. If no block still fits, the task stays open and unplanned. A
+held item whose task was finished elsewhere is removed on the next sweep.
 
 ### Triage
 
@@ -266,15 +413,35 @@ highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
 including P4, and does not count against WIP. Dropping, accepting, or snoozing
 removes the task from the queue and shows the next one.
 
-## Known v1 limitations
+## Known v2a limitations
 
 - **The revised <200 ms launch-to-interactive target is not yet externally
   measured.** A warm in-process proxy is 134–136 ms to first render, within the
   target but not acceptance evidence. See
   [startup cost](#startup-cost-and-acceptance); the external checklist
   procedure remains the release acceptance method.
-- **No undo and no skip.** Triage decisions are immediate and durable; the queue
-  is oldest-first only, with no hold or defer.
+- **No undo and no skip.** Triage and day decisions are immediate and durable, so
+  v2a has no undo or skip. The held lane is not an undo stack. Undo belongs to
+  v2b.
+- **No date navigation.** The four-block weekday template is seeded in the store,
+  loaded for all seven days, and applied to an empty today at startup, when Day
+  opens, or after a midnight rollover, but the Day view is today only. There is
+  no previous/next-day view, so a template for another date is not created from
+  the UI.
+- **Block editing is time, kind, and flexibility only.** `n` always creates a
+  60-minute Admin/Flexible block, `[`/`]` move it, `k` cycles its kind, and `c`
+  toggles Committed/Flexible. There is still no form for start/end, project,
+  section, or note, and no drag scheduling.
+- **No per-task unplan.** v2a has no key or menu to remove one task from a
+  block while leaving the rest of the plan alone. Completing or dropping the
+  task is the only removal path until undo arrives in v2b.
+- **Held work is automatic.** The lane fills from urgent capture, triage accept,
+  and priority changes. There is no key to push an ordinary task into the lane
+  without changing its priority or deadline.
+- **Calendar, focus mode, and undo are v2b.** There is no calendar integration,
+  no focus view, no week planner, and no undo history in this slice. Next-day
+  defer is part of the calendar work: v2a cannot create blocks on tomorrow, so
+  defer is today-only from the UI.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.
@@ -286,7 +453,7 @@ removes the task from the queue and shows the next one.
   grapheme backspace, not a general-purpose editor with arbitrary cursor
   movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
-  or custom wake time in v1.
+  or custom wake time in v2a.
 
 ## Startup cost and acceptance
 
@@ -308,7 +475,7 @@ excludes pre-main launch, presentation, and input, so it is not
 launch-to-interactive evidence. The [external launch
 procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance)
 remains the release acceptance method and has not been run for this build; the
-v1 checklist carries the same gate forward.
+v2a checklist carries the same gate forward.
 
 ## Tests, lints, and benchmarks
 
@@ -347,7 +514,7 @@ TALLY_TRACE=1 ./target/release/tally-app
 ```
 
 ```text
-tally startup phases: vault=Nms key=Nms open=Nms index=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
+tally startup phases: vault=Nms key=Nms open=Nms index=Nms template=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
 ```
 
 `index` includes task loading/decoding and controller/index construction.
@@ -371,21 +538,25 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release is in
-[`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md). The
-[v0 checklist](docs/qa/v0-checklist.md) is kept as the historical v0 record and
-still holds the detailed procedures for the v0 gates that carry forward.
+[`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md). It reuses
+[`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md) for the v1 checks that still
+apply and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for the historical
+v0 procedures that carry forward.
 
-## v1 scope boundary
+## v2a scope boundary
 
-This slice adds triage, projects, sections, people records, and the WIP cap on
-top of the fast list. Deliberately **not** here yet:
+This slice adds day blocks, the weekday template, planner proposals, plan
+acceptance, held-lane resolution, and flexible re-flow on top of v1 triage. It
+also records schema v3. Deliberately **not** here yet (v2b):
 
+- Calendar integration, calendar events, and a week view.
+- Focus mode and its project/kind filters.
+- Undo history.
 - Delegation of tasks to people, and any per-person workload.
-- The day planner, calendar blocks, and the held lane.
 - Recurring tasks, reminders, notifications, and launch at login.
-- Undo and post-capture editing outside triage (title, notes, priority, due
-  date), plus drag reordering. Project and section assignment exists only in
-  triage.
+- Post-capture editing outside triage (title, notes, priority, due date), plus
+  drag reordering or drag scheduling. Project and section assignment exists only
+  in triage.
 - The read-only MCP server, the Unix socket, and diagnostics.
 - Sync, accounts, sharing, and any network I/O.
 
