@@ -436,14 +436,10 @@ pub fn propose<S: BuildHasher>(
 /// kind accepts the task and whose remaining minutes are at least the task's
 /// estimate wins. `used_min` supplies the minutes already committed in each
 /// block; a block missing from the map is empty, and an absent estimate falls
-/// back to the kind's default.
-///
-/// `tasks` is part of the R11 call shape: it is the planner's candidate list.
-/// Once [`Task`] carries a block assignment, the fit will use it to skip the
-/// task's current block; today the fit depends only on `used_min`.
+/// back to the kind's default. The map is the only source of occupancy, so a
+/// task's current block is accounted for by the caller that supplied the map.
 #[must_use]
 pub fn next_fit<S: BuildHasher>(
-    _tasks: &[&Task],
     blocks: &[Block],
     task: &Task,
     used_min: &HashMap<BlockId, u16, S>,
@@ -1288,12 +1284,7 @@ mod tests {
         let mut used_min = HashMap::new();
         used_min.insert(full.id, 60_u16);
         assert_eq!(
-            next_fit(
-                &[],
-                &[open.clone(), reactive, full],
-                &deep_task(15),
-                &used_min
-            ),
+            next_fit(&[open.clone(), reactive, full], &deep_task(15), &used_min),
             Some((open.id, 15))
         );
     }
@@ -1304,10 +1295,7 @@ mod tests {
         let reactive = block_at(600, 720, BlockKind::Reactive);
         let mut used_min = HashMap::new();
         used_min.insert(full.id, 50_u16);
-        assert_eq!(
-            next_fit(&[], &[full, reactive], &deep_task(15), &used_min),
-            None
-        );
+        assert_eq!(next_fit(&[full, reactive], &deep_task(15), &used_min), None);
     }
 
     #[test]
@@ -1315,7 +1303,7 @@ mod tests {
         let block = block_at(540, 560, BlockKind::Reactive);
         let task = task_of_kind(Kind::Reactive, None);
         assert_eq!(
-            next_fit(&[], std::slice::from_ref(&block), &task, &HashMap::new()),
+            next_fit(std::slice::from_ref(&block), &task, &HashMap::new()),
             Some((block.id, 15))
         );
     }
@@ -1325,7 +1313,7 @@ mod tests {
         let block = block_at(540, 600, BlockKind::Deep);
         let mut used_min = HashMap::new();
         used_min.insert(block.id, u16::MAX);
-        assert_eq!(next_fit(&[], &[block], &deep_task(1), &used_min), None);
+        assert_eq!(next_fit(&[block], &deep_task(1), &used_min), None);
     }
 
     fn proposal_task_strategy() -> impl Strategy<Value = Task> {
