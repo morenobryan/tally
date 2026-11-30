@@ -278,7 +278,7 @@ git commit -m "feat(store): schema v2 with projects, sections, persons, settings
 
 **Interfaces:**
 - Consumes: `ProjectId`, `SectionId`.
-- Produces: `Task.project_id: Option<ProjectId>`, `Task.section_id: Option<SectionId>`; `Task::assign_project(&mut self, project: Option<ProjectId>, now: Timestamp) -> Result<(), DomainError>`; `Task::assign_section(&mut self, section: Option<SectionId>, project: Option<ProjectId>) -> Result<(), DomainError>` where a section requires a project and clears when the project changes.
+- Produces: `Task.project_id: Option<ProjectId>`, `Task.section_id: Option<SectionId>`; `Task::assign_project(&mut self, project: Option<ProjectId>, now: Timestamp) -> Result<(), DomainError>`; `Task::assign_section(&mut self, section: Option<SectionId>, project: Option<ProjectId>, now: Timestamp) -> Result<(), DomainError>` where a section requires a project and clears when the project changes.
   Store reads validate that a task’s `section_id` belongs to its `project_id`; a violation is `StoreError::Corrupt { column: "section_id" }`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -369,7 +369,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement resolution**
 
-Resolve `@` first, then `#` with the resolved project. A resolved section without a project sets the task’s project from `section.project_id` (the controller supplies it; the draft stores both). Keep the existing whole-token rule and rejection ordering. Add `FakeResolver` to `test_support.rs` with configurable projects/sections and an ambiguity case.
+Resolve `@` first, then `#` with the resolved project. Archived projects are treated as `NotFound` for capture. A resolved section without a project sets the task’s project from `section.project_id` (the controller supplies it; the draft stores both). Keep the existing whole-token rule and rejection ordering. Add `FakeResolver` to `test_support.rs` with configurable projects/sections and an ambiguity case.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -395,7 +395,7 @@ git commit -m "feat(core): resolve @project and #section in capture"
 **Interfaces:**
 - Consumes: everything above.
 - Produces:
-  `Command::{Accept(TaskId), Start(TaskId), AssignProject { id: TaskId, project: Option<ProjectId> }, AssignSection { id: TaskId, section: Option<SectionId> }, SetPriority { id: TaskId, priority: Priority }, SetDueToday(TaskId), CreateProject { name: String }, CreateSection { project: ProjectId, name: String }, CreatePerson { name: String, handle: Option<String> }, SetWipCap(u8)}`
+  `Command::{Accept(TaskId), Start(TaskId), AssignProject { id: TaskId, project: Option<ProjectId> }, AssignSection { id: TaskId, section: Option<SectionId> }, SetPriority { id: TaskId, priority: Priority }, SetDueToday(TaskId), CreateProject { name: String }, ArchiveProject(ProjectId), CreateSection { project: ProjectId, name: String }, CreatePerson { name: String, handle: Option<String> }, SetWipCap(u8)}`
   `TaskSink` gains `commit_project`, `commit_section`, `commit_person`, `set_setting`, each taking the entity (or key/value) plus its `Event` where applicable, committed in one transaction.
   `Controller::{projects(&self) -> Vec<&Project>, sections(&self) -> Vec<&Section>, wip(&self) -> (u32, WipCap), set_resolver_source(...)}`
   `Controller` owns the entity lists and the cap, seeded by `Controller::new(tasks, projects, sections, persons, cap, sink, clock)`.
@@ -438,7 +438,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Every command applies to a clone, commits through the sink, then updates the index or entity list. New errors: `WipLimit { cap, started }`, `SectionProjectMismatch`, `ArchivedProject`, `DuplicateName { entity }`. `Accept` rejects non-inbox tasks with `InvalidTransition`. `CreateProject`/`CreateSection`/`CreatePerson` validate names and uniqueness against the in-memory lists before writing.
+Every command applies to a clone, commits through the sink, then updates the index or entity list. New errors: `WipLimit { cap, started }`, `SectionProjectMismatch`, `ArchivedProject`, `DuplicateName { entity }`. `Accept` rejects non-inbox tasks with `InvalidTransition`. `CreateProject`/`CreateSection`/`CreatePerson` validate names and uniqueness against the in-memory lists before writing; `ArchiveProject` sets `archived_at` and leaves tasks attached. The capture command must consume the new `CaptureDraft.project_id`/`section_id` fields from Task 5.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -519,7 +519,7 @@ git commit -m "feat(core): inbox queue, project filters, WIP count"
 **Interfaces:**
 - Consumes: `Controller` entity accessors, `Query`, `Command::Start`.
 - Produces:
-  `ViewKey::{Start, NextProject, PrevProject}`; `ViewAction::{Start(TaskId), FilterProject(Option<ProjectId>)}`.
+  `ViewKey::Start`; `ViewAction::{Start(TaskId), FilterProject(Option<ProjectId>)}`.
   `TaskListViewModel` gains `pub project_filter: Option<ProjectId>`, `pub inbox_count: u32`, `pub wip: (u32, u8)`.
   Sidebar rows: Inbox, Today, All, then projects in name order with counts; archived projects are omitted.
 
@@ -575,7 +575,7 @@ git commit -m "feat(app): sidebar, project filtering, WIP meter, start"
 - Consumes: `TaskIndex::inbox_queue`, `Command::{Accept, SetPriority, AssignProject, AssignSection, SetDueToday, Snooze, Drop}`.
 - Produces:
   `pub struct TriageViewModel { pub current: Option<TaskId>, pub remaining: u32, pub picker: Option<Picker> }`
-  `pub enum TriageKey { Accept, Drop, Snooze, DueToday, Priority(Priority), Project, Section, Escape, Down, Up }`
+  `pub enum TriageKey { Accept, Drop, Snooze, DueToday, Priority(Priority), Project, Section, Escape }`
   `pub fn handle(&mut self, key: TriageKey, controller: &mut Controller<TaskStore>) -> Option<TriageAction>`
   `pub enum Picker { Project { query: String, selected: usize }, Section { query: String, selected: usize } }`
 
@@ -662,7 +662,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-A single modal with two tabs. Project creation happens in the sidebar's `+`; section creation appears inside a project view. People get a simple list and add field. No delete; projects can be archived from the project header with confirmation.
+A single modal with two tabs. Project creation happens in the sidebar's `+`; section creation appears inside a project view. People get a simple list and add field. Projects can be archived from the project header with confirmation. Renaming is out of scope for v1 (archive and recreate).
 
 - [ ] **Step 4: Run to verify pass and launch**
 
