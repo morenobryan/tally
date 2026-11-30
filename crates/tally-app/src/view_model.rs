@@ -8,7 +8,7 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use tally_core::{
     Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
     LocalDate, PersonId, Priority, Project, ProjectId, Query, Section, SectionId, State, Task,
-    TaskId, TaskSink, Timestamp,
+    TaskId, TaskSink, Timestamp, find_slot,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -1576,7 +1576,11 @@ impl DayViewModel {
         let proposal = controller.proposal(day);
         let blocks = controller.blocks(day);
         let previous = self.selected_block;
-        let previous_index = previous.and_then(|id| blocks.iter().position(|block| block.id == id));
+        // Resolve the cursor's old position from the timeline being replaced.
+        // Looking it up in the new blocks would always fail for a delete, and
+        // every delete would fall back to the first row.
+        let previous_index =
+            previous.and_then(|id| self.timeline.blocks.iter().position(|row| row.id == id));
 
         let mut rows = Vec::with_capacity(blocks.len());
         for block in &blocks {
@@ -1721,10 +1725,16 @@ impl DayViewModel {
         &mut self,
         controller: &mut Controller<S>,
     ) -> Option<DayAction> {
+        const NEW_BLOCK_MINUTES: u16 = 60;
+        let blocks: Vec<Block> = controller.blocks(self.date).into_iter().cloned().collect();
+        let Some((start_min, end_min)) = find_slot(&blocks, NEW_BLOCK_MINUTES, self.date) else {
+            self.notice = Some("no free 60-minute slot left today".to_owned());
+            return None;
+        };
         let created = controller.dispatch(Command::CreateBlock {
             date: self.date,
-            start_min: 16 * 60,
-            end_min: 17 * 60,
+            start_min,
+            end_min,
             kind: BlockKind::Admin,
             flexibility: Flexibility::Flexible,
             project: None,
@@ -4348,7 +4358,7 @@ mod tests {
     }
 
     #[test]
-    fn new_block_uses_the_afternoon_default_and_selects_it() {
+    fn new_block_uses_the_first_free_hour_and_selects_it() {
         let day = date(2026, 11, 25);
         let mut controller = day_controller(Vec::new(), Vec::new());
         let mut day_view = DayViewModel::new();
@@ -4361,12 +4371,50 @@ mod tests {
         let blocks = controller.blocks(day);
         assert_eq!(blocks.len(), 1);
         let created = blocks[0];
-        assert_eq!((created.start_min, created.end_min), (16 * 60, 17 * 60));
+        assert_eq!((created.start_min, created.end_min), (7 * 60, 8 * 60));
         assert_eq!(created.kind, BlockKind::Admin);
         assert_eq!(created.flexibility, Flexibility::Flexible);
         assert_eq!(created.project_id, None);
         assert_eq!(day_view.selected_block, Some(created.id));
         assert_eq!(day_view.timeline.blocks[0].id, created.id);
+    }
+
+    #[test]
+    fn a_second_new_block_takes_the_next_free_hour() {
+        let day = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::NewBlock, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::NewBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let blocks = controller.blocks(day);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].start_min, blocks[0].end_min), (7 * 60, 8 * 60));
+        assert_eq!((blocks[1].start_min, blocks[1].end_min), (8 * 60, 9 * 60));
+        assert_eq!(day_view.selected_block, Some(blocks[1].id));
+    }
+
+    #[test]
+    fn new_block_reports_when_the_day_has_no_free_hour() {
+        let day = date(2026, 11, 25);
+        let full = day_block(day, 7 * 60, 21 * 60, BlockKind::Admin);
+        let mut controller = day_controller(Vec::new(), vec![full]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.handle(DayKey::NewBlock, &mut controller), None);
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(
+            notice.contains("no free 60-minute slot"),
+            "unexpected: {notice}"
+        );
     }
 
     #[test]
@@ -4473,6 +4521,55 @@ mod tests {
         );
         assert!(day_view.notice.is_none());
         assert_eq!(controller.blocks(day).len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_middle_block_selects_the_one_that_takes_its_place() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let middle = day_block(day, 660, 720, BlockKind::Admin);
+        let last = day_block(day, 780, 840, BlockKind::Admin);
+        let first_id = first.id;
+        let middle_id = middle.id;
+        let last_id = last.id;
+        let mut controller = day_controller(Vec::new(), vec![first, middle, last]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(middle_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let remaining: Vec<_> = controller
+            .blocks(day)
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(remaining, [first_id, last_id]);
+        assert_eq!(day_view.selected_block, Some(last_id));
+    }
+
+    #[test]
+    fn deleting_the_last_block_selects_the_previous_last() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let last = day_block(day, 660, 720, BlockKind::Admin);
+        let first_id = first.id;
+        let last_id = last.id;
+        let mut controller = day_controller(Vec::new(), vec![first, last]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(last_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        assert_eq!(day_view.selected_block, Some(first_id));
     }
 
     #[test]

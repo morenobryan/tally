@@ -220,6 +220,9 @@ impl TaskListView {
                     app.view_model.refresh(controller, controller.now());
                 }
             }
+            if app.mode == AppMode::Day {
+                app.day.refresh(controller);
+            }
         });
         self.notice = None;
         self.reveal_selection(cx);

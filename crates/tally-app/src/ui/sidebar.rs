@@ -48,7 +48,7 @@ pub(crate) fn sidebar(
         .overflow_y_scroll()
         .child(day_row(theme, mode, entity))
         .children(fixed_rows)
-        .child(projects_heading(theme, entity))
+        .child(projects_heading(theme, entity, mode))
         .children(project_rows)
 }
 
@@ -76,18 +76,26 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
 }
 
 /// The heading above the project rows, with create and people entry points.
-fn projects_heading(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoElement {
-    let projects_entity = entity.clone();
-    let people_entity = entity.clone();
-    div()
+///
+/// The management modal only renders in list mode, so its entry points are
+/// hidden in Day and Triage rather than opening a panel nobody can see.
+fn projects_heading(
+    theme: Theme,
+    entity: &Entity<TaskListView>,
+    mode: AppMode,
+) -> impl IntoElement {
+    let mut heading = div()
         .flex()
         .items_center()
         .justify_between()
         .px_3()
         .pt_2()
         .pb_1()
-        .child(div().text_sm().text_color(theme.muted).child("Projects"))
-        .child(
+        .child(div().text_sm().text_color(theme.muted).child("Projects"));
+    if mode == AppMode::List {
+        let projects_entity = entity.clone();
+        let people_entity = entity.clone();
+        heading = heading.child(
             div()
                 .flex()
                 .items_center()
@@ -108,7 +116,9 @@ fn projects_heading(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoEle
                         people_entity.update(cx, TaskListView::open_people);
                     },
                 )),
-        )
+        );
+    }
+    heading
 }
 
 fn sidebar_action(

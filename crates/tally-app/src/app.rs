@@ -271,7 +271,11 @@ impl TallyApp {
     }
 
     /// Shows the day plan, rebuilding its timeline from the controller.
+    ///
+    /// The management modal belongs to the list, so entering the day closes
+    /// it instead of leaving an unreachable panel open.
     pub(crate) fn show_day(&mut self) {
+        self.management.close();
         if let Some(controller) = &self.controller {
             self.day.refresh(controller);
         }
@@ -287,6 +291,9 @@ impl TallyApp {
             self.leave_triage();
             return;
         }
+        // Triage does not render the management modal; close it so a hidden
+        // panel cannot swallow keys or keep a stale draft.
+        self.management.close();
         let Some(controller) = &self.controller else {
             return;
         };
@@ -531,6 +538,45 @@ mod tests {
     }
 
     #[test]
+    fn show_day_menu_action_notifies_the_open_app() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let notified = Rc::new(std::cell::Cell::new(0_u32));
+        let counter = Rc::clone(&notified);
+        let _subscription = cx.update(|cx| {
+            cx.observe(&app, move |_, _| {
+                counter.set(counter.get().saturating_add(1));
+            })
+        });
+        cx.run_until_parked();
+        notified.set(0);
+
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        assert!(
+            notified.get() > 0,
+            "the app must notify its window so the Day screen repaints"
+        );
+    }
+
+    #[test]
+    fn entering_day_or_triage_closes_the_management_panel() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| app.update(cx, |app, _| app.management.open_projects()));
+
+        cx.simulate_keystrokes(list, "cmd-2");
+        assert!(!cx.update(|cx| app.read(cx).management.is_open()));
+
+        cx.update(|cx| app.update(cx, |app, _| app.management.open_people()));
+        cx.update(|cx| app.update(cx, |app, _| app.toggle_triage()));
+        assert!(
+            !cx.update(|cx| app.read(cx).management.is_open()),
+            "entering triage must not leave the list-only modal open"
+        );
+    }
+
+    #[test]
     fn show_list_menu_action_reopens_a_closed_list() {
         let (cx, list) = list_shell();
         cx.update(|cx| {
@@ -682,13 +728,21 @@ fn activate_existing_list(cx: &mut App) -> bool {
 
 fn show_list(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
-    app.update(cx, |app, _| app.show_list());
+    app.update(cx, |app, cx| {
+        app.show_list();
+        // `Entity::update` does not notify by itself. Without this an already
+        // open window keeps painting the previous screen until another event.
+        cx.notify();
+    });
     open_list(cx, app);
 }
 
 fn show_day(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
-    app.update(cx, |app, _| app.show_day());
+    app.update(cx, |app, cx| {
+        app.show_day();
+        cx.notify();
+    });
     open_list(cx, app);
 }
 
