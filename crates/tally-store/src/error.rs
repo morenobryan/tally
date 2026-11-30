@@ -55,6 +55,10 @@ pub enum StoreError {
         column: &'static str,
     },
 
+    /// A task's section does not exist or belongs to a different project.
+    #[error("a task's section does not belong to its project")]
+    SectionProjectMismatch,
+
     /// A write targeted a row that does not exist.
     #[error("no row with id {id} exists")]
     NotFound {

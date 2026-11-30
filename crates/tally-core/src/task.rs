@@ -138,8 +138,10 @@ pub struct Task {
     /// Type of work.
     pub kind: Kind,
     /// Project this task belongs to, if any.
+    #[serde(default)]
     pub project_id: Option<ProjectId>,
     /// Section within [`Task::project_id`], if any.
+    #[serde(default)]
     pub section_id: Option<SectionId>,
     /// Soft intention date.
     pub due_on: Option<LocalDate>,
@@ -467,6 +469,31 @@ mod tests {
         assert_eq!(t.project_id, Some(p));
         assert_eq!(t.section_id, Some(s1));
         assert_eq!(t.updated_at, ts(2));
+    }
+
+    #[test]
+    fn task_json_without_assignment_fields_defaults_them_to_none() {
+        let json = r#"{
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "title": "legacy task",
+            "notes": null,
+            "state": "inbox",
+            "priority": "P4",
+            "kind": "admin",
+            "due_on": null,
+            "deadline_on": null,
+            "estimate_min": null,
+            "snooze_until": null,
+            "started_at": null,
+            "completed_at": null,
+            "dropped_at": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let task: Task = serde_json::from_str(json).unwrap();
+        assert_eq!(task.title, "legacy task");
+        assert_eq!(task.project_id, None);
+        assert_eq!(task.section_id, None);
     }
 
     #[test]

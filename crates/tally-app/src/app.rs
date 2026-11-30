@@ -112,6 +112,11 @@ impl StartupError {
                 format!("Tally could not save the {entity}: that name is already in use."),
                 "Choose a different name and try again.",
             ),
+            StoreError::SectionProjectMismatch => Self::new(
+                format!("Tally could not save a task: {error}."),
+                "Reload Tally and choose a section inside the task's project. If the \
+                 problem persists, restore the database from a backup.",
+            ),
         }
     }
 }
