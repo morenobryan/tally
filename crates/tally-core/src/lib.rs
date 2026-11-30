@@ -46,7 +46,10 @@ pub use entities::{
 pub use error::DomainError;
 pub use ids::TaskId;
 pub use index::TaskIndex;
-pub use planner::{ScoredTask, explain, score_task, sort_key};
+pub use planner::{
+    BlockProposal, DayProposal, ProposalItem, ScoredTask, explain, next_fit, propose, score_task,
+    sort_key, task_fits,
+};
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
