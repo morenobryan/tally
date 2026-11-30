@@ -96,9 +96,10 @@ persons, settings, and the task's `project_id` and `section_id`.
 Every upgrade runs in a transaction before any data is loaded, and each step
 records its version only after it succeeds, so a crash leaves the last good
 schema intact. Every existing task, event, project, section, person, and setting
-is preserved. Migrated tasks start with no project or section and no block: the
-day plan is empty and nothing is scheduled until you accept a proposal. Reopening
-a v3 vault does nothing.
+is preserved. Migrated tasks keep their project and section and start with no
+block: the day plan is empty until you accept a proposal. Today's weekday
+template materialises on the first v3 startup, so the Day view opens with its
+stored blocks and nothing scheduled. Reopening a v3 vault does nothing.
 
 The migrations only add storage. They do not rewrite task rows or events, and
 they cannot be reversed by an older Tally: an older binary refuses a newer schema
@@ -288,11 +289,17 @@ costs four fsyncs on the first launch for a date, reported separately as
 `template_ms` in the `TALLY_TRACE=1` line.
 
 Nothing is scheduled until you accept. The planner ranks candidates
-deterministically (priority, deadlines and due dates, project focus and
-idle-project starvation, task age, and a recent-snooze penalty), fills each block
-in that order while it fits, and explains each row with its strongest reasons.
+deterministically by priority, deadlines and due dates, task age, and a
+recent-snooze penalty, fills each block in that order while it fits, and explains
+each row with its strongest reasons. The core also carries project-focus and
+idle-project-starvation terms, but v2a has no UI for attaching a project to a
+block, so those terms stay dormant until block project editing arrives in v2b.
 The proposal is only a proposal: tasks keep `block_id` and `planned_order` only
 after an accept.
+
+At startup and on every detected local-date change, any task planned into a
+block on another date is unplanned before the new day's template is applied, so
+yesterday's plan never appears in today's proposal.
 
 | Key | Action |
 | --- | --- |
@@ -329,7 +336,7 @@ the earliest free 07:00–21:00 gap of its length; a block already there stays p
 Committed blocks never move, and moving a block never moves its planned tasks:
 they keep their `block_id` and order. If no gap exists the block stays where it
 is and a notice says so. Flexible blocks also re-flow after a held item is
-resolved.
+deferred or swapped; dismissing an item never re-flows the day.
 
 #### Held lane
 
@@ -366,16 +373,17 @@ fits; swaps are atomic and a preview is invalidated by any refresh. Confirming a
 swap unplans the displaced tasks, plans the incoming one, and re-flows flexible
 blocks. Dismiss removes only the held item and leaves the plan untouched.
 
-Defer plans the task into the next block with free compatible minutes **today**;
-if none exists it tries the first compatible block **tomorrow**. If neither has
-room, the item leaves the lane with the task still unplanned and a notice says
-no compatible block was found.
+Defer plans the task into the next block **today** that has free compatible
+minutes and ends after the current local minute; a block that has already ended
+is never a defer target. If no such block exists, the item leaves the lane with
+the task still unplanned and a notice says no compatible block was found.
+Next-day defer needs the calendar with its next-day blocks and arrives in v2b.
 
 A held item expires at the end of the block containing the current local minute,
 or at 23:59 local when no block contains it. Expiry is swept at startup and on
 wake ticks; an expired item is resolved by **defer**, so urgent work is not
-silently dropped. A held item whose task was finished elsewhere is removed on
-the next sweep.
+silently dropped. If no block still fits, the task stays open and unplanned. A
+held item whose task was finished elsewhere is removed on the next sweep.
 
 ### Triage
 
@@ -424,11 +432,16 @@ removes the task from the queue and shows the next one.
   60-minute Admin/Flexible block, `[`/`]` move it, `k` cycles its kind, and `c`
   toggles Committed/Flexible. There is still no form for start/end, project,
   section, or note, and no drag scheduling.
+- **No per-task unplan.** v2a has no key or menu to remove one task from a
+  block while leaving the rest of the plan alone. Completing or dropping the
+  task is the only removal path until undo arrives in v2b.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.
 - **Calendar, focus mode, and undo are v2b.** There is no calendar integration,
-  no focus view, no week planner, and no undo history in this slice.
+  no focus view, no week planner, and no undo history in this slice. Next-day
+  defer is part of the calendar work: v2a cannot create blocks on tomorrow, so
+  defer is today-only from the UI.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.

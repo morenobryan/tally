@@ -120,9 +120,11 @@ Start from a fresh disposable vault.
 
 - [ ] Capture three admin tasks and accept all three during triage (`Tab`,
       `Enter` each). Press `⌘2`. On a weekday the Day screen opens on today with
-      the four template blocks, and the **Not planned** column lists the three
-      active tasks with planner explanations; no task is planned yet. On a
-      weekend the day starts empty; use `n` as below.
+      the four template blocks, and the three active tasks appear as proposed
+      items inside the Admin or Flexible blocks (11:00–12:00 and 15:00–17:00)
+      with planner explanations; no task is planned yet. A task that fits no
+      Admin/Flexible block stays under **Not planned**. On a weekend the day
+      starts empty; use `n` as below.
 - [ ] Press `n`. A 60-minute Admin/Flexible block appears at the first free
       07:00–21:00 slot and is selected. The footer shows `a accept all`,
       `↵ accept block`, `↑↓ / j block`, `k kind`, `c commit`,
@@ -160,9 +162,10 @@ Start from a fresh disposable vault.
       or duplicated. The automated
       `overlapping_blocks_are_refused_and_leave_no_row` covers the store rule.
 - [ ] Create a 60-minute Flexible block, accept two admin tasks (30 minutes
-      each), and verify `60 / 60 min` with a third task still unplanned. The
-      planner never overfills a block; a task larger than every block stays
-      under **Not planned**.
+      each), and verify `60 / 60 min` for that block. A third task may be
+      proposed into another Admin/Flexible block or stay under **Not planned**
+      when none has room. The planner never overfills a block; a task larger
+      than every block stays under **Not planned**.
 - [ ] Move a block to the day edges with `[`/`]`: it clamps at 00:00 and 24:00
       and never produces an inverted or zero-length interval.
 - [ ] Press `d` on an empty block: it is deleted and selection moves to a
@@ -267,26 +270,28 @@ session: an emptied day restores its template the next time Day opens.
 
 - [ ] **Defer to today:** with a compatible block having room later today,
       press `f`. The item leaves the lane and the task is planned in the next
-      fitting block. `f` is the only defer key; while the held lane owns the
-      keys, `d` does nothing.
-- [ ] **No fit today or tomorrow:** with today full and no block tomorrow,
-      press `f`. The item leaves the lane, the task stays unplanned, and the
-      notice says `no compatible block today or tomorrow; left unplanned`. The
-      automated `defer_with_no_fit_leaves_the_task_unplanned_with_a_notice`
-      covers this.
-- [ ] **Tomorrow fallback — automated evidence only in v2a.** The Day view
-      cannot create a block on tomorrow, so mark the manual check **blocked**
-      and record `defer_falls_back_to_tomorrows_first_compatible_block` (core)
-      and `defer_falls_back_to_tomorrow_when_today_has_no_fit` (view) as the
-      evidence.
+      fitting block. Since v2a's defer is minute-aware, the target must end
+      after the current local minute; a block that already ended is not used.
+      `f` is the only defer key; while the held lane owns the keys, `d` does
+      nothing.
+- [ ] **No fit today:** with today full and no block tomorrow, press `f`. The
+      item leaves the lane, the task stays unplanned, and the notice says
+      `no compatible block today or tomorrow; left unplanned`. The automated
+      `defer_with_no_fit_leaves_the_task_unplanned_with_a_notice` covers this.
+- **Next-day defer is not available in v2a.** The Day view cannot create a
+      block on tomorrow, so an item that fits nowhere later today is left
+      unplanned. This is a documented limitation, not a blocked check:
+      next-day defer arrives with the calendar in v2b.
 - [ ] **Expiry:** in the disposable session, launch with a `TZ` that puts local
       time just before the end of a block that contains it (or just before
       23:59 when no block contains it). Create the block and capture a P1 task,
       then leave Tally idle without touching the clock. At the local boundary
       the item is swept and resolved by **defer**, not silently deleted; its
-      task is planned if a fit exists, otherwise left unplanned with a notice.
-      The automated `held_items_expire_at_the_end_of_the_current_block_or_the_day`
-      and `expiry_defers_rather_than_deletes` pin the timing and action.
+      task is planned if a later block has a fit, otherwise left unplanned. The
+      sweep does not surface a notice, so the absence of a notice is not
+      evidence that the task was planned. The automated
+      `held_items_expire_at_the_end_of_the_current_block_or_the_day` and
+      `expiry_defers_rather_than_deletes` pin the timing and action.
 - [ ] **Expiry at startup:** quit before the boundary, relaunch after it, and
       confirm the item is gone and the task has been resolved. Expiry runs at
       startup and on wake ticks. A held row whose task no longer exists is
@@ -310,12 +315,17 @@ this Day session: reopening an emptied day restores the template.
       and the next re-flow may move it. Record
       `reflow_never_overlaps_or_moves_committed` and
       `reflow_moves_only_flexible_blocks_and_logs_one_event`.
-- [ ] Fill the 07:00–21:00 window with `n` blocks, move one block to 06:00
-      with `[`, accept work into it, then trigger re-flow by completing a
-      planned task. The out-of-window Flexible block has no free gap, stays
-      where it is, and the notice reports the stranded block; no block overlaps
-      another. The automated
+- [ ] Create one block with `n`, move it to 06:00 with four `[` presses, and
+      accept work into it. Then fill the whole 07:00–21:00 window with `n`
+      blocks (fourteen 60-minute blocks) and trigger re-flow by completing the
+      planned task from the list. The 06:00 Flexible block has no free
+      60-minute gap left in the window, so it stays where it is and the notice
+      reports the stranded block; no block overlaps another. The automated
       `reflow_leaves_a_block_without_a_free_slot_and_reports_it` covers this.
+- [ ] **No per-task unplan.** There is no key or menu to remove one task from a
+      block while leaving the rest of the plan in place. Completing or dropping
+      the task is the only removal path in v2a; record this as a documented
+      limitation until undo arrives in v2b.
 - [ ] Complete a planned task and verify the completion is durable before any
       re-flow notice: quit and relaunch, and the task is still done even if a
       block move reported a problem.
@@ -355,9 +365,10 @@ Start from a fresh disposable vault.
       list badges all reflect it without a relaunch.
 - [ ] Leave the Day screen open across a local midnight (use `TZ`, as in v1
       item 8). The date advances without carrying the previous plan into the new
-      day, and the open Day applies the new day's stored template on the first
-      wake tick. Reopening Day later does not duplicate those blocks, and
-      emptying the new day restores the template on the next open.
+      day: any task planned into a block on the outgone date is unplanned on the
+      first wake tick, and the open Day applies the new day's stored template.
+      Reopening Day later does not duplicate those blocks, and emptying the new
+      day restores the template on the next open.
 
 ## 8. v1 checks carried forward
 
