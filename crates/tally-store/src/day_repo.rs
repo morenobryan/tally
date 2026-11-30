@@ -39,6 +39,11 @@ pub(crate) fn write_block(conn: &Connection, block: &Block) -> Result<(), StoreE
     validate_times(block)?;
     validate_section_owner(conn, block)?;
     reject_overlap(conn, block)?;
+    insert_block_row(conn, block)
+}
+
+/// Inserts `block`'s row without the per-row overlap check.
+fn insert_block_row(conn: &Connection, block: &Block) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO blocks (id, date, start_min, end_min, kind, project_id, section_id, \
          flexibility, note, created_at) \
@@ -81,6 +86,11 @@ pub(crate) fn rewrite_block(conn: &Connection, block: &Block) -> Result<(), Stor
     validate_times(block)?;
     validate_section_owner(conn, block)?;
     reject_overlap(conn, block)?;
+    update_block_row(conn, block)
+}
+
+/// Writes `block`'s row without the per-row overlap check.
+fn update_block_row(conn: &Connection, block: &Block) -> Result<(), StoreError> {
     let changed = conn.execute(
         "UPDATE blocks SET date = ?1, start_min = ?2, end_min = ?3, kind = ?4, \
          project_id = ?5, section_id = ?6, flexibility = ?7, note = ?8, created_at = ?9 \
@@ -102,6 +112,49 @@ pub(crate) fn rewrite_block(conn: &Connection, block: &Block) -> Result<(), Stor
         return Err(StoreError::NotFound {
             id: block.id.to_string(),
         });
+    }
+    Ok(())
+}
+
+/// Writes `block` without the per-row overlap check.
+///
+/// Only the undo journal uses this path. A batch can restore several blocks in
+/// an order that transiently overlaps, so the caller must validate every
+/// touched date with [`validate_day_layout`] in the same transaction before
+/// committing; times and section ownership are still checked here.
+pub(crate) fn restore_block_unchecked(conn: &Connection, block: &Block) -> Result<(), StoreError> {
+    validate_times(block)?;
+    validate_section_owner(conn, block)?;
+    if block_exists(conn, block.id)? {
+        update_block_row(conn, block)
+    } else {
+        insert_block_row(conn, block)
+    }
+}
+
+/// Validates the final block layout of `date` after a restore batch.
+///
+/// Restoring a batch is allowed to pass through a transient overlap, so the
+/// caller runs this once after every operation. It refuses an invalid time and
+/// the first pair of overlapping blocks; the enclosing transaction then rolls
+/// the whole batch back.
+///
+/// # Errors
+///
+/// Returns [`StoreError::InvalidBlockTime`] when a stored block is not a
+/// half-open interval ending by the end of the day, and
+/// [`StoreError::BlockOverlap`] when two blocks on `date` share a minute.
+pub(crate) fn validate_day_layout(conn: &Connection, date: LocalDate) -> Result<(), StoreError> {
+    let blocks = blocks_for_date(conn, date)?;
+    for (index, block) in blocks.iter().enumerate() {
+        validate_times(block)?;
+        if blocks
+            .iter()
+            .skip(index.saturating_add(1))
+            .any(|other| tally_core::blocks_overlap(block, other))
+        {
+            return Err(StoreError::BlockOverlap);
+        }
     }
     Ok(())
 }

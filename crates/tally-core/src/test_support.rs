@@ -12,7 +12,7 @@ use crate::query::Query;
 use crate::task::{Priority, State, Task};
 pub use crate::time::FixedClock;
 use crate::time::{LocalDate, Timestamp};
-use crate::undo::{UndoEntry, UndoId, UndoOp};
+use crate::undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 use crate::wip::WipCap;
 
 /// Builds a calendar date from its year, month, and day.
@@ -84,7 +84,7 @@ const fn state_rank(state: State) -> u8 {
 ///
 /// A commit can be made to fail once, which lets a test prove the controller
 /// reports a persistence failure without changing the index or the log.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MemSink {
     inserted: Vec<Task>,
     updated: Vec<Task>,
@@ -477,7 +477,7 @@ impl TaskSink for MemSink {
         self.undo_log.push(stored.clone());
         self.undo_log
             .sort_by_key(|candidate| std::cmp::Reverse(candidate.seq));
-        self.undo_log.truncate(50);
+        self.undo_log.truncate(UNDO_LIMIT);
         Ok(stored)
     }
 
@@ -505,11 +505,16 @@ impl TaskSink for MemSink {
         if !self.undo_log.iter().any(|entry| entry.id == id) {
             return Err(SinkError::Backend(format!("no undo entry with id {id}")));
         }
-        apply_mem_ops(self, ops)?;
+        // The store applies the batch in a transaction. Work on a copy so a
+        // refused layout leaves every row, not only the journal flag, as it
+        // was.
+        let mut next = self.clone();
+        apply_mem_ops(&mut next, ops)?;
+        next.events.push(event.clone());
+        *self = next;
         if let Some(entry) = self.undo_log.iter_mut().find(|entry| entry.id == id) {
             entry.undone = undone;
         }
-        self.events.push(event.clone());
         Ok(())
     }
 }
@@ -518,7 +523,9 @@ impl TaskSink for MemSink {
 ///
 /// Restores run before the matching deletes: a restored block must exist before
 /// its task, and a task must be unplanned before its block can be deleted.
-/// `DeleteBlock` refuses a populated block exactly as the store does.
+/// Block restores skip the per-row overlap check, like the store, but the final
+/// layout must not overlap; `DeleteBlock` refuses a populated block exactly as
+/// the store does.
 fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     for op in ops {
         if let UndoOp::RestoreBlock(block) = op {
@@ -569,6 +576,19 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
                 Some(value) => sink.settings.push((key.clone(), value.clone())),
                 None => sink.settings.retain(|(stored, _)| stored != key),
             }
+        }
+    }
+    // The store validates each touched date after every phase. The in-memory
+    // sink has no transaction to roll back, so it refuses before returning and
+    // the caller's `apply_undo` arm leaves the journal untouched.
+    for (index, block) in sink.blocks.iter().enumerate() {
+        if sink
+            .blocks
+            .iter()
+            .skip(index.saturating_add(1))
+            .any(|other| blocks_overlap(block, other))
+        {
+            return Err(SinkError::BlockOverlap);
         }
     }
     Ok(())

@@ -97,9 +97,13 @@ pub struct UndoEntry {
 /// clock.
 ///
 /// A batch is not applied in vector order. Operations run in phase order —
-/// deletes → blocks → tasks → held → settings — so a restored block exists
-/// before a task that names it is written. Callers may list operations in any
-/// order within a phase.
+/// block restores → task restores → block deletes → task deletes → held
+/// restores/deletes → settings — so a restored block exists before a task that
+/// names it is written, and an unplanned task is written before its block is
+/// deleted. Callers may list operations in any order within a phase.
+///
+/// Block restores skip the per-row overlap check while the batch runs; the
+/// store validates the final layout of every touched date before committing.
 ///
 /// # Compatibility
 ///

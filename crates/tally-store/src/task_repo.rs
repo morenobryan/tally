@@ -536,18 +536,21 @@ impl TaskStore {
     /// Applies every operation in `ops` in the documented phase order, in one
     /// transaction.
     ///
-    /// Deletes run first, then restores blocks → tasks → held → settings. A
-    /// restored task therefore requires its block to exist already or to be
-    /// restored in the same batch. Any failure rolls the whole batch back.
-    /// Missing rows are no-ops for the delete variants, while
+    /// Block restores run first, then task restores → block deletes → task
+    /// deletes → held restores/deletes → setting restores. A restored task
+    /// therefore requires its block to exist already or to be restored in the
+    /// same batch. Block restores skip the per-row overlap check so a batch
+    /// can move several blocks at once; the final layout of every touched date
+    /// is validated before the transaction commits. Any failure rolls the
+    /// whole batch back. Missing rows are no-ops for the delete variants, while
     /// [`UndoOp::RestoreTask`] and [`UndoOp::RestoreBlock`] insert when the row
     /// is absent.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError`] when an operation is rejected, such as a restored
-    /// task with an invalid section or a block that would overlap; nothing from
-    /// the batch is kept.
+    /// task with an invalid section, or when the final block layout overlaps or
+    /// has an invalid time; nothing from the batch is kept.
     pub fn apply_ops(&self, ops: &[UndoOp]) -> Result<(), StoreError> {
         undo_repo::apply_ops(&self.conn, ops)
     }

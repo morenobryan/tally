@@ -6,6 +6,8 @@
 //! [`UNDO_LIMIT`] entries in one transaction. `apply_ops` runs a whole batch in
 //! one transaction, so a failed undo leaves every row exactly as it was.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, Row, params};
 
 pub use tally_core::UNDO_LIMIT;
@@ -199,10 +201,17 @@ pub fn mark_undone(conn: &Connection, id: UndoId, undone: bool) -> Result<(), St
 /// populated. A defer undo relies on the second ordering: it restores the
 /// unplanned task and deletes the blocks materialised for it.
 ///
+/// Block restores skip the per-row overlap check: a batch can move several
+/// blocks at once and its intermediate states may overlap. Once every
+/// operation has run, the final layout of each touched date is validated for
+/// valid times and non-overlap, so an overlapping result still rolls back.
+///
 /// # Errors
 ///
-/// Returns any error an individual operation reports; the transaction is
-/// dropped without committing, so no operation in the batch is kept.
+/// Returns any error an individual operation reports, including
+/// [`StoreError::BlockOverlap`] or [`StoreError::InvalidBlockTime`] from the
+/// final layout check; the transaction is dropped without committing, so no
+/// operation in the batch is kept.
 pub fn apply_ops(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
     apply_ops_in(&tx, ops)?;
@@ -275,10 +284,9 @@ pub fn apply_ops_mark_and_event(
 /// One predicate selecting a phase of [`apply_ops_in`].
 type Phase = fn(&UndoOp) -> bool;
 
-/// Phases in application order: restore blocks → tasks, delete blocks → tasks,
-/// then restore/delete held and restore settings.
-const PHASES: [Phase; 7] = [
-    |op| matches!(op, UndoOp::RestoreBlock(_)),
+/// Phases in application order after block restores: task restores, block
+/// deletes, task deletes, held restores, held deletes, then setting restores.
+const PHASES: [Phase; 6] = [
     |op| matches!(op, UndoOp::RestoreTask(_)),
     |op| matches!(op, UndoOp::DeleteBlock(_)),
     |op| matches!(op, UndoOp::DeleteTask(_)),
@@ -288,11 +296,26 @@ const PHASES: [Phase; 7] = [
 ];
 
 /// Applies `ops` in phase order on a connection inside a transaction.
+///
+/// Block restores are written first without overlap checks and their dates are
+/// collected; after every other phase the final layout of each such date is
+/// validated, so the batch cannot commit an overlap the individual writes did
+/// not see.
 fn apply_ops_in(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
+    let mut dates = BTreeSet::new();
+    for op in ops {
+        if let UndoOp::RestoreBlock(block) = op {
+            day_repo::restore_block_unchecked(conn, block)?;
+            dates.insert(block.date);
+        }
+    }
     for in_phase in PHASES {
         for op in ops.iter().filter(|op| in_phase(op)) {
             apply_op(conn, op)?;
         }
+    }
+    for date in dates {
+        day_repo::validate_day_layout(conn, date)?;
     }
     Ok(())
 }
@@ -309,13 +332,8 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
             conn.execute("DELETE FROM tasks WHERE id = ?1", [id.to_string()])?;
             Ok(())
         }
-        UndoOp::RestoreBlock(block) => {
-            if day_repo::block_exists(conn, block.id)? {
-                day_repo::rewrite_block(conn, block)
-            } else {
-                day_repo::write_block(conn, block)
-            }
-        }
+        // Block restores are handled by `apply_ops_in` before the phases.
+        UndoOp::RestoreBlock(_) => Ok(()),
         UndoOp::DeleteBlock(id) => {
             if day_repo::block_exists(conn, *id)? {
                 day_repo::delete_block_in(conn, *id)?;
@@ -702,6 +720,99 @@ mod tests {
 
         assert_eq!(store.all_blocks().unwrap(), vec![b]);
         assert_eq!(store.get(&planned.id).unwrap(), Some(planned));
+    }
+
+    #[test]
+    fn a_block_restore_batch_may_overlap_only_transiently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let day = date(2026, 12, 1);
+        // The re-flowed layout: the first block sits where the second used to
+        // be. Restoring in id order moves the first back onto the second's
+        // current interval before the second has moved away.
+        let first =
+            Block::new(day, 420, 480, BlockKind::Deep, Flexibility::Flexible, ts(1)).unwrap();
+        let second = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(2),
+        )
+        .unwrap();
+        store.insert_block(&first).unwrap();
+        store.insert_block(&second).unwrap();
+
+        let mut first_target = first;
+        first_target.start_min = 540;
+        first_target.end_min = 600;
+        let mut second_target = second;
+        second_target.start_min = 600;
+        second_target.end_min = 660;
+
+        store
+            .apply_ops(&[
+                UndoOp::RestoreBlock(first_target.clone()),
+                UndoOp::RestoreBlock(second_target.clone()),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            store.blocks_for_date(day).unwrap(),
+            vec![first_target, second_target]
+        );
+    }
+
+    #[test]
+    fn an_overlapping_final_block_layout_rolls_the_batch_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let day = date(2026, 12, 1);
+        let first =
+            Block::new(day, 420, 480, BlockKind::Deep, Flexibility::Flexible, ts(1)).unwrap();
+        let second = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(2),
+        )
+        .unwrap();
+        store.insert_block(&first).unwrap();
+        store.insert_block(&second).unwrap();
+
+        let mut first_target = first.clone();
+        first_target.start_min = 540;
+        first_target.end_min = 600;
+        let mut second_target = second.clone();
+        second_target.start_min = 570;
+        second_target.end_min = 630;
+
+        let result = store.apply_ops(&[
+            UndoOp::RestoreBlock(first_target),
+            UndoOp::RestoreBlock(second_target),
+        ]);
+
+        assert!(matches!(result, Err(StoreError::BlockOverlap)));
+        assert_eq!(store.blocks_for_date(day).unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn an_invalid_restored_block_time_rolls_the_batch_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let day = date(2026, 12, 1);
+        let stored = block();
+        store.insert_block(&stored).unwrap();
+        let mut invalid = stored.clone();
+        invalid.end_min = 1441;
+
+        let result = store.apply_ops(&[UndoOp::RestoreBlock(invalid)]);
+
+        assert!(matches!(result, Err(StoreError::InvalidBlockTime)));
+        assert_eq!(store.blocks_for_date(day).unwrap(), vec![stored]);
     }
 
     #[test]
