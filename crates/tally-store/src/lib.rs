@@ -27,6 +27,7 @@ pub mod person_repo;
 pub mod project_repo;
 pub mod settings_repo;
 pub mod task_repo;
+pub mod undo_repo;
 mod vault;
 
 pub use db::{ensure_schema, open};

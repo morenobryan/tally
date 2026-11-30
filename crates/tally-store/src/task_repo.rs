@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use tally_core::{
     Block, BlockId, Event, HeldId, HeldItem, Kind, LocalDate, Person, Priority, Project, ProjectId,
     Section, SectionId, SinkError, State, Task, TaskId, TaskSink, TemplateBlock, Timestamp,
+    UndoEntry, UndoId, UndoOp,
 };
 
 use crate::error::StoreError;
@@ -23,7 +24,7 @@ use crate::person_repo;
 use crate::project_repo;
 use crate::settings_repo;
 use crate::vault::VaultLock;
-use crate::{day_repo, held_repo};
+use crate::{day_repo, held_repo, undo_repo};
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
@@ -461,6 +462,55 @@ impl TaskStore {
     pub fn append(&self, event: &Event) -> Result<(), SinkError> {
         event_repo::append(&self.conn, event).map_err(|error| sink_error(&error))
     }
+
+    /// Appends `entry` to the undo journal as the newest entry.
+    ///
+    /// The store assigns `seq`, clears any entries on the redo side, and
+    /// deletes everything beyond the newest [`undo_repo::UNDO_LIMIT`] entries,
+    /// all in one transaction with the insert.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the journal cannot be written, or
+    /// [`StoreError::Corrupt`] when an operation cannot be serialized.
+    pub fn push_undo(&self, entry: &UndoEntry) -> Result<(), StoreError> {
+        undo_repo::push_undo(&self.conn, entry)
+    }
+
+    /// Returns up to `limit` journal entries, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored entry cannot be decoded,
+    /// and [`StoreError::Sqlite`] when the query fails.
+    pub fn undo_entries(&self, limit: usize) -> Result<Vec<UndoEntry>, StoreError> {
+        undo_repo::undo_entries(&self.conn, limit)
+    }
+
+    /// Moves `id` between the undo and redo sides.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotFound`] when the entry does not exist, and
+    /// [`StoreError::Sqlite`] when the write fails.
+    pub fn mark_undone(&self, id: UndoId, undone: bool) -> Result<(), StoreError> {
+        undo_repo::mark_undone(&self.conn, id, undone)
+    }
+
+    /// Applies every operation in `ops`, in order, in one transaction.
+    ///
+    /// Any failure rolls the whole batch back. Missing rows are no-ops for the
+    /// delete variants, while [`UndoOp::RestoreTask`] and
+    /// [`UndoOp::RestoreBlock`] insert when the row is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when an operation is rejected, such as a restored
+    /// task with an invalid section or a block that would overlap; nothing from
+    /// the batch is kept.
+    pub fn apply_ops(&self, ops: &[UndoOp]) -> Result<(), StoreError> {
+        undo_repo::apply_ops(&self.conn, ops)
+    }
 }
 
 impl TaskSink for TaskStore {
@@ -692,6 +742,25 @@ fn validate_task_section_owner(conn: &Connection, task: &Task) -> Result<(), Sto
         return Err(StoreError::SectionProjectMismatch);
     }
     Ok(())
+}
+
+/// Inserts `task` when it does not exist and rewrites it when it does.
+///
+/// Undo recreates a captured task's deleted row, so this is the one write path
+/// that must choose between insert and rewrite by id. Both branches run the
+/// usual validation, so a restored row cannot bypass the section and plan
+/// invariants.
+pub(crate) fn upsert_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
+    let existing: i64 = conn.query_row(
+        "SELECT count(*) FROM tasks WHERE id = ?1",
+        [task.id.to_string()],
+        |row| row.get(0),
+    )?;
+    if existing == 0 {
+        write_task(conn, task)
+    } else {
+        rewrite_task(conn, task)
+    }
 }
 
 /// Inserts `task` on `conn`, which must already be inside a transaction.

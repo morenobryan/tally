@@ -35,6 +35,16 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stor
     Ok(())
 }
 
+/// Removes `key` when it is present.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the write fails.
+pub(crate) fn clear_setting(conn: &Connection, key: &str) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

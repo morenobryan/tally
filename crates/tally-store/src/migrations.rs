@@ -32,6 +32,13 @@
 //! `activated_at`. A task's planned order is meaningless without a block, and
 //! blocks on the same date may not share a minute; both rules are enforced by
 //! the repository inside its write transactions.
+//!
+//! # Version 4
+//!
+//! Adds the undo journal. Each row stores one entry's typed inverse and forward
+//! operations as JSON, ordered by `seq`; `undone` marks an entry that currently
+//! sits on the redo side. The store prunes entries beyond the newest 50 when a
+//! new one is pushed, so the journal cannot grow without bound.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
@@ -84,5 +91,12 @@ ALTER TABLE tasks ADD COLUMN activated_at TEXT;
 ALTER TABLE tasks ADD COLUMN block_id TEXT REFERENCES blocks(id);
 ALTER TABLE tasks ADD COLUMN planned_order INTEGER;
 CREATE INDEX tasks_block ON tasks(block_id);
+",
+    r"
+CREATE TABLE undo_log (
+  id TEXT PRIMARY KEY, seq INTEGER NOT NULL, at TEXT NOT NULL, label TEXT NOT NULL,
+  undo_json TEXT NOT NULL, redo_json TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX undo_seq ON undo_log(seq DESC);
 ",
 ];

@@ -32,6 +32,33 @@ pub fn insert_held(conn: &Connection, item: &HeldItem) -> Result<(), StoreError>
     Ok(())
 }
 
+/// Inserts `item`, or rewrites every column when the id already exists.
+///
+/// Undo restores a held row that resolution deleted, so this is the one path
+/// that must create or overwrite by id.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the row cannot be written.
+pub(crate) fn upsert_held(conn: &Connection, item: &HeldItem) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO held_items (id, task_id, arrived_at, expires_at, proposed_action, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT(id) DO UPDATE SET task_id = excluded.task_id, \
+         arrived_at = excluded.arrived_at, expires_at = excluded.expires_at, \
+         proposed_action = excluded.proposed_action, created_at = excluded.created_at",
+        params![
+            item.id.to_string(),
+            item.task_id.to_string(),
+            item.arrived_at.to_string(),
+            item.expires_at.to_string(),
+            proposed_action_str(item.proposed_action),
+            item.created_at.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// Returns every held item, ordered by arrival instant, then id.
 ///
 /// # Errors
