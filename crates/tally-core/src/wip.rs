@@ -84,6 +84,20 @@ pub const fn settings_key() -> &'static str {
     "wip_cap"
 }
 
+/// Parses a stored WIP cap, falling back to the default for a missing,
+/// malformed, blank, or out-of-range value.
+///
+/// Startup and undo both use this rule: a stored value written by another
+/// build or edited by hand must never stop Tally from opening or make an undo
+/// restore a cap the domain would refuse.
+#[must_use]
+pub fn parse_stored_cap(stored: Option<&str>) -> WipCap {
+    stored
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .and_then(|value| WipCap::new(value).ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +156,13 @@ mod tests {
     #[test]
     fn settings_key_is_stable() {
         assert_eq!(settings_key(), "wip_cap");
+    }
+
+    #[test]
+    fn stored_cap_parsing_trims_and_falls_back() {
+        assert_eq!(parse_stored_cap(Some(" 12 ")).get(), 12);
+        for stored in [None, Some("0"), Some("33"), Some("abc"), Some("  ")] {
+            assert_eq!(parse_stored_cap(stored), WipCap::default());
+        }
     }
 }

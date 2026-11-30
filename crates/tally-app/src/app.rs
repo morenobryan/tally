@@ -20,8 +20,8 @@ use gpui::{
 };
 use jiff::civil::Weekday;
 use tally_core::{
-    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock, WipCap,
-    settings_key,
+    Command, Controller, ControllerSeed, LocalDate, SystemClock, TaskSink, TemplateBlock,
+    UNDO_LIMIT, parse_stored_cap, settings_key,
 };
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
@@ -165,6 +165,11 @@ pub(crate) struct TallyApp {
     pub(crate) templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     /// A template materialisation failure to report when the Day view opens.
     pub(crate) template_notice: Option<String>,
+    /// Undo/redo feedback, or the error from a refused undo/redo.
+    ///
+    /// This is app-wide because the shortcut works from every screen. The
+    /// visible screen prefers it to its own stale notice.
+    pub(crate) notice: Option<String>,
     /// Shared by the list render and the window setup code on the app thread.
     pub(crate) trace: Rc<RefCell<StartupTrace>>,
 }
@@ -199,6 +204,11 @@ impl TallyApp {
         let templates = store
             .day_templates()
             .map_err(|error| StartupError::from_store(&error))?;
+        // The journal is part of startup state: undo and redo work across
+        // restarts, and a new command still clears the store's redo side.
+        let undo_entries = store
+            .undo_entries(UNDO_LIMIT)
+            .map_err(|error| StartupError::from_store(&error))?;
 
         let index_started = Instant::now();
         let tasks = store
@@ -220,14 +230,17 @@ impl TallyApp {
             .held_items()
             .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
-        // than blocking startup; the default cap keeps the app usable.
-        let cap = parse_stored_cap(
-            store
-                .get_setting(settings_key())
-                .map_err(|error| StartupError::from_store(&error))?,
-        );
+        // than blocking startup; the default cap keeps the app usable. Keep
+        // whether a row existed so undo can remove it again.
+        let stored_cap = store
+            .get_setting(settings_key())
+            .map_err(|error| StartupError::from_store(&error))?;
+        let cap_persisted = stored_cap.is_some();
+        let cap = parse_stored_cap(stored_cap.as_deref());
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries,
+                templates: templates.clone(),
                 tasks,
                 projects,
                 sections,
@@ -235,6 +248,7 @@ impl TallyApp {
                 blocks,
                 held,
                 cap,
+                cap_persisted,
             },
             store,
             Box::new(SystemClock),
@@ -275,11 +289,14 @@ impl TallyApp {
             last_date,
             templates,
             template_notice,
+            notice: None,
             trace: Rc::new(RefCell::new(trace)),
         })
     }
 
     pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        // Filing is a new mutation, so any earlier undo feedback is stale.
+        self.notice = None;
         let controller = self
             .controller
             .as_mut()
@@ -300,6 +317,105 @@ impl TallyApp {
         if let Some(controller) = &self.controller {
             self.view_model.refresh(controller, controller.now());
         }
+    }
+
+    /// Returns whether the journal has an entry that can be undone.
+    #[must_use]
+    pub(crate) fn can_undo(&self) -> bool {
+        self.controller.as_ref().is_some_and(Controller::can_undo)
+    }
+
+    /// Returns whether the journal has an undone entry that can be redone.
+    #[must_use]
+    pub(crate) fn can_redo(&self) -> bool {
+        self.controller.as_ref().is_some_and(Controller::can_redo)
+    }
+
+    /// Returns whether an app-level text editor currently owns the keyboard.
+    ///
+    /// Search focus is tracked by the list view, so it is added there; this
+    /// covers the two editors that live in shared app state.
+    #[must_use]
+    pub(crate) const fn app_text_editor_open(&self) -> bool {
+        self.management.is_open() || self.triage.picker.is_some()
+    }
+
+    /// Drops undo/redo feedback before a new, unrelated message can be shown.
+    pub(crate) fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+
+    /// Undoes the newest journal entry and refreshes every cached screen.
+    ///
+    /// A refusal changes no row and rebuilds nothing; the error joins the
+    /// entry label as a notice. Returns whether an entry was undone.
+    pub(crate) fn undo(&mut self) -> bool {
+        let Some(controller) = self.controller.as_mut() else {
+            return false;
+        };
+        match controller.undo() {
+            Ok(outcome) => {
+                self.notice = Some(format!("undid: {}", outcome.label));
+                self.refresh_after_undo();
+                true
+            }
+            Err(error) => {
+                self.notice = Some(format!("could not undo: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Redoes the oldest undone journal entry and refreshes every screen.
+    ///
+    /// Redo is the mirror of [`undo`](Self::undo): refusals change nothing.
+    pub(crate) fn redo(&mut self) -> bool {
+        let Some(controller) = self.controller.as_mut() else {
+            return false;
+        };
+        match controller.redo() {
+            Ok(outcome) => {
+                self.notice = Some(format!("redid: {}", outcome.label));
+                self.refresh_after_undo();
+                true
+            }
+            Err(error) => {
+                self.notice = Some(format!("could not redo: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Ignores an auto-repeated press or an open text editor, then undoes.
+    ///
+    /// Management names and triage picker filters own their own text keys;
+    /// undo must not fire behind them. The list adds search focus to this gate.
+    pub(crate) fn undo_shortcut(&mut self, repeat: bool) -> bool {
+        if repeat || self.app_text_editor_open() {
+            return false;
+        }
+        self.undo()
+    }
+
+    /// Ignores an auto-repeated press or an open text editor, then redoes.
+    pub(crate) fn redo_shortcut(&mut self, repeat: bool) -> bool {
+        if repeat || self.app_text_editor_open() {
+            return false;
+        }
+        self.redo()
+    }
+
+    /// Rebuilds the list, sidebar, triage queue, and Day timeline after undo.
+    ///
+    /// All four are refreshed because the shortcut is available from every
+    /// screen, and an undo of a plan or held change can affect any of them.
+    fn refresh_after_undo(&mut self) {
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        self.view_model.refresh(controller, controller.now());
+        self.triage.refresh(controller);
+        self.day.refresh(controller);
     }
 
     /// Shows the list, rebuilding its rows.
@@ -397,6 +513,9 @@ impl TallyApp {
         let date_changed = self.last_date != today;
         if date_changed {
             self.last_date = today;
+            // Undo feedback from yesterday no longer describes anything the
+            // person can see; a new day starts without a stale banner.
+            self.notice = None;
             // The rollover runs in every mode, not only Day: a plan left from
             // yesterday would otherwise keep the list's proposals stale.
             if let Err(error) = controller.rollover(today) {
@@ -546,18 +665,6 @@ const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) 
     refreshed || day_stale || expired
 }
 
-/// Reads the stored WIP cap, falling back to the default for a missing,
-/// malformed, blank, or out-of-range value.
-///
-/// Startup must not fail because a setting written by another build or edited
-/// by hand is unusable; the default cap keeps the app usable.
-fn parse_stored_cap(stored: Option<String>) -> WipCap {
-    stored
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .and_then(|value| WipCap::new(value).ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,13 +710,13 @@ mod tests {
             Some("  ".to_owned()),
         ] {
             assert_eq!(
-                parse_stored_cap(stored.clone()),
+                parse_stored_cap(stored.as_deref()),
                 WipCap::default(),
                 "stored value {stored:?} should fall back to the default"
             );
         }
-        assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
-        assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+        assert_eq!(parse_stored_cap(Some("12")).get(), 12);
+        assert_eq!(parse_stored_cap(Some(" 12 ")).get(), 12);
     }
 
     #[test]
@@ -667,6 +774,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -674,6 +783,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -721,6 +831,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -728,6 +840,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(saturday)),
@@ -750,6 +863,8 @@ mod tests {
         let clock = MovableClock::at(day1);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -757,6 +872,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(clock.clone()),
@@ -772,10 +888,12 @@ mod tests {
             last_date: day1,
             templates,
             template_notice: None,
+            notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
         let controller = app.controller.as_ref().unwrap();
         app.day.refresh(controller);
+        app.notice = Some("undid: accept task".to_owned());
 
         let cx = TestAppContext::single();
         let handle = cx.update(|cx| cx.new(|_| app));
@@ -788,6 +906,7 @@ mod tests {
 
         cx.update(|cx| {
             let app = handle.read(cx);
+            assert!(app.notice.is_none(), "a date change clears the notice");
             assert_eq!(app.day.date, day2);
             assert_eq!(app.day.timeline.blocks.len(), 4);
             let controller = app.controller.as_ref().unwrap();
@@ -842,6 +961,8 @@ mod tests {
         let task_id = task.id;
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -849,6 +970,7 @@ mod tests {
                 blocks: vec![block],
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(clock.clone()),
@@ -863,6 +985,7 @@ mod tests {
             last_date: day1,
             templates,
             template_notice: None,
+            notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
         app.refresh_rows();
@@ -913,6 +1036,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -920,6 +1045,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -934,6 +1060,7 @@ mod tests {
             last_date: day,
             templates,
             template_notice: Some("startup template failed".to_owned()),
+            notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
         app.show_day();
@@ -949,6 +1076,8 @@ mod tests {
         let templates = store.day_templates().unwrap();
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -956,6 +1085,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: Vec::new(),
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             store,
             Box::new(FixedClock::at(day)),
@@ -981,6 +1111,7 @@ mod tests {
             last_date: day,
             templates,
             template_notice: Some("startup template failed".to_owned()),
+            notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
         app.show_day();
@@ -1037,6 +1168,8 @@ mod tests {
         let sink = MemSink::seeded(vec![task.clone()], Vec::new()).with_held(vec![expired.clone()]);
         let mut controller = Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks: vec![task],
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1044,6 +1177,7 @@ mod tests {
                 blocks: Vec::new(),
                 held: vec![expired],
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(FixedClock::at(day)),
@@ -1127,6 +1261,7 @@ mod tests {
                 last_date: date(2026, 11, 25),
                 templates: Vec::new(),
                 template_notice: None,
+                notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
             });
             cx.set_global(ShellState {
@@ -1141,6 +1276,479 @@ mod tests {
             panic!("the shell should start with one list window");
         };
         (cx, list)
+    }
+
+    fn stored_controller(dir: &tempfile::TempDir) -> Controller<TaskStore> {
+        stored_controller_with(dir, Vec::new())
+    }
+
+    fn stored_controller_with(dir: &tempfile::TempDir, tasks: Vec<Task>) -> Controller<TaskStore> {
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[3u8; 32]).unwrap();
+        for task in &tasks {
+            store.insert(task).unwrap();
+        }
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    fn list_shell_with(controller: Controller<TaskStore>) -> (TestAppContext, AnyWindowHandle) {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let mut state = TallyApp {
+                controller: Some(controller),
+                view_model: TaskListViewModel::new(),
+                day: DayViewModel::new(),
+                triage: TriageViewModel::new(),
+                management: ManagementViewModel::new(),
+                mode: AppMode::List,
+                last_date: date(2026, 11, 25),
+                templates: Vec::new(),
+                template_notice: None,
+                notice: None,
+                trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+            };
+            state.refresh_rows();
+            if let Some(controller) = state.controller.as_ref() {
+                state.triage.refresh(controller);
+                state.day.refresh(controller);
+            }
+            let app = cx.new(|_| state);
+            cx.set_global(ShellState {
+                app,
+                list: None,
+                shutdown_vault: None,
+            });
+            install_menu(cx, true);
+            show_list(cx);
+        });
+        let [list] = cx.windows()[..] else {
+            panic!("the shell should start with one list window");
+        };
+        (cx, list)
+    }
+
+    #[test]
+    fn undo_shortcut_restores_rows_and_triage_and_names_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = stored_controller(&dir);
+        controller
+            .dispatch(Command::Capture("inbox task".to_owned()))
+            .unwrap();
+        let id = controller.inbox_queue()[0].id;
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert_eq!(app.triage.current, None);
+        });
+
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+            assert_eq!(app.view_model.rows, [id]);
+            assert_eq!(app.view_model.sidebar[0].count, 1, "Inbox badge refreshed");
+            assert_eq!(app.triage.current, Some(id));
+            assert!(app.controller.as_ref().unwrap().can_redo());
+        });
+    }
+
+    #[test]
+    fn redo_shortcut_reapplies_the_entry_and_refreshes_the_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = stored_controller(&dir);
+        controller
+            .dispatch(Command::Capture("inbox task".to_owned()))
+            .unwrap();
+        let id = controller.inbox_queue()[0].id;
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        cx.simulate_keystrokes(list, "cmd-z");
+        cx.simulate_keystrokes(list, "cmd-shift-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("redid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active
+            );
+            assert_eq!(app.view_model.rows, [id]);
+            assert_eq!(app.triage.current, None);
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert!(!app.controller.as_ref().unwrap().can_redo());
+        });
+    }
+
+    #[test]
+    fn undo_refreshes_the_day_timeline_for_a_completed_planned_task() {
+        let day = date(2026, 11, 25);
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[4u8; 32]).unwrap();
+        let block = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        let block_id = block.id;
+        let mut task = Task::new("planned task", ts(1)).unwrap();
+        task.state = State::Active;
+        task.kind = tally_core::Kind::Deep;
+        task.estimate_min = Some(30);
+        task.plan(Some(block_id), Some(0), ts(1));
+        let id = task.id;
+        store.insert_block(&block).unwrap();
+        store.insert(&task).unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(FixedClock::at(day)),
+        );
+        controller.dispatch(Command::Complete(id)).unwrap();
+        let (cx, _) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        assert!(cx.update(|cx| {
+            app.read(cx).day.timeline.blocks[0]
+                .items
+                .iter()
+                .all(|item| item.task_id != id)
+        }));
+
+        assert!(cx.update(|cx| app.update(cx, |app, _| app.undo())));
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().block_id,
+                Some(block_id)
+            );
+            assert!(
+                app.day.timeline.blocks[0]
+                    .items
+                    .iter()
+                    .any(|item| item.task_id == id),
+                "the Day timeline is rebuilt, not just the list"
+            );
+        });
+    }
+
+    #[test]
+    fn repeated_or_empty_undo_changes_nothing_and_reports_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (cx, _) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        let repeated = cx.update(|cx| app.update(cx, |app, _| app.undo_shortcut(true)));
+        assert!(!repeated);
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.notice.is_none(), "a repeated press is silently ignored");
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active
+            );
+        });
+
+        assert!(cx.update(|cx| app.update(cx, |app, _| app.undo_shortcut(false))));
+        assert!(!cx.update(|cx| app.update(cx, |app, _| app.undo_shortcut(false))));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.notice.as_deref(),
+                Some("could not undo: there is nothing to undo")
+            );
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+        });
+    }
+
+    #[test]
+    fn undo_and_redo_menu_actions_follow_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+
+        assert!(cx.update(|cx| cx.is_action_available(&Undo)));
+        assert!(!cx.update(|cx| cx.is_action_available(&Redo)));
+
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        assert!(
+            !cx.update(|cx| cx.is_action_available(&Undo)),
+            "an emptied undo side greys out Undo"
+        );
+        assert!(
+            cx.update(|cx| cx.is_action_available(&Redo)),
+            "the undone entry enables Redo"
+        );
+    }
+
+    #[test]
+    fn undo_is_ignored_while_search_management_or_a_triage_picker_has_text_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Task::new("first", ts(1)).unwrap();
+        let second = Task::new("second", ts(2)).unwrap();
+        let first_id = first.id;
+        let second_id = second.id;
+        let mut controller = stored_controller_with(&dir, vec![first, second]);
+        controller.dispatch(Command::Accept(first_id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        // Search field.
+        cx.simulate_keystrokes(list, "cmd-k");
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "escape");
+
+        // Management name field.
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| view.open_projects(cx))
+                .unwrap();
+        });
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "escape");
+
+        // Triage picker filter.
+        cx.simulate_keystrokes(list, "tab");
+        cx.simulate_keystrokes(list, "p");
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller
+                    .as_ref()
+                    .unwrap()
+                    .get(first_id)
+                    .unwrap()
+                    .state,
+                State::Active,
+                "undo must not fire behind an active text editor"
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert!(app.notice.is_none());
+            assert_eq!(app.triage.current, Some(second_id));
+            assert!(
+                app.triage.picker.is_some(),
+                "the test must still be in the picker context"
+            );
+        });
+    }
+
+    #[test]
+    fn capture_overlay_exposes_undo_and_redo_and_forwards_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let (events, _receiver) = async_channel::unbounded();
+        let overlay = cx.update(|cx| {
+            let app = cx.global::<ShellState>().app.clone();
+            open_overlay(cx, &app, &events).expect("the capture overlay should open")
+        });
+
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        assert!(cx.update(|cx| cx.is_action_available(&Undo)));
+
+        cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.is_action_available(&Undo)),
+            "the overlay must expose Undo while the journal can undo"
+        );
+
+        // A non-empty draft owns the undo keys.
+        cx.simulate_input(overlay.into(), "draft");
+        cx.simulate_keystrokes(overlay.into(), "cmd-z");
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(
+                app.notice.is_none(),
+                "undo must not fire while the overlay has text"
+            );
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+        });
+        assert!(!cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+
+        // Clearing the draft hands the action back to Tally.
+        cx.simulate_keystrokes(
+            overlay.into(),
+            "backspace backspace backspace backspace backspace",
+        );
+        assert!(cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(overlay.into(), "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+        });
+        cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, _| {
+                    window.refresh();
+                    window.activate_window();
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| {
+                overlay
+                    .update(cx, |_, window, cx| window.is_action_available(&Redo, cx))
+                    .unwrap()
+            }),
+            "the overlay menu follows the undo journal after an action"
+        );
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.refresh()).unwrap();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| {
+            list.update(cx, |_, window, cx| window.is_action_available(&Redo, cx))
+                .unwrap()
+        }));
+    }
+
+    #[test]
+    fn non_undo_mutations_and_mouse_actions_clear_stale_undo_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        // Row click.
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| view.select(id, cx)).unwrap();
+        });
+        assert!(cx.update(|cx| app.read(cx).notice.is_none()));
+
+        // Sidebar filter.
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| {
+                view.select_sidebar(crate::view_model::SidebarKind::All, cx);
+            })
+            .unwrap();
+        });
+        assert!(cx.update(|cx| app.read(cx).notice.is_none()));
+
+        // Management submit: the newer inline error must not be masked.
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| view.open_projects(cx))
+                .unwrap();
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| view.submit_management(cx))
+                .unwrap();
+        });
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.notice.is_none());
+            assert!(
+                app.management.error().is_some(),
+                "the newer management error owns the banner"
+            );
+        });
     }
 
     #[test]
@@ -1183,6 +1791,71 @@ mod tests {
             cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
             AppMode::List
         );
+    }
+
+    #[test]
+    fn opening_day_from_search_focus_leaves_undo_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let view = list.downcast::<TaskListView>().expect("list window");
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+
+        // Type into the search field, then switch screens with the menu
+        // shortcut instead of the sidebar (which resets the flag itself).
+        cx.simulate_keystrokes(list, "cmd-k");
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        assert_eq!(
+            cx.update(|cx| app.read(cx).mode),
+            AppMode::Day,
+            "the test must be on the Day screen"
+        );
+        assert!(
+            cx.update(|cx| {
+                view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                    .unwrap()
+            }),
+            "stale search focus must not grey out Undo on Day"
+        );
+
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+        });
+    }
+
+    #[test]
+    fn show_day_clears_a_stale_undo_notice_before_showing_a_template_error() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+                app.template_notice = Some("template failed".to_owned());
+            });
+        });
+
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.notice.is_none(), "Show Day clears stale undo feedback");
+            assert_eq!(app.day.notice.as_deref(), Some("template failed"));
+        });
     }
 
     #[test]
@@ -1283,6 +1956,10 @@ actions!(
         ShowDay,
         #[derive(Eq)]
         Capture,
+        #[derive(Eq)]
+        Undo,
+        #[derive(Eq)]
+        Redo,
         #[derive(Eq)]
         Quit
     ]
@@ -1388,6 +2065,9 @@ fn show_list(cx: &mut App) {
 fn show_day(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
     app.update(cx, |app, cx| {
+        // A template failure replaces this banner; do not let stale undo
+        // feedback mask it before materialisation runs.
+        app.clear_notice();
         app.show_day();
         cx.notify();
     });
@@ -1551,8 +2231,13 @@ fn install_menu(cx: &mut App, live: bool) {
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
             KeyBinding::new("cmd-2", ShowDay, None),
+            KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("cmd-shift-z", Redo, None),
         ]);
         items.extend([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
             MenuItem::action("Show List", ShowList),
             MenuItem::action("Show Day", ShowDay),
             MenuItem::action("Capture…", Capture),

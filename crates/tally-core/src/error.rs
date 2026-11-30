@@ -151,6 +151,14 @@ pub enum DomainError {
     #[error("no task with id {0}")]
     NotFound(TaskId),
 
+    /// There is no journal entry left to undo.
+    #[error("there is nothing to undo")]
+    NothingToUndo,
+
+    /// There is no undone journal entry to redo.
+    #[error("there is nothing to redo")]
+    NothingToRedo,
+
     /// The persistence port failed the write.
     #[error("could not persist the change: {0}")]
     Persistence(#[from] SinkError),

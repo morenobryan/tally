@@ -362,6 +362,8 @@ mod tests {
         let sink = MemSink::seeded(tasks.clone(), blocks.clone()).with_held(held.clone());
         Controller::new(
             ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
                 tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -369,6 +371,7 @@ mod tests {
                 blocks,
                 held,
                 cap: WipCap::default(),
+                cap_persisted: false,
             },
             sink,
             Box::new(clock),

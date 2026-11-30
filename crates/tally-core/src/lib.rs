@@ -29,6 +29,7 @@ pub mod query;
 pub mod search;
 pub mod task;
 pub mod time;
+pub mod undo;
 pub mod wip;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -36,7 +37,7 @@ pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
-pub use controller::{Change, Command, Controller, ControllerSeed};
+pub use controller::{Change, Command, Controller, ControllerSeed, UndoOutcome};
 pub use day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
     blocks_overlap, default_template,
@@ -56,7 +57,8 @@ pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp};
-pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, settings_key, started_count};
+pub use undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
+pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, parse_stored_cap, settings_key, started_count};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
