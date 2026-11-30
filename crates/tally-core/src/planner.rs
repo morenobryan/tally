@@ -490,6 +490,48 @@ pub fn next_fit<S: BuildHasher>(
     })
 }
 
+/// Returns the earliest free interval of `duration` minutes on `date`.
+///
+/// Only blocks on `date` occupy time; a block on another date is ignored.
+/// Occupied time is counted over the whole day, not just the planning window,
+/// but a returned slot always lies within 07:00–21:00. Gaps are half-open, so a
+/// block ending at 09:00 leaves 09:00 free. `duration` must be positive; a
+/// zero-minute request has no representable block and returns [`None`].
+///
+/// The search is deterministic: occupied blocks are ordered by start, end, and
+/// id, and the first gap that fits is returned. Callers moving one block should
+/// omit that block from `blocks` so it does not occupy its own destination.
+#[must_use]
+pub fn find_slot(blocks: &[Block], duration: u16, date: LocalDate) -> Option<(u16, u16)> {
+    const WINDOW_START: u16 = 7 * 60;
+    const WINDOW_END: u16 = 21 * 60;
+
+    if duration == 0 {
+        return None;
+    }
+    let mut occupied: Vec<&Block> = blocks.iter().filter(|block| block.date == date).collect();
+    occupied.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+
+    let mut candidate = WINDOW_START;
+    for block in occupied {
+        if block.end_min <= candidate {
+            continue;
+        }
+        if block.start_min >= candidate {
+            let end = candidate.checked_add(duration)?;
+            if end <= block.start_min.min(WINDOW_END) {
+                return Some((candidate, end));
+            }
+        }
+        candidate = candidate.max(block.end_min);
+        if candidate >= WINDOW_END {
+            return None;
+        }
+    }
+    let end = candidate.checked_add(duration)?;
+    (end <= WINDOW_END).then_some((candidate, end))
+}
+
 /// Returns the minutes `task` is planned to take.
 ///
 /// An explicit `Some(0)` counts as a zero-minute task; only `None` falls back
@@ -1569,6 +1611,55 @@ mod tests {
         let mut used_min = HashMap::new();
         used_min.insert(block.id, u16::MAX);
         assert_eq!(next_fit(&[block], &deep_task(1), TODAY, &used_min), None);
+    }
+
+    #[test]
+    fn find_slot_skips_occupied_time() {
+        let morning = block_at(540, 600, BlockKind::Deep);
+        let late_morning = block_at(660, 720, BlockKind::Deep);
+        assert_eq!(
+            find_slot(&[morning, late_morning], 60, TODAY),
+            Some((420, 480))
+        );
+    }
+
+    #[test]
+    fn find_slot_returns_the_earliest_gap_after_a_partial_block() {
+        let early = block_at(400, 450, BlockKind::Deep);
+        let later = block_at(480, 540, BlockKind::Deep);
+        assert_eq!(find_slot(&[early, later], 30, TODAY), Some((450, 480)));
+    }
+
+    #[test]
+    fn find_slot_stops_at_the_evening_boundary() {
+        let full = block_at(420, 1260, BlockKind::Deep);
+        assert_eq!(find_slot(&[full], 60, TODAY), None);
+
+        let almost = block_at(420, 1200, BlockKind::Deep);
+        assert_eq!(find_slot(&[almost], 60, TODAY), Some((1200, 1260)));
+        assert_eq!(
+            find_slot(&[block_at(420, 1201, BlockKind::Deep)], 60, TODAY),
+            None
+        );
+    }
+
+    #[test]
+    fn find_slot_ignores_blocks_on_other_dates() {
+        let tomorrow = Block::new(
+            TODAY.saturating_add(1_i64.days()),
+            420,
+            1260,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        assert_eq!(find_slot(&[tomorrow], 60, TODAY), Some((420, 480)));
+    }
+
+    #[test]
+    fn find_slot_returns_none_for_a_zero_length_request() {
+        assert_eq!(find_slot(&[], 0, TODAY), None);
     }
 
     fn proposal_task_strategy() -> impl Strategy<Value = Task> {

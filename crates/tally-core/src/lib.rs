@@ -49,8 +49,8 @@ pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_ho
 pub use ids::TaskId;
 pub use index::TaskIndex;
 pub use planner::{
-    BlockProposal, DayProposal, ProposalItem, ScoredTask, explain, next_fit, propose, score_task,
-    sort_key, task_fits,
+    BlockProposal, DayProposal, ProposalItem, ScoredTask, explain, find_slot, next_fit, propose,
+    score_task, sort_key, task_fits,
 };
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;

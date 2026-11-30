@@ -120,6 +120,8 @@ pub enum Command {
     },
     /// Delete a block that holds no planned tasks.
     DeleteBlock(BlockId),
+    /// Move every flexible block on `date` into its earliest free slot.
+    ReflowDay(LocalDate),
     /// Create a project.
     CreateProject {
         /// Name, trimmed by the domain; internal whitespace is refused.
@@ -213,6 +215,7 @@ impl fmt::Debug for Command {
                 .field("end_min", end_min)
                 .finish(),
             Self::DeleteBlock(block) => f.debug_tuple("DeleteBlock").field(block).finish(),
+            Self::ReflowDay(date) => f.debug_struct("ReflowDay").field("date", date).finish(),
             Self::CreateProject { .. } => f.write_str("CreateProject(<redacted>)"),
             Self::ArchiveProject(id) => f.debug_tuple("ArchiveProject").field(id).finish(),
             Self::CreateSection { project, .. } => f
@@ -262,6 +265,14 @@ pub enum Change {
     BlockMoved(BlockId),
     /// A block was deleted.
     BlockDeleted(BlockId),
+    /// A day's flexible blocks were re-flowed into free time.
+    DayReflowed {
+        /// Day that was re-flowed.
+        date: LocalDate,
+        /// Explanation when at least one flexible block had no free slot and
+        /// stayed where it was.
+        notice: Option<&'static str>,
+    },
     /// A task entered the held lane.
     Held(HeldId),
     /// A held item was resolved.
@@ -458,13 +469,23 @@ impl<S: TaskSink> Controller<S> {
         let now = self.now();
         match cmd {
             Command::Capture(input) => self.capture(&input, now),
-            Command::Complete(id) => self.transition(
-                id,
-                now,
-                EventKind::Completed,
-                Change::Completed(id),
-                Task::complete,
-            ),
+            Command::Complete(id) => {
+                let day = self.block_date(id);
+                let change = self.transition(
+                    id,
+                    now,
+                    EventKind::Completed,
+                    Change::Completed(id),
+                    Task::complete,
+                )?;
+                // Completing a planned task can free room. Re-flowing is a
+                // convenience after the completion is already durable, so a
+                // block failure here never turns a completed task into an error.
+                if let Some(date) = day {
+                    let _ = self.reflow_day(date);
+                }
+                Ok(change)
+            }
             Command::Drop(id) => self.transition(
                 id,
                 now,
@@ -519,6 +540,13 @@ impl<S: TaskSink> Controller<S> {
                 end_min,
             } => self.move_block(block, start_min, end_min, now),
             Command::DeleteBlock(block) => self.delete_block(block, now),
+            Command::ReflowDay(date) => {
+                let (_, stranded) = self.reflow_day_report(date)?;
+                Ok(Change::DayReflowed {
+                    date,
+                    notice: stranded.then_some(REFLOW_NOTICE),
+                })
+            }
             Command::CreateProject { name } => self.create_project(&name, now),
             Command::ArchiveProject(id) => self.archive_project(id, now),
             Command::CreateSection { project, name } => self.create_section(project, &name, now),
@@ -1033,6 +1061,126 @@ impl<S: TaskSink> Controller<S> {
             *slot = moved;
         }
         Ok(Change::BlockMoved(id))
+    }
+
+    /// Re-flows the flexible blocks on `date` into their earliest free slots.
+    ///
+    /// Flexible blocks are visited in start, end, and id order. Each one moves
+    /// to the first 07:00–21:00 gap of its own length that overlaps neither a
+    /// committed block, nor a flexible block already moved by this pass, nor a
+    /// flexible block still waiting to move. A block already in that slot stays
+    /// put. When no slot exists the block stays where it is and the command's
+    /// [`Change::DayReflowed`] carries a notice.
+    ///
+    /// Moving a block never touches the tasks planned into it: `block_id` and
+    /// `planned_order` are unchanged, and proposals are recomputed on read.
+    /// Every move is one atomic block write plus one [`EventKind::BlockMoved`].
+    /// A day with no moves writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::BlocksOverlap`] when the precomputed target layout
+    /// would overlap, before any write happens, and [`DomainError::Persistence`]
+    /// when the sink rejects a move. A failure partway through leaves the moves
+    /// already written applied, both in the store and in memory.
+    pub fn reflow_day(&mut self, date: LocalDate) -> Result<Vec<BlockId>, DomainError> {
+        let (moved, _) = self.reflow_day_report(date)?;
+        Ok(moved)
+    }
+
+    /// Re-flows `date` and also reports whether any block was stranded.
+    fn reflow_day_report(&mut self, date: LocalDate) -> Result<(Vec<BlockId>, bool), DomainError> {
+        let now = self.now();
+        let mut flexible: Vec<Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date == date && block.flexibility == Flexibility::Flexible)
+            .cloned()
+            .collect();
+        if flexible.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        flexible.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+
+        // The working layout starts at every block's current interval. As each
+        // flexible block is placed, its entry moves to the target slot, so later
+        // blocks see the earlier moves and cannot land on top of them.
+        let mut layout: Vec<Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date == date)
+            .cloned()
+            .collect();
+        let mut plans: Vec<(BlockId, u16, u16)> = Vec::new();
+        let mut stranded = false;
+        for block in &flexible {
+            let others: Vec<Block> = layout
+                .iter()
+                .filter(|other| other.id != block.id)
+                .cloned()
+                .collect();
+            let Some((start, end)) = planner::find_slot(&others, block.duration_min(), date) else {
+                stranded = true;
+                continue;
+            };
+            if (start, end) == (block.start_min, block.end_min) {
+                continue;
+            }
+            let Some(slot) = layout.iter_mut().find(|other| other.id == block.id) else {
+                continue;
+            };
+            slot.set_times(start, end)?;
+            plans.push((block.id, start, end));
+        }
+
+        // Precomputed targets must not collide anywhere in the day. Block writes
+        // are sequential, so this is the only point where a partial re-flow can
+        // be avoided on a layout error.
+        for (index, block) in layout.iter().enumerate() {
+            if layout
+                .iter()
+                .skip(index + 1)
+                .any(|other| crate::day::blocks_overlap(block, other))
+            {
+                return Err(DomainError::BlocksOverlap);
+            }
+        }
+
+        let mut moved = Vec::with_capacity(plans.len());
+        for (id, start, end) in plans {
+            let current = self
+                .blocks
+                .iter()
+                .find(|block| block.id == id)
+                .cloned()
+                .ok_or(DomainError::BlockNotFound(id))?;
+            let before = entity_snapshot(&current);
+            let mut updated = current;
+            updated.set_times(start, end)?;
+            let event = entity_event(
+                EventKind::BlockMoved,
+                now,
+                Some(before),
+                Some(entity_snapshot(&updated)),
+            );
+            self.sink
+                .commit_block(&updated, &event)
+                .map_err(block_failure)?;
+            if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+                *slot = updated;
+            }
+            moved.push(id);
+        }
+        Ok((moved, stranded))
+    }
+
+    /// Returns the date of the block `task_id` is planned into, if any.
+    fn block_date(&self, task_id: TaskId) -> Option<LocalDate> {
+        let block_id = self.index.get(task_id)?.block_id?;
+        self.blocks
+            .iter()
+            .find(|block| block.id == block_id)
+            .map(|block| block.date)
     }
 
     fn delete_block(&mut self, id: BlockId, now: Timestamp) -> Result<Change, DomainError> {
@@ -1638,6 +1786,9 @@ impl<S: TaskSink> Controller<S> {
     }
 }
 
+/// Notice returned when a flexible block had no free slot during re-flow.
+const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
+
 /// The fields [`Command::CreateBlock`] carries, grouped for the handler.
 #[derive(Clone, Copy)]
 struct NewBlock {
@@ -1724,8 +1875,9 @@ mod tests {
     use crate::{
         Block, BlockId, BlockKind, Change, Command, Controller, ControllerSeed, DomainError,
         EventKind, Flexibility, Kind, Person, Priority, Project, ProjectId, Query, Section,
-        SectionId, State, Task, TaskId, WipCap, settings_key,
+        SectionId, State, Task, TaskId, WipCap, blocks_overlap, settings_key,
     };
+    use proptest::prelude::*;
 
     /// A fake clock whose instant can be moved while a controller borrows it.
     #[derive(Debug, Clone)]
@@ -1913,6 +2065,18 @@ mod tests {
             end_min,
             kind,
             Flexibility::Committed,
+            test_clock().now,
+        )
+        .unwrap()
+    }
+
+    fn flexible_block_on(day: LocalDate, start_min: u16, end_min: u16, kind: BlockKind) -> Block {
+        Block::new(
+            day,
+            start_min,
+            end_min,
+            kind,
+            Flexibility::Flexible,
             test_clock().now,
         )
         .unwrap()
@@ -3601,6 +3765,246 @@ mod tests {
             c.dispatch(Command::AcceptBlock(ghost)),
             Err(DomainError::BlockNotFound(ghost))
         );
+    }
+
+    #[test]
+    fn reflow_moves_only_flexible_blocks_and_logs_one_event() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed.clone(), flexible.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::ReflowDay(day)).unwrap(),
+            Change::DayReflowed {
+                date: day,
+                notice: None
+            }
+        );
+
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 2);
+        let committed_after = blocks
+            .iter()
+            .find(|block| block.id == committed.id)
+            .unwrap();
+        assert_eq!(
+            (committed_after.start_min, committed_after.end_min),
+            (540, 600)
+        );
+        let moved = blocks.iter().find(|block| block.id == flexible.id).unwrap();
+        assert_eq!((moved.start_min, moved.end_min), (420, 480));
+        assert_eq!(c.sink().block(flexible.id).unwrap().start_min, 420);
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::BlockMoved);
+        assert_eq!(events[0].before.as_ref().unwrap()["start_min"], 660);
+        assert_eq!(events[0].after.as_ref().unwrap()["start_min"], 420);
+    }
+
+    #[test]
+    fn reflow_processes_blocks_in_start_order_without_overlapping_them() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 600, 660, BlockKind::Deep);
+        let first = flexible_block_on(day, 720, 780, BlockKind::Admin);
+        let second = flexible_block_on(day, 900, 960, BlockKind::Reactive);
+        let mut c =
+            controller_with_blocks(Vec::new(), vec![committed, first.clone(), second.clone()]);
+
+        let moved = c.reflow_day(day).unwrap();
+        assert_eq!(moved, vec![first.id, second.id]);
+
+        let blocks = c.blocks(day);
+        let first_after = blocks.iter().find(|block| block.id == first.id).unwrap();
+        assert_eq!((first_after.start_min, first_after.end_min), (420, 480));
+        let second_after = blocks.iter().find(|block| block.id == second.id).unwrap();
+        assert_eq!((second_after.start_min, second_after.end_min), (480, 540));
+        for (index, block) in blocks.iter().enumerate() {
+            for other in blocks.iter().skip(index + 1) {
+                assert!(!blocks_overlap(block, other));
+            }
+        }
+        assert_eq!(c.sink().events().len(), 2);
+    }
+
+    #[test]
+    fn reflow_day_returns_only_the_ids_it_moved() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed, flexible.clone()]);
+
+        assert_eq!(c.reflow_day(day).unwrap(), vec![flexible.id]);
+        assert_eq!(c.reflow_day(day).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn reflow_keeps_a_moved_blocks_tasks_in_place() {
+        let day = date(2026, 11, 25);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Admin);
+        planned.block_id = Some(flexible.id);
+        planned.planned_order = Some(3);
+        let mut c = controller_with_blocks(vec![planned.clone()], vec![flexible.clone()]);
+
+        c.dispatch(Command::ReflowDay(day)).unwrap();
+
+        let task = c.get(planned.id).unwrap();
+        assert_eq!(task.block_id, Some(flexible.id));
+        assert_eq!(task.planned_order, Some(3));
+        assert_eq!(
+            c.sink().stored(planned.id).unwrap().block_id,
+            Some(flexible.id)
+        );
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::BlockMoved);
+    }
+
+    #[test]
+    fn reflow_leaves_a_block_without_a_free_slot_and_reports_it() {
+        let day = date(2026, 11, 25);
+        let full = block_on(day, 420, 1260, BlockKind::Admin);
+        let stranded = flexible_block_on(day, 0, 60, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![full, stranded.clone()]);
+
+        let change = c.dispatch(Command::ReflowDay(day)).unwrap();
+        assert!(matches!(
+            change,
+            Change::DayReflowed {
+                date,
+                notice: Some(_)
+            } if date == day
+        ));
+        let after = c.blocks(day);
+        let stranded_after = after.iter().find(|block| block.id == stranded.id).unwrap();
+        assert_eq!((stranded_after.start_min, stranded_after.end_min), (0, 60));
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn reflow_without_flexible_blocks_is_a_no_op() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 660, 720, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![committed.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::ReflowDay(day)).unwrap(),
+            Change::DayReflowed {
+                date: day,
+                notice: None
+            }
+        );
+        let after = c.blocks(day);
+        assert_eq!(
+            (after[0].start_min, after[0].end_min),
+            (committed.start_min, committed.end_min)
+        );
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn completing_a_planned_task_reflows_the_days_flexible_blocks() {
+        let day = date(2026, 11, 25);
+        let committed = block_on(day, 540, 600, BlockKind::Deep);
+        let flexible = flexible_block_on(day, 660, 720, BlockKind::Admin);
+        let mut planned = active_candidate("planned", Priority::P1, Kind::Deep);
+        planned.estimate_min = Some(45);
+        planned.block_id = Some(committed.id);
+        planned.planned_order = Some(0);
+        let mut c = controller_with_blocks(
+            vec![planned.clone()],
+            vec![committed.clone(), flexible.clone()],
+        );
+
+        c.dispatch(Command::Complete(planned.id)).unwrap();
+
+        let blocks = c.blocks(day);
+        let committed_after = blocks
+            .iter()
+            .find(|block| block.id == committed.id)
+            .unwrap();
+        assert_eq!(
+            (committed_after.start_min, committed_after.end_min),
+            (540, 600)
+        );
+        let flexible_after = blocks.iter().find(|block| block.id == flexible.id).unwrap();
+        assert_eq!(
+            (flexible_after.start_min, flexible_after.end_min),
+            (420, 480)
+        );
+        let kinds: Vec<EventKind> = c.sink().events().iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, vec![EventKind::Completed, EventKind::BlockMoved]);
+    }
+
+    fn reflow_block_strategy() -> impl Strategy<Value = Vec<Block>> {
+        prop::collection::vec(
+            (0_u16..1400, 1_u16..40, any::<bool>()).prop_map(|(start_min, length, flexible)| {
+                let flexibility = if flexible {
+                    Flexibility::Flexible
+                } else {
+                    Flexibility::Committed
+                };
+                Block::new(
+                    test_clock().date,
+                    start_min,
+                    start_min + length,
+                    BlockKind::Admin,
+                    flexibility,
+                    test_clock().now,
+                )
+                .unwrap()
+            }),
+            0..6,
+        )
+        .prop_filter("blocks must not overlap", |blocks| {
+            blocks.iter().enumerate().all(|(index, block)| {
+                blocks
+                    .iter()
+                    .skip(index + 1)
+                    .all(|other| !blocks_overlap(block, other))
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn reflow_never_overlaps_or_moves_committed(blocks in reflow_block_strategy()) {
+            let day = test_clock().date;
+            let committed: Vec<(BlockId, u16, u16)> = blocks
+                .iter()
+                .filter(|block| block.flexibility == Flexibility::Committed)
+                .map(|block| (block.id, block.start_min, block.end_min))
+                .collect();
+            let flexible: Vec<BlockId> = blocks
+                .iter()
+                .filter(|block| block.flexibility == Flexibility::Flexible)
+                .map(|block| block.id)
+                .collect();
+            let durations: Vec<(BlockId, u16)> = blocks
+                .iter()
+                .map(|block| (block.id, block.duration_min()))
+                .collect();
+
+            let mut c = controller_with_blocks(Vec::new(), blocks);
+            let moved = c.reflow_day(day).unwrap();
+            prop_assert!(moved.iter().all(|id| flexible.contains(id)));
+
+            let after = c.blocks(day);
+            for (index, block) in after.iter().enumerate() {
+                for other in after.iter().skip(index + 1) {
+                    prop_assert!(!blocks_overlap(block, other));
+                }
+            }
+            for (id, start, end) in committed {
+                let block = after.iter().find(|block| block.id == id).unwrap();
+                prop_assert_eq!((block.start_min, block.end_min), (start, end));
+            }
+            for (id, duration) in durations {
+                let block = after.iter().find(|block| block.id == id).unwrap();
+                prop_assert_eq!(block.duration_min(), duration);
+            }
+        }
     }
 
     #[test]
