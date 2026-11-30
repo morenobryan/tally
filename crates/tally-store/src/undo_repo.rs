@@ -8,10 +8,10 @@
 
 use rusqlite::{Connection, Row, params};
 
-use tally_core::{UndoEntry, UndoId, UndoOp};
+use tally_core::{Event, UndoEntry, UndoId, UndoOp};
 
 use crate::error::StoreError;
-use crate::{day_repo, held_repo, settings_repo, task_repo};
+use crate::{day_repo, event_repo, held_repo, settings_repo, task_repo};
 
 /// Number of journal entries kept across restarts.
 pub const UNDO_LIMIT: usize = 50;
@@ -52,16 +52,47 @@ impl RawEntry {
 /// Returns [`StoreError::Corrupt`] when an operation cannot be serialized, and
 /// [`StoreError::Sqlite`] when any statement fails; nothing is kept.
 pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let stored = insert_entry(&tx, entry)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// Pushes `entry` and appends `event` as one transaction.
+///
+/// The caller supplies the `Undone`/`Redone` audit event; the journal row and
+/// the event land together, so the log cannot disagree with the journal.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Corrupt`] when an operation cannot be serialized, and
+/// [`StoreError::Sqlite`] when the journal or event write fails, including a
+/// duplicate event id; nothing is kept.
+pub fn commit_undo(
+    conn: &mut Connection,
+    entry: &UndoEntry,
+    event: &Event,
+) -> Result<UndoEntry, StoreError> {
+    let tx = conn.transaction()?;
+    let stored = insert_entry(&tx, entry)?;
+    event_repo::append(&tx, event)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// Writes `entry` into the journal on a connection inside a transaction.
+///
+/// Assigns `seq`, clears the redo side, inserts, and prunes.
+fn insert_entry(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, StoreError> {
     let undo_json = encode_ops(&entry.undo_ops, "undo_json")?;
     let redo_json = encode_ops(&entry.redo_ops, "redo_json")?;
-    let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM undo_log WHERE undone <> 0", [])?;
-    let seq: i64 = tx.query_row(
+    conn.execute("DELETE FROM undo_log WHERE undone <> 0", [])?;
+    let seq: i64 = conn.query_row(
         "SELECT COALESCE(MAX(seq), 0) + 1 FROM undo_log",
         [],
         |row| row.get(0),
     )?;
-    tx.execute(
+    conn.execute(
         "INSERT INTO undo_log (id, seq, at, label, undo_json, redo_json, undone) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
@@ -74,8 +105,7 @@ pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, Stor
             i64::from(entry.undone),
         ],
     )?;
-    prune(&tx)?;
-    tx.commit()?;
+    prune(conn)?;
     let mut stored = entry.clone();
     stored.seq = seq;
     Ok(stored)
@@ -83,37 +113,44 @@ pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, Stor
 
 /// Returns up to `limit` decodable journal entries, newest first.
 ///
-/// A row that cannot be decoded is skipped and reported on stderr, so one stale
-/// entry cannot make the rest of the journal unreadable. The limit applies to
-/// the entries actually returned.
+/// A row that cannot be decoded is deleted in the same read transaction and
+/// reported on stderr, so it cannot take a prune slot or break LIFO; the rest
+/// of the journal stays readable. The limit applies to the entries returned.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::Sqlite`] when the query or row read fails.
+/// Returns [`StoreError::Sqlite`] when the query, cleanup, or commit fails.
 pub fn undo_entries(conn: &Connection, limit: usize) -> Result<Vec<UndoEntry>, StoreError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
-        "SELECT id, seq, at, label, undo_json, redo_json, undone FROM undo_log \
-         ORDER BY seq DESC",
-    )?;
-    let rows = stmt.query_map([], RawEntry::from_row)?;
+    let tx = conn.unchecked_transaction()?;
+    let raw_rows = {
+        let mut stmt = tx.prepare(
+            "SELECT id, seq, at, label, undo_json, redo_json, undone FROM undo_log \
+             ORDER BY seq DESC",
+        )?;
+        let rows = stmt.query_map([], RawEntry::from_row)?;
+        let mut batch = Vec::new();
+        for row in rows {
+            batch.push(row?);
+        }
+        batch
+    };
     let mut entries = Vec::new();
-    for row in rows {
-        let raw = row?;
+    for raw in raw_rows {
         let id = raw.id.clone();
         let seq = raw.seq;
         match decode_entry(raw) {
             Ok(entry) => entries.push(entry),
             Err(error) => {
-                eprintln!("tally-store: skipping undecodable undo entry {id} (seq {seq}): {error}");
+                eprintln!("tally-store: deleting undecodable undo entry {id} (seq {seq}): {error}");
+                tx.execute("DELETE FROM undo_log WHERE id = ?1", [&id])?;
             }
         }
-        if entries.len() == limit {
-            break;
-        }
     }
+    tx.commit()?;
+    entries.truncate(limit);
     Ok(entries)
 }
 
@@ -290,8 +327,8 @@ mod tests {
 
     use tally_core::test_support::{date, ts};
     use tally_core::{
-        Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, Kind, Priority, Project,
-        ProposedAction, Section, State, Task, TaskId,
+        Block, BlockId, BlockKind, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority,
+        Project, ProposedAction, Section, State, Task, TaskId,
     };
 
     use crate::TaskStore;
@@ -410,6 +447,29 @@ mod tests {
             entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
             vec![2, 1]
         );
+    }
+
+    #[test]
+    fn commit_undo_writes_the_entry_and_event_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let event = Event {
+            id: TaskId::new().into(),
+            task_id: None,
+            kind: EventKind::Captured,
+            at: ts(2),
+            reason: None,
+            before: None,
+            after: None,
+        };
+        let stored = store.commit_undo(&entry("undo capture"), &event).unwrap();
+        assert_eq!(stored.seq, 1);
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
+        assert_eq!(store.events().unwrap(), vec![event.clone()]);
+
+        // A duplicate event id rolls the journal insert back.
+        assert!(store.commit_undo(&entry("second"), &event).is_err());
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored]);
     }
 
     #[test]
@@ -729,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_entries_skips_an_undecodable_row() {
+    fn undo_entries_deletes_an_undecodable_row() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let store = TaskStore::open(&path, &[5u8; 32]).unwrap();
@@ -749,6 +809,17 @@ mod tests {
         assert_eq!(store.undo_entries(10).unwrap(), vec![valid.clone()]);
         // The corrupt newest row must not consume the caller's limit.
         assert_eq!(store.undo_entries(1).unwrap(), vec![valid]);
+        drop(store);
+
+        let conn = crate::db::open(&path, &[5u8; 32]).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT count(*) FROM undo_log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1);
+        let label: String = conn
+            .query_row("SELECT label FROM undo_log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(label, "valid");
     }
 
     #[test]

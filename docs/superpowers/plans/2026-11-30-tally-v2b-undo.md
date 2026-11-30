@@ -22,7 +22,7 @@
 ## Decisions
 
 1. **Typed inverse operations, not command replay.** `UndoOp` variants: `RestoreTask(Task)`, `DeleteTask(TaskId)`, `RestoreBlock(Block)`, `DeleteBlock(BlockId)`, `RestoreHeld(HeldItem)`, `DeleteHeld(HeldId)`, `RestoreSetting { key, value }`. One entry holds an ordered `Vec<UndoOp>` applied in one transaction.
-2. **Capture is undoable** by hard-deleting the created task and its event? No: undo deletes the task row and appends an `Undone` event; the original `Captured` event stays for audit.
+2. **Capture is undoable** by hard-deleting the created task and appending an `Undone` event; the original `Captured` event stays for audit. A captured task can carry a held row created by the same command, so undo deletes it too (`DeleteTask` covers both) and redo restores both with `RestoreTask` + `RestoreHeld`.
 3. **Undo/redo do not create normal command events**; they append one `Undone`/`Redone` event with the entry label and id.
 4. **Redo stack is the same journal** with an `undone` flag; redo re-applies the stored forward ops (also typed).
 5. **Failure is atomic**: if any op fails, nothing changes and the entry stays.

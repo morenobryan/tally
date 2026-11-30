@@ -76,9 +76,9 @@ pub struct UndoEntry {
     pub at: Timestamp,
     /// Human-readable description shown when the command is undone.
     pub label: String,
-    /// Operations that undo the command, applied in order.
+    /// Operations that undo the command, applied in phase order.
     pub undo_ops: Vec<UndoOp>,
-    /// Operations that redo the command, applied in order.
+    /// Operations that redo the command, applied in phase order.
     pub redo_ops: Vec<UndoOp>,
     /// Whether this entry currently sits on the redo side.
     pub undone: bool,
@@ -89,6 +89,11 @@ pub struct UndoEntry {
 /// Every variant carries the exact row values to write, including timestamps,
 /// so a restore is byte-identical rather than recomputed from the current
 /// clock.
+///
+/// A batch is not applied in vector order. Operations run in phase order —
+/// deletes → blocks → tasks → held → settings — so a restored block exists
+/// before a task that names it is written. Callers may list operations in any
+/// order within a phase.
 ///
 /// # Compatibility
 ///

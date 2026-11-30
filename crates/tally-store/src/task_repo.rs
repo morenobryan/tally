@@ -478,14 +478,35 @@ impl TaskStore {
         undo_repo::push_undo(&self.conn, entry)
     }
 
-    /// Returns up to `limit` decodable journal entries, newest first.
+    /// Pushes `entry` and appends its `Undone`/`Redone` event in one
+    /// transaction.
     ///
-    /// Rows that cannot be decoded are skipped and reported on stderr, so one
-    /// stale entry cannot brick undo.
+    /// The caller passes the audit event. The journal row and the event land
+    /// together or not at all; the returned entry carries its assigned
+    /// [`UndoEntry::seq`].
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Sqlite`] when the query fails.
+    /// Returns [`StoreError::Corrupt`] when an operation cannot be serialized,
+    /// and [`StoreError::Sqlite`] when the journal or event write fails,
+    /// including a duplicate event id; nothing is kept.
+    pub fn commit_undo(
+        &mut self,
+        entry: &UndoEntry,
+        event: &Event,
+    ) -> Result<UndoEntry, StoreError> {
+        undo_repo::commit_undo(&mut self.conn, entry, event)
+    }
+
+    /// Returns up to `limit` decodable journal entries, newest first.
+    ///
+    /// Rows that cannot be decoded are deleted in the same transaction and
+    /// reported on stderr, so one stale entry cannot take a prune slot or brick
+    /// undo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the query, cleanup, or commit fails.
     pub fn undo_entries(&self, limit: usize) -> Result<Vec<UndoEntry>, StoreError> {
         undo_repo::undo_entries(&self.conn, limit)
     }
