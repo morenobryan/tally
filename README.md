@@ -275,9 +275,13 @@ The built-in weekday template is four blocks, Monday through Friday:
 | 13:00–15:00 | Deep | Committed |
 | 15:00–17:00 | Admin | Flexible |
 
-Weekends have an empty template. The store can seed this template once when the
-template table is empty; this build does not yet materialise it into the Day
-view automatically, so an empty day starts with `n` to add a block.
+Weekends have an empty template. Tally reads the template for today's weekday
+from the store at startup: on launch, and whenever the Day screen opens on a
+date that still has no blocks, it creates the four template blocks through the
+normal command path, one `BlockCreated` event each. The check is once per date,
+so reopening a day never duplicates its blocks, and a weekend stays empty. If a
+block fails to write partway through, the blocks already created stay and the
+Day view shows a notice instead of retrying silently.
 
 Nothing is scheduled until you accept. The planner ranks candidates
 deterministically (priority, deadlines and due dates, project focus and
@@ -290,12 +294,21 @@ after an accept.
 | --- | --- |
 | `a` | accept the whole day's proposal |
 | `Enter` | accept the selected block's proposal |
-| `j` / `↓`, `k` / `↑` | move the block selection |
+| `j` / `↓`, `↑` | move the block selection |
+| `k` | cycle the selected block's kind: Deep → Reactive → Admin |
+| `c` | toggle the selected block between Committed and Flexible |
 | `n` | add a 60-minute Admin/Flexible block at the first free 07:00–21:00 slot |
 | `[` / `]` | move the selected block 15 minutes earlier or later |
 | `d` | delete the selected block; refused while it holds planned tasks |
 | `h` | open or close the held lane |
 | `Esc` | cancel a held preview, close the held lane, then return to the list |
+
+Changing a block's kind immediately changes which work a Committed block can
+accept, and `c` flips flexibility both ways. Marking a block Committed while it
+already holds planned work is allowed: the work stays planned, and re-flow then
+leaves the block where it is. The change writes one `BlockChanged` event with
+the block's before and after state. `k` and `c` are normal Day keys only; while
+the held lane owns the keys, `k` still moves the held selection.
 
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
@@ -395,13 +408,14 @@ removes the task from the queue and shows the next one.
 - **No undo and no skip.** Triage and day decisions are immediate and durable, so
   v2a has no undo or skip. The held lane is not an undo stack. Undo belongs to
   v2b.
-- **The day template is stored but not yet applied.** The four-block weekday
-  template exists in storage and core, but this build does not create those
-  blocks in the Day view automatically; use `n` to add blocks. There is also no
-  date navigation: the Day view is today only.
-- **Block editing is time-only.** `n` always creates a 60-minute Admin/Flexible
-  block, and `[`/`]` only move it. There is no form yet for start/end, kind,
-  flexibility, project, section, or note, and no drag scheduling.
+- **No date navigation.** The four-block weekday template is loaded from the
+  store and materialised into an empty today at startup or when Day opens, but
+  the Day view is today only. There is no previous/next-day view, so a template
+  for another date is not created from the UI.
+- **Block editing is time, kind, and flexibility only.** `n` always creates a
+  60-minute Admin/Flexible block, `[`/`]` move it, `k` cycles its kind, and `c`
+  toggles Committed/Flexible. There is still no form for start/end, project,
+  section, or note, and no drag scheduling.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.

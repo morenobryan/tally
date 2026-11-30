@@ -86,9 +86,10 @@ an event, a project, a section, a person, or a setting.
 - [ ] Open **All** and the Work project: the accepted task keeps its project and
       section. Open **People**: Priya is still listed. The sidebar counts match
       the rows.
-- [ ] Open Day (`⌘2`): every day table is empty. No block was invented, no
-      template was applied, and no task has a block. Nothing is scheduled until
-      you accept a proposal.
+- [ ] Open Day (`⌘2`). On a weekday, today's four stored template blocks appear
+      once, each created by one `BlockCreated` event; on a weekend the day is
+      empty. Migrated tasks remain unplanned, and nothing is scheduled until you
+      accept a proposal. Reopening Day does not duplicate the blocks.
 - [ ] Press `n` to add a 60-minute block, then `a` to accept today's proposal.
       Quit and relaunch. The block, its planned work, and all migrated rows are
       still present.
@@ -117,17 +118,19 @@ an event, a project, a section, a person, or a setting.
 Start from a fresh disposable vault.
 
 - [ ] Capture three admin tasks and accept all three during triage (`Tab`,
-      `Enter` each). Press `⌘2`. The Day screen opens on today with no blocks,
-      the **Not planned** column lists the three active tasks with planner
-      explanations, and every task is still unplanned.
+      `Enter` each). Press `⌘2`. On a weekday the Day screen opens on today with
+      the four template blocks, and the **Not planned** column lists the three
+      active tasks with planner explanations; no task is planned yet. On a
+      weekend the day starts empty; use `n` as below.
 - [ ] Press `n`. A 60-minute Admin/Flexible block appears at the first free
       07:00–21:00 slot and is selected. The footer shows `a accept all`,
-      `↵ accept block`, `↑↓ / j k block`, `[ ] move 15m`, `n new block`,
-      `d delete`, `h held`, `⌘1 list`, `esc list`.
+      `↵ accept block`, `↑↓ / j block`, `k kind`, `c commit`,
+      `[ ] move 15m`, `n new block`, `d delete`, `h held`, `⌘1 list`,
+      `esc list`.
 - [ ] Press `a`. Every proposed item that fits becomes `planned` with a
-      `used / capacity` count; nothing exceeds 60 minutes and the remaining task
-      stays under **Not planned**. Press `a` again: nothing duplicates and the
-      plan is unchanged.
+      `used / capacity` count; no block is overfilled and a task too large for
+      every block stays under **Not planned**. Press `a` again: nothing
+      duplicates and the plan is unchanged.
 - [ ] Complete the planned work from the list: press `⌘1`, select a planned
       task, press `Enter`, then press `⌘2`. The completed task has left its
       block, the block shows the freed minutes, and the proposal offers the
@@ -166,16 +169,19 @@ Start from a fresh disposable vault.
       refused, the block and its tasks remain, and the notice says so. The
       automated `deleting_a_populated_block_is_refused_and_keeps_its_tasks`
       covers the store rule.
-- [ ] **Kind isolation — automated evidence required in v2a.** This build has
-      no UI that creates a Committed block (or a Deep/Reactive block); `n`
-      always creates Admin/Flexible. Run `task_fits`/planner tests and
-      `reflow_never_overlaps_or_moves_committed`, and mark the manual UI check
-      **blocked** by the missing editor rather than passed. Do not hand-edit a
-      real vault to work around it.
-- [ ] **Committed blocks never move — automated evidence required in v2a.**
-      For the same missing-editor reason, mark the manual UI check **blocked**
-      and record `reflow_never_overlaps_or_moves_committed` plus
-      `reflow_moves_only_flexible_blocks_and_logs_one_event` as the evidence.
+- [ ] **Kind isolation.** Select the 09:00–11:00 template block, which starts
+      Deep/Committed, and accept an Admin task: it is not proposed into that
+      block. Press `k` to cycle the block to Reactive and then Admin and watch
+      the proposal's kind fit change; press `c` to make it Flexible and confirm
+      every kind is accepted. Block rows show the new kind immediately after
+      each key. The automated `task_fits`/planner tests cover the full matrix.
+- [ ] **Committed blocks never move.** The 09:00–11:00 template block starts
+      Committed. Select it, plan work into it, and complete one planned task
+      from the list to trigger re-flow: the block does not move. Press `c` to
+      make it Flexible and repeat: it may now move. Record
+      `reflow_never_overlaps_or_moves_committed` plus
+      `reflow_moves_only_flexible_blocks_and_logs_one_event` as the automated
+      evidence.
 - [ ] Delete every block on the day and press `n` until the 07:00–21:00 window
       is full. The next `n` reports that no free 60-minute slot is left and
       creates nothing.
@@ -201,7 +207,9 @@ Start from the item 2 vault, after accepting part of a plan.
 ## 5. Held lane: urgency, maximum, duplicates, swap preview, defer, expiry
 
 Any urgent task must be captured **after** today has at least one block for the
-lane to fill automatically.
+lane to fill automatically. On a weekday, first delete the four template blocks
+with `d` (they are empty) so the swaps and full-block cases below have exactly
+the blocks this item creates; a weekend starts empty already.
 
 ### Urgency and maximum
 
@@ -283,7 +291,8 @@ lane to fill automatically.
 
 ## 6. Re-flow and completion
 
-Start from a fresh disposable vault.
+Start from a fresh disposable vault. On a weekday, delete the four template
+blocks with `d` first so re-flow has only the blocks this item creates.
 
 - [ ] Create two Flexible blocks with `n` and move the later one to 12:00 with
       `]`. Accept work into it, then complete one of its planned tasks from the
@@ -291,10 +300,10 @@ Start from a fresh disposable vault.
       07:00–21:00 gap of its length, and its remaining tasks moved with it,
       keeping their order. `reflow_keeps_a_moved_blocks_tasks_in_place` covers
       the task behaviour.
-- [ ] Create a Committed block and move a Flexible block around it. Trigger
-      re-flow by completing a planned task. The Committed block does not move.
-      Because this build cannot create Committed blocks in the UI, mark the
-      manual half **blocked** and record
+- [ ] Create a block with `n` and press `c` to make it Committed, then move a
+      Flexible block around it. Trigger re-flow by completing a planned task.
+      The Committed block does not move; pressing `c` again makes it Flexible
+      and the next re-flow may move it. Record
       `reflow_never_overlaps_or_moves_committed` and
       `reflow_moves_only_flexible_blocks_and_logs_one_event`.
 - [ ] Fill the 07:00–21:00 window with `n` blocks, move one block to 06:00
@@ -318,10 +327,12 @@ Start from a fresh disposable vault.
 
 Start from a fresh disposable vault.
 
-- [ ] Normal Day footer: `a`, `Enter`, `j`/`↓`, `k`/`↑`, `n`, `[`, `]`, `d`,
-      `h`, `⌘1`, `Esc` all work as documented. `⌘2` opens Day from both List
-      and Triage; `⌘1` returns to List from both; `Tab` still opens Triage from
-      List.
+- [ ] Normal Day footer: `a`, `Enter`, `j`/`↓`, `↑`, `k` (cycle kind), `c`
+      (toggle Committed/Flexible), `n`, `[`, `]`, `d`, `h`, `⌘1`, `Esc` all work
+      as documented. `k` and `c` act only in normal Day mode; while the held
+      panel owns the keys, `k` moves the held selection. `⌘2` opens Day from
+      both List and Triage; `⌘1` returns to List from both; `Tab` still opens
+      Triage from List.
 - [ ] Held footer: `j`/`k`, `s`, `f`, `x`, `Esc`. It replaces the normal legend
       while the lane owns the keys, and it never advertises `d` as delete or
       defer. Pressing `d` in that mode does nothing, not even delete a block.
@@ -341,6 +352,8 @@ Start from a fresh disposable vault.
 - [ ] Leave the Day screen open across a local midnight (use `TZ`, as in v1
       item 8). The date advances, the previous plan is not carried into the new
       day, and the fresh day starts with no blocks and nothing scheduled.
+      Leaving and reopening Day materialises the new weekday's stored template
+      once, exactly as at startup.
 
 ## 8. v1 checks carried forward
 
@@ -389,9 +402,9 @@ Run after items 1–8. Record every result; do not reset away evidence.
 - [ ] Every v0 and v1 functional item carried forward above is pass, blocked, or
       failed with evidence. A failed, blocked, deferred, or missing check is not
       a pass.
-- [ ] The v2a UI limitations marked **blocked** above (Committed-block creation,
-      tomorrow's block creation, automatic template materialisation) are
-      recorded as product gaps for v2b, not converted into passes.
+- [ ] The remaining v2a UI limitations (creating a block on tomorrow, date
+      navigation) are recorded as product gaps for v2b, not converted into
+      passes.
 
 ## Summary
 
