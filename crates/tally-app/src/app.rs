@@ -1626,6 +1626,37 @@ mod tests {
             "the overlay must expose Undo while the journal can undo"
         );
 
+        // A non-empty draft owns the undo keys.
+        cx.simulate_input(overlay.into(), "draft");
+        cx.simulate_keystrokes(overlay.into(), "cmd-z");
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(
+                app.notice.is_none(),
+                "undo must not fire while the overlay has text"
+            );
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+        });
+        assert!(!cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+
+        // Clearing the draft hands the action back to Tally.
+        cx.simulate_keystrokes(
+            overlay.into(),
+            "backspace backspace backspace backspace backspace",
+        );
+        assert!(cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
         cx.simulate_keystrokes(overlay.into(), "cmd-z");
 
         cx.update(|cx| {
@@ -1755,6 +1786,26 @@ mod tests {
             cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
             AppMode::List
         );
+    }
+
+    #[test]
+    fn show_day_clears_a_stale_undo_notice_before_showing_a_template_error() {
+        let (mut cx, list) = list_shell();
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+                app.template_notice = Some("template failed".to_owned());
+            });
+        });
+
+        cx.simulate_keystrokes(list, "cmd-2");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.notice.is_none(), "Show Day clears stale undo feedback");
+            assert_eq!(app.day.notice.as_deref(), Some("template failed"));
+        });
     }
 
     #[test]
@@ -1964,6 +2015,9 @@ fn show_list(cx: &mut App) {
 fn show_day(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
     app.update(cx, |app, cx| {
+        // A template failure replaces this banner; do not let stale undo
+        // feedback mask it before materialisation runs.
+        app.clear_notice();
         app.show_day();
         cx.notify();
     });

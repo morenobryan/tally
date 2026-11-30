@@ -72,8 +72,10 @@ For every successful undo or redo:
 - [ ] While the search field is focused, the management name field is open, or a
       triage picker is filtering, **⌘Z** and **⇧⌘Z** do nothing and the menu items
       are greyed; text editing keeps its own keys.
-- [ ] The capture overlay exposes **Undo** and **Redo** in the menu and the
-      shortcuts act on the shared journal there too.
+- [ ] The capture overlay exposes **Undo** and **Redo** only while its draft is
+      empty and no IME composition is active; the shortcuts act on the shared
+      journal there. Typing a draft makes `⌘Z` a text-field no-op for Tally.
+      The overlay paints no undo banner; the notice appears on the main screen.
 - [ ] The undo/redo notice disappears on the next non-undo mutation, row click,
       sidebar filter, or management submit. A newer inline error is not masked
       by the older success notice.

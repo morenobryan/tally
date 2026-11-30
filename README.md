@@ -272,6 +272,11 @@ row cannot be restored, nothing changes and the notice reports the error. Every
 successful undo or redo refreshes the list, sidebar, triage queue, and Day
 timeline.
 
+The capture overlay enables **Undo** and **Redo** only while its draft is empty
+and no input-method composition is active; while you are typing, `⌘Z` belongs to
+the text field. The overlay does not paint the undo/redo banner itself; the
+notice appears on the list, Day, or triage screen.
+
 ### The day
 
 `⌘2` (or the sidebar's **Day** row) opens today's plan. The screen shows today's
@@ -460,12 +465,12 @@ removes the task from the queue and shows the next one.
   opens, or after a midnight rollover, but the Day view is today only. There is
   no previous/next-day view, so a template for another date is not created from
   the UI.
-- **Block editing is kind and flexibility only.** `n` always creates a
-  60-minute Admin/Flexible block at the first free hour, `t` cycles its kind, and
-  `c` toggles Committed/Flexible. `[`/`]` select blocks rather than moving them;
-  retiming happens only through re-flow or by deleting and recreating the block.
-  There is still no form for start/end, project, section, or note, and no drag
-  scheduling.
+- **Block editing covers kind, flexibility, and delete.** `n` always creates a
+  60-minute Admin/Flexible block at the first free hour, `t` cycles its kind,
+  `c` toggles Committed/Flexible, and `d` deletes an empty block. `[`/`]` select
+  blocks rather than moving them; retiming happens only through re-flow or by
+  deleting and recreating the block. There is still no form for start/end,
+  project, section, or note, and no drag scheduling.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.

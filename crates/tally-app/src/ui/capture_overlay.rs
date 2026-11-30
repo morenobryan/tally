@@ -251,11 +251,24 @@ impl CaptureOverlayView {
         }
     }
 
+    /// Whether the overlay's text field owns the document-level undo keys.
+    ///
+    /// A non-empty draft or an active IME composition means `⌘Z` belongs to
+    /// the editor, not to Tally's journal.
+    const fn undo_keys_available(&self) -> bool {
+        self.state.text.is_empty() && self.state.marked.is_none()
+    }
+
     /// Undoes through the shared app, then repaints the overlay.
     ///
     /// The menu validates actions per active window, so the overlay registers
-    /// the same listeners as the list while the journal has an undo side.
+    /// the same listeners as the list while the draft is empty and the journal
+    /// has an undo side. The handler re-checks because the menu frame can lag
+    /// a keystroke.
     fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.undo_keys_available() {
+            return;
+        }
         let repeat = native_key_is_repeat();
         self.app.update(cx, |app, _| app.undo_shortcut(repeat));
         cx.notify();
@@ -263,6 +276,9 @@ impl CaptureOverlayView {
 
     /// Redoes through the shared app, then repaints the overlay.
     fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.undo_keys_available() {
+            return;
+        }
         let repeat = native_key_is_repeat();
         self.app.update(cx, |app, _| app.redo_shortcut(repeat));
         cx.notify();
@@ -401,7 +417,11 @@ impl Render for CaptureOverlayView {
         let theme = Theme::dark();
         let (can_undo, can_redo) = {
             let app = self.app.read(cx);
-            (app.can_undo(), app.can_redo())
+            if self.undo_keys_available() {
+                (app.can_undo(), app.can_redo())
+            } else {
+                (false, false)
+            }
         };
         let mut root = div()
             .id("capture-overlay")
