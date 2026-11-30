@@ -18,13 +18,20 @@ const UNPLANNED_WIDTH: f32 = 280.0;
 const HELD_WIDTH: f32 = 320.0;
 
 /// Renders the day plan screen.
-pub(crate) fn day_screen(theme: Theme, day: &DayViewModel) -> impl IntoElement {
+///
+/// `app_notice` carries undo/redo feedback from the app shell; it takes
+/// precedence over a stale view-level notice.
+pub(crate) fn day_screen(
+    theme: Theme,
+    day: &DayViewModel,
+    app_notice: Option<&str>,
+) -> impl IntoElement {
     let mut screen = div()
         .flex()
         .flex_col()
         .size_full()
         .child(header(theme, day));
-    if let Some(message) = day.notice.as_deref() {
+    if let Some(message) = app_notice.or(day.notice.as_deref()) {
         screen = screen.child(notice_banner(theme, message));
     }
     let mut body = div().flex().flex_1().min_h_0().child(timeline(theme, day));
@@ -117,14 +124,28 @@ fn timeline(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         );
     } else {
         let selected = day.selected_block;
+        let task_cursor = (!day.held_focused).then_some(day.selected_task).flatten();
         for (index, block) in day.timeline.blocks.iter().enumerate() {
-            panel = panel.child(block_card(theme, block, index, selected == Some(block.id)));
+            let block_selected = selected == Some(block.id);
+            panel = panel.child(block_card(
+                theme,
+                block,
+                index,
+                block_selected,
+                block_selected.then_some(task_cursor).flatten(),
+            ));
         }
     }
     panel
 }
 
-fn block_card(theme: Theme, block: &DayBlockRow, index: usize, selected: bool) -> impl IntoElement {
+fn block_card(
+    theme: Theme,
+    block: &DayBlockRow,
+    index: usize,
+    selected: bool,
+    selected_task: Option<tally_core::TaskId>,
+) -> impl IntoElement {
     let mut card = div()
         .id(("day-block", index))
         .mx_3()
@@ -159,19 +180,24 @@ fn block_card(theme: Theme, block: &DayBlockRow, index: usize, selected: bool) -
         );
     } else {
         for (item_index, item) in block.items.iter().enumerate() {
-            card = card.child(item_row(theme, item, item_index));
+            let task_selected =
+                !item.proposed && selected_task.is_some_and(|task| task == item.task_id);
+            card = card.child(item_row(theme, item, item_index, task_selected));
         }
     }
     card
 }
 
-fn item_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElement {
+fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> impl IntoElement {
     let mut row = div()
         .id(("day-item", index))
         .flex()
         .flex_col()
         .gap_1()
         .py_1()
+        .px_1()
+        .rounded_sm()
+        .when(selected, |this| this.bg(theme.hover))
         .child(
             div()
                 .flex()
@@ -182,7 +208,8 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElement {
                         .w(px(3.0))
                         .h(px(14.0))
                         .when(item.proposed, |this| this.bg(theme.accent))
-                        .when(!item.proposed, |this| this.bg(theme.priority_4)),
+                        .when(!item.proposed, |this| this.bg(theme.priority_4))
+                        .when(selected, |this| this.bg(theme.accent)),
                 )
                 .child(
                     div()

@@ -14,7 +14,7 @@ use gpui::{
 use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
 
-use crate::app::{AppMode, TallyApp};
+use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::ui::day::day_screen;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
@@ -83,6 +83,11 @@ impl TaskListView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // A plain key dismisses undo/redo feedback. Menu actions and Cmd-Z
+        // stop dispatch before this handler runs, so their notice survives.
+        if self.app.read(cx).notice.is_some() {
+            self.app.update(cx, |app, _| app.notice = None);
+        }
         let keystroke = &event.keystroke;
         if self.app.read(cx).management.is_open() {
             cx.stop_propagation();
@@ -320,6 +325,22 @@ impl TaskListView {
             return;
         }
         self.apply_day(key, cx);
+    }
+
+    /// Handles the Undo action from the menu or `⌘Z`.
+    fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let repeat = native_key_is_repeat();
+        self.app.update(cx, |app, _| app.undo_shortcut(repeat));
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Handles the Redo action from the menu or `⇧⌘Z`.
+    fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let repeat = native_key_is_repeat();
+        self.app.update(cx, |app, _| app.redo_shortcut(repeat));
+        self.notice = None;
+        cx.notify();
     }
 
     fn apply_day(&mut self, key: DayKey, cx: &mut Context<'_, Self>) {
@@ -570,8 +591,9 @@ impl Render for TaskListView {
             }
         }
         let theme = Theme::dark();
+        let (can_undo, can_redo) = journal_actions(app);
         if app.mode == AppMode::Triage {
-            let notice = self.notice.clone();
+            let notice = app.notice.clone().or_else(|| self.notice.clone());
             let content = app.controller.as_ref().map_or_else(
                 || {
                     div()
@@ -584,7 +606,7 @@ impl Render for TaskListView {
                         .into_any_element()
                 },
             );
-            return div()
+            let root = div()
                 .id("tally-triage-root")
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::on_key_down))
@@ -592,6 +614,7 @@ impl Render for TaskListView {
                 .bg(theme.background)
                 .text_color(theme.text)
                 .child(content);
+            return undo_actions(root, can_undo, can_redo, cx);
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
@@ -603,9 +626,9 @@ impl Render for TaskListView {
                         .child("Tally is quitting")
                         .into_any_element()
                 },
-                |_| day_screen(theme, &app.day).into_any_element(),
+                |_| day_screen(theme, &app.day, app.notice.as_deref()).into_any_element(),
             );
-            return div()
+            let root = div()
                 .id("tally-day-root")
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::on_key_down))
@@ -622,14 +645,16 @@ impl Render for TaskListView {
                     &entity,
                 ))
                 .child(div().flex().flex_1().min_w_0().child(content));
+            return undo_actions(root, can_undo, can_redo, cx);
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
+        let notice = app.notice.as_deref().or(self.notice.as_deref());
         let main = list_panel(
             theme,
             &app.view_model,
             self.search_focused,
-            self.notice.as_deref(),
+            notice,
             project_header.as_ref(),
             self.scroll_handle.clone(),
             entity.clone(),
@@ -652,11 +677,40 @@ impl Render for TaskListView {
                 &entity,
             ))
             .child(main);
+        root = undo_actions(root, can_undo, can_redo, cx);
         if let Some(modal) = management {
             root = root.child(modal);
         }
         root
     }
+}
+
+/// Adds Undo/Redo action listeners only while each command is available.
+///
+/// GPUI derives menu enablement from whether an action has a listener on the
+/// active window's dispatch path, so conditionally attaching these is what
+/// greys out "Undo"/"Redo" when the journal side is empty.
+fn journal_actions(app: &TallyApp) -> (bool, bool) {
+    app.controller
+        .as_ref()
+        .map_or((false, false), |controller| {
+            (controller.can_undo(), controller.can_redo())
+        })
+}
+
+fn undo_actions(
+    mut root: gpui::Stateful<gpui::Div>,
+    can_undo: bool,
+    can_redo: bool,
+    cx: &Context<'_, TaskListView>,
+) -> gpui::Stateful<gpui::Div> {
+    if can_undo {
+        root = root.on_action(cx.listener(TaskListView::undo_action));
+    }
+    if can_redo {
+        root = root.on_action(cx.listener(TaskListView::redo_action));
+    }
+    root
 }
 
 /// Finds the project named by a project filter, for the header actions.

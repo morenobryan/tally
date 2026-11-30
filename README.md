@@ -222,6 +222,8 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
 | `⌘1` | return to the list from the day or triage |
+| `⌘Z` | undo the most recent change |
+| `⇧⌘Z` | redo the most recently undone change |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
 
@@ -251,6 +253,24 @@ If the hotkey cannot be registered — usually because another app already owns
 fully usable, including local **Capture…**. Free the shortcut in the other app
 and relaunch to restore the global hotkey; v2a has no hotkey-remapping UI.
 The Carbon hotkey does not require Accessibility permission.
+
+### Undo and redo
+
+**⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
+carries the same **Undo** and **Redo** items; each is greyed out when its side
+of the journal is empty. A successful command shows `undid: <label>` or
+`redid: <label>`, for example `undid: complete task`, on whichever screen is
+open. Held or repeated presses do not repeat the command.
+
+Undo covers task state, priority, due date, and project/section assignment;
+triage accept; capture; plan and block accept; block create, move, kind,
+flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
+Creating or archiving projects, sections, and people is not undoable. The
+journal keeps the newest **50** entries across restarts. Undoing moves one entry
+to the redo side; any new change clears redo. Undo and redo are atomic: if any
+row cannot be restored, nothing changes and the notice reports the error. Every
+successful undo or redo refreshes the list, sidebar, triage queue, and Day
+timeline.
 
 ### The day
 
@@ -301,15 +321,23 @@ At startup and on every detected local-date change, any task planned into a
 block on another date is unplanned before the new day's template is applied, so
 yesterday's plan never appears in today's proposal.
 
+The selected block also has a task cursor over its **planned** work (proposal
+rows are not planned yet and do not take the cursor). `j` and `k` move that
+cursor; `u` removes only the highlighted task from the plan and leaves the
+block, its other tasks, and its times unchanged. The cursor clamps at both ends,
+follows the row that moves into an unplanned task's place, and disappears when
+the block has no planned work.
+
 | Key | Action |
 | --- | --- |
 | `a` | accept the whole day's proposal |
 | `Enter` | accept the selected block's proposal |
-| `j` / `↓`, `↑` | move the block selection |
-| `k` | cycle the selected block's kind: Deep → Reactive → Admin |
+| `[` / `]`, `↑` / `↓` | move the block selection |
+| `j` / `k` | move the task cursor through the selected block's planned work |
+| `u` | unplan the highlighted task; never in the held panel |
+| `t` | cycle the selected block's kind: Deep → Reactive → Admin |
 | `c` | toggle the selected block between Committed and Flexible |
 | `n` | add a 60-minute Admin/Flexible block at the first free 07:00–21:00 slot |
-| `[` / `]` | move the selected block 15 minutes earlier or later |
 | `d` | delete the selected block; refused while it holds planned tasks |
 | `h` | open or close the held lane |
 | `Esc` | cancel a held preview, close the held lane, then return to the list |
@@ -320,9 +348,9 @@ already holds planned work is allowed: the work stays planned, and re-flow then
 leaves the block where it is. Changing the kind is refused when the new kind
 would exclude work already planned into a Committed block; the block and its
 tasks stay unchanged and the notice says why. The change writes one
-`BlockChanged` event with the block's before and after state. `k` and `c` are
-normal Day keys only; while the held lane owns the keys, `k` still moves the
-held selection.
+`BlockChanged` event with the block's before and after state. `t`, `u`, and `c`
+are normal Day keys only; while the held lane owns the keys, `j`/`k` still move
+the held selection, `u` does nothing, and `k` never cycles a block's kind.
 
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
@@ -420,28 +448,25 @@ removes the task from the queue and shows the next one.
   target but not acceptance evidence. See
   [startup cost](#startup-cost-and-acceptance); the external checklist
   procedure remains the release acceptance method.
-- **No undo and no skip.** Triage and day decisions are immediate and durable, so
-  v2a has no undo or skip. The held lane is not an undo stack. Undo belongs to
-  v2b.
+- **No skip.** Triage and day decisions are immediate and durable. Undo and redo
+  are available as described above; the held lane is not an undo stack, and
+  there is still no skip command.
 - **No date navigation.** The four-block weekday template is seeded in the store,
   loaded for all seven days, and applied to an empty today at startup, when Day
   opens, or after a midnight rollover, but the Day view is today only. There is
   no previous/next-day view, so a template for another date is not created from
   the UI.
-- **Block editing is time, kind, and flexibility only.** `n` always creates a
-  60-minute Admin/Flexible block, `[`/`]` move it, `k` cycles its kind, and `c`
-  toggles Committed/Flexible. There is still no form for start/end, project,
-  section, or note, and no drag scheduling.
-- **No per-task unplan.** v2a has no key or menu to remove one task from a
-  block while leaving the rest of the plan alone. Completing or dropping the
-  task is the only removal path until undo arrives in v2b.
+- **Block editing is kind and flexibility only.** `n` always creates a
+  60-minute Admin/Flexible block at the first free hour, `t` cycles its kind, and
+  `c` toggles Committed/Flexible. `[`/`]` select blocks rather than moving them.
+  There is still no form for start/end, project, section, or note, and no drag
+  scheduling.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.
-- **Calendar, focus mode, and undo are v2b.** There is no calendar integration,
-  no focus view, no week planner, and no undo history in this slice. Next-day
-  defer is part of the calendar work: v2a cannot create blocks on tomorrow, so
-  defer is today-only from the UI.
+- **Calendar and focus mode are still to come.** There is no calendar
+  integration, no focus view, and no week planner. Next-day defer belongs to the
+  calendar work; this slice has no UI for creating tomorrow's blocks.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.
