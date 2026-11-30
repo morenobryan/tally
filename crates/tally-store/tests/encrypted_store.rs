@@ -521,6 +521,8 @@ fn v1_database_migrates_to_v2_without_losing_rows() {
         state: State::Inbox,
         priority: Priority::P4,
         kind: Kind::Admin,
+        project_id: None,
+        section_id: None,
         due_on: None,
         deadline_on: None,
         estimate_min: None,

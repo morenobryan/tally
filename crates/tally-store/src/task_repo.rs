@@ -6,13 +6,14 @@
 //! [`StoreError::Corrupt`] rather than defaulted, so a damaged row is never
 //! silently rewritten.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Event, Kind, LocalDate, Person, Priority, Project, Section, SinkError, State, Task, TaskId,
-    TaskSink, Timestamp,
+    Event, Kind, LocalDate, Person, Priority, Project, ProjectId, Section, SectionId, SinkError,
+    State, Task, TaskId, TaskSink, Timestamp,
 };
 
 use crate::error::StoreError;
@@ -24,7 +25,8 @@ use crate::vault::VaultLock;
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
-     estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at";
+     estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+     project_id, section_id";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -95,14 +97,19 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when the task's section does not belong to its project.
     pub fn get(&self, id: &TaskId) -> Result<Option<Task>, StoreError> {
         let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1");
         let raw = self
             .conn
             .query_row(&sql, [id.to_string()], RawTask::from_row)
             .optional()?;
-        raw.map(decode_task).transpose()
+        let Some(task) = raw.map(decode_task).transpose()? else {
+            return Ok(None);
+        };
+        validate_task_sections(&self.conn, std::slice::from_ref(&task))?;
+        Ok(Some(task))
     }
 
     /// Returns every task ordered chronologically by creation instant, then id.
@@ -113,7 +120,8 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded,
+    /// or when a task's section does not belong to its project.
     pub fn all(&self) -> Result<Vec<Task>, StoreError> {
         let sql = format!("SELECT {TASK_COLUMNS} FROM tasks");
         let mut stmt = self.conn.prepare(&sql)?;
@@ -122,6 +130,7 @@ impl TaskStore {
         for row in rows {
             tasks.push(decode_task(row?)?);
         }
+        validate_task_sections(&self.conn, &tasks)?;
         tasks.sort_by_key(|task| (task.created_at, task.id));
         Ok(tasks)
     }
@@ -325,8 +334,9 @@ fn sink_error(error: impl std::fmt::Display) -> SinkError {
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
-         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             task.id.to_string(),
             task.title,
@@ -343,6 +353,8 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.dropped_at.map(|at| at.to_string()),
             task.created_at.to_string(),
             task.updated_at.to_string(),
+            task.project_id.map(|id| id.to_string()),
+            task.section_id.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -354,7 +366,8 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
-         completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14 WHERE id = ?15",
+         completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
+         project_id = ?15, section_id = ?16 WHERE id = ?17",
         params![
             task.title,
             task.notes,
@@ -370,6 +383,8 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.dropped_at.map(|at| at.to_string()),
             task.created_at.to_string(),
             task.updated_at.to_string(),
+            task.project_id.map(|id| id.to_string()),
+            task.section_id.map(|id| id.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -398,6 +413,8 @@ struct RawTask {
     dropped_at: Option<String>,
     created_at: String,
     updated_at: String,
+    project_id: Option<String>,
+    section_id: Option<String>,
 }
 
 impl RawTask {
@@ -418,6 +435,8 @@ impl RawTask {
             dropped_at: row.get(12)?,
             created_at: row.get(13)?,
             updated_at: row.get(14)?,
+            project_id: row.get(15)?,
+            section_id: row.get(16)?,
         })
     }
 }
@@ -430,6 +449,8 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         state: decode_state(&raw.state)?,
         priority: decode_priority(raw.priority)?,
         kind: decode_kind(raw.kind)?,
+        project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
+        section_id: decode_id(raw.section_id.as_deref(), "section_id")?,
         due_on: decode_date(raw.due_on.as_deref(), "due_on")?,
         deadline_on: decode_date(raw.deadline_on.as_deref(), "deadline_on")?,
         estimate_min: decode_estimate(raw.estimate_min)?,
@@ -440,6 +461,47 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })
+}
+
+/// Reads every task row's section owner, then checks that each task's
+/// `section_id`, when set, belongs to the task's `project_id`.
+///
+/// The section-to-project map is read once for the whole batch, so reading
+/// tasks never runs a query per row. A section that is missing, owned by
+/// another project, or set without a project is reported as corrupt in
+/// `section_id`.
+fn validate_task_sections(conn: &Connection, tasks: &[Task]) -> Result<(), StoreError> {
+    if tasks.iter().all(|task| task.section_id.is_none()) {
+        return Ok(());
+    }
+    let owners = section_owners(conn)?;
+    for task in tasks {
+        if let Some(section) = task.section_id
+            && owners.get(&section) != task.project_id.as_ref()
+        {
+            return Err(corrupt("section_id"));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the owning project for every section, in one query.
+///
+/// A row whose ids do not decode cannot match any task's parsed `section_id`,
+/// so it is skipped here; reading sections reports that corruption directly.
+fn section_owners(conn: &Connection) -> Result<HashMap<SectionId, ProjectId>, StoreError> {
+    let mut stmt = conn.prepare("SELECT id, project_id FROM sections")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut owners = HashMap::new();
+    for row in rows {
+        let (id, project_id) = row?;
+        if let (Ok(id), Ok(project_id)) = (id.parse(), project_id.parse()) {
+            owners.insert(id, project_id);
+        }
+    }
+    Ok(owners)
 }
 
 fn decode_state(value: &str) -> Result<State, StoreError> {
@@ -479,6 +541,15 @@ fn decode_date(value: Option<&str>, column: &'static str) -> Result<Option<Local
         .transpose()
 }
 
+fn decode_id<T>(value: Option<&str>, column: &'static str) -> Result<Option<T>, StoreError>
+where
+    T: std::str::FromStr,
+{
+    value
+        .map(|text| text.parse().map_err(|_| corrupt(column)))
+        .transpose()
+}
+
 fn decode_timestamp(
     value: Option<&str>,
     column: &'static str,
@@ -511,7 +582,9 @@ mod tests {
     use super::*;
 
     use tally_core::test_support::date;
-    use tally_core::{Event, EventKind, Kind, Priority, SinkError, State, Task, Timestamp};
+    use tally_core::{
+        Event, EventKind, Kind, Priority, Project, Section, SinkError, State, Task, Timestamp,
+    };
 
     use crate::error::StoreError;
 
@@ -538,6 +611,126 @@ mod tests {
         t.notes = Some("line one\nline two".into());
         store.insert(&t).unwrap();
         assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+    }
+
+    #[test]
+    fn round_trips_project_and_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("assigned", ts(1)).unwrap();
+        t.assign_section(Some(section.id), Some(project.id), ts(2))
+            .unwrap();
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn a_section_from_another_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let owner = Project::new("Work", ts(1)).unwrap();
+        let stranger = Project::new("Home", ts(1)).unwrap();
+        store.insert_project(&owner).unwrap();
+        store.insert_project(&stranger).unwrap();
+        let section = Section::new(owner.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("mismatch", ts(1)).unwrap();
+        t.project_id = Some(stranger.id);
+        t.section_id = Some(section.id);
+        store.insert(&t).unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_section_without_a_project_is_a_corrupt_section_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+
+        let mut t = Task::new("orphan", ts(1)).unwrap();
+        t.section_id = Some(section.id);
+        store.insert(&t).unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_project_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Simulate damage: bypass the foreign key so a non-ULID id can land.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,project_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "project_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_section_id_is_a_corrupt_column_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = tally_core::TaskId::new();
+        // Simulate damage: bypass the foreign key so a non-ULID id can land.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,title,state,priority,kind,created_at,updated_at,section_id) \
+                 VALUES (?1,'x','inbox',4,2,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z','nope')",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get(&id),
+            Err(StoreError::Corrupt {
+                column: "section_id"
+            })
+        ));
     }
 
     #[test]
@@ -586,15 +779,25 @@ mod tests {
 
     proptest! {
         #[test]
-        fn store_round_trip_is_lossless(title in "\\S{1,80}") {
+        fn store_round_trip_is_lossless(title in "\\S{1,80}", assigned in any::<bool>()) {
             let dir = tempfile::tempdir().unwrap();
             let mut store = TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap();
             let mut t = Task::new(&title, ts(1)).unwrap();
             t.notes = Some(title.clone());
+            if assigned {
+                let project = Project::new("Work", ts(1)).unwrap();
+                store.insert_project(&project).unwrap();
+                let section = Section::new(project.id, "Now", 0).unwrap();
+                store.insert_section(&section).unwrap();
+                t.assign_section(Some(section.id), Some(project.id), ts(2))
+                    .unwrap();
+            }
             store.insert(&t).unwrap();
             let stored = store.get(&t.id).unwrap().unwrap();
             prop_assert_eq!(stored.title, t.title);
             prop_assert_eq!(stored.notes.as_deref(), Some(title.as_str()));
+            prop_assert_eq!(stored.project_id, t.project_id);
+            prop_assert_eq!(stored.section_id, t.section_id);
         }
     }
 
@@ -644,11 +847,17 @@ mod tests {
     fn update_rewrites_every_mutable_column_and_clears_options() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
         let mut t = Task::new("before", ts(1)).unwrap();
         t.notes = Some("note".into());
         t.state = State::Active;
         t.priority = Priority::P1;
         t.kind = Kind::Deep;
+        t.project_id = Some(project.id);
+        t.section_id = Some(section.id);
         t.due_on = Some(date(2026, 1, 2));
         t.deadline_on = Some(date(2026, 2, 3));
         t.estimate_min = Some(45);
@@ -665,6 +874,8 @@ mod tests {
         changed.state = State::Waiting;
         changed.priority = Priority::P4;
         changed.kind = Kind::Admin;
+        changed.project_id = None;
+        changed.section_id = None;
         changed.due_on = None;
         changed.deadline_on = None;
         changed.estimate_min = None;

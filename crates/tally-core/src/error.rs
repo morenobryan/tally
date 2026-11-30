@@ -63,6 +63,10 @@ pub enum DomainError {
         value: u8,
     },
 
+    /// A section was assigned without the project it belongs to.
+    #[error("a section requires a project")]
+    SectionRequiresProject,
+
     /// Starting another task would reach or exceed the WIP cap.
     #[error("cannot start another task: {started} already started, cap is {cap}")]
     WipLimit {

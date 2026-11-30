@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::entities::{ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::time::{LocalDate, Timestamp};
@@ -136,6 +137,10 @@ pub struct Task {
     pub priority: Priority,
     /// Type of work.
     pub kind: Kind,
+    /// Project this task belongs to, if any.
+    pub project_id: Option<ProjectId>,
+    /// Section within [`Task::project_id`], if any.
+    pub section_id: Option<SectionId>,
     /// Soft intention date.
     pub due_on: Option<LocalDate>,
     /// Hard deadline date.
@@ -193,6 +198,8 @@ impl Task {
             state: State::Inbox,
             priority: Priority::P4,
             kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
             due_on: None,
             deadline_on: None,
             estimate_min: None,
@@ -203,6 +210,52 @@ impl Task {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    /// Moves the task to `project`, clearing its section when the project
+    /// changes. Assigning the current project keeps the current section.
+    ///
+    /// # Errors
+    ///
+    /// This cannot fail today; the result keeps assignment uniform with
+    /// [`Task::assign_section`].
+    pub fn assign_project(
+        &mut self,
+        project: Option<ProjectId>,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        let section = if self.project_id == project {
+            self.section_id
+        } else {
+            None
+        };
+        self.assign_section(section, project, now)
+    }
+
+    /// Sets the task's project and section together, recording the change at
+    /// `now`.
+    ///
+    /// A section may only be assigned when its owning project is supplied; the
+    /// core cannot look up which project a section belongs to, so the caller
+    /// supplies it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::SectionRequiresProject`] when `section` is set
+    /// while `project` is [`None`]; the task is left unchanged.
+    pub const fn assign_section(
+        &mut self,
+        section: Option<SectionId>,
+        project: Option<ProjectId>,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        if section.is_some() && project.is_none() {
+            return Err(DomainError::SectionRequiresProject);
+        }
+        self.project_id = project;
+        self.section_id = section;
+        self.updated_at = now;
+        Ok(())
     }
 
     /// Marks the task done at `at`.
@@ -341,6 +394,79 @@ mod tests {
         assert_eq!(t.state, State::Inbox);
         assert_eq!(t.snooze_until, None);
         assert_eq!(t.updated_at, ts(10));
+    }
+
+    #[test]
+    fn new_task_has_no_project_or_section() {
+        let t = Task::new("x", ts(1)).unwrap();
+        assert_eq!(t.project_id, None);
+        assert_eq!(t.section_id, None);
+    }
+
+    #[test]
+    fn changing_project_clears_section() {
+        let mut t = Task::new("x", ts(1)).unwrap();
+        let p1 = ProjectId::new();
+        let p2 = ProjectId::new();
+        let s = SectionId::new();
+        t.assign_project(Some(p1), ts(2)).unwrap();
+        t.assign_section(Some(s), Some(p1), ts(3)).unwrap();
+        t.assign_project(Some(p2), ts(4)).unwrap();
+        assert_eq!(t.project_id, Some(p2));
+        assert_eq!(t.section_id, None);
+    }
+
+    #[test]
+    fn assigning_the_same_project_keeps_the_section() {
+        let mut t = Task::new("x", ts(1)).unwrap();
+        let p = ProjectId::new();
+        let s = SectionId::new();
+        t.assign_project(Some(p), ts(2)).unwrap();
+        t.assign_section(Some(s), Some(p), ts(3)).unwrap();
+        t.assign_project(Some(p), ts(4)).unwrap();
+        assert_eq!(t.project_id, Some(p));
+        assert_eq!(t.section_id, Some(s));
+        assert_eq!(t.updated_at, ts(4));
+    }
+
+    #[test]
+    fn clearing_the_project_clears_the_section() {
+        let mut t = Task::new("x", ts(1)).unwrap();
+        let p = ProjectId::new();
+        let s = SectionId::new();
+        t.assign_project(Some(p), ts(2)).unwrap();
+        t.assign_section(Some(s), Some(p), ts(3)).unwrap();
+        t.assign_project(None, ts(4)).unwrap();
+        assert_eq!(t.project_id, None);
+        assert_eq!(t.section_id, None);
+        assert_eq!(t.updated_at, ts(4));
+    }
+
+    #[test]
+    fn assigning_a_section_sets_project_section_and_updated_at() {
+        let mut t = Task::new("x", ts(1)).unwrap();
+        let p = ProjectId::new();
+        let s = SectionId::new();
+        t.assign_section(Some(s), Some(p), ts(2)).unwrap();
+        assert_eq!(t.project_id, Some(p));
+        assert_eq!(t.section_id, Some(s));
+        assert_eq!(t.updated_at, ts(2));
+    }
+
+    #[test]
+    fn assign_section_without_a_project_is_rejected() {
+        let mut t = Task::new("x", ts(1)).unwrap();
+        let p = ProjectId::new();
+        let s1 = SectionId::new();
+        let s2 = SectionId::new();
+        t.assign_section(Some(s1), Some(p), ts(2)).unwrap();
+        assert!(matches!(
+            t.assign_section(Some(s2), None, ts(3)),
+            Err(DomainError::SectionRequiresProject)
+        ));
+        assert_eq!(t.project_id, Some(p));
+        assert_eq!(t.section_id, Some(s1));
+        assert_eq!(t.updated_at, ts(2));
     }
 
     #[test]
