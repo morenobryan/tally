@@ -69,6 +69,14 @@ For every successful undo or redo:
       item with an empty side is greyed out; undoing enables **Redo**, and
       making a new change clears and disables **Redo** again.
 - [ ] Holding **⌘Z** or **⇧⌘Z** issues one command, not a stream of repeats.
+- [ ] While the search field is focused, the management name field is open, or a
+      triage picker is filtering, **⌘Z** and **⇧⌘Z** do nothing and the menu items
+      are greyed; text editing keeps its own keys.
+- [ ] The capture overlay exposes **Undo** and **Redo** in the menu and the
+      shortcuts act on the shared journal there too.
+- [ ] The undo/redo notice disappears on the next non-undo mutation, row click,
+      sidebar filter, or management submit. A newer inline error is not masked
+      by the older success notice.
 - [ ] After a failed undo (use the automated failure test as evidence), nothing
       changes and the notice reports the error.
 
@@ -114,6 +122,9 @@ Run `cargo test --workspace`. The v2b undo and unplan evidence includes:
 - `undo_shortcut_restores_rows_and_triage_and_names_the_entry`
 - `redo_shortcut_reapplies_the_entry_and_refreshes_the_models`
 - `undo_and_redo_menu_actions_follow_the_journal`
+- `undo_is_ignored_while_search_management_or_a_triage_picker_has_text_focus`
+- `capture_overlay_exposes_undo_and_redo_and_forwards_them`
+- `non_undo_mutations_and_mouse_actions_clear_stale_undo_feedback`
 - `repeated_or_empty_undo_changes_nothing_and_reports_the_refusal`
 - `task_cursor_navigates_planned_work_clamps_and_resets_per_block`
 - `unplanning_the_highlighted_task_moves_the_cursor_and_leaves_the_block`

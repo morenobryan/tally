@@ -77,6 +77,32 @@ impl TaskListView {
         view
     }
 
+    /// Whether a text editor in this window owns the keyboard.
+    ///
+    /// Undo/redo are document commands for Tally, not text editing; they must
+    /// stay out of the search field, management name fields, and triage picker
+    /// filters while those are active.
+    fn editing_text(&self, cx: &App) -> bool {
+        self.search_focused || self.app.read(cx).app_text_editor_open()
+    }
+
+    /// Returns which undo/redo actions this window should expose right now.
+    fn undo_availability(&self, app: &TallyApp, cx: &App) -> (bool, bool) {
+        if self.editing_text(cx) {
+            (false, false)
+        } else {
+            journal_actions(app)
+        }
+    }
+
+    /// Dismisses undo/redo feedback before a different action or message.
+    fn clear_app_notice(&self, cx: &mut Context<'_, Self>) {
+        if self.app.read(cx).notice.is_some() {
+            self.app.update(cx, |app, _| app.clear_notice());
+            cx.notify();
+        }
+    }
+
     fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -85,9 +111,7 @@ impl TaskListView {
     ) {
         // A plain key dismisses undo/redo feedback. Menu actions and Cmd-Z
         // stop dispatch before this handler runs, so their notice survives.
-        if self.app.read(cx).notice.is_some() {
-            self.app.update(cx, |app, _| app.notice = None);
-        }
+        self.clear_app_notice(cx);
         let keystroke = &event.keystroke;
         if self.app.read(cx).management.is_open() {
             cx.stop_propagation();
@@ -191,6 +215,7 @@ impl TaskListView {
     }
 
     fn apply_management(&mut self, key: ManagementKey, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.management.handle_key(key, controller)
@@ -273,6 +298,7 @@ impl TaskListView {
     }
 
     fn apply_triage(&mut self, key: TriageKey, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.triage.handle(key, controller)
@@ -297,6 +323,7 @@ impl TaskListView {
 
     /// Switches screens. Triage always starts from a fresh inbox queue.
     fn toggle_triage(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let triage_active = self.app.update(cx, |app, _| {
             app.toggle_triage();
             app.mode == AppMode::Triage
@@ -329,6 +356,9 @@ impl TaskListView {
 
     /// Handles the Undo action from the menu or `⌘Z`.
     fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.editing_text(cx) {
+            return;
+        }
         let repeat = native_key_is_repeat();
         self.app.update(cx, |app, _| app.undo_shortcut(repeat));
         self.notice = None;
@@ -337,6 +367,9 @@ impl TaskListView {
 
     /// Handles the Redo action from the menu or `⇧⌘Z`.
     fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.editing_text(cx) {
+            return;
+        }
         let repeat = native_key_is_repeat();
         self.app.update(cx, |app, _| app.redo_shortcut(repeat));
         self.notice = None;
@@ -344,6 +377,7 @@ impl TaskListView {
     }
 
     fn apply_day(&mut self, key: DayKey, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.day.handle(key, controller)
@@ -364,6 +398,7 @@ impl TaskListView {
 
     /// Opens the day plan from a sidebar click.
     pub(crate) fn open_day(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         self.app.update(cx, |app, _| app.show_day());
         self.search_focused = false;
         self.notice = self.app.read(cx).day.notice.clone();
@@ -372,6 +407,7 @@ impl TaskListView {
 
     /// Sends one interpreted key to the view model and applies its answer.
     fn apply(&mut self, key: ViewKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let search_focused = self.search_focused;
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
@@ -414,6 +450,7 @@ impl TaskListView {
 
     /// Snoozes `id` until tomorrow at 09:00, then rebuilds both screens.
     fn snooze(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         match self.app.update(cx, |app, _| {
             app.controller
                 .as_mut()
@@ -437,6 +474,7 @@ impl TaskListView {
     }
 
     fn edit_query(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let changed = self.app.update(cx, |app, _| {
             let view_model = &mut app.view_model;
             let before = view_model.query.len();
@@ -463,7 +501,9 @@ impl TaskListView {
         cx.notify();
     }
 
-    fn select(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
+    /// Selects a row after a click, dismissing stale undo feedback first.
+    pub(crate) fn select(&mut self, id: TaskId, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         if self.app.update(cx, |app, _| {
             let view_model = &mut app.view_model;
             if !view_model.rows.contains(&id) {
@@ -479,6 +519,7 @@ impl TaskListView {
 
     /// Applies a sidebar click by changing the project filter and reloading.
     pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let action = self.app.update(cx, |app, _| {
             if app.mode != AppMode::List {
                 app.show_list();
@@ -496,6 +537,7 @@ impl TaskListView {
 
     /// Opens the management panel on the project tab.
     pub(crate) fn open_projects(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         self.app.update(cx, |app, _| app.management.open_projects());
         self.notice = None;
         cx.notify();
@@ -503,6 +545,7 @@ impl TaskListView {
 
     /// Opens the management panel on the people tab.
     pub(crate) fn open_people(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         self.app.update(cx, |app, _| app.management.open_people());
         self.notice = None;
         cx.notify();
@@ -514,6 +557,7 @@ impl TaskListView {
         project: tally_core::ProjectId,
         cx: &mut Context<'_, Self>,
     ) {
+        self.clear_app_notice(cx);
         self.app
             .update(cx, |app, _| app.management.open_section(project));
         self.notice = None;
@@ -526,6 +570,7 @@ impl TaskListView {
         project: tally_core::ProjectId,
         cx: &mut Context<'_, Self>,
     ) {
+        self.clear_app_notice(cx);
         self.app
             .update(cx, |app, _| app.management.request_archive(project));
         self.notice = None;
@@ -549,6 +594,7 @@ impl TaskListView {
 
     /// Moves the WIP cap by one step and reports a refusal in the notice.
     fn adjust_cap(&mut self, delta: i8, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
         let changed = self.app.update(cx, |app, _| {
             let Some(controller) = app.controller.as_mut() else {
                 return false;
@@ -591,7 +637,7 @@ impl Render for TaskListView {
             }
         }
         let theme = Theme::dark();
-        let (can_undo, can_redo) = journal_actions(app);
+        let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
             let notice = app.notice.clone().or_else(|| self.notice.clone());
             let content = app.controller.as_ref().map_or_else(
@@ -691,11 +737,7 @@ impl Render for TaskListView {
 /// active window's dispatch path, so conditionally attaching these is what
 /// greys out "Undo"/"Redo" when the journal side is empty.
 fn journal_actions(app: &TallyApp) -> (bool, bool) {
-    app.controller
-        .as_ref()
-        .map_or((false, false), |controller| {
-            (controller.can_undo(), controller.can_redo())
-        })
+    (app.can_undo(), app.can_redo())
 }
 
 fn undo_actions(

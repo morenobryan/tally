@@ -295,6 +295,8 @@ impl TallyApp {
     }
 
     pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        // Filing is a new mutation, so any earlier undo feedback is stale.
+        self.notice = None;
         let controller = self
             .controller
             .as_mut()
@@ -315,6 +317,32 @@ impl TallyApp {
         if let Some(controller) = &self.controller {
             self.view_model.refresh(controller, controller.now());
         }
+    }
+
+    /// Returns whether the journal has an entry that can be undone.
+    #[must_use]
+    pub(crate) fn can_undo(&self) -> bool {
+        self.controller.as_ref().is_some_and(Controller::can_undo)
+    }
+
+    /// Returns whether the journal has an undone entry that can be redone.
+    #[must_use]
+    pub(crate) fn can_redo(&self) -> bool {
+        self.controller.as_ref().is_some_and(Controller::can_redo)
+    }
+
+    /// Returns whether an app-level text editor currently owns the keyboard.
+    ///
+    /// Search focus is tracked by the list view, so it is added there; this
+    /// covers the two editors that live in shared app state.
+    #[must_use]
+    pub(crate) const fn app_text_editor_open(&self) -> bool {
+        self.management.is_open() || self.triage.picker.is_some()
+    }
+
+    /// Drops undo/redo feedback before a new, unrelated message can be shown.
+    pub(crate) fn clear_notice(&mut self) {
+        self.notice = None;
     }
 
     /// Undoes the newest journal entry and refreshes every cached screen.
@@ -358,17 +386,20 @@ impl TallyApp {
         }
     }
 
-    /// Ignores an auto-repeated undo/redo press, then applies the command.
+    /// Ignores an auto-repeated press or an open text editor, then undoes.
+    ///
+    /// Management names and triage picker filters own their own text keys;
+    /// undo must not fire behind them. The list adds search focus to this gate.
     pub(crate) fn undo_shortcut(&mut self, repeat: bool) -> bool {
-        if repeat {
+        if repeat || self.app_text_editor_open() {
             return false;
         }
         self.undo()
     }
 
-    /// Ignores an auto-repeated redo press, then applies the command.
+    /// Ignores an auto-repeated press or an open text editor, then redoes.
     pub(crate) fn redo_shortcut(&mut self, repeat: bool) -> bool {
-        if repeat {
+        if repeat || self.app_text_editor_open() {
             return false;
         }
         self.redo()
@@ -1496,6 +1527,192 @@ mod tests {
             cx.update(|cx| cx.is_action_available(&Redo)),
             "the undone entry enables Redo"
         );
+    }
+
+    #[test]
+    fn undo_is_ignored_while_search_management_or_a_triage_picker_has_text_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Task::new("first", ts(1)).unwrap();
+        let second = Task::new("second", ts(2)).unwrap();
+        let first_id = first.id;
+        let second_id = second.id;
+        let mut controller = stored_controller_with(&dir, vec![first, second]);
+        controller.dispatch(Command::Accept(first_id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        // Search field.
+        cx.simulate_keystrokes(list, "cmd-k");
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "escape");
+
+        // Management name field.
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| view.open_projects(cx))
+                .unwrap();
+        });
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "escape");
+
+        // Triage picker filter.
+        cx.simulate_keystrokes(list, "tab");
+        cx.simulate_keystrokes(list, "p");
+        cx.simulate_keystrokes(list, "cmd-z");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller
+                    .as_ref()
+                    .unwrap()
+                    .get(first_id)
+                    .unwrap()
+                    .state,
+                State::Active,
+                "undo must not fire behind an active text editor"
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert!(app.notice.is_none());
+            assert_eq!(app.triage.current, Some(second_id));
+            assert!(
+                app.triage.picker.is_some(),
+                "the test must still be in the picker context"
+            );
+        });
+    }
+
+    #[test]
+    fn capture_overlay_exposes_undo_and_redo_and_forwards_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let (events, _receiver) = async_channel::unbounded();
+        let overlay = cx.update(|cx| {
+            let app = cx.global::<ShellState>().app.clone();
+            open_overlay(cx, &app, &events).expect("the capture overlay should open")
+        });
+
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        assert!(cx.update(|cx| cx.is_action_available(&Undo)));
+
+        cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.is_action_available(&Undo)),
+            "the overlay must expose Undo while the journal can undo"
+        );
+
+        cx.simulate_keystrokes(overlay.into(), "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Inbox
+            );
+        });
+        cx.update(|cx| {
+            overlay
+                .update(cx, |_, window, _| {
+                    window.refresh();
+                    window.activate_window();
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| {
+                overlay
+                    .update(cx, |_, window, cx| window.is_action_available(&Redo, cx))
+                    .unwrap()
+            }),
+            "the overlay menu follows the undo journal after an action"
+        );
+        cx.update(|cx| {
+            list.update(cx, |_, window, _| window.refresh()).unwrap();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| {
+            list.update(cx, |_, window, cx| window.is_action_available(&Redo, cx))
+                .unwrap()
+        }));
+    }
+
+    #[test]
+    fn non_undo_mutations_and_mouse_actions_clear_stale_undo_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("inbox task", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        // Row click.
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| view.select(id, cx)).unwrap();
+        });
+        assert!(cx.update(|cx| app.read(cx).notice.is_none()));
+
+        // Sidebar filter.
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| {
+                view.select_sidebar(crate::view_model::SidebarKind::All, cx);
+            })
+            .unwrap();
+        });
+        assert!(cx.update(|cx| app.read(cx).notice.is_none()));
+
+        // Management submit: the newer inline error must not be masked.
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| view.open_projects(cx))
+                .unwrap();
+            app.update(cx, |app, _| {
+                app.notice = Some("undid: accept task".to_owned());
+            });
+            view.update(cx, |view, _, cx| view.submit_management(cx))
+                .unwrap();
+        });
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.notice.is_none());
+            assert!(
+                app.management.error().is_some(),
+                "the newer management error owns the banner"
+            );
+        });
     }
 
     #[test]

@@ -20,7 +20,7 @@ use gpui::{
 use tally_platform::{FrontmostApp, native_key_is_repeat};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::app::TallyApp;
+use crate::app::{Redo, TallyApp, Undo};
 use crate::ui::theme::Theme;
 
 /// Messages the overlay and the hotkey listener send to the window manager
@@ -251,6 +251,23 @@ impl CaptureOverlayView {
         }
     }
 
+    /// Undoes through the shared app, then repaints the overlay.
+    ///
+    /// The menu validates actions per active window, so the overlay registers
+    /// the same listeners as the list while the journal has an undo side.
+    fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let repeat = native_key_is_repeat();
+        self.app.update(cx, |app, _| app.undo_shortcut(repeat));
+        cx.notify();
+    }
+
+    /// Redoes through the shared app, then repaints the overlay.
+    fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let repeat = native_key_is_repeat();
+        self.app.update(cx, |app, _| app.redo_shortcut(repeat));
+        cx.notify();
+    }
+
     /// Files through the app controller, then closes only on durable success.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self
@@ -382,6 +399,10 @@ impl EntityInputHandler for CaptureOverlayView {
 impl Render for CaptureOverlayView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = Theme::dark();
+        let (can_undo, can_redo) = {
+            let app = self.app.read(cx);
+            (app.can_undo(), app.can_redo())
+        };
         let mut root = div()
             .id("capture-overlay")
             .track_focus(&self.focus)
@@ -414,6 +435,12 @@ impl Render for CaptureOverlayView {
                     .text_color(theme.danger)
                     .child(message.to_owned()),
             );
+        }
+        if can_undo {
+            root = root.on_action(cx.listener(Self::undo_action));
+        }
+        if can_redo {
+            root = root.on_action(cx.listener(Self::redo_action));
         }
         root
     }

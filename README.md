@@ -352,6 +352,10 @@ tasks stay unchanged and the notice says why. The change writes one
 are normal Day keys only; while the held lane owns the keys, `j`/`k` still move
 the held selection, `u` does nothing, and `k` never cycles a block's kind.
 
+There is no direct retime key: `[` and `]` select blocks instead of nudging
+them. Block retiming now happens only through re-flow, or by deleting the block
+and recreating it with `n` (the new block starts at the first free hour).
+
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
 proposal so an item no longer fits, the accept is refused and nothing moves.
@@ -458,7 +462,8 @@ removes the task from the queue and shows the next one.
   the UI.
 - **Block editing is kind and flexibility only.** `n` always creates a
   60-minute Admin/Flexible block at the first free hour, `t` cycles its kind, and
-  `c` toggles Committed/Flexible. `[`/`]` select blocks rather than moving them.
+  `c` toggles Committed/Flexible. `[`/`]` select blocks rather than moving them;
+  retiming happens only through re-flow or by deleting and recreating the block.
   There is still no form for start/end, project, section, or note, and no drag
   scheduling.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
@@ -562,11 +567,12 @@ The app loads the key, store, and index synchronously. It uses GPUI's event
 loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
-The manual acceptance pass for a release is in
-[`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md). It reuses
-[`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md) for the v1 checks that still
-apply and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for the historical
-v0 procedures that carry forward.
+The manual acceptance pass for a release starts with
+[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md). It reuses
+[`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the day-planning
+checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md)
+for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
+the historical v0 procedures that carry forward.
 
 ## v2a scope boundary
 
@@ -576,7 +582,6 @@ also records schema v3. Deliberately **not** here yet (v2b):
 
 - Calendar integration, calendar events, and a week view.
 - Focus mode and its project/kind filters.
-- Undo history.
 - Delegation of tasks to people, and any per-person workload.
 - Recurring tasks, reminders, notifications, and launch at login.
 - Post-capture editing outside triage (title, notes, priority, due date), plus
