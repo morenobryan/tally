@@ -6,7 +6,7 @@
 
 use super::task_list::TaskListView;
 use super::theme::Theme;
-use crate::view_model::{SidebarItem, ViewFilter};
+use crate::view_model::{SidebarItem, SidebarKind, ViewFilter};
 use gpui::{App, ClickEvent, Entity, ParentElement, Stateful, Styled, Window, div, prelude::*, px};
 
 /// Width of the sidebar, in points.
@@ -21,16 +21,17 @@ pub(crate) fn sidebar(
     filter: ViewFilter,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
-    let rows: Vec<_> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let active = item.kind.filter() == filter;
-            sidebar_row(theme, item, index, active, entity)
-        })
-        .collect();
-    let projects_entity = entity.clone();
-    let people_entity = entity.clone();
+    let mut fixed_rows = Vec::new();
+    let mut project_rows = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let active = item.kind.filter() == filter;
+        let row = sidebar_row(theme, item, index, active, entity);
+        if matches!(item.kind, SidebarKind::Project(_)) {
+            project_rows.push(row);
+        } else {
+            fixed_rows.push(row);
+        }
+    }
     div()
         .id("tally-sidebar")
         .flex()
@@ -43,38 +44,45 @@ pub(crate) fn sidebar(
         .bg(theme.panel)
         .py_2()
         .overflow_y_scroll()
+        .children(fixed_rows)
+        .child(projects_heading(theme, entity))
+        .children(project_rows)
+}
+
+/// The heading above the project rows, with create and people entry points.
+fn projects_heading(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoElement {
+    let projects_entity = entity.clone();
+    let people_entity = entity.clone();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_3()
+        .pt_2()
+        .pb_1()
+        .child(div().text_sm().text_color(theme.muted).child("Projects"))
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .px_3()
-                .pb_2()
-                .child(div().text_sm().text_color(theme.muted).child("Projects"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(sidebar_action(
-                            theme,
-                            "sidebar-add-project",
-                            "+",
-                            move |cx| {
-                                projects_entity.update(cx, TaskListView::open_projects);
-                            },
-                        ))
-                        .child(sidebar_action(
-                            theme,
-                            "sidebar-people",
-                            "People",
-                            move |cx| {
-                                people_entity.update(cx, TaskListView::open_people);
-                            },
-                        )),
-                ),
+                .gap_1()
+                .child(sidebar_action(
+                    theme,
+                    "sidebar-add-project",
+                    "+",
+                    move |cx| {
+                        projects_entity.update(cx, TaskListView::open_projects);
+                    },
+                ))
+                .child(sidebar_action(
+                    theme,
+                    "sidebar-people",
+                    "People",
+                    move |cx| {
+                        people_entity.update(cx, TaskListView::open_people);
+                    },
+                )),
         )
-        .children(rows)
 }
 
 fn sidebar_action(

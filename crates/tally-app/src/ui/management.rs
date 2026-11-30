@@ -41,6 +41,7 @@ pub(crate) fn management_modal<S: TaskSink>(
         .top_0()
         .left_0()
         .size_full()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
@@ -264,7 +265,7 @@ fn confirm_body<S: TaskSink>(
             div()
                 .text_sm()
                 .text_color(theme.muted)
-                .child("Its tasks stay visible under All. You cannot archive it back."),
+                .child("Its tasks stay visible under All. You cannot unarchive it."),
         );
     if let Some(message) = error {
         body = body.child(error_banner(theme, message));

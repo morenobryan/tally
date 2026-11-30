@@ -765,7 +765,9 @@ impl ManagementViewModel {
                     Change::SectionCreated(id) => ManagementCreated::Section(id),
                     Change::PersonCreated(id) => ManagementCreated::Person(id),
                     _ => {
-                        return Err(format!("unexpected change while creating a {entity}"));
+                        let message = format!("unexpected change while creating a {entity}");
+                        self.error = Some(message.clone());
+                        return Err(message);
                     }
                 };
                 self.created = Some(created);
@@ -852,16 +854,18 @@ impl ManagementViewModel {
         }
     }
 
-    /// Appends a typed character to the input.
+    /// Appends a typed character to the input and drops a stale error.
     pub(crate) fn type_char(&mut self, ch: char) {
         self.input.push(ch);
+        self.error = None;
     }
 
-    /// Removes the last grapheme from the input, if any.
+    /// Removes the last grapheme from the input and drops a stale error.
     pub(crate) fn backspace(&mut self) {
         if let Some((offset, _)) = self.input.grapheme_indices(true).next_back() {
             self.input.truncate(offset);
         }
+        self.error = None;
     }
 
     /// Returns the message from the most recent failed action, if any.
@@ -2904,6 +2908,39 @@ mod tests {
     }
 
     #[test]
+    fn editing_the_management_input_clears_the_inline_error() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.type_char('s');
+
+        assert!(
+            management.error().is_none(),
+            "typing must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "works");
+
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.backspace();
+
+        assert!(
+            management.error().is_none(),
+            "backspace must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "wor");
+    }
+
+    #[test]
     fn empty_and_oversized_names_surface_the_controller_error_and_keep_input() {
         let mut controller = management_controller();
         let mut management = ManagementViewModel::projects();
@@ -2957,6 +2994,29 @@ mod tests {
         assert!(error.contains("already exists"), "unexpected: {error}");
         assert_eq!(management.input, "ops");
         assert_eq!(controller.sections().len(), 1);
+    }
+
+    #[test]
+    fn a_section_for_an_archived_project_reports_the_domain_error_inline() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+        management.open_section(project);
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        management.input = "Ops".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("archived"),
+            "expected the ArchivedProject message, got {error}"
+        );
+        assert!(management.error().unwrap().contains("archived"));
+        assert_eq!(management.input, "Ops");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        assert_eq!(controller.sections().len(), 0);
     }
 
     #[test]
@@ -3138,6 +3198,31 @@ mod tests {
         );
         assert!(management.error().unwrap().contains("could not archive"));
         assert!(!controller.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn a_failed_create_keeps_the_input_and_reports_the_error() {
+        let mut controller = Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("could not create the project"),
+            "unexpected: {error}"
+        );
+        assert_eq!(management.input, "Work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
     }
 
     #[test]
