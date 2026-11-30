@@ -1671,6 +1671,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::new(cap).unwrap(),
             },
             MemSink::default(),
@@ -1707,6 +1708,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1886,6 +1888,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1929,6 +1932,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2079,6 +2083,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2129,6 +2134,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2174,6 +2180,7 @@ mod tests {
                 sections: vec![later, now_section],
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2282,6 +2289,25 @@ mod tests {
         ) -> Result<(), SinkError> {
             self.inner.delete_block(id, event)
         }
+
+        fn commit_hold(
+            &mut self,
+            item: &tally_core::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: tally_core::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
     }
 
     #[test]
@@ -2327,6 +2353,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: tally_core::WipCap::default(),
             },
             UpdateFails::default(),
@@ -2666,6 +2693,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2911,6 +2939,7 @@ mod tests {
                 sections: vec![ops, admin],
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -3009,6 +3038,7 @@ mod tests {
                 sections: vec![ops, admin, elsewhere],
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -3096,6 +3126,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             UpdateFails::default(),
@@ -3125,6 +3156,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             UpdateFails::default(),
@@ -3153,6 +3185,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             UpdateFails::default(),
@@ -3247,6 +3280,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -3508,6 +3542,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -3601,6 +3636,25 @@ mod tests {
         ) -> Result<(), SinkError> {
             self.inner.delete_block(id, event)
         }
+
+        fn commit_hold(
+            &mut self,
+            item: &tally_core::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: tally_core::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
     }
 
     #[test]
@@ -3614,6 +3668,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             ProjectWriteFails::default(),
@@ -3646,6 +3701,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             ProjectWriteFails::default(),

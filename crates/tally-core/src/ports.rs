@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ulid::Ulid;
 
-use crate::day::{Block, BlockId};
+use crate::day::{Block, BlockId, HeldId, HeldItem};
 use crate::entities::{Person, Project, Section};
 use crate::ids::TaskId;
 use crate::task::Task;
@@ -80,6 +80,12 @@ pub enum EventKind {
     /// A block was deleted.
     #[serde(rename = "block_deleted")]
     BlockDeleted,
+    /// A task entered the held lane.
+    #[serde(rename = "held_arrived")]
+    HeldArrived,
+    /// A held item was resolved.
+    #[serde(rename = "held_resolved")]
+    HeldResolved,
 }
 
 /// One entry in the append-only audit log.
@@ -211,6 +217,34 @@ pub trait TaskSink {
     /// block, and [`SinkError`] when the row or event cannot be written;
     /// nothing is kept.
     fn delete_block(&mut self, id: BlockId, event: &Event) -> Result<(), SinkError>;
+
+    /// Stores a new held item together with its event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the row or event cannot be written; neither
+    /// is kept.
+    fn commit_hold(&mut self, item: &HeldItem, event: &Event) -> Result<(), SinkError>;
+
+    /// Resolves held item `id` in one atomic write.
+    ///
+    /// The tasks in `unplan` lose their block and order, the tasks in
+    /// `assignments` are planned into their blocks at their orders, the held
+    /// row is deleted, and `event` is appended. Every row and the event land
+    /// together or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the held row is missing, a task is missing,
+    /// an assignment conflicts, or the event cannot be appended; nothing is
+    /// kept.
+    fn commit_held_resolution(
+        &mut self,
+        id: HeldId,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError>;
 }
 
 #[cfg(test)]
@@ -265,6 +299,8 @@ mod tests {
             (EventKind::BlockCreated, "block_created"),
             (EventKind::BlockMoved, "block_moved"),
             (EventKind::BlockDeleted, "block_deleted"),
+            (EventKind::HeldArrived, "held_arrived"),
+            (EventKind::HeldResolved, "held_resolved"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
             assert_eq!(

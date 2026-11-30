@@ -494,23 +494,8 @@ impl TaskSink for TaskStore {
         let tx = self.conn.transaction().map_err(sink_error)?;
         validate_plan_assignments(assignments).map_err(|error| sink_error(&error))?;
         for (task_id, block_id, order) in assignments {
-            let changed = tx
-                .execute(
-                    "UPDATE tasks SET block_id = ?1, planned_order = ?2, updated_at = ?3 \
-                     WHERE id = ?4",
-                    params![
-                        block_id.to_string(),
-                        i64::from(*order),
-                        event.at.to_string(),
-                        task_id.to_string(),
-                    ],
-                )
+            write_assignment(&tx, *task_id, *block_id, *order, event.at)
                 .map_err(|error| sink_error(&error))?;
-            if changed == 0 {
-                return Err(sink_error(&StoreError::NotFound {
-                    id: task_id.to_string(),
-                }));
-            }
         }
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
@@ -535,6 +520,70 @@ impl TaskSink for TaskStore {
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }
+
+    fn commit_hold(&mut self, item: &HeldItem, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        held_repo::insert_held(&tx, item).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_held_resolution(
+        &mut self,
+        id: HeldId,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        validate_plan_assignments(assignments).map_err(|error| sink_error(&error))?;
+        for task_id in unplan {
+            let changed = tx
+                .execute(
+                    "UPDATE tasks SET block_id = NULL, planned_order = NULL, updated_at = ?1 \
+                     WHERE id = ?2",
+                    params![event.at.to_string(), task_id.to_string()],
+                )
+                .map_err(|error| sink_error(&error))?;
+            if changed == 0 {
+                return Err(sink_error(&StoreError::NotFound {
+                    id: task_id.to_string(),
+                }));
+            }
+        }
+        for (task_id, block_id, order) in assignments {
+            write_assignment(&tx, *task_id, *block_id, *order, event.at)
+                .map_err(|error| sink_error(&error))?;
+        }
+        held_repo::delete_held(&tx, id).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+}
+
+/// Writes one plan assignment, failing when the task row does not exist.
+fn write_assignment(
+    conn: &Connection,
+    task_id: TaskId,
+    block_id: BlockId,
+    order: u16,
+    at: Timestamp,
+) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE tasks SET block_id = ?1, planned_order = ?2, updated_at = ?3 WHERE id = ?4",
+        params![
+            block_id.to_string(),
+            i64::from(order),
+            at.to_string(),
+            task_id.to_string(),
+        ],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            id: task_id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Refuses a plan that names one task twice or lists a block's orders in
@@ -893,8 +942,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Block, BlockKind, Event, EventKind, Flexibility, Kind, Priority, Project, ProjectId,
-        Section, SectionId, SinkError, State, Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority, Project,
+        ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -926,6 +975,17 @@ mod tests {
         task.state = State::Active;
         task.activated_at = Some(ts(1));
         task
+    }
+
+    fn held_item(task_id: TaskId, at: i64) -> HeldItem {
+        HeldItem {
+            id: HeldId::new(),
+            task_id,
+            arrived_at: ts(at),
+            expires_at: ts(at + 60),
+            proposed_action: ProposedAction::Swap,
+            created_at: ts(at),
+        }
     }
 
     #[test]
@@ -1424,6 +1484,113 @@ mod tests {
         assert_eq!(store.events().unwrap().len(), 0);
         assert_eq!(store.get(&first.id).unwrap().unwrap().block_id, None);
         assert_eq!(store.get(&second.id).unwrap().unwrap().block_id, None);
+    }
+
+    #[test]
+    fn commit_hold_writes_the_item_and_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = active_task("urgent");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        let event = audit_event(EventKind::HeldArrived, 2);
+
+        TaskSink::commit_hold(&mut store, &item, &event).unwrap();
+
+        assert_eq!(store.held_items().unwrap(), vec![item]);
+        let events = store.events().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::HeldArrived);
+    }
+
+    #[test]
+    fn commit_held_resolution_unplans_and_plans_in_one_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let day = date(2026, 12, 1);
+        let first_block = Block::new(
+            day,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        let second_block = Block::new(
+            day,
+            600,
+            660,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&first_block).unwrap();
+        store.insert_block(&second_block).unwrap();
+
+        let mut displaced = active_task("displaced");
+        displaced.block_id = Some(first_block.id);
+        displaced.planned_order = Some(0);
+        store.insert(&displaced).unwrap();
+        let incoming = active_task("incoming");
+        store.insert(&incoming).unwrap();
+        let item = held_item(incoming.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+        let events_before = store.events().unwrap().len();
+
+        TaskSink::commit_held_resolution(
+            &mut store,
+            item.id,
+            &[displaced.id],
+            &[(incoming.id, second_block.id, 0)],
+            &audit_event(EventKind::HeldResolved, 3),
+        )
+        .unwrap();
+
+        assert_eq!(store.held_items().unwrap(), Vec::new());
+        assert_eq!(store.get(&displaced.id).unwrap().unwrap().block_id, None);
+        let planned = store.get(&incoming.id).unwrap().unwrap();
+        assert_eq!(planned.block_id, Some(second_block.id));
+        assert_eq!(planned.planned_order, Some(0));
+        let events = store.events().unwrap();
+        assert_eq!(events.len(), events_before + 1);
+        assert_eq!(events.last().unwrap().kind, EventKind::HeldResolved);
+    }
+
+    #[test]
+    fn commit_held_resolution_rolls_back_when_a_task_or_item_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let task = active_task("incoming");
+        store.insert(&task).unwrap();
+        let item = held_item(task.id, 2);
+        TaskSink::commit_hold(&mut store, &item, &audit_event(EventKind::HeldArrived, 2)).unwrap();
+        let events_before = store.events().unwrap().len();
+        let ghost = TaskId::new();
+
+        let result = TaskSink::commit_held_resolution(
+            &mut store,
+            item.id,
+            &[],
+            &[(ghost, BlockId::new(), 0)],
+            &audit_event(EventKind::HeldResolved, 3),
+        );
+        assert!(result.is_err());
+        assert_eq!(store.held_items().unwrap(), vec![item.clone()]);
+        assert_eq!(store.events().unwrap().len(), events_before);
+
+        let missing = HeldId::new();
+        let result = TaskSink::commit_held_resolution(
+            &mut store,
+            missing,
+            &[],
+            &[],
+            &audit_event(EventKind::HeldResolved, 3),
+        );
+        assert!(result.is_err());
+        assert_eq!(store.held_items().unwrap(), vec![item]);
+        assert_eq!(store.events().unwrap().len(), events_before);
     }
 
     #[test]

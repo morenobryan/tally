@@ -107,6 +107,18 @@ pub enum DomainError {
     #[error("a block cannot be shrunk below the work already planned into it")]
     BlockTooSmall,
 
+    /// The held lane already holds its maximum number of items.
+    #[error("the held lane is full")]
+    HeldFull,
+
+    /// A command named a held item the controller does not know.
+    #[error("no held item with id {0}")]
+    HeldNotFound(crate::day::HeldId),
+
+    /// A task cannot enter the held lane because it is finished or planned.
+    #[error("only unplanned, unfinished tasks can be held")]
+    NotUrgent,
+
     /// The proposal no longer fits the day's blocks and must be recomputed.
     #[error("the day plan changed; recompute the proposal")]
     PlanStale,

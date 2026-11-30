@@ -4,7 +4,7 @@ use jiff::tz::TimeZone;
 
 use crate::capture::{NameResolver, Resolved};
 use crate::controller::{Controller, ControllerSeed};
-use crate::day::{Block, BlockId, blocks_overlap};
+use crate::day::{Block, BlockId, HeldId, HeldItem, blocks_overlap};
 use crate::entities::{Person, Project, ProjectId, Section, SectionId};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
@@ -91,11 +91,13 @@ pub struct MemSink {
     sections: Vec<Section>,
     persons: Vec<Person>,
     blocks: Vec<Block>,
+    held: Vec<HeldItem>,
     settings: Vec<(String, String)>,
     events: Vec<Event>,
     fail_insert: bool,
     fail_entity: bool,
     fail_plan: bool,
+    fail_held: Option<SinkError>,
 }
 
 impl MemSink {
@@ -108,6 +110,13 @@ impl MemSink {
             blocks,
             ..Self::default()
         }
+    }
+
+    /// Adds the items a reloaded store would already hold in the held lane.
+    #[must_use]
+    pub fn with_held(mut self, held: Vec<HeldItem>) -> Self {
+        self.held = held;
+        self
     }
 
     /// Returns the task with `id` as the sink last saw it.
@@ -160,6 +169,17 @@ impl MemSink {
     #[must_use]
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// Returns the held lane as the sink currently holds it.
+    #[must_use]
+    pub fn held(&self) -> &[HeldItem] {
+        &self.held
+    }
+
+    /// Makes the next held write fail as a whole.
+    pub fn fail_next_held(&mut self) {
+        self.fail_held = Some(SinkError::Backend("injected held failure".into()));
     }
 
     /// Returns the block with `id`, or `None` when it is not stored.
@@ -316,6 +336,53 @@ impl TaskSink for MemSink {
         self.events.push(event.clone());
         Ok(())
     }
+
+    fn commit_hold(&mut self, item: &HeldItem, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.fail_held.take() {
+            return Err(error);
+        }
+        self.held.push(item.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_held_resolution(
+        &mut self,
+        id: HeldId,
+        unplan: &[TaskId],
+        assignments: &[(TaskId, BlockId, u16)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        if let Some(error) = self.fail_held.take() {
+            return Err(error);
+        }
+        if !self.held.iter().any(|item| item.id == id) {
+            return Err(SinkError::Backend(format!("no held item with id {id}")));
+        }
+        for task_id in unplan
+            .iter()
+            .chain(assignments.iter().map(|(task_id, _, _)| task_id))
+        {
+            if self.stored(*task_id).is_none() {
+                return Err(SinkError::Backend(format!("no task with id {task_id}")));
+            }
+        }
+        self.held.retain(|item| item.id != id);
+        for task_id in unplan {
+            if let Some(mut task) = self.stored(*task_id).cloned() {
+                task.plan(None, None, event.at);
+                self.updated.push(task);
+            }
+        }
+        for (task_id, block_id, order) in assignments {
+            if let Some(mut task) = self.stored(*task_id).cloned() {
+                task.plan(Some(*block_id), Some(*order), event.at);
+                self.updated.push(task);
+            }
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
 }
 
 /// Builds an active task that has already been started.
@@ -344,6 +411,7 @@ pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSin
             sections: Vec::new(),
             persons: Vec::new(),
             blocks: Vec::new(),
+            held: Vec::new(),
             cap: WipCap::default(),
         },
         MemSink::default(),

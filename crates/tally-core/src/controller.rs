@@ -9,15 +9,17 @@
 
 use std::fmt;
 
+use jiff::ToSpan;
 use serde::Serialize;
 use serde_json::Value;
 
 use std::collections::HashMap;
 
 use crate::capture::{NameResolver, Resolved, parse_capture};
-use crate::day::{Block, BlockId, BlockKind, Flexibility};
+use crate::day::{Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction};
 use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::error::DomainError;
+use crate::held::{self, HeldResolution, SwapPreview, should_hold};
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
 use crate::planner::{self, DayProposal};
@@ -72,6 +74,15 @@ pub enum Command {
     },
     /// Set the task's due date to today in the local calendar.
     SetDueToday(TaskId),
+    /// Put the task in the held lane explicitly.
+    Hold(TaskId),
+    /// Resolve a held item by swapping, deferring, or dismissing it.
+    ResolveHeld {
+        /// Item to resolve.
+        id: HeldId,
+        /// What resolving it should do to the plan.
+        action: HeldResolution,
+    },
     /// Accept the whole proposal for `date`.
     AcceptPlan {
         /// Day whose proposal is accepted.
@@ -164,6 +175,12 @@ impl fmt::Debug for Command {
                 .field("priority", priority)
                 .finish(),
             Self::SetDueToday(id) => f.debug_tuple("SetDueToday").field(id).finish(),
+            Self::Hold(id) => f.debug_tuple("Hold").field(id).finish(),
+            Self::ResolveHeld { id, action } => f
+                .debug_struct("ResolveHeld")
+                .field("id", id)
+                .field("action", action)
+                .finish(),
             Self::AcceptPlan { date } => f.debug_struct("AcceptPlan").field("date", date).finish(),
             Self::AcceptBlock(block) => f.debug_tuple("AcceptBlock").field(block).finish(),
             Self::UnplanTask(id) => f.debug_tuple("UnplanTask").field(id).finish(),
@@ -245,6 +262,15 @@ pub enum Change {
     BlockMoved(BlockId),
     /// A block was deleted.
     BlockDeleted(BlockId),
+    /// A task entered the held lane.
+    Held(HeldId),
+    /// A held item was resolved.
+    HeldResolved {
+        /// Item that was resolved.
+        id: HeldId,
+        /// Optional explanation when the task was left unplanned.
+        notice: Option<&'static str>,
+    },
 }
 
 /// Resolves `@` and `#` names from the controller's own entity lists.
@@ -323,6 +349,8 @@ pub struct ControllerSeed {
     pub persons: Vec<Person>,
     /// Time blocks, on any date.
     pub blocks: Vec<Block>,
+    /// Items waiting in the held lane.
+    pub held: Vec<HeldItem>,
     /// The WIP cap.
     pub cap: WipCap,
 }
@@ -334,6 +362,7 @@ pub struct Controller<S: TaskSink> {
     sections: Vec<Section>,
     persons: Vec<Person>,
     blocks: Vec<Block>,
+    held: Vec<HeldItem>,
     cap: WipCap,
     sink: S,
     clock: Box<dyn Clock>,
@@ -355,6 +384,7 @@ impl<S: TaskSink> Controller<S> {
             sections,
             persons,
             blocks,
+            held,
             cap,
         } = seed;
         Self {
@@ -363,6 +393,7 @@ impl<S: TaskSink> Controller<S> {
             sections,
             persons,
             blocks,
+            held,
             cap,
             sink,
             clock,
@@ -402,7 +433,10 @@ impl<S: TaskSink> Controller<S> {
     /// would shrink a block below its planned minutes,
     /// [`DomainError::InvalidBlockTime`] or [`DomainError::BlocksOverlap`] when
     /// a block interval is refused, [`DomainError::PlanStale`] when a proposal
-    /// no longer fits, and [`DomainError::Persistence`] when the sink fails.
+    /// no longer fits, [`DomainError::HeldFull`] when the held lane is full,
+    /// [`DomainError::HeldNotFound`] when a held item is unknown,
+    /// [`DomainError::NotUrgent`] when a finished or planned task is held, and
+    /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
         match cmd {
@@ -437,6 +471,8 @@ impl<S: TaskSink> Controller<S> {
             Command::AssignSection { id, section } => self.assign_section(id, section, now),
             Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
             Command::SetDueToday(id) => self.set_due_today(id, now),
+            Command::Hold(id) => self.hold(id, now),
+            Command::ResolveHeld { id, action } => self.resolve_held(id, action, now),
             Command::AcceptPlan { date } => self.accept_plan(date, now),
             Command::AcceptBlock(block) => self.accept_block(block, now),
             Command::UnplanTask(id) => self.unplan_task(id, now),
@@ -528,6 +564,73 @@ impl<S: TaskSink> Controller<S> {
         blocks
     }
 
+    /// Returns the held lane, oldest arrival first.
+    #[must_use]
+    pub fn held(&self) -> Vec<&HeldItem> {
+        self.held.iter().collect()
+    }
+
+    /// Returns the cost of swapping `id` into today's plan.
+    ///
+    /// Returns [`None`] when the item is unknown, its task is terminal or
+    /// already planned, or no block today can take the task. In that last case
+    /// the only viable resolution is [`HeldResolution::Defer`].
+    #[must_use]
+    pub fn hold_preview(&self, id: HeldId) -> Option<SwapPreview> {
+        let item = self.held.iter().find(|item| item.id == id)?;
+        let task = self.index.get(item.task_id)?;
+        let now = self.now();
+        let (today, zone) = self.clock.local_calendar(now);
+        self.swap_preview(task, today, now, &zone)
+    }
+
+    /// Resolves every held item whose expiry is at or before `now` as
+    /// [`HeldResolution::Defer`].
+    ///
+    /// Expired items are never deleted outright: deferring plans the task when
+    /// a block has room and otherwise leaves it active and unplanned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a resolution.
+    /// Items resolved before the failure stay resolved.
+    pub fn expire_held(&mut self, now: Timestamp) -> Result<Vec<HeldId>, DomainError> {
+        let mut expired: Vec<HeldItem> = self
+            .held
+            .iter()
+            .filter(|item| item.expires_at <= now)
+            .cloned()
+            .collect();
+        expired.sort_by_key(|item| (item.arrived_at, item.id));
+        let mut resolved = Vec::with_capacity(expired.len());
+        for item in expired {
+            self.resolve_held(item.id, HeldResolution::Defer, now)?;
+            resolved.push(item.id);
+        }
+        Ok(resolved)
+    }
+
+    /// Builds a swap preview for `task` from the current index.
+    fn swap_preview(
+        &self,
+        task: &Task,
+        today: LocalDate,
+        now: Timestamp,
+        zone: &jiff::tz::TimeZone,
+    ) -> Option<SwapPreview> {
+        let blocks: Vec<Block> = self.blocks(today).into_iter().cloned().collect();
+        let planned: Vec<Task> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|candidate| !candidate.is_terminal() && candidate.block_id.is_some())
+            .cloned()
+            .collect();
+        let idle_days = self.project_idle_days(today);
+        let minute = held::minute_of_day(now, zone);
+        held::swap_preview(task, &blocks, &planned, minute, today, now, &idle_days)
+    }
+
     /// Builds the planner's proposal for `date` from the current state.
     ///
     /// Only active tasks that have no block and are not snoozed into the
@@ -577,13 +680,13 @@ impl<S: TaskSink> Controller<S> {
 
     /// Test-only read access to the sink.
     #[cfg(test)]
-    const fn sink(&self) -> &S {
+    pub(crate) const fn sink(&self) -> &S {
         &self.sink
     }
 
     /// Test-only write access to the sink.
     #[cfg(test)]
-    const fn sink_mut(&mut self) -> &mut S {
+    pub(crate) const fn sink_mut(&mut self) -> &mut S {
         &mut self.sink
     }
 
@@ -912,6 +1015,7 @@ impl<S: TaskSink> Controller<S> {
         self.sink.commit_insert(&task, &event)?;
         let id = task.id;
         self.index.upsert(task);
+        self.maybe_auto_hold(id, now);
         Ok(Change::Captured(id))
     }
 
@@ -939,7 +1043,7 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn accept(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
-        self.transition(
+        let change = self.transition(
             id,
             now,
             EventKind::Triaged,
@@ -956,7 +1060,9 @@ impl<S: TaskSink> Controller<S> {
                 task.updated_at = now;
                 Ok(())
             },
-        )
+        )?;
+        self.maybe_auto_hold(id, now);
+        Ok(change)
     }
 
     fn start(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
@@ -1051,7 +1157,7 @@ impl<S: TaskSink> Controller<S> {
         priority: Priority,
         now: Timestamp,
     ) -> Result<Change, DomainError> {
-        self.transition(
+        let change = self.transition(
             id,
             now,
             EventKind::PriorityChanged,
@@ -1061,7 +1167,9 @@ impl<S: TaskSink> Controller<S> {
                 task.updated_at = now;
                 Ok(())
             },
-        )
+        )?;
+        self.maybe_auto_hold(id, now);
+        Ok(change)
     }
 
     fn set_due_today(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
@@ -1083,6 +1191,170 @@ impl<S: TaskSink> Controller<S> {
                 Ok(())
             },
         )
+    }
+
+    fn hold(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        if task.is_terminal() {
+            return Err(DomainError::NotUrgent);
+        }
+        // R5: one item per task. A repeated hold keeps the original entry.
+        if let Some(existing) = self.held.iter().find(|item| item.task_id == id) {
+            return Ok(Change::Held(existing.id));
+        }
+        if task.block_id.is_some() {
+            return Err(DomainError::NotUrgent);
+        }
+        if self.held.len() >= held::HELD_MAX {
+            return Err(DomainError::HeldFull);
+        }
+
+        let (today, zone) = self.clock.local_calendar(now);
+        let blocks: Vec<Block> = self.blocks(today).into_iter().cloned().collect();
+        let expires_at = held::expires_at(&blocks, today, now, &zone);
+        let proposed_action = if self.swap_preview(&task, today, now, &zone).is_some() {
+            ProposedAction::Swap
+        } else {
+            ProposedAction::Defer
+        };
+        let item = HeldItem {
+            id: HeldId::new(),
+            task_id: id,
+            arrived_at: now,
+            expires_at,
+            proposed_action,
+            created_at: now,
+        };
+        let event = audit_event(
+            Some(id),
+            EventKind::HeldArrived,
+            now,
+            None,
+            Some(snapshot(&task)),
+        );
+        self.sink.commit_hold(&item, &event)?;
+        self.held.push(item.clone());
+        self.held.sort_by_key(|entry| (entry.arrived_at, entry.id));
+        Ok(Change::Held(item.id))
+    }
+
+    /// Adds a newly urgent task to the lane without failing its command.
+    ///
+    /// Capture, triage, and a priority change have already committed when this
+    /// runs. A full lane or a rejected held write leaves the task out of the
+    /// lane; the primary command still succeeds.
+    fn maybe_auto_hold(&mut self, id: TaskId, now: Timestamp) {
+        let today = self.clock.local_calendar(now).0;
+        let qualifies = self
+            .index
+            .get(id)
+            .is_some_and(|task| should_hold(task, today))
+            && !self.blocks(today).is_empty();
+        if qualifies {
+            let _ = self.hold(id, now);
+        }
+    }
+
+    fn resolve_held(
+        &mut self,
+        id: HeldId,
+        action: HeldResolution,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(item) = self.held.iter().find(|item| item.id == id).cloned() else {
+            return Err(DomainError::HeldNotFound(id));
+        };
+        let Some(task) = self.index.get(item.task_id).cloned() else {
+            return Err(DomainError::NotFound(item.task_id));
+        };
+        let (today, zone) = self.clock.local_calendar(now);
+
+        let mut unplan: Vec<TaskId> = Vec::new();
+        let mut assignments: Vec<(TaskId, BlockId, u16)> = Vec::new();
+        let mut notice = None;
+
+        if task.is_terminal() {
+            if action != HeldResolution::Dismiss {
+                notice = Some("the task is already finished; nothing was planned");
+            }
+        } else {
+            match action {
+                HeldResolution::Swap => {
+                    let Some(preview) = self.swap_preview(&task, today, now, &zone) else {
+                        return Err(DomainError::PlanStale);
+                    };
+                    unplan = preview
+                        .displaced
+                        .iter()
+                        .map(|(task_id, _)| *task_id)
+                        .collect();
+                    let order = self.next_order(preview.block_id, now, &unplan);
+                    assignments.push((task.id, preview.block_id, order));
+                }
+                HeldResolution::Defer => {
+                    let used_min = self.planned_minutes();
+                    let tomorrow = today.saturating_add(1.day());
+                    let fit = planner::next_fit(&self.blocks, &task, today, &used_min)
+                        .or_else(|| planner::next_fit(&self.blocks, &task, tomorrow, &used_min));
+                    if let Some((block, _)) = fit {
+                        let order = self.next_order(block, now, &[]);
+                        assignments.push((task.id, block, order));
+                    } else {
+                        notice = Some("no compatible block today or tomorrow; left unplanned");
+                    }
+                }
+                HeldResolution::Dismiss => {}
+            }
+        }
+
+        let after = assignments.first().map_or_else(
+            || snapshot(&task),
+            |(_, block, order)| {
+                let mut planned = task.clone();
+                planned.plan(Some(*block), Some(*order), now);
+                snapshot(&planned)
+            },
+        );
+        let event = audit_event(
+            Some(task.id),
+            EventKind::HeldResolved,
+            now,
+            Some(snapshot(&task)),
+            Some(after),
+        );
+        self.sink
+            .commit_held_resolution(id, &unplan, &assignments, &event)?;
+
+        self.held.retain(|entry| entry.id != id);
+        for task_id in &unplan {
+            if let Some(mut displaced) = self.index.get(*task_id).cloned() {
+                displaced.plan(None, None, now);
+                self.index.upsert(displaced);
+            }
+        }
+        for (task_id, block, order) in &assignments {
+            if let Some(mut planned) = self.index.get(*task_id).cloned() {
+                planned.plan(Some(*block), Some(*order), now);
+                self.index.upsert(planned);
+            }
+        }
+        Ok(Change::HeldResolved { id, notice })
+    }
+
+    /// Returns the next free order in `block`, ignoring `excluded` tasks.
+    fn next_order(&self, block: BlockId, now: Timestamp, excluded: &[TaskId]) -> u16 {
+        let mut next = 0_u16;
+        for task in self.index.query(&all_tasks_query(now)) {
+            if task.is_terminal() || task.block_id != Some(block) || excluded.contains(&task.id) {
+                continue;
+            }
+            if let Some(order) = task.planned_order {
+                next = next.max(order.saturating_add(1));
+            }
+        }
+        next
     }
 
     fn create_project(&mut self, name: &str, now: Timestamp) -> Result<Change, DomainError> {
@@ -1403,6 +1675,25 @@ mod tests {
         fn delete_block(&mut self, id: BlockId, event: &Event) -> Result<(), SinkError> {
             self.inner.delete_block(id, event)
         }
+
+        fn commit_hold(
+            &mut self,
+            item: &crate::day::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: crate::day::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
     }
 
     fn test_clock() -> FixedClock {
@@ -1417,6 +1708,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1498,6 +1790,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks,
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             sink,
@@ -1587,6 +1880,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1610,6 +1904,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1785,6 +2080,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             UpdateFails::default(),
@@ -1886,6 +2182,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -1989,6 +2286,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
             },
             MemSink::default(),
@@ -2017,6 +2315,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
             },
             MemSink::default(),
@@ -2044,6 +2343,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
             },
             MemSink::default(),
@@ -2074,6 +2374,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::new(4).unwrap(),
             },
             MemSink::default(),
@@ -2599,6 +2900,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             MemSink::default(),
@@ -2815,6 +3117,7 @@ mod tests {
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: vec![deep],
+                held: Vec::new(),
                 cap: WipCap::default(),
             },
             UpdateFails::default(),

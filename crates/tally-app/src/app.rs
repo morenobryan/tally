@@ -189,6 +189,9 @@ impl TallyApp {
         let blocks = store
             .all_blocks()
             .map_err(|error| StartupError::from_store(&error))?;
+        let held = store
+            .held_items()
+            .map_err(|error| StartupError::from_store(&error))?;
         // A stored value this build cannot parse is treated as unset rather
         // than blocking startup; the default cap keeps the app usable.
         let cap = parse_stored_cap(
@@ -203,6 +206,7 @@ impl TallyApp {
                 sections,
                 persons,
                 blocks,
+                held,
                 cap,
             },
             store,

@@ -114,6 +114,8 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "block_created" => Ok(EventKind::BlockCreated),
         "block_moved" => Ok(EventKind::BlockMoved),
         "block_deleted" => Ok(EventKind::BlockDeleted),
+        "held_arrived" => Ok(EventKind::HeldArrived),
+        "held_resolved" => Ok(EventKind::HeldResolved),
         _ => Err(corrupt("kind")),
     }
 }
@@ -148,6 +150,8 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::BlockCreated => "block_created",
         EventKind::BlockMoved => "block_moved",
         EventKind::BlockDeleted => "block_deleted",
+        EventKind::HeldArrived => "held_arrived",
+        EventKind::HeldResolved => "held_resolved",
     }
 }
 
@@ -253,6 +257,8 @@ mod tests {
             EventKind::BlockCreated,
             EventKind::BlockMoved,
             EventKind::BlockDeleted,
+            EventKind::HeldArrived,
+            EventKind::HeldResolved,
         ];
         for (index, kind) in kinds.into_iter().enumerate() {
             append(&conn, &event(kind, i64::try_from(index).unwrap())).unwrap();

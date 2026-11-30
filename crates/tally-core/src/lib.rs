@@ -20,6 +20,7 @@ pub mod controller;
 pub mod day;
 pub mod entities;
 pub mod error;
+pub mod held;
 pub mod ids;
 pub mod index;
 pub mod planner;
@@ -44,6 +45,7 @@ pub use entities::{
     MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
 };
 pub use error::DomainError;
+pub use held::{HELD_MAX, HeldResolution, SwapPreview, should_hold};
 pub use ids::TaskId;
 pub use index::TaskIndex;
 pub use planner::{
