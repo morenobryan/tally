@@ -56,6 +56,22 @@ pub enum DomainError {
     #[error("could not work out tomorrow's local snooze time")]
     SnoozeSchedule,
 
+    /// A WIP cap outside the supported range was requested.
+    #[error("WIP cap {value} is outside 1..=32")]
+    WipCapOutOfRange {
+        /// Rejected cap.
+        value: u8,
+    },
+
+    /// Starting another task would reach or exceed the WIP cap.
+    #[error("cannot start another task: {started} already started, cap is {cap}")]
+    WipLimit {
+        /// Configured cap.
+        cap: u8,
+        /// Number of active, started tasks.
+        started: u32,
+    },
+
     /// A command named a task the controller does not know.
     #[error("no task with id {0}")]
     NotFound(TaskId),

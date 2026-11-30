@@ -135,6 +135,20 @@ impl TaskSink for MemSink {
     }
 }
 
+/// Builds an active task that has already been started.
+///
+/// # Panics
+///
+/// Panics only if the fixed test title is rejected, which cannot happen.
+#[must_use]
+#[allow(clippy::expect_used)]
+pub fn started_task() -> Task {
+    let mut task = Task::new("started task", ts(10)).expect("the fixed test title is valid");
+    task.state = State::Active;
+    task.started_at = Some(ts(20));
+    task
+}
+
 /// Builds a controller over `tasks` with an in-memory sink and `clock`.
 #[must_use]
 pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
