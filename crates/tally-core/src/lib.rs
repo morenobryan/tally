@@ -35,7 +35,7 @@ pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
-pub use controller::{Change, Command, Controller};
+pub use controller::{Change, Command, Controller, ControllerSeed};
 pub use day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
     blocks_overlap, default_template,

@@ -1529,7 +1529,8 @@ mod tests {
         FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
     };
     use tally_core::{
-        Change, Clock, Event, LocalDate, Project, Section, SinkError, State, Task, TaskSink, WipCap,
+        Change, Clock, ControllerSeed, Event, LocalDate, Project, Section, SinkError, State, Task,
+        TaskSink, WipCap,
     };
 
     /// A stable ULID for the first fixture task.
@@ -1664,12 +1665,14 @@ mod tests {
 
     fn controller_with_started(count: usize, cap: u8) -> Controller<MemSink> {
         Controller::new(
-            (0..count).map(|_| started_task()).collect(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(cap).unwrap(),
+            ControllerSeed {
+                tasks: (0..count).map(|_| started_task()).collect(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::new(cap).unwrap(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         )
@@ -1698,12 +1701,14 @@ mod tests {
         let beta_id = beta.id;
         let archived_id = archived.id;
         let controller = Controller::new(
-            vec![in_alpha, in_beta, in_archived, loose],
-            vec![alpha, beta, archived],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![in_alpha, in_beta, in_archived, loose],
+                projects: vec![alpha, beta, archived],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -1875,12 +1880,14 @@ mod tests {
         visible.project_id = Some(alpha_id);
         visible.due_on = Some(day);
         let controller = Controller::new(
-            vec![hidden, visible],
-            vec![alpha],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![hidden, visible],
+                projects: vec![alpha],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
         );
@@ -1916,12 +1923,14 @@ mod tests {
         let mut third = fixture_task(THIRD, "also due second day");
         third.due_on = Some(next);
         let controller = Controller::new(
-            vec![first, second, third],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![first, second, third],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(clock.clone()),
         );
@@ -2064,12 +2073,14 @@ mod tests {
         let mut loose = fixture_task(THIRD, "loose");
         loose.state = State::Waiting;
         let mut controller = Controller::new(
-            vec![first, second, loose],
-            vec![alpha],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![first, second, loose],
+                projects: vec![alpha],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -2112,12 +2123,14 @@ mod tests {
         let task = started_task();
         let id = task.id;
         let mut controller = Controller::new(
-            vec![task],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -2155,12 +2168,14 @@ mod tests {
         let mut loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "loose");
         loose.project_id = Some(project_id);
         let controller = Controller::new(
-            vec![first, second, third, loose],
-            vec![project],
-            vec![later, now_section],
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![first, second, third, loose],
+                projects: vec![project],
+                sections: vec![later, now_section],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -2306,12 +2321,14 @@ mod tests {
     fn a_failed_completion_keeps_the_row_and_reports_the_error() {
         let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
         let mut controller = Controller::new(
-            tasks,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            tally_core::WipCap::default(),
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: tally_core::WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -2643,12 +2660,14 @@ mod tests {
 
     fn triage_project_controller(projects: Vec<Project>) -> Controller<MemSink> {
         Controller::new(
-            vec![fixture_task(FIRST, "first")],
-            projects,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects,
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         )
@@ -2886,12 +2905,14 @@ mod tests {
         let mut task = fixture_task(FIRST, "first");
         task.project_id = Some(work_id);
         let mut controller = Controller::new(
-            vec![task],
-            vec![work],
-            vec![ops, admin],
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: vec![work],
+                sections: vec![ops, admin],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -2982,12 +3003,14 @@ mod tests {
         let mut task = fixture_task(FIRST, "first");
         task.project_id = Some(work_id);
         let mut controller = Controller::new(
-            vec![task],
-            vec![work, other],
-            vec![ops, admin, elsewhere],
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: vec![work, other],
+                sections: vec![ops, admin, elsewhere],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3067,12 +3090,14 @@ mod tests {
     #[test]
     fn a_failed_triage_command_keeps_the_task_and_reports_the_error() {
         let mut controller = Controller::new(
-            vec![fixture_task(FIRST, "first")],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3094,12 +3119,14 @@ mod tests {
     #[test]
     fn a_failed_drop_keeps_the_task_and_does_not_advance() {
         let mut controller = Controller::new(
-            vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3120,12 +3147,14 @@ mod tests {
         let work = Project::new("Work", ts(1)).unwrap();
         let workshop = Project::new("Workshop", ts(2)).unwrap();
         let mut controller = Controller::new(
-            vec![fixture_task(FIRST, "first")],
-            vec![work, workshop],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects: vec![work, workshop],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3212,12 +3241,14 @@ mod tests {
         let project = Project::new(name, ts(1)).unwrap();
         let id = project.id;
         let controller = Controller::new(
-            Vec::new(),
-            vec![project],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3471,12 +3502,14 @@ mod tests {
         let mut task = fixture_task(FIRST, "still here");
         task.project_id = Some(project_id);
         let mut controller = Controller::new(
-            vec![task],
-            vec![project],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3575,12 +3608,14 @@ mod tests {
         let project = Project::new("Work", ts(1)).unwrap();
         let project_id = project.id;
         let mut controller = Controller::new(
-            Vec::new(),
-            vec![project],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             ProjectWriteFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
@@ -3605,12 +3640,14 @@ mod tests {
     #[test]
     fn a_failed_create_keeps_the_input_and_reports_the_error() {
         let mut controller = Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             ProjectWriteFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );

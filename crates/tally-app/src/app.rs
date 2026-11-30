@@ -18,7 +18,9 @@ use gpui::{
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use tally_core::{Command, Controller, SystemClock, TaskSink, WipCap, settings_key};
+use tally_core::{
+    Command, Controller, ControllerSeed, SystemClock, TaskSink, WipCap, settings_key,
+};
 use tally_platform::hotkey::{
     DEFAULT_CAPTURE_HOTKEY, HotkeyHandle, HotkeySpec, register as register_hotkey,
 };
@@ -195,12 +197,14 @@ impl TallyApp {
                 .map_err(|error| StartupError::from_store(&error))?,
         );
         let controller = Controller::new(
-            tasks,
-            projects,
-            sections,
-            persons,
-            blocks,
-            cap,
+            ControllerSeed {
+                tasks,
+                projects,
+                sections,
+                persons,
+                blocks,
+                cap,
+            },
             store,
             Box::new(SystemClock),
         );

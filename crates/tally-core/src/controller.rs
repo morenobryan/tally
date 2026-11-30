@@ -310,6 +310,23 @@ fn unique<T: Copy>(mut matches: impl Iterator<Item = T>) -> Resolved<T> {
     }
 }
 
+/// The initial state a [`Controller`] starts from.
+#[derive(Debug)]
+pub struct ControllerSeed {
+    /// Tasks in the initial index.
+    pub tasks: Vec<Task>,
+    /// Projects available to capture and assignment.
+    pub projects: Vec<Project>,
+    /// Sections available to capture and assignment.
+    pub sections: Vec<Section>,
+    /// People known to the controller.
+    pub persons: Vec<Person>,
+    /// Time blocks, on any date.
+    pub blocks: Vec<Block>,
+    /// The WIP cap.
+    pub cap: WipCap,
+}
+
 /// Applies commands to the domain and persists them before the index moves.
 pub struct Controller<S: TaskSink> {
     index: TaskIndex,
@@ -329,22 +346,17 @@ impl<S: TaskSink> fmt::Debug for Controller<S> {
 }
 
 impl<S: TaskSink> Controller<S> {
-    /// Builds a controller whose state starts from `tasks`, the entity and
-    /// block lists, and the WIP `cap`.
-    // Eight sources of initial state is the documented construction seam; a
-    // builder would only hide the same arguments.
-    #[allow(clippy::too_many_arguments)]
+    /// Builds a controller from `seed`, with `sink` and `clock` injected.
     #[must_use]
-    pub fn new(
-        tasks: Vec<Task>,
-        projects: Vec<Project>,
-        sections: Vec<Section>,
-        persons: Vec<Person>,
-        blocks: Vec<Block>,
-        cap: WipCap,
-        sink: S,
-        clock: Box<dyn Clock>,
-    ) -> Self {
+    pub fn new(seed: ControllerSeed, sink: S, clock: Box<dyn Clock>) -> Self {
+        let ControllerSeed {
+            tasks,
+            projects,
+            sections,
+            persons,
+            blocks,
+            cap,
+        } = seed;
         Self {
             index: TaskIndex::new(tasks),
             projects,
@@ -1259,9 +1271,9 @@ mod tests {
     use crate::test_support::*;
     use crate::time::{Clock, LocalDate, Timestamp};
     use crate::{
-        Block, BlockId, BlockKind, Change, Command, Controller, DomainError, EventKind,
-        Flexibility, Kind, Person, Priority, Project, ProjectId, Query, Section, SectionId, State,
-        Task, TaskId, WipCap, settings_key,
+        Block, BlockId, BlockKind, Change, Command, Controller, ControllerSeed, DomainError,
+        EventKind, Flexibility, Kind, Person, Priority, Project, ProjectId, Query, Section,
+        SectionId, State, Task, TaskId, WipCap, settings_key,
     };
 
     /// A fake clock whose instant can be moved while a controller borrows it.
@@ -1348,12 +1360,14 @@ mod tests {
 
     fn empty_controller() -> Controller<MemSink> {
         Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         )
@@ -1427,12 +1441,14 @@ mod tests {
     fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
         let sink = MemSink::seeded(tasks.clone(), blocks.clone());
         Controller::new(
-            tasks,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            blocks,
-            WipCap::default(),
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                cap: WipCap::default(),
+            },
             sink,
             Box::new(test_clock()),
         )
@@ -1514,12 +1530,14 @@ mod tests {
         }
         let fresh_clock = || Box::new(MidnightClock(AtomicUsize::new(0)));
         let mut controller = Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             fresh_clock(),
         );
@@ -1535,12 +1553,14 @@ mod tests {
         assert_eq!(task.due_on, Some(date(2026, 3, 7)));
 
         let mut controller = Controller::new(
-            vec![task],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             fresh_clock(),
         );
@@ -1708,12 +1728,14 @@ mod tests {
     fn a_failed_update_leaves_the_index_and_the_event_log_untouched() {
         let clock = FixedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
-            vec![],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(clock),
         );
@@ -1807,12 +1829,14 @@ mod tests {
     fn inbox_queue_is_oldest_first_and_hides_future_snoozes() {
         let clock = SharedClock::at(date(2026, 11, 25));
         let mut c = Controller::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(clock.clone()),
         );
@@ -1908,12 +1932,14 @@ mod tests {
     #[test]
     fn start_at_cap_writes_nothing() {
         let mut c = Controller::new(
-            started_tasks(8),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks: started_tasks(8),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1934,12 +1960,14 @@ mod tests {
     #[test]
     fn start_below_the_cap_is_allowed() {
         let mut c = Controller::new(
-            started_tasks(7),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks: started_tasks(7),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1959,12 +1987,14 @@ mod tests {
         let mut tasks = started_tasks(8);
         tasks.push(done);
         let mut c = Controller::new(
-            tasks,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(8).unwrap(),
+            ControllerSeed {
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::new(8).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -1987,12 +2017,14 @@ mod tests {
         let mut done = started_task();
         done.complete(ts(30)).unwrap();
         let c = Controller::new(
-            vec![started_task(), started_task(), unstarted, done],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::new(4).unwrap(),
+            ControllerSeed {
+                tasks: vec![started_task(), started_task(), unstarted, done],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::new(4).unwrap(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -2507,15 +2539,17 @@ mod tests {
         assert_eq!(c.get(unknown).unwrap().project_id, None);
 
         let mut ambiguous = Controller::new(
-            Vec::new(),
-            vec![
-                Project::new("Work", ts(1)).unwrap(),
-                Project::new("work", ts(1)).unwrap(),
-            ],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            WipCap::default(),
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![
+                    Project::new("Work", ts(1)).unwrap(),
+                    Project::new("work", ts(1)).unwrap(),
+                ],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                cap: WipCap::default(),
+            },
             MemSink::default(),
             Box::new(test_clock()),
         );
@@ -2671,12 +2705,14 @@ mod tests {
         let first = active_candidate("first", Priority::P1, Kind::Deep);
         let second = active_candidate("second", Priority::P2, Kind::Deep);
         let mut c = Controller::new(
-            vec![first.clone(), second.clone()],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![deep],
-            WipCap::default(),
+            ControllerSeed {
+                tasks: vec![first.clone(), second.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![deep],
+                cap: WipCap::default(),
+            },
             UpdateFails::default(),
             Box::new(test_clock()),
         );

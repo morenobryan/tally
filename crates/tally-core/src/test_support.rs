@@ -3,7 +3,7 @@
 use jiff::tz::TimeZone;
 
 use crate::capture::{NameResolver, Resolved};
-use crate::controller::Controller;
+use crate::controller::{Controller, ControllerSeed};
 use crate::day::{Block, BlockId, blocks_overlap};
 use crate::entities::{Person, Project, ProjectId, Section, SectionId};
 use crate::ids::TaskId;
@@ -338,12 +338,14 @@ pub fn started_task() -> Task {
 #[must_use]
 pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSink> {
     Controller::new(
-        tasks,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        WipCap::default(),
+        ControllerSeed {
+            tasks,
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: Vec::new(),
+            cap: WipCap::default(),
+        },
         MemSink::default(),
         Box::new(clock),
     )
