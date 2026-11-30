@@ -283,6 +283,17 @@ pub trait TaskSink {
     /// kept in that case.
     fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError>;
 
+    /// Deletes every entry on the redo side.
+    ///
+    /// The controller calls this best-effort when a new command's journal
+    /// append fails. The command itself already committed, so it still
+    /// invalidates redo even though its own entry could not be recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the delete fails; the redo rows may remain.
+    fn clear_redo(&mut self) -> Result<(), SinkError>;
+
     /// Appends `entry` and `event` as one transaction.
     ///
     /// This is the recording path for an undo or redo: the journal row and the

@@ -207,6 +207,11 @@ impl MemSink {
         self.fail_undo = Some(SinkError::Backend("injected undo failure".into()));
     }
 
+    /// Makes the next undo/redo operation fail with `error`.
+    pub fn fail_next_undo_with(&mut self, error: SinkError) {
+        self.fail_undo = Some(error);
+    }
+
     /// Makes the next journal append fail as a whole.
     pub fn fail_next_push_undo(&mut self) {
         self.fail_push_undo = Some(SinkError::Backend("injected journal failure".into()));
@@ -467,6 +472,11 @@ impl TaskSink for MemSink {
             .sort_by_key(|candidate| std::cmp::Reverse(candidate.seq));
         self.undo_log.truncate(50);
         Ok(stored)
+    }
+
+    fn clear_redo(&mut self) -> Result<(), SinkError> {
+        self.undo_log.retain(|stored| !stored.undone);
+        Ok(())
     }
 
     fn commit_undo(&mut self, entry: &UndoEntry, event: &Event) -> Result<UndoEntry, SinkError> {

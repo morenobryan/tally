@@ -56,6 +56,22 @@ pub fn push_undo(conn: &Connection, entry: &UndoEntry) -> Result<UndoEntry, Stor
     Ok(stored)
 }
 
+/// Deletes every entry on the redo side in one transaction.
+///
+/// This is the best-effort cleanup used when a command commits but its journal
+/// append fails: the command still invalidates redo, and memory has already
+/// dropped those entries.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the delete or commit fails.
+pub fn clear_redo(conn: &Connection) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM undo_log WHERE undone <> 0", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Pushes `entry` and appends `event` as one transaction.
 ///
 /// The caller supplies the `Undone`/`Redone` audit event; the journal row and
@@ -705,6 +721,23 @@ mod tests {
             entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
             vec!["third", "first"]
         );
+    }
+
+    #[test]
+    fn clear_redo_removes_only_undone_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let first = store.push_undo(&entry("first")).unwrap();
+        let second = store.push_undo(&entry("second")).unwrap();
+        let third = store.push_undo(&entry("third")).unwrap();
+        store.mark_undone(second.id, true).unwrap();
+        store.mark_undone(third.id, true).unwrap();
+
+        store.clear_redo().unwrap();
+
+        let entries = store.undo_entries(10).unwrap();
+        assert_eq!(entries, vec![first]);
+        assert!(entries.iter().all(|entry| !entry.undone));
     }
 
     #[test]

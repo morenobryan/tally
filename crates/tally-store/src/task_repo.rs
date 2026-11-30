@@ -478,6 +478,18 @@ impl TaskStore {
         undo_repo::push_undo(&self.conn, entry)
     }
 
+    /// Deletes every entry on the redo side in one transaction.
+    ///
+    /// This is the best-effort cleanup after a journal append fails: the
+    /// command itself already committed and still invalidates redo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] when the delete fails.
+    pub fn clear_redo(&self) -> Result<(), StoreError> {
+        undo_repo::clear_redo(&self.conn)
+    }
+
     /// Pushes `entry` and appends its `Undone`/`Redone` event in one
     /// transaction.
     ///
@@ -725,6 +737,10 @@ impl TaskSink for TaskStore {
 
     fn push_undo(&mut self, entry: &UndoEntry) -> Result<UndoEntry, SinkError> {
         Self::push_undo(self, entry).map_err(|error| sink_error(&error))
+    }
+
+    fn clear_redo(&mut self) -> Result<(), SinkError> {
+        Self::clear_redo(self).map_err(|error| sink_error(&error))
     }
 
     fn commit_undo(&mut self, entry: &UndoEntry, event: &Event) -> Result<UndoEntry, SinkError> {

@@ -3181,6 +3181,10 @@ mod tests {
             self.inner.push_undo(entry)
         }
 
+        fn clear_redo(&mut self) -> Result<(), SinkError> {
+            self.inner.clear_redo()
+        }
+
         fn commit_undo(
             &mut self,
             entry: &tally_core::UndoEntry,
@@ -4587,6 +4591,10 @@ mod tests {
             entry: &tally_core::UndoEntry,
         ) -> Result<tally_core::UndoEntry, SinkError> {
             self.inner.push_undo(entry)
+        }
+
+        fn clear_redo(&mut self) -> Result<(), SinkError> {
+            self.inner.clear_redo()
         }
 
         fn commit_undo(
