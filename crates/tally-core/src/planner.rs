@@ -93,7 +93,7 @@ pub struct ScoredTask<'a> {
 /// Scores `task` for planning on `today`.
 ///
 /// `block` is the block the task is being considered for, if any; only its
-/// `project_id` matters for scoring. `project_blocked_days` maps each project
+/// `project_id` matters for scoring. `project_idle_days` maps each project
 /// to the number of days it has gone without a block, as observed by the
 /// caller before this call. `now` is the instant used for the snooze penalty
 /// and for measuring task starvation.
@@ -119,7 +119,7 @@ pub fn score_task<'a, S: BuildHasher>(
     task: &'a Task,
     today: LocalDate,
     block: Option<&Block>,
-    project_blocked_days: &HashMap<ProjectId, u32, S>,
+    project_idle_days: &HashMap<ProjectId, u32, S>,
     now: Timestamp,
 ) -> ScoredTask<'a> {
     let mut contributions: Vec<(i64, String)> = Vec::with_capacity(8);
@@ -163,7 +163,7 @@ pub fn score_task<'a, S: BuildHasher>(
     }
 
     if let Some(project) = task.project_id
-        && let Some(days) = project_blocked_days.get(&project).copied()
+        && let Some(days) = project_idle_days.get(&project).copied()
     {
         let days = i64::from(days);
         if days > 0 {
@@ -225,15 +225,23 @@ pub fn explain(scored: &ScoredTask<'_>) -> String {
 
 /// Returns the documented ordering key for `scored`.
 ///
-/// The tuple holds the score, the raw due date, the creation instant, and the
-/// id, in that order. Scores sort descending and an absent due date sorts after
-/// every present one; [`compare`] applies those two rules. Sorting with
-/// [`compare`] is total and stable.
+/// The tuple is `(negated score, due_is_absent, due, created_at, id)`. The
+/// score is negated so that a plain ascending sort by this key is
+/// score-descending, which is the documented proposal order. `due_is_absent`
+/// puts dated tasks before undated ones, and [`LocalDate::MAX`] stands in for
+/// an absent due date so the date element stays comparable. The whole tuple is
+/// unique per task, so sorting by it is total.
 #[must_use]
-pub const fn sort_key(scored: &ScoredTask<'_>) -> (i64, Option<LocalDate>, Timestamp, TaskId) {
+pub const fn sort_key(scored: &ScoredTask<'_>) -> (i64, bool, LocalDate, Timestamp, TaskId) {
+    let due = scored.task.due_on;
+    let due_date = match due {
+        Some(date) => date,
+        None => LocalDate::MAX,
+    };
     (
-        scored.score,
-        scored.task.due_on,
+        -scored.score,
+        due.is_none(),
+        due_date,
         scored.task.created_at,
         scored.task.id,
     )
@@ -241,20 +249,11 @@ pub const fn sort_key(scored: &ScoredTask<'_>) -> (i64, Option<LocalDate>, Times
 
 /// Orders proposals by score descending, then due date ascending with undated
 /// tasks last, then creation instant ascending, then id ascending.
+///
+/// This is exactly [`sort_key`]'s derived ordering.
 #[must_use]
 pub fn compare(a: &ScoredTask<'_>, b: &ScoredTask<'_>) -> Ordering {
-    let (a_score, a_due, a_created, a_id) = sort_key(a);
-    let (b_score, b_due, b_created, b_id) = sort_key(b);
-    b_score
-        .cmp(&a_score)
-        .then_with(|| due_key(a_due).cmp(&due_key(b_due)))
-        .then_with(|| a_created.cmp(&b_created))
-        .then_with(|| a_id.cmp(&b_id))
-}
-
-/// Places an absent due date after every present one.
-fn due_key(due: Option<LocalDate>) -> (bool, LocalDate) {
-    due.map_or((true, LocalDate::MAX), |date| (false, date))
+    sort_key(a).cmp(&sort_key(b))
 }
 
 /// Formats a whole-day reason such as `deadline in 3 days`.
@@ -667,7 +666,41 @@ mod tests {
         task.due_on = Some(TODAY);
         task.created_at = ts(7);
         let result = scored(&task);
-        assert_eq!(sort_key(&result), (1_200, Some(TODAY), ts(7), task.id));
+        assert_eq!(sort_key(&result), (-1_200, false, TODAY, ts(7), task.id));
+    }
+
+    #[test]
+    fn sort_key_orders_none_last_and_is_total() {
+        let mut tasks = Vec::new();
+        for (index, days) in [Some(5_i64), None, Some(3), None, Some(4)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut task = empty_task();
+            task.due_on = days.map(|days| TODAY.saturating_add(days.days()));
+            task.created_at = ts(i64::try_from(index).unwrap());
+            tasks.push(task);
+        }
+
+        let mut ordered: Vec<ScoredTask<'_>> = tasks.iter().map(|task| scored(task)).collect();
+        ordered.sort_by_key(|item| sort_key(item));
+
+        let due_dates: Vec<_> = ordered.iter().map(|item| item.task.due_on).collect();
+        assert_eq!(
+            due_dates,
+            vec![
+                Some(TODAY.saturating_add(3.days())),
+                Some(TODAY.saturating_add(4.days())),
+                Some(TODAY.saturating_add(5.days())),
+                None,
+                None,
+            ]
+        );
+        assert!(
+            ordered
+                .windows(2)
+                .all(|pair| sort_key(&pair[0]) < sort_key(&pair[1]))
+        );
     }
 
     #[test]
