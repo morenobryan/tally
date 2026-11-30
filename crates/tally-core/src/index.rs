@@ -385,6 +385,21 @@ mod tests {
     }
 
     #[test]
+    fn inbox_queue_breaks_created_at_ties_by_id() {
+        let first = titled("first", 7);
+        let second = titled("second", 7);
+        assert!(first.id < second.id, "task ids grow monotonically");
+
+        let idx = TaskIndex::new([second.clone(), first.clone()]);
+        let ids: Vec<_> = idx
+            .inbox_queue(ts(10))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(ids, [first.id, second.id]);
+    }
+
+    #[test]
     fn inbox_queue_keeps_only_inbox_tasks() {
         let inbox = titled("inbox", 10);
 

@@ -355,6 +355,12 @@ impl<S: TaskSink> Controller<S> {
         self.index.query_with_next_wake(q)
     }
 
+    /// Returns the inbox tasks, oldest first, hiding future snoozes.
+    #[must_use]
+    pub fn inbox_queue(&self) -> Vec<&Task> {
+        self.index.inbox_queue(self.now())
+    }
+
     /// Returns every project, archived or not, in load order.
     #[must_use]
     pub fn projects(&self) -> Vec<&Project> {
@@ -815,12 +821,41 @@ fn entity_snapshot<T: Serialize>(entity: &T) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use jiff::tz::TimeZone;
+
     use crate::ports::{Event, SinkError, TaskSink};
     use crate::test_support::*;
+    use crate::time::{Clock, LocalDate, Timestamp};
     use crate::{
         Change, Command, Controller, DomainError, EventKind, Person, Priority, Project, ProjectId,
         Query, Section, SectionId, State, Task, TaskId, WipCap, settings_key,
     };
+
+    /// A fake clock whose instant can be moved while a controller borrows it.
+    #[derive(Debug, Clone)]
+    struct SharedClock(Arc<Mutex<FixedClock>>);
+
+    impl SharedClock {
+        fn at(date: LocalDate) -> Self {
+            Self(Arc::new(Mutex::new(FixedClock::at(date))))
+        }
+
+        fn advance(&self, to: Timestamp, date: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date };
+        }
+    }
+
+    impl Clock for SharedClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now_utc()
+        }
+
+        fn local_calendar(&self, instant: Timestamp) -> (LocalDate, TimeZone) {
+            self.0.lock().unwrap().local_calendar(instant)
+        }
+    }
 
     /// A sink whose task writes succeed but whose updates always fail.
     #[derive(Debug, Default)]
@@ -1231,6 +1266,56 @@ mod tests {
     fn today_delegates_to_the_injected_clock() {
         let c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
         assert_eq!(c.today(), date(2026, 11, 25));
+    }
+
+    #[test]
+    fn inbox_queue_is_oldest_first_and_hides_future_snoozes() {
+        let clock = SharedClock::at(date(2026, 11, 25));
+        let mut c = Controller::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+
+        let Change::Captured(_) = c.dispatch(Command::Capture("oldest".into())).unwrap() else {
+            panic!("expected capture");
+        };
+
+        clock.advance(ts_within(date(2026, 11, 26), 9, 0), date(2026, 11, 26));
+        let Change::Captured(snoozed) = c.dispatch(Command::Capture("snoozed".into())).unwrap()
+        else {
+            panic!("expected capture");
+        };
+
+        clock.advance(ts_within(date(2026, 11, 27), 9, 0), date(2026, 11, 27));
+        let Change::Captured(_) = c.dispatch(Command::Capture("newest".into())).unwrap() else {
+            panic!("expected capture");
+        };
+
+        c.dispatch(Command::Snooze {
+            id: snoozed,
+            until: ts_within(date(2026, 11, 28), 9, 0),
+        })
+        .unwrap();
+
+        let titles: Vec<&str> = c
+            .inbox_queue()
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["oldest", "newest"]);
+
+        clock.advance(ts_within(date(2026, 11, 28), 9, 0), date(2026, 11, 28));
+        let titles: Vec<&str> = c
+            .inbox_queue()
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect();
+        assert_eq!(titles, ["oldest", "snoozed", "newest"]);
     }
 
     #[test]
