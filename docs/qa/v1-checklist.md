@@ -39,20 +39,31 @@ Record the machine and the build first:
       for exit. Keep the encrypted database, any remaining sidecars, and the
       matching restorable Keychain item together. Never copy just `tally.db`
       out of a running vault and assume the WAL is disposable.
+- [ ] **Reset between items.** Each numbered item below starts from a fresh
+      disposable vault unless it says otherwise. To reset, quit Tally, move the
+      whole `~/Library/Application Support/Tally` directory aside, delete the
+      disposable `dev.tally` / `db-key` item, then relaunch to create a new
+      vault. Never do this outside the disposable account. Items that need a
+      fixture say so at the start.
 
 ## 1. Migrate a copy of a v0 vault
 
-Use the disposable account for the whole procedure. A v0 vault is schema
-version 1; v1 must reach version 2 without losing a row or an event.
+Start in a fresh disposable account with the v0 binary and no prior Tally
+vault. A v0 vault is schema version 1; v1 must reach version 2 without losing a
+row or an event.
 
 ### Build the v0 fixture
 
 - [ ] Check out or build the v0 release binary from the v0 commit/tag. Run it
       once so it creates the vault and its `dev.tally` / `db-key` item.
-- [ ] Capture at least three synthetic tasks covering: a task with multi-line
-      Unicode notes, a task snoozed into the future, and a waiting/unstarted
-      task. Add a completed task, due and deadline dates, all four priorities,
-      and all three kinds. Record the exact titles, dates, and states.
+- [ ] Capture at least three synthetic tasks that v0 can actually create: one
+      unsnoozed inbox task with a Unicode title, one task snoozed into the
+      future, and one completed task. Use capture tokens for due and deadline
+      dates, priorities, and kinds. Leave the unsnoozed inbox task visible for
+      the triage assignment below. Record the exact titles, dates, and states.
+- [ ] v0 has no way to set notes, an estimate, a waiting state, or a dropped
+      state. Those values are covered by the automated migration fixture below,
+      not by this manual capture. Do not try to invent them in the v0 UI.
 - [ ] Quit v0 with `⌘Q` and wait for all processes to exit. Confirm the store
       directory and any `-wal`/`-shm` files are closed and quiet.
 - [ ] Copy the entire `~/Library/Application Support/Tally` directory aside as
@@ -66,22 +77,24 @@ version 1; v1 must reach version 2 without losing a row or an event.
       migration prompt; the list opens normally. No startup error, no empty
       list, and no new database.
 - [ ] Verify every recorded task is still present with its exact title,
-      priority, due date, and deadline. The waiting/unstarted task remains in
-      the open list and does not count as started (WIP stays 0). Completed and
-      dropped tasks remain absent from the open list.
+      priority, due date, and deadline. The unsnoozed inbox task is visible and
+      does not count as started (WIP stays 0). The completed task remains
+      absent from the open list.
 - [ ] The future snooze stays hidden before its wake time. If the fixture's
       wake is near, verify it reappears unchanged; otherwise confirm it is
       still hidden after relaunch and rely on the automated test for the
       stored instant.
 - [ ] Notes, kind, estimate, exact state, and the event log are not displayed
       in the v1 UI. The automated migration test below asserts complete
-      `Task` equality for every field, all five event kinds, and the event JSON
-      round trip; record it as the field-level evidence for those values.
+      `Task` equality for every field (including waiting and dropped fixtures),
+      all five event kinds, and the event JSON round trip; record it as the
+      field-level evidence for those values.
 - [ ] Open **All** and project views: the migrated tasks have no project or
       section. Nothing was invented or attached during migration.
 - [ ] Create a project, a section inside it, a person, and change the WIP cap.
-      Assign one migrated task to the project and section during triage. Quit
-      and relaunch: all four entities, the assignment, and the cap persist.
+      Assign the visible migrated inbox task to the project and section during
+      triage. Quit and relaunch: all four entities, the assignment, and the cap
+      persist.
 - [ ] Relaunch a second time without changing anything. The list, entity names,
       and counts are identical; migration did not run again, duplicate rows, or
       reset the cap.
@@ -93,9 +106,11 @@ version 1; v1 must reach version 2 without losing a row or an event.
 
 ## 2. v0 startup and latency gates
 
-These gates still apply to the v1 build. Run the detailed procedures in the
-linked v0 checklist sections, on the same release machine, with the same rules
-about predeclaring samples and keeping blocked results blocked.
+Start from a fresh disposable vault, unless a v0 procedure names its own
+fixture (the 50k check does). These gates still apply to the v1 build. Run the
+detailed procedures in the linked v0 checklist sections, on the same release
+machine, with the same rules about predeclaring samples and keeping blocked
+results blocked.
 
 - [ ] **Launch-to-interactive < 200 ms**: v0 checklist item 1. The external
       filmed/measured protocol is still required; a warm in-process trace or
@@ -122,6 +137,8 @@ about predeclaring samples and keeping blocked results blocked.
 
 ## 3. Capture tokens: resolved, unknown, ambiguous
 
+Start from a fresh disposable vault.
+
 - [ ] Create projects **Work** and **Personal**, and a section **Ops** inside
       Work. Capture `Plan the offsite @work #ops !p2 /deep ~tomorrow`. The
       title is `Plan the offsite`; the task is P2, deep, due tomorrow, in Work /
@@ -129,25 +146,27 @@ about predeclaring samples and keeping blocked results blocked.
 - [ ] Capture with the names in different case: `@WORK #OPS`. They resolve the
       same way. Names compare case-insensitively across Unicode: create
       **Équipe** and confirm `@équipe` resolves.
+- [ ] While Ops is still the only section with that name, capture `Plan #ops`
+      with no `@project`: it resolves to Work / Ops and supplies Work.
+- [ ] Capture `Plan @personal #ops`: Work's section is rejected for Personal,
+      the project token still applies, and `#ops` stays in the title.
 - [ ] Capture `Mail @ghost about #nope`. Nothing resolves, the task still
       files, and the full text `Mail @ghost about #nope` remains in the title,
       exactly word for word. Tally did not create a project or section.
-- [ ] Create a second project **Beta** with its own section **Ops**. Capture
-      `Plan #ops` with no `@project`: the name is ambiguous across projects, so
-      it stays in the title and the task has no project. Repeat as
+- [ ] Now create a second project **Beta** with its own section **Ops**.
+      Capture `Plan #ops` with no `@project`: the name is ambiguous across
+      projects, so it stays in the title and the task has no project. Repeat as
       `Plan @beta #ops`: it resolves to Beta / Ops.
-- [ ] Capture `Plan @work #ops` after archiving Work (see item 6). Both tokens
-      stay in the title; capture never files into an archived project.
-- [ ] Capture `Plan #ops` where Ops belongs to Work but the task has no
-      project token: it resolves to Work / Ops and supplies Work. Capture
-      `Plan @personal #ops`: Work's section is rejected for Personal, the
-      project token still applies, and `#ops` stays in the title.
-- [ ] A title made only of resolved tokens (`@work #ops`) is refused as an
+- [ ] A title made only of resolved tokens (`@beta #ops`) is refused as an
       empty title; the draft stays in the field.
+- [ ] Finally archive Work here (the confirmation flow itself is checked in
+      item 6). Capture `Plan @work #ops`: both tokens stay in the title, because
+      capture never files into an archived project.
 
 ## 4. Triage full pass
 
-Capture five inbox tasks before starting. Note their creation order.
+Start from a fresh disposable vault. Create project **Personal** with section
+**Errands**, then capture five inbox tasks. Note their creation order.
 
 - [ ] Press `Tab` from the list. Triage opens on the **oldest** task; the header
       shows `5 remaining`. Pressing `Tab` again returns to the list without
@@ -156,9 +175,11 @@ Capture five inbox tasks before starting. Note their creation order.
       remaining count is unchanged.
 - [ ] Press `t`. The due date becomes today. If the task has an earlier
       deadline, the due date is cleared instead of contradicting it.
-- [ ] Press `p`, type part of a project name, use `↑`/`↓` to highlight a match,
-      and press `Enter`. The project line updates. Press `s`; the section
-      picker lists only that project's sections. Choose one and confirm.
+- [ ] Press `p`, type `personal` (it contains the `p`, `s`, and `n` shortcut
+      letters, which must be filter text while the picker is open), use
+      `↑`/`↓` to highlight the match, and press `Enter`. The project line
+      updates. Press `s`; the section picker lists only that project's
+      sections. Choose Errands and confirm.
 - [ ] On a task with no project, press `s`: the notice reads
       `pick a project first` and no picker opens.
 - [ ] Press `n`. The task disappears, the next task becomes current, and the
@@ -181,22 +202,29 @@ Capture five inbox tasks before starting. Note their creation order.
 
 ## 5. WIP refusal at the cap
 
-- [ ] The header shows `WIP 0 / 8` on a fresh disposable vault (separate from
-      item 1). Start one task with `Space`: it becomes active, `started / cap`
-      becomes `1 / 8`, and the task is durably changed after relaunch.
-- [ ] Press `-` until the cap reaches **1**. Clicking `-` again does nothing. With
-      one task already started, select another open task and press `Space`: the
-      notice reports that 1 task is already started with a cap of 1, and the
-      second task's state and `started_at` do not change.
-- [ ] Complete or drop the started task. The meter drops to 0 and `Space` on
-      the previously refused task now succeeds.
-- [ ] Press `+` past 32 and confirm the cap saturates at **32**. Quit and
-      relaunch: the chosen cap persists. Press `-` back to 1 and relaunch again;
-      it persists at 1.
-- [ ] Waiting tasks and active-but-unstarted tasks never count. A task with an
-      old `started_at` but a waiting or terminal state does not count.
+Start from a fresh disposable vault.
+
+- [ ] The header shows `WIP 0 / 8`. Start one task with `Space`: it becomes
+      active, `started / cap` becomes `1 / 8`, and the task is durably changed
+      after relaunch.
+- [ ] Click the **−** button until the cap reaches **1**. Clicking **−** again
+      does nothing. With one task already started, select another open task and
+      press `Space`: the notice reports that 1 task is already started with a
+      cap of 1, and the second task's state and `started_at` do not change.
+- [ ] Select the started task in the list and press `Enter` to complete it. The
+      meter drops to 0 and `Space` on the previously refused task now succeeds.
+      Dropping is available only in triage, so completion is the list path that
+      lowers WIP.
+- [ ] Click the **+** button past 32 and confirm the cap saturates at **32**.
+      Quit and relaunch: the chosen cap persists. Click **−** back to 1 and
+      relaunch again; it persists at 1.
+- [ ] An accepted-but-unstarted task never counts: accept one inbox task
+      without starting it and confirm WIP stays 0. Waiting and terminal tasks
+      also never count; the automated tests cover those states directly.
 
 ## 6. Archive behaviour
+
+Start from a fresh disposable vault.
 
 - [ ] Create project **ArchiveMe** and capture a task `@archiveme` into it.
       Confirm the project row and count in the sidebar.
@@ -206,20 +234,26 @@ Capture five inbox tasks before starting. Note their creation order.
 - [ ] The project row disappears from the sidebar. Its task is still visible
       under **All**, with its project assignment intact. The project filter is
       cleared rather than left pointing at a hidden project.
+- [ ] Capture `@ArchiveMe` immediately. The token no longer resolves and stays
+      in the title; triage shows the task as `No project`.
 - [ ] Create a new project named `archiveme` (different case). It succeeds and
       appears in the sidebar; the archive requirement is name reuse.
-- [ ] Capture `@ArchiveMe`. The token no longer resolves, so the text stays in
-      the title and the task has no project.
+- [ ] Capture `@ArchiveMe` again. It now resolves to the new project and is
+      removed from the title; triage shows that project on the task.
 - [ ] Quit and relaunch. The archived project stays hidden, its old task stays
       under All, and the new project remains.
 
 ## 7. Projects, sections, people, duplicates
 
+Start from a fresh disposable vault.
+
 - [ ] From the sidebar **+**, create **Work**. It appears immediately with a
       zero count. Create **Personal**.
-- [ ] Create **work** again. The panel stays open, keeps the typed text, and
-      shows `a project with that name already exists`. Create **Équipe**, then
-      **équipe**: the Unicode case-insensitive duplicate is refused.
+- [ ] Attempt to create **work** (deliberate duplicate). The panel stays open,
+      keeps the typed text, and shows `a project with that name already
+      exists`. Clear the field (or close and reopen the panel), create
+      **Équipe**, then attempt **équipe**: the Unicode case-insensitive
+      duplicate is refused.
 - [ ] Select Work and choose **Add section**. Create **Now** and **Later**;
       both list under the project. Create **now** again: refused as a duplicate
       section. Create a section named **Now** in Personal: allowed, because
@@ -235,25 +269,28 @@ Capture five inbox tasks before starting. Note their creation order.
 
 ## 8. Today rollover at midnight
 
-Do this in the disposable session without changing the host clock. Either wait
-for natural local midnight or launch with a `TZ` whose local midnight falls
-during the session, e.g. `TZ=Pacific/Kiritimati ./target/release/tally-app`.
+Start from a fresh disposable vault. Do this in the disposable session without
+changing the host clock. Either wait for natural local midnight or launch with
+a `TZ` whose local midnight falls during the session, e.g.
+`TZ=Pacific/Kiritimati ./target/release/tally-app`.
 
-- [ ] Seed one open task due today and one open task due tomorrow (capture with
-      `~today` and `~tomorrow`). Before midnight, **Today** shows only the
-      first; the second is excluded.
+- [ ] Seed exactly three open tasks with distinct titles: **A** due today
+      (`~today`), **B** due tomorrow (`~tomorrow`), and **C** due the local
+      date two days out, captured with an explicit `~YYYY-MM-DD`. Before
+      midnight, **Today** shows only A; B and C are excluded.
 - [ ] Leave the list open and idle across local midnight. Do not click, type,
       relaunch, or press a refresh key.
-- [ ] Within about a second of the new local date, **Today** includes both
-      tasks (the old one is now overdue and the new one is due today), and the
-      Today badge matches the rows. Search text and a still-visible selection
-      are preserved.
-- [ ] A task due the following day stays out of Today until the next rollover.
-      An undated task never appears in Today.
+- [ ] Within about a second of the new local date, **Today** includes A and B
+      (A is now overdue and B is due today), but not C. The Today badge matches
+      the rows. Search text and a still-visible selection are preserved.
+- [ ] An undated task never appears in Today.
 - [ ] Quit and relaunch after the rollover. The same rows and badge are shown
       without waiting for another boundary.
 
 ## 9. Sidebar badge and row agreement
+
+Start from a fresh disposable vault. Create one project **Review** and capture
+at least four inbox tasks, so the project and triage checks below have data.
 
 - [ ] Clear search, ensure no task is snoozed into the near future, and compare
       each row's badge with the number of rows its filter renders: Inbox,
@@ -263,12 +300,16 @@ during the session, e.g. `TZ=Pacific/Kiritimati ./target/release/tally-app`.
       hidden task does not inflate any count.
 - [ ] Assign a task to a project during triage. The project badge and All
       update together; the total under All is unchanged by the assignment.
-- [ ] Complete and drop tasks. Each leaves the rows and decrements the same
-      badges. No badge shows a stale count after a restart.
-- [ ] Archive a project. Its row and badge disappear; All keeps the tasks and
-      the All count does not change.
+- [ ] Complete one task from the list and drop another from triage. Each leaves
+      the rows and decrements the same badges. No badge shows a stale count
+      after a restart.
+- [ ] Archive Review after at least one open task is assigned to it. Its row
+      and badge disappear; its remaining tasks stay under All and the All count
+      does not change.
 
 ## 10. Final gate
+
+Run after items 1–9. Record every result; do not reset away evidence.
 
 - [ ] `./scripts/check.sh` exits 0.
 - [ ] `cargo bench --locked -p tally-core index_build` is under 60 ms.

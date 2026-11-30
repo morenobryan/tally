@@ -915,6 +915,61 @@ pub(crate) enum TriageKey {
     Escape,
 }
 
+/// What a triage keystroke should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriageInput<'a> {
+    /// Run a triage command.
+    Command(TriageKey),
+    /// Delete the last grapheme from an open picker's filter.
+    Backspace,
+    /// Append printable text to an open picker's filter.
+    Text(&'a str),
+    /// The key means nothing in the current screen state.
+    Idle,
+}
+
+/// Routes one triage keystroke.
+///
+/// While a picker is open, printable characters always belong to its filter,
+/// even when the same character is a triage shortcut with the picker closed.
+/// `Enter`, `Escape`, `Up`, `Down`, and `Backspace` remain picker controls.
+/// Otherwise the usual triage shortcuts apply and printable text does nothing.
+pub(crate) fn route_triage_key<'a>(
+    key: &str,
+    key_char: Option<&'a str>,
+    picker_open: bool,
+) -> TriageInput<'a> {
+    if picker_open {
+        if key == "backspace" {
+            return TriageInput::Backspace;
+        }
+        if let Some(text) = key_char.filter(|text| text.chars().any(|ch| !ch.is_control())) {
+            return TriageInput::Text(text);
+        }
+        return match key {
+            "enter" => TriageInput::Command(TriageKey::Accept),
+            "escape" => TriageInput::Command(TriageKey::Escape),
+            "down" => TriageInput::Command(TriageKey::PickerDown),
+            "up" => TriageInput::Command(TriageKey::PickerUp),
+            _ => TriageInput::Idle,
+        };
+    }
+    match key {
+        "enter" => TriageInput::Command(TriageKey::Accept),
+        "escape" => TriageInput::Command(TriageKey::Escape),
+        "1" => TriageInput::Command(TriageKey::Priority(Priority::P1)),
+        "2" => TriageInput::Command(TriageKey::Priority(Priority::P2)),
+        "3" => TriageInput::Command(TriageKey::Priority(Priority::P3)),
+        "4" => TriageInput::Command(TriageKey::Priority(Priority::P4)),
+        "t" => TriageInput::Command(TriageKey::DueToday),
+        "n" => TriageInput::Command(TriageKey::Snooze),
+        "x" => TriageInput::Command(TriageKey::Drop),
+        "p" => TriageInput::Command(TriageKey::Project),
+        "s" => TriageInput::Command(TriageKey::Section),
+        _ => TriageInput::Idle,
+    }
+}
+
 /// What the view should do after a triage key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TriageAction {
@@ -2354,6 +2409,47 @@ mod tests {
         assert_eq!(dropped.state, State::Dropped);
         assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
         assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_routes_printable_shortcut_letters_to_the_filter() {
+        let personal = Project::new("Personal", ts(1)).unwrap();
+        let work = Project::new("Work", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, personal]);
+        let mut triage = triage_with(&controller);
+        assert_eq!(
+            triage.handle(TriageKey::Project, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        // `p`, `s`, and `n` are triage shortcuts with no picker, but they are
+        // ordinary filter text while the project picker is open.
+        assert_eq!(
+            route_triage_key("p", Some("p"), false),
+            TriageInput::Command(TriageKey::Project)
+        );
+        let mut typed = String::new();
+        for ch in "personal".chars() {
+            let key = ch.to_string();
+            let key_char = ch.to_string();
+            match route_triage_key(&key, Some(&key_char), true) {
+                TriageInput::Text(text) => {
+                    typed.push_str(text);
+                    for typed_char in text.chars() {
+                        triage.type_char(typed_char);
+                    }
+                }
+                other => panic!("expected picker text for {ch:?}, got {other:?}"),
+            }
+        }
+
+        assert_eq!(typed, "personal");
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Personal"]);
     }
 
     #[test]

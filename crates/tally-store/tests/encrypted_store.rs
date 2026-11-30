@@ -168,6 +168,30 @@ fn create_v1_rich_fixture(path: &std::path::Path) {
     )
     .unwrap();
 
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+            "Dropped thing",
+            None::<String>,
+            "dropped",
+            3,
+            1,
+            None::<String>,
+            None::<String>,
+            None::<i64>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "2026-01-06T11:00:00Z",
+            "2026-01-06T10:00:00Z",
+            "2026-01-06T11:00:00Z",
+        ],
+    )
+    .unwrap();
+
     let events: [(
         &str,
         &str,
@@ -810,6 +834,25 @@ fn v1_fixture_with_events_and_snoozes_survives_migration() {
             created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
         },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            title: "Dropped thing".into(),
+            notes: None,
+            state: State::Dropped,
+            priority: Priority::P3,
+            kind: Kind::Reactive,
+            project_id: None,
+            section_id: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            completed_at: None,
+            dropped_at: Some("2026-01-06T11:00:00Z".parse().unwrap()),
+            created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
+            updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
+        },
     ];
     let expected_events = vec![
         Event {
@@ -866,7 +909,7 @@ fn v1_fixture_with_events_and_snoozes_survives_migration() {
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
     assert_eq!(store.schema_version().unwrap(), 2);
-    for task in &expected_tasks {
+    for task in store.all().unwrap() {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
     }

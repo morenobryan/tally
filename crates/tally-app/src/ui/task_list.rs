@@ -11,7 +11,7 @@ use gpui::{
     Keystroke, ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use tally_core::{Command, Priority, ProjectId, TaskId};
+use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::TallyApp;
@@ -21,7 +21,8 @@ use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
 use crate::view_model::{
     ManagementAction, ManagementCreated, ManagementKey, ManagementMode, SidebarKind, TaskListRow,
-    TaskListViewModel, TriageAction, TriageKey, ViewAction, ViewFilter, ViewKey,
+    TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey,
+    route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -216,25 +217,31 @@ impl TaskListView {
     fn on_triage_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
         let picker_open = self.app.read(cx).triage.picker.is_some();
-        if let Some(key) = triage_key(&keystroke.key, picker_open) {
-            if event.is_held || native_key_is_repeat() {
-                return;
+        match route_triage_key(&keystroke.key, keystroke.key_char.as_deref(), picker_open) {
+            TriageInput::Command(key) => {
+                if event.is_held || native_key_is_repeat() {
+                    return;
+                }
+                self.apply_triage(key, cx);
             }
-            self.apply_triage(key, cx);
-            return;
+            TriageInput::Backspace => self.edit_picker(None, cx),
+            TriageInput::Text(text) => self.edit_picker(Some(text), cx),
+            TriageInput::Idle => {}
         }
-        if !picker_open {
-            return;
-        }
+    }
+
+    /// Edits the open picker's filter with typed text or a backspace.
+    fn edit_picker(&mut self, text: Option<&str>, cx: &mut Context<'_, Self>) {
         let changed = self.app.update(cx, |app, _| {
             let triage = &mut app.triage;
             let before = triage.picker.as_ref().map(|picker| picker.query().len());
-            if keystroke.key == "backspace" {
-                triage.backspace();
-            } else if let Some(text) = keystroke.key_char.as_deref() {
-                for ch in text.chars().filter(|ch| !ch.is_control()) {
-                    triage.type_char(ch);
+            match text {
+                Some(text) => {
+                    for ch in text.chars().filter(|ch| !ch.is_control()) {
+                        triage.type_char(ch);
+                    }
                 }
+                None => triage.backspace(),
             }
             triage.picker.as_ref().map(|picker| picker.query().len()) != before
         });
@@ -492,28 +499,6 @@ impl TaskListView {
 /// ignored, like the other destructive commands.
 const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
     !is_held && !native_repeat
-}
-
-/// Maps a key name to a triage command. When a picker is open, unmodified
-/// characters are filter text and only `Enter` and `Escape` keep their meaning.
-fn triage_key(key: &str, picker_open: bool) -> Option<TriageKey> {
-    match key {
-        "enter" => Some(TriageKey::Accept),
-        "escape" => Some(TriageKey::Escape),
-        "down" if picker_open => Some(TriageKey::PickerDown),
-        "up" if picker_open => Some(TriageKey::PickerUp),
-        _ if picker_open => None,
-        "1" => Some(TriageKey::Priority(Priority::P1)),
-        "2" => Some(TriageKey::Priority(Priority::P2)),
-        "3" => Some(TriageKey::Priority(Priority::P3)),
-        "4" => Some(TriageKey::Priority(Priority::P4)),
-        "t" => Some(TriageKey::DueToday),
-        "n" => Some(TriageKey::Snooze),
-        "x" => Some(TriageKey::Drop),
-        "p" => Some(TriageKey::Project),
-        "s" => Some(TriageKey::Section),
-        _ => None,
-    }
 }
 
 impl Render for TaskListView {

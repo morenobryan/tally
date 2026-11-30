@@ -217,10 +217,11 @@ repeated commands; held navigation still moves the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
-The default cap is **8**; `-` and `+` move it one step between **1 and 32**, and
-the value is persisted as a setting across restarts. Pressing `Space` at the cap
-is refused with a notice and changes nothing. Completing or dropping a started
-task lowers the count immediately.
+The default cap is **8**; the **−** and **+** buttons move it one step between
+**1 and 32**, and the value is persisted as a setting across restarts. Pressing
+`Space` at the cap is refused with a notice and changes nothing. Completing a
+started task lowers the count immediately; dropping is available only in
+triage.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
@@ -250,9 +251,12 @@ what remains. Decisions are durable before the next task appears.
 
 The project picker lists active projects. The section picker lists the current
 task's project's sections and asks you to pick a project first when the task has
-none. `Enter` confirms the highlighted match. Accepting keeps every other field
-as-is, including P4, and does not count against WIP. Dropping, accepting, or
-snoozing removes the task from the queue and shows the next one.
+none. While a picker is open, printable characters edit its filter first —
+including `p`, `s`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts only
+when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓` move the
+highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
+including P4, and does not count against WIP. Dropping, accepting, or snoozing
+removes the task from the queue and shows the next one.
 
 ## Known v1 limitations
 
@@ -371,8 +375,9 @@ top of the fast list. Deliberately **not** here yet:
 - Delegation of tasks to people, and any per-person workload.
 - The day planner, calendar blocks, and the held lane.
 - Recurring tasks, reminders, notifications, and launch at login.
-- Undo, task editing after capture (title, notes, project, section), and drag
-  reordering.
+- Undo and post-capture editing outside triage (title, notes, priority, due
+  date), plus drag reordering. Project and section assignment exists only in
+  triage.
 - The read-only MCP server, the Unix socket, and diagnostics.
 - Sync, accounts, sharing, and any network I/O.
 
