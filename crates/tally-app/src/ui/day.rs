@@ -5,12 +5,15 @@
 //! clones a task during a frame.
 
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
+use tally_core::SwapPreview;
 
 use crate::ui::theme::Theme;
-use crate::view_model::{DayBlockRow, DayItemRow, DayViewModel};
+use crate::view_model::{DayBlockRow, DayItemRow, DayViewModel, HeldRow};
 
 /// Width of the unplanned column, in points.
 const UNPLANNED_WIDTH: f32 = 280.0;
+/// Width of the held lane column, in points.
+const HELD_WIDTH: f32 = 320.0;
 
 /// Renders the day plan screen.
 pub(crate) fn day_screen(theme: Theme, day: &DayViewModel) -> impl IntoElement {
@@ -22,16 +25,15 @@ pub(crate) fn day_screen(theme: Theme, day: &DayViewModel) -> impl IntoElement {
     if let Some(message) = day.notice.as_deref() {
         screen = screen.child(notice_banner(theme, message));
     }
-    screen
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(timeline(theme, day))
-                .child(unplanned_column(theme, day)),
-        )
-        .child(footer(theme, day.wip))
+    let mut body = div().flex().flex_1().min_h_0().child(timeline(theme, day));
+    // The held panel takes the right-hand column while it owns the keys; the
+    // plan and unplanned list need the width back at the default window size.
+    if day.held_focused {
+        body = body.child(held_column(theme, day));
+    } else {
+        body = body.child(unplanned_column(theme, day));
+    }
+    screen.child(body).child(footer(theme, day.wip))
 }
 
 fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
@@ -68,6 +70,16 @@ fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .gap_4()
                 .child(
                     div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if day.held_focused {
+                            theme.accent
+                        } else {
+                            theme.border
+                        })
+                        .when(day.held_focused, |this| this.bg(theme.selected))
                         .text_sm()
                         .text_color(if day.held_count == 0 {
                             theme.muted
@@ -282,6 +294,154 @@ fn unplanned_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElem
         )
 }
 
+fn held_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
+    let count = day.held.len();
+    let mut column = div()
+        .id("day-held")
+        .flex()
+        .flex_col()
+        .w(px(HELD_WIDTH))
+        .flex_shrink_0()
+        .border_l_1()
+        .border_color(theme.border)
+        .bg(theme.panel)
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .py_3()
+                .child(div().text_sm().child("Held"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child(count.to_string()),
+                ),
+        );
+    if day.held.is_empty() {
+        column = column.child(
+            div()
+                .px_4()
+                .text_sm()
+                .text_color(theme.muted)
+                .child("Nothing held. Urgent arrivals wait here."),
+        );
+    } else {
+        for (index, row) in day.held.iter().enumerate() {
+            column = column.child(held_row(
+                theme,
+                row,
+                index,
+                day.selected_held == Some(row.id),
+            ));
+        }
+    }
+    if let Some(preview) = day.held_preview.as_ref() {
+        column = column.child(held_preview_box(theme, day, preview));
+    }
+    column.child(
+        div()
+            .mt_auto()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_sm()
+            .text_color(theme.muted)
+            .child("j k move · s preview · d defer · x dismiss · esc close"),
+    )
+}
+
+fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> impl IntoElement {
+    let target = day
+        .timeline
+        .blocks
+        .iter()
+        .find(|block| block.id == preview.block_id)
+        .map_or_else(|| "an open block".to_owned(), |block| block.label.clone());
+    let mut panel = div()
+        .mx_3()
+        .mt_2()
+        .p_3()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.accent)
+        .bg(theme.selected)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().child(format!("Swap into {target}")))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted)
+                .child(format!("Frees {} min", preview.freed_min)),
+        );
+    for row in &day.held_preview_rows {
+        let next = row
+            .next_fit
+            .and_then(|id| {
+                day.timeline
+                    .blocks
+                    .iter()
+                    .find(|block| block.id == id)
+                    .map(|block| block.label.clone())
+            })
+            .unwrap_or_else(|| "no fit".to_owned());
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_sm().truncate().child(row.title.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child(format!("{} min → {next}", row.minutes)),
+                ),
+        );
+    }
+    panel.child(
+        div()
+            .text_sm()
+            .text_color(theme.muted)
+            .child("s confirm swap · esc cancel"),
+    )
+}
+
+fn held_row(theme: Theme, row: &HeldRow, index: usize, selected: bool) -> impl IntoElement {
+    let detail = row.detail_label();
+    div()
+        .id(("day-held-row", index))
+        .mx_3()
+        .mb_2()
+        .p_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(if selected { theme.accent } else { theme.border })
+        .when(selected, |this| this.bg(theme.selected))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child(row.action_label()),
+                ),
+        )
+        .child(div().text_sm().text_color(theme.muted).child(detail))
+}
+
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
         .px_4()
@@ -310,6 +470,7 @@ fn footer(theme: Theme, wip: (u32, u8)) -> impl IntoElement {
         .child("[ ] move 15m")
         .child("n new block")
         .child("d delete")
+        .child("h held")
         .child(format!("WIP {} / {}", wip.0, wip.1))
         .child("⌘1 list")
         .child("esc list")

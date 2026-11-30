@@ -211,7 +211,7 @@ impl TallyApp {
                 .get_setting(settings_key())
                 .map_err(|error| StartupError::from_store(&error))?,
         );
-        let controller = Controller::new(
+        let mut controller = Controller::new(
             ControllerSeed {
                 tasks,
                 projects,
@@ -224,6 +224,9 @@ impl TallyApp {
             store,
             Box::new(SystemClock),
         );
+        // Held items expire even if the first wake tick is delayed or the Day
+        // screen is opened immediately after launch.
+        expire_held_now(&mut controller);
         trace.index_ms = index_started.elapsed().as_millis();
 
         let view_model_started = Instant::now();
@@ -322,13 +325,15 @@ impl TallyApp {
     }
 
     pub(crate) fn check_wakes(&mut self, cx: &mut Context<'_, Self>) -> Duration {
-        let Some(controller) = &self.controller else {
+        let Some(controller) = self.controller.as_mut() else {
             return Duration::from_secs(1);
         };
         let now = controller.now();
+        let expired = expire_held_now(controller);
         let refreshed = self.view_model.refresh_for_time(controller, now);
         let day_stale = self.mode == AppMode::Day && self.day.date != controller.today();
-        if refreshed || day_stale {
+        let delay = self.view_model.delay_until_recheck(now);
+        if refreshed || day_stale || expired {
             if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
             }
@@ -337,7 +342,7 @@ impl TallyApp {
             }
             cx.notify();
         }
-        self.view_model.delay_until_recheck(now)
+        delay
     }
 
     fn close_for_quit(&mut self) -> Option<VaultLock> {
@@ -394,6 +399,22 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(directory.join("tally.db"))
 }
 
+/// Resolves held items whose expiry has passed, returning whether any moved.
+///
+/// The held lane is swept on startup and on every wake tick, so the panel can
+/// never show an item that has already expired. A sink failure is reported but
+/// does not stop the app; the item stays in the lane for the next tick.
+fn expire_held_now<S: TaskSink>(controller: &mut Controller<S>) -> bool {
+    match controller.expire_held(controller.now()) {
+        Ok(resolved) => !resolved.is_empty(),
+        Err(error) => {
+            eprintln!("tally: could not expire the held lane: {error}");
+            // Items resolved before the failure still need a repaint.
+            !error.resolved.is_empty()
+        }
+    }
+}
+
 /// Reads the stored WIP cap, falling back to the default for a missing,
 /// malformed, blank, or out-of-range value.
 ///
@@ -410,7 +431,10 @@ fn parse_stored_cap(stored: Option<String>) -> WipCap {
 mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
-    use tally_core::test_support::{FixedClock, controller_with, date};
+    use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
+    use tally_core::{
+        ControllerSeed, HeldId, HeldItem, Priority, ProposedAction, State, Task, WipCap,
+    };
 
     #[test]
     fn stored_cap_parsing_falls_back_for_missing_malformed_or_out_of_range_values() {
@@ -429,6 +453,53 @@ mod tests {
         }
         assert_eq!(parse_stored_cap(Some("12".to_owned())).get(), 12);
         assert_eq!(parse_stored_cap(Some(" 12 ".to_owned())).get(), 12);
+    }
+
+    #[test]
+    fn the_wake_tick_expires_held_items_whose_deadline_passed() {
+        let day = date(2026, 11, 25);
+        let mut task = Task::new("urgent interruption", ts(10)).unwrap();
+        task.state = State::Active;
+        task.priority = Priority::P1;
+        let task_id = task.id;
+        let expired = HeldItem {
+            id: HeldId::new(),
+            task_id,
+            arrived_at: ts(10),
+            expires_at: ts_within(day, 8, 0),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(10),
+        };
+        let expired_id = expired.id;
+        let sink = MemSink::seeded(vec![task.clone()], Vec::new()).with_held(vec![expired.clone()]);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: vec![expired],
+                cap: WipCap::default(),
+            },
+            sink,
+            Box::new(FixedClock::at(day)),
+        );
+        assert_eq!(controller.held().len(), 1);
+
+        assert!(expire_held_now(&mut controller));
+
+        assert_eq!(controller.held(), Vec::<&HeldItem>::new());
+        assert!(controller.get(task_id).is_some());
+        assert!(!expire_held_now(&mut controller), "nothing left to expire");
+        assert_eq!(
+            controller
+                .held()
+                .iter()
+                .filter(|item| item.id == expired_id)
+                .count(),
+            0
+        );
     }
 
     #[test]

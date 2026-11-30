@@ -312,17 +312,34 @@ impl TaskListView {
 
     /// Sends one day key to the day view model and applies its answer.
     fn on_day_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
-        let key = match event.keystroke.key.as_str() {
-            "a" => Some(DayKey::AcceptAll),
-            "enter" => Some(DayKey::AcceptBlock),
-            "j" | "down" => Some(DayKey::NextBlock),
-            "k" | "up" => Some(DayKey::PrevBlock),
-            "n" => Some(DayKey::NewBlock),
-            "[" => Some(DayKey::MoveBlockEarlier),
-            "]" => Some(DayKey::MoveBlockLater),
-            "d" => Some(DayKey::DeleteBlock),
-            "escape" => Some(DayKey::Escape),
-            _ => None,
+        let held_focused = self.app.read(cx).day.held_focused;
+        let key = if held_focused {
+            // While the held panel owns the keys, `d` defers rather than
+            // deleting a block. Delete stays available once the panel closes.
+            match event.keystroke.key.as_str() {
+                "h" => Some(DayKey::HoldSelected),
+                "j" | "down" => Some(DayKey::NextHeld),
+                "k" | "up" => Some(DayKey::PrevHeld),
+                "s" => Some(DayKey::ResolveSwap),
+                "d" | "f" => Some(DayKey::ResolveDefer),
+                "x" => Some(DayKey::ResolveDismiss),
+                "escape" => Some(DayKey::Escape),
+                _ => None,
+            }
+        } else {
+            match event.keystroke.key.as_str() {
+                "a" => Some(DayKey::AcceptAll),
+                "enter" => Some(DayKey::AcceptBlock),
+                "j" | "down" => Some(DayKey::NextBlock),
+                "k" | "up" => Some(DayKey::PrevBlock),
+                "h" => Some(DayKey::HoldSelected),
+                "n" => Some(DayKey::NewBlock),
+                "[" => Some(DayKey::MoveBlockEarlier),
+                "]" => Some(DayKey::MoveBlockLater),
+                "d" => Some(DayKey::DeleteBlock),
+                "escape" => Some(DayKey::Escape),
+                _ => None,
+            }
         };
         let Some(key) = key else {
             return;
