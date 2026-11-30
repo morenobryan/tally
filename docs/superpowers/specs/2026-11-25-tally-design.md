@@ -176,15 +176,19 @@ carryover, with the days-in-backlog term in the planner rising accordingly.
 
 ### Person
 
-`id`, `name` (required, unique case-insensitively), optional `handle` (free text —
-`@priya` in Slack, an email, anything), `notes`. No account, no invitation, no
-notification. A person exists so tasks can say who owes what.
+`id`, `name` (required, unique case-insensitively using Unicode
+`to_lowercase`, not full case folding), optional `handle` (free text —
+`@priya` in Slack, an email, anything), `notes`. Person names may contain
+spaces. No account, no invitation, no notification. A person exists so tasks
+can say who owes what.
 
 ### Project and Section
 
 Project: `id`, `name`, `color`, `archived_at`. Section: `id`, `project_id`,
 `name`, `position`. Sections are ordering buckets inside a project (Todoist
-semantics), not a second level of projects.
+semantics), not a second level of projects. Project and section names are
+capture tokens, so they may not contain internal whitespace and are compared
+using Unicode `to_lowercase` (not full case folding).
 
 ### Day plan
 

@@ -155,14 +155,17 @@ Draft the migration plan /deep ^2026-12-04 @work #planning
 Book the dentist ~fri
 ```
 
-Project and section names match case-insensitively (Unicode lowercase), and a
-`#section` is resolved within the `@project` token when one is present. The
-last token of each kind wins. Tally never creates a project or section from
-capture. A name that matches nothing, matches more than one entity, or belongs
-to an archived project stays in the title word for word, so the task is still
-filed with its text intact and no entity is guessed. A `#section` with no
-project works only when its name is unique across all active projects; the
-task takes the section's owning project.
+Project and section names match case-insensitively using Unicode
+`to_lowercase` (not full Unicode case folding), and a `#section` is resolved
+within the `@project` token when one is present. Project and section names may
+not contain internal whitespace, so `@deep-work` is addressable while
+`@deep work` is not a name; person names may contain spaces. The last token of
+each kind wins. Tally never creates a project or section from capture. A name
+that matches nothing, matches more than one entity, or belongs to an archived
+project stays in the title word for word, so the task is still filed with its
+text intact and no entity is guessed. A `#section` with no project works only
+when its name is unique across all active projects; the task takes the
+section's owning project.
 
 Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
 or failed save leaves the exact draft in the field; Tally closes the panel
@@ -181,10 +184,13 @@ panel: type a name and press `Enter`, or `Esc` to close.
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
-- Names are trimmed, 1–100 Unicode grapheme clusters, and compared
-  case-insensitively. Project and person names are unique across the vault;
-  section names are unique only within their project. A duplicate, empty, or
-  too-long name leaves the panel open with the typed text and an inline message.
+- Names are trimmed, 1–100 Unicode grapheme clusters, and compared using
+  Unicode `to_lowercase`, which is not full Unicode case folding. Project and
+  section names may not contain internal whitespace; person names may contain
+  spaces. Project and person names are unique across the vault; section names
+  are unique only within their project. A duplicate, empty, too-long, or
+  spaced project/section name leaves the panel open with the typed text and an
+  inline message.
 - **Archive, never delete.** Archiving asks for confirmation. The project
   disappears from the sidebar, its existing tasks remain visible under **All**,
   and the name becomes available again for a new project. There is no
@@ -200,6 +206,7 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `Enter` | complete the selected task |
 | `Space` | start the selected task |
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
+| `x` | drop the selected task |
 | `Tab` | open the triage screen |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
@@ -212,16 +219,17 @@ row to that project. Future snoozes are hidden everywhere, and with an empty
 search each sidebar badge counts exactly the rows its filter shows. An open
 list refreshes at expiry and at local midnight without clearing its search or
 moving a still-visible selection. Completed tasks stay in the database and event log but
-leave the open list. Held `Enter`, `s`, or `Space` does not intentionally issue
+leave the open list. Held `Enter`, `s`, `Space`, or `x` does not intentionally issue
 repeated commands; held navigation still moves the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
 The default cap is **8**; the **-** and **+** buttons move it one step between
 **1 and 32**, and the value is persisted as a setting across restarts. Pressing
-`Space` at the cap is refused with a notice and changes nothing. Completing a
-started task lowers the count immediately; dropping is available only in
-triage.
+`Space` at the cap is refused with a notice and changes nothing. Completing or
+dropping a started task lowers the count immediately. A started task cannot be
+snoozed: `s` reports that it must be completed or dropped first, so `x` is its
+exit from the list.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints

@@ -87,8 +87,10 @@ row or an event.
 - [ ] Notes, kind, estimate, exact state, and the event log are not displayed
       in the v1 UI. The automated migration test below asserts complete
       `Task` equality for every field (including waiting and dropped fixtures),
-      all five event kinds, and the event JSON round trip; record it as the
-      field-level evidence for those values.
+      the four v0 event kinds (`captured`, `completed`, `dropped`, `snoozed`),
+      and the event JSON round trip; record it as the field-level evidence for
+      those values. A separate v2 round-trip test covers `started`, `triaged`,
+      and entity events, which v0 could not write.
 - [ ] Open **All** and project views: the migrated tasks have no project or
       section. Nothing was invented or attached during migration.
 - [ ] Create a project, a section inside it, a person, and change the WIP cap.
@@ -99,10 +101,10 @@ row or an event.
       and counts are identical; migration did not run again, duplicate rows, or
       reset the cap.
 - [ ] The automated migration test
-      (`cargo test -p tally-store v1_fixture`) covers row-by-row task equality,
-      five event kinds, `schema_version == 2`, the new tables, and idempotent
-      reopen. Run it as supporting evidence, not as a substitute for the manual
-      migration above.
+      (`cargo test -p tally-store v0_fixture`) covers row-by-row task equality,
+      the four v0 event kinds, `schema_version == 2`, the new tables, and
+      idempotent reopen. Run it as supporting evidence, not as a substitute for
+      the manual migration above.
 
 ## 2. v0 startup and latency gates
 
@@ -145,8 +147,8 @@ Start from a fresh disposable vault.
       `Plan the offsite`; the task is P2, deep, due tomorrow, in Work / Ops.
       Both tokens are gone from the title.
 - [ ] Capture with the names in different case: `Plan @WORK #OPS`. They resolve
-      the same way. Names compare case-insensitively across Unicode: create
-      **Équipe** and confirm `Plan @équipe` resolves.
+      the same way. Names compare with Unicode `to_lowercase` (not full case
+      folding): create **Équipe** and confirm `Plan @équipe` resolves.
 - [ ] While Ops is still the only section with that name, capture `Plan #ops`
       with no `@project`: it resolves to Work / Ops and supplies Work.
 - [ ] Capture `Plan @personal #ops`: Work's section is rejected for Personal,
@@ -223,8 +225,11 @@ Start from a fresh disposable vault.
       `Space`: the notice reports that 1 task is already started with a cap of
       1, and `refuse-me`'s state and `started_at` do not change.
 - [ ] Select `start-me` in the list and press `Enter` to complete it. The meter
-      drops to 0 and `Space` on `refuse-me` now succeeds. Dropping is available
-      only in triage, so completion is the list path that lowers WIP.
+      drops to 0 and `Space` on `refuse-me` now succeeds. Dropping the selected
+      task with `x` also lowers the meter.
+- [ ] Start another task, then press `s`. The notice says a started task must
+      be completed or dropped first; the task's state, rows, and WIP stay
+      unchanged. Press `x`: the task is dropped and WIP drops by one.
 - [ ] Click the **+** button past 32 and confirm the cap saturates at **32**.
       Quit and relaunch: the chosen cap persists. Click **-** back to 1 and
       relaunch again; it persists at 1.
@@ -267,8 +272,12 @@ Start from a fresh disposable vault.
 - [ ] Attempt to create **work** (deliberate duplicate). The panel stays open,
       keeps the typed text, and shows `a project with that name already
       exists`. Clear the field (or close and reopen the panel), create
-      **Équipe**, then attempt **équipe**: the Unicode case-insensitive
-      duplicate is refused.
+      **Équipe**, then attempt **équipe**: the Unicode `to_lowercase`
+      duplicate is refused. This compares lowercase forms, not full Unicode
+      case folding; a case-folding-only pair is not expected to collide.
+- [ ] Attempt to create **Deep Work** and a section named **In Progress**. Both
+      are refused because project and section names may not contain internal
+      whitespace. A person named **Priya Patel** is allowed.
 - [ ] Select Work and choose **Add section**. Create **Now** and **Later**;
       both list under the project. Create **now** again: refused as a duplicate
       section. Create a section named **Now** in Personal: allowed, because
