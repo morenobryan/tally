@@ -524,6 +524,7 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         estimate_min: decode_estimate(raw.estimate_min)?,
         snooze_until: decode_timestamp(raw.snooze_until.as_deref(), "snooze_until")?,
         started_at: decode_timestamp(raw.started_at.as_deref(), "started_at")?,
+        activated_at: None,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,

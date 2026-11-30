@@ -153,6 +153,12 @@ pub struct Task {
     pub snooze_until: Option<Timestamp>,
     /// Set on the first explicit start.
     pub started_at: Option<Timestamp>,
+    /// Set when the task most recently entered `active`.
+    ///
+    /// Rows written before this field existed decode as [`None`]; readers that
+    /// need an activation instant fall back to [`Task::created_at`].
+    #[serde(default)]
+    pub activated_at: Option<Timestamp>,
     /// Set when the task is completed.
     pub completed_at: Option<Timestamp>,
     /// Set when the task is dropped.
@@ -207,6 +213,7 @@ impl Task {
             estimate_min: None,
             snooze_until: None,
             started_at: None,
+            activated_at: None,
             completed_at: None,
             dropped_at: None,
             created_at: now,
@@ -494,6 +501,7 @@ mod tests {
         assert_eq!(task.title, "legacy task");
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
+        assert_eq!(task.activated_at, None);
     }
 
     #[test]

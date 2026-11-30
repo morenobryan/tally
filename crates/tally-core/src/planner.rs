@@ -7,7 +7,7 @@
 //!
 //! Every weight lives in `WEIGHTS`. A contribution either fires or does not;
 //! [`ScoredTask::reasons`] holds one human-readable string per contribution
-//! that fired, ordered from the heaviest to the lightest, so [`explain`] can
+//! that fired, ordered by absolute weight (strongest first), so [`explain`] can
 //! join the top three without re-scoring.
 
 use std::cmp::Ordering;
@@ -29,7 +29,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// test can pin each number.
 #[derive(Debug, Clone, Copy)]
 struct Weights {
-    /// Priority P1, P2, P3, P4, indexed by `priority.as_u8() - 1`.
+    /// Priority weights, P1 through P4.
     priority: [i64; 4],
     /// Deadline already passed.
     deadline_overdue: i64,
@@ -86,7 +86,7 @@ pub struct ScoredTask<'a> {
     pub task: &'a Task,
     /// Sum of every contribution that fired.
     pub score: i64,
-    /// Human-readable contributions, heaviest first.
+    /// Human-readable contributions, strongest first by absolute weight.
     pub reasons: Vec<String>,
 }
 
@@ -103,9 +103,10 @@ pub struct ScoredTask<'a> {
 /// and later deadlines fall into the soon and this-week buckets. Due dates use
 /// the same day differences with their own table entries.
 ///
-/// Task starvation uses [`Task::created_at`] as the proxy for when a task
-/// entered `active`; the core does not record a separate activation instant.
-/// Only whole elapsed days count, and only while the task is [`State::Active`].
+/// Task starvation uses [`Task::activated_at`] as the instant a task entered
+/// `active`, falling back to [`Task::created_at`] for rows that predate the
+/// field. Only whole elapsed days count, and only while the task is
+/// [`State::Active`].
 ///
 /// A snooze that is still in the future contributes nothing because such tasks
 /// are hidden from proposals. A snooze that has elapsed contributes
@@ -169,14 +170,15 @@ pub fn score_task<'a, S: BuildHasher>(
         if days > 0 {
             let weight =
                 (days * WEIGHTS.project_starvation_per_day).min(WEIGHTS.project_starvation_cap);
-            contributions.push((weight, in_days("no block for project", days)));
+            contributions.push((weight, for_days("project idle", days)));
         }
     }
 
-    // `created_at` stands in for the instant the task entered `active`; the
-    // task entity records no separate activation instant.
+    // `activated_at` marks the current active spell; rows written before the
+    // field fall back to `created_at` as their best available activation time.
     if task.state == State::Active {
-        let seconds = now.duration_since(task.created_at).as_secs().max(0);
+        let since = task.activated_at.unwrap_or(task.created_at);
+        let seconds = now.duration_since(since).as_secs().max(0);
         let days = seconds / SECONDS_PER_DAY;
         if days > 0 {
             let weight = (days * WEIGHTS.task_starvation_per_day).min(WEIGHTS.task_starvation_cap);
@@ -198,9 +200,15 @@ pub fn score_task<'a, S: BuildHasher>(
         }
     }
 
+    // The priority is always the first contribution and P4 weighs zero, so a
+    // bare P4 is dropped whenever another reason explains the score.
+    if task.priority == Priority::P4 && contributions.len() > 1 {
+        contributions.remove(0);
+    }
+
     let score = contributions.iter().map(|(weight, _)| weight).sum();
-    // Stable sort: equal weights keep the table order above.
-    contributions.sort_by_key(|contribution| std::cmp::Reverse(contribution.0));
+    // Stable sort: equal magnitudes keep the table order above.
+    contributions.sort_by_key(|contribution| std::cmp::Reverse(contribution.0.unsigned_abs()));
     ScoredTask {
         task,
         score,
@@ -211,7 +219,7 @@ pub fn score_task<'a, S: BuildHasher>(
     }
 }
 
-/// Joins the three heaviest reasons in `scored` with `" · "`.
+/// Joins the three strongest reasons in `scored` with `" · "`.
 #[must_use]
 pub fn explain(scored: &ScoredTask<'_>) -> String {
     scored
@@ -481,7 +489,7 @@ mod tests {
         assert!(
             result
                 .reasons
-                .contains(&"no block for project in 3 days".to_owned())
+                .contains(&"project idle for 3 days".to_owned())
         );
 
         map.insert(project, 4);
@@ -517,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn task_starvation_counts_whole_days_active_since_creation() {
+    fn task_starvation_counts_whole_days_since_activation_with_a_creation_fallback() {
         let now = ts(NOW_MS);
 
         let mut task = empty_task();
@@ -543,6 +551,25 @@ mod tests {
         assert_eq!(
             score_task(&task, TODAY, None, &HashMap::new(), now).score,
             100
+        );
+    }
+
+    #[test]
+    fn task_starvation_prefers_the_activation_instant() {
+        let now = ts(NOW_MS);
+        let mut task = empty_task();
+        task.state = State::Active;
+        task.created_at = ts(NOW_MS - 10 * DAY_MS);
+        task.activated_at = Some(ts(NOW_MS - 2 * DAY_MS));
+
+        let result = score_task(&task, TODAY, None, &HashMap::new(), now);
+        assert_eq!(result.score, 10);
+        assert!(result.reasons.contains(&"active for 2 days".to_owned()));
+
+        task.state = State::Inbox;
+        assert_eq!(
+            score_task(&task, TODAY, None, &HashMap::new(), now).score,
+            0
         );
     }
 
@@ -605,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn every_contribution_orders_heaviest_first() {
+    fn every_contribution_orders_strongest_first() {
         let project = ProjectId::new();
         let mut task = empty_task();
         task.state = State::Active;
@@ -629,16 +656,45 @@ mod tests {
                 "P2",
                 "due today",
                 "project focus",
-                "no block for project in 2 days",
-                "active for 1 day",
+                "project idle for 2 days",
                 "snoozed over a day ago",
+                "active for 1 day",
             ]
         );
         assert_eq!(explain(&result), "deadline overdue · P2 · due today");
     }
 
     #[test]
-    fn explain_joins_up_to_the_three_heaviest_reasons() {
+    fn a_snooze_penalty_outranks_a_weaker_positive_reason() {
+        let mut task = empty_task();
+        task.deadline_on = Some(TODAY.saturating_add(3.days()));
+        task.snooze_until = Some(ts(NOW_MS - 3_600_000));
+
+        let result = scored(&task);
+        assert_eq!(result.score, 60 - 80);
+        assert_eq!(
+            result.reasons,
+            vec!["snoozed less than a day ago", "deadline in 3 days"]
+        );
+        assert_eq!(
+            explain(&result),
+            "snoozed less than a day ago · deadline in 3 days"
+        );
+    }
+
+    #[test]
+    fn zero_weight_p4_is_omitted_when_another_reason_exists() {
+        let mut task = empty_task();
+        task.due_on = Some(TODAY);
+
+        let result = scored(&task);
+        assert_eq!(result.score, 200);
+        assert_eq!(result.reasons, vec!["due today"]);
+        assert_eq!(explain(&result), "due today");
+    }
+
+    #[test]
+    fn explain_joins_up_to_the_three_strongest_reasons() {
         let mut task = empty_task();
         task.priority = Priority::P1;
         assert_eq!(explain(&scored(&task)), "P1");
@@ -713,10 +769,12 @@ mod tests {
         assert_eq!(compare(&scored(&high), &scored(&low)), Ordering::Less);
         assert_eq!(compare(&scored(&low), &scored(&high)), Ordering::Greater);
 
+        // Equal scores: due dates decide, earliest first, and undated tasks
+        // last. Future dates beyond two days all score zero.
         let mut early = empty_task();
-        early.due_on = Some(TODAY);
+        early.due_on = Some(TODAY.saturating_add(3.days()));
         let mut late = empty_task();
-        late.due_on = Some(TODAY.saturating_add(1.days()));
+        late.due_on = Some(TODAY.saturating_add(4.days()));
         assert_eq!(compare(&scored(&early), &scored(&late)), Ordering::Less);
 
         let undated = empty_task();
@@ -727,10 +785,10 @@ mod tests {
         );
 
         let mut older = empty_task();
-        older.due_on = Some(TODAY);
+        older.due_on = Some(TODAY.saturating_add(3.days()));
         older.created_at = ts(1);
         let mut newer = empty_task();
-        newer.due_on = Some(TODAY);
+        newer.due_on = Some(TODAY.saturating_add(3.days()));
         newer.created_at = ts(2);
         assert_eq!(compare(&scored(&older), &scored(&newer)), Ordering::Less);
 
