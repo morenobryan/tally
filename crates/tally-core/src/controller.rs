@@ -16,7 +16,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use crate::capture::{NameResolver, Resolved, parse_capture};
-use crate::day::{Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction};
+use crate::day::{
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+};
 use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::error::DomainError;
 use crate::held::{self, ExpireHeldError, HeldResolution, SwapPreview, should_hold};
@@ -118,6 +120,20 @@ pub enum Command {
         /// New one-past-last minute.
         end_min: u16,
     },
+    /// Change the kind of work a block is meant to hold.
+    SetBlockKind {
+        /// Block to change.
+        block: BlockId,
+        /// New kind.
+        kind: BlockKind,
+    },
+    /// Change whether the planner may move a block.
+    SetBlockFlexibility {
+        /// Block to change.
+        block: BlockId,
+        /// New flexibility.
+        flexibility: Flexibility,
+    },
     /// Delete a block that holds no planned tasks.
     DeleteBlock(BlockId),
     /// Move every flexible block on `date` into its earliest free slot.
@@ -214,6 +230,16 @@ impl fmt::Debug for Command {
                 .field("start_min", start_min)
                 .field("end_min", end_min)
                 .finish(),
+            Self::SetBlockKind { block, kind } => f
+                .debug_struct("SetBlockKind")
+                .field("block", block)
+                .field("kind", kind)
+                .finish(),
+            Self::SetBlockFlexibility { block, flexibility } => f
+                .debug_struct("SetBlockFlexibility")
+                .field("block", block)
+                .field("flexibility", flexibility)
+                .finish(),
             Self::DeleteBlock(block) => f.debug_tuple("DeleteBlock").field(block).finish(),
             Self::ReflowDay(date) => f.debug_struct("ReflowDay").field("date", date).finish(),
             Self::CreateProject { .. } => f.write_str("CreateProject(<redacted>)"),
@@ -263,6 +289,8 @@ pub enum Change {
     BlockCreated(BlockId),
     /// A block moved to a new interval.
     BlockMoved(BlockId),
+    /// A block's kind or flexibility changed.
+    BlockChanged(BlockId),
     /// A block was deleted.
     BlockDeleted(BlockId),
     /// A day's flexible blocks were re-flowed into free time.
@@ -539,6 +567,10 @@ impl<S: TaskSink> Controller<S> {
                 start_min,
                 end_min,
             } => self.move_block(block, start_min, end_min, now),
+            Command::SetBlockKind { block, kind } => self.set_block_kind(block, kind, now),
+            Command::SetBlockFlexibility { block, flexibility } => {
+                self.set_block_flexibility(block, flexibility, now)
+            }
             Command::DeleteBlock(block) => self.delete_block(block, now),
             Command::ReflowDay(date) => {
                 let (_, stranded) = self.reflow_day_report(date)?;
@@ -1073,6 +1105,99 @@ impl<S: TaskSink> Controller<S> {
             *slot = moved;
         }
         Ok(Change::BlockMoved(id))
+    }
+
+    /// Changes the selected block's kind, writing one [`EventKind::BlockChanged`].
+    fn set_block_kind(
+        &mut self,
+        id: BlockId,
+        kind: BlockKind,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.update_block(id, now, |block| block.kind = kind)
+    }
+
+    /// Changes whether the planner may move `id`, writing one
+    /// [`EventKind::BlockChanged`].
+    fn set_block_flexibility(
+        &mut self,
+        id: BlockId,
+        flexibility: Flexibility,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.update_block(id, now, |block| block.flexibility = flexibility)
+    }
+
+    /// Applies `update` to block `id` and commits it with its audit event.
+    ///
+    /// An update that leaves the block unchanged writes nothing and returns
+    /// [`Change::BlockChanged`] without an event.
+    fn update_block(
+        &mut self,
+        id: BlockId,
+        now: Timestamp,
+        update: impl FnOnce(&mut Block),
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let before = entity_snapshot(current);
+        let mut updated = current.clone();
+        update(&mut updated);
+        if updated == *current {
+            return Ok(Change::BlockChanged(id));
+        }
+        let event = entity_event(
+            EventKind::BlockChanged,
+            now,
+            Some(before),
+            Some(entity_snapshot(&updated)),
+        );
+        self.sink
+            .commit_block(&updated, &event)
+            .map_err(block_failure)?;
+        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+            *slot = updated;
+        }
+        Ok(Change::BlockChanged(id))
+    }
+
+    /// Materialises `template` into `date` when the date has no blocks yet.
+    ///
+    /// Every entry becomes one block through the normal command path, so each
+    /// writes one [`EventKind::BlockCreated`]. A date that already has any block
+    /// is left untouched, which makes this safe to call whenever the Day view
+    /// opens. An empty template, such as a weekend's, creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from creating a block. Blocks created before the
+    /// failure stay in the store and in memory: blocks are independent, so a
+    /// partial template is still a usable day.
+    pub fn materialise_template(
+        &mut self,
+        date: LocalDate,
+        template: &[TemplateBlock],
+    ) -> Result<Vec<BlockId>, DomainError> {
+        if template.is_empty() || !self.blocks(date).is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut created = Vec::with_capacity(template.len());
+        for entry in template {
+            let change = self.dispatch(Command::CreateBlock {
+                date,
+                start_min: entry.start_min,
+                end_min: entry.end_min,
+                kind: entry.kind,
+                flexibility: entry.flexibility,
+                project: None,
+                section: None,
+            })?;
+            if let Change::BlockCreated(id) = change {
+                created.push(id);
+            }
+        }
+        Ok(created)
     }
 
     /// Re-flows the flexible blocks on `date` into their earliest free slots.
@@ -3808,6 +3933,193 @@ mod tests {
         assert_eq!(
             c.dispatch(Command::AcceptBlock(ghost)),
             Err(DomainError::BlockNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn set_block_kind_and_flexibility_persist_and_log_before_and_after() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Reactive,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        let changed = c.blocks(day)[0];
+        assert_eq!(changed.kind, BlockKind::Reactive);
+        assert_eq!(c.sink().block(block.id).unwrap().kind, BlockKind::Reactive);
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::BlockChanged);
+        assert_eq!(event.before.as_ref().unwrap()["kind"], "deep");
+        assert_eq!(event.after.as_ref().unwrap()["kind"], "reactive");
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: block.id,
+                flexibility: Flexibility::Flexible,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+        let changed = c.blocks(day)[0];
+        assert_eq!(changed.flexibility, Flexibility::Flexible);
+        assert_eq!(
+            c.sink().block(block.id).unwrap().flexibility,
+            Flexibility::Flexible
+        );
+        let event = c.sink().events().last().unwrap();
+        assert_eq!(event.kind, EventKind::BlockChanged);
+        assert_eq!(event.before.as_ref().unwrap()["flexibility"], "committed");
+        assert_eq!(event.after.as_ref().unwrap()["flexibility"], "flexible");
+
+        let ghost = BlockId::new();
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: ghost,
+                kind: BlockKind::Admin,
+            }),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+        assert_eq!(
+            c.dispatch(Command::SetBlockFlexibility {
+                block: ghost,
+                flexibility: Flexibility::Flexible,
+            }),
+            Err(DomainError::BlockNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn a_no_op_block_change_writes_no_event() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 600, BlockKind::Deep);
+        let mut c = controller_with_blocks(Vec::new(), vec![block.clone()]);
+
+        assert_eq!(
+            c.dispatch(Command::SetBlockKind {
+                block: block.id,
+                kind: BlockKind::Deep,
+            })
+            .unwrap(),
+            Change::BlockChanged(block.id)
+        );
+
+        assert_eq!(c.sink().events().len(), 0);
+    }
+
+    #[test]
+    fn committing_a_planned_block_leaves_its_tasks_and_reflow_alone() {
+        let day = date(2026, 11, 25);
+        let block = flexible_block_on(day, 900, 960, BlockKind::Admin);
+        let mut task = active_candidate("planned", Priority::P3, Kind::Admin);
+        task.block_id = Some(block.id);
+        task.planned_order = Some(0);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![block.clone()]);
+
+        c.dispatch(Command::SetBlockFlexibility {
+            block: block.id,
+            flexibility: Flexibility::Committed,
+        })
+        .unwrap();
+        assert_eq!(c.reflow_day(day).unwrap(), Vec::new());
+
+        let after = c.blocks(day)[0];
+        assert_eq!((after.start_min, after.end_min), (900, 960));
+        assert_eq!(after.flexibility, Flexibility::Committed);
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(block.id));
+    }
+
+    #[test]
+    fn materialise_template_creates_one_event_per_block_and_skips_an_occupied_date() {
+        let day = date(2026, 11, 25);
+        let template = crate::day::default_template(jiff::civil::Weekday::Wednesday);
+        let mut c = empty_controller();
+
+        let created = c.materialise_template(day, &template).unwrap();
+
+        assert_eq!(created.len(), 4);
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 4);
+        let kinds: Vec<(u16, u16, BlockKind, Flexibility)> = blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.start_min,
+                    block.end_min,
+                    block.kind,
+                    block.flexibility,
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (540, 660, BlockKind::Deep, Flexibility::Committed),
+                (660, 720, BlockKind::Reactive, Flexibility::Flexible),
+                (780, 900, BlockKind::Deep, Flexibility::Committed),
+                (900, 1020, BlockKind::Admin, Flexibility::Flexible),
+            ]
+        );
+        assert_eq!(
+            c.sink()
+                .events()
+                .iter()
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            vec![EventKind::BlockCreated; 4]
+        );
+
+        assert_eq!(c.materialise_template(day, &template).unwrap(), Vec::new());
+        assert_eq!(c.blocks(day).len(), 4);
+        assert_eq!(c.sink().events().len(), 4, "reopening must not duplicate");
+
+        let weekend = crate::day::default_template(jiff::civil::Weekday::Saturday);
+        assert_eq!(
+            c.materialise_template(date(2026, 11, 28), &weekend),
+            Ok(Vec::new())
+        );
+        assert_eq!(c.blocks(date(2026, 11, 28)).len(), 0);
+        assert_eq!(c.sink().events().len(), 4);
+    }
+
+    #[test]
+    fn materialise_template_keeps_the_blocks_created_before_a_failure() {
+        let day = date(2026, 11, 25);
+        let template = [
+            crate::day::TemplateBlock {
+                start_min: 540,
+                end_min: 660,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                position: 0,
+            },
+            crate::day::TemplateBlock {
+                start_min: 600,
+                end_min: 660,
+                kind: BlockKind::Admin,
+                flexibility: Flexibility::Flexible,
+                position: 1,
+            },
+        ];
+        let mut c = empty_controller();
+
+        assert_eq!(
+            c.materialise_template(day, &template),
+            Err(DomainError::BlocksOverlap)
+        );
+
+        let blocks = c.blocks(day);
+        assert_eq!(blocks.len(), 1, "the first block is independent and stays");
+        assert_eq!((blocks[0].start_min, blocks[0].end_min), (540, 660));
+        assert_eq!(c.sink().blocks().len(), 1);
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::BlockCreated
         );
     }
 

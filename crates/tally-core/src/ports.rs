@@ -77,6 +77,9 @@ pub enum EventKind {
     /// A block moved to a new interval.
     #[serde(rename = "block_moved")]
     BlockMoved,
+    /// A block's kind or flexibility changed.
+    #[serde(rename = "block_changed")]
+    BlockChanged,
     /// A block was deleted.
     #[serde(rename = "block_deleted")]
     BlockDeleted,
@@ -315,6 +318,7 @@ mod tests {
             (EventKind::TaskPlanned, "task_planned"),
             (EventKind::BlockCreated, "block_created"),
             (EventKind::BlockMoved, "block_moved"),
+            (EventKind::BlockChanged, "block_changed"),
             (EventKind::BlockDeleted, "block_deleted"),
             (EventKind::HeldArrived, "held_arrived"),
             (EventKind::HeldResolved, "held_resolved"),
