@@ -22,6 +22,7 @@ pub mod entities;
 pub mod error;
 pub mod ids;
 pub mod index;
+pub mod planner;
 pub mod ports;
 pub mod query;
 pub mod search;
@@ -45,6 +46,7 @@ pub use entities::{
 pub use error::DomainError;
 pub use ids::TaskId;
 pub use index::TaskIndex;
+pub use planner::{ScoredTask, explain, score_task, sort_key};
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
 pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};

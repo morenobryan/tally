@@ -1,0 +1,816 @@
+//! Deterministic planner scoring.
+//!
+//! The planner ranks `active` tasks for a day's blocks. Scoring is a pure
+//! function of the task, the target block, the project starvation map, the
+//! local date, and the current instant: no clock is read and no state is kept,
+//! so identical inputs always produce identical scores and explanations.
+//!
+//! Every weight lives in `WEIGHTS`. A contribution either fires or does not;
+//! [`ScoredTask::reasons`] holds one human-readable string per contribution
+//! that fired, ordered from the heaviest to the lightest, so [`explain`] can
+//! join the top three without re-scoring.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use crate::day::Block;
+use crate::entities::ProjectId;
+use crate::ids::TaskId;
+use crate::task::{Priority, State, Task};
+use crate::time::{LocalDate, Timestamp};
+
+/// Seconds in one whole day, used for instant-based starvation and snooze.
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// Every score contribution.
+///
+/// The struct is one table so a reader can see the whole ranking at once and a
+/// test can pin each number.
+#[derive(Debug, Clone, Copy)]
+struct Weights {
+    /// Priority P1, P2, P3, P4, indexed by `priority.as_u8() - 1`.
+    priority: [i64; 4],
+    /// Deadline already passed.
+    deadline_overdue: i64,
+    /// Deadline falls today.
+    deadline_today: i64,
+    /// Deadline falls one or two days out.
+    deadline_soon: i64,
+    /// Deadline falls three to six days out.
+    deadline_this_week: i64,
+    /// Due date falls today.
+    due_today: i64,
+    /// Due date falls one or two days out.
+    due_soon: i64,
+    /// Due date already passed.
+    due_past: i64,
+    /// The block focuses on the task's project.
+    project_focus: i64,
+    /// Per day a project has had no block.
+    project_starvation_per_day: i64,
+    /// Cap on project starvation.
+    project_starvation_cap: i64,
+    /// Per whole day the task has been `active`.
+    task_starvation_per_day: i64,
+    /// Cap on task starvation.
+    task_starvation_cap: i64,
+    /// Snooze elapsed less than 24 hours ago.
+    snooze_recent: i64,
+    /// Snooze elapsed 24 hours ago or longer.
+    snooze_old: i64,
+}
+
+const WEIGHTS: Weights = Weights {
+    priority: [1_000, 300, 150, 0],
+    deadline_overdue: 900,
+    deadline_today: 500,
+    deadline_soon: 200,
+    deadline_this_week: 60,
+    due_today: 200,
+    due_soon: 80,
+    due_past: 120,
+    project_focus: 150,
+    project_starvation_per_day: 40,
+    project_starvation_cap: 200,
+    task_starvation_per_day: 5,
+    task_starvation_cap: 100,
+    snooze_recent: -80,
+    snooze_old: -20,
+};
+
+/// A task with its planner score and the contributions that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoredTask<'a> {
+    /// The task being scored.
+    pub task: &'a Task,
+    /// Sum of every contribution that fired.
+    pub score: i64,
+    /// Human-readable contributions, heaviest first.
+    pub reasons: Vec<String>,
+}
+
+/// Scores `task` for planning on `today`.
+///
+/// `block` is the block the task is being considered for, if any; only its
+/// `project_id` matters for scoring. `project_blocked_days` maps each project
+/// to the number of days it has gone without a block, as observed by the
+/// caller before this call. `now` is the instant used for the snooze penalty
+/// and for measuring task starvation.
+///
+/// Date-only terms compare whole local days: a deadline before `today` scores
+/// `WEIGHTS.deadline_overdue`, exactly `today` scores `WEIGHTS.deadline_today`,
+/// and later deadlines fall into the soon and this-week buckets. Due dates use
+/// the same day differences with their own table entries.
+///
+/// Task starvation uses [`Task::created_at`] as the proxy for when a task
+/// entered `active`; the core does not record a separate activation instant.
+/// Only whole elapsed days count, and only while the task is [`State::Active`].
+///
+/// A snooze that is still in the future contributes nothing because such tasks
+/// are hidden from proposals. A snooze that has elapsed contributes
+/// `WEIGHTS.snooze_recent` within its first 24 hours and `WEIGHTS.snooze_old`
+/// afterwards.
+///
+/// The result depends on nothing but the arguments, so scoring a task never
+/// depends on which other tasks are being scored.
+#[must_use]
+pub fn score_task<'a, S: BuildHasher>(
+    task: &'a Task,
+    today: LocalDate,
+    block: Option<&Block>,
+    project_blocked_days: &HashMap<ProjectId, u32, S>,
+    now: Timestamp,
+) -> ScoredTask<'a> {
+    let mut contributions: Vec<(i64, String)> = Vec::with_capacity(8);
+
+    let (priority_weight, priority_label) = match task.priority {
+        Priority::P1 => (WEIGHTS.priority[0], "P1"),
+        Priority::P2 => (WEIGHTS.priority[1], "P2"),
+        Priority::P3 => (WEIGHTS.priority[2], "P3"),
+        Priority::P4 => (WEIGHTS.priority[3], "P4"),
+    };
+    contributions.push((priority_weight, priority_label.to_owned()));
+
+    if let Some(deadline) = task.deadline_on {
+        let days = i64::from((deadline - today).get_days());
+        if days < 0 {
+            contributions.push((WEIGHTS.deadline_overdue, "deadline overdue".to_owned()));
+        } else if days == 0 {
+            contributions.push((WEIGHTS.deadline_today, "deadline today".to_owned()));
+        } else if days <= 2 {
+            contributions.push((WEIGHTS.deadline_soon, in_days("deadline", days)));
+        } else if days <= 6 {
+            contributions.push((WEIGHTS.deadline_this_week, in_days("deadline", days)));
+        }
+    }
+
+    if let Some(due) = task.due_on {
+        let days = i64::from((due - today).get_days());
+        if days == 0 {
+            contributions.push((WEIGHTS.due_today, "due today".to_owned()));
+        } else if days > 0 && days <= 2 {
+            contributions.push((WEIGHTS.due_soon, in_days("due", days)));
+        } else if days < 0 {
+            contributions.push((WEIGHTS.due_past, "due date passed".to_owned()));
+        }
+    }
+
+    if let (Some(block), Some(project)) = (block, task.project_id)
+        && block.project_id == Some(project)
+    {
+        contributions.push((WEIGHTS.project_focus, "project focus".to_owned()));
+    }
+
+    if let Some(project) = task.project_id
+        && let Some(days) = project_blocked_days.get(&project).copied()
+    {
+        let days = i64::from(days);
+        if days > 0 {
+            let weight =
+                (days * WEIGHTS.project_starvation_per_day).min(WEIGHTS.project_starvation_cap);
+            contributions.push((weight, in_days("no block for project", days)));
+        }
+    }
+
+    // `created_at` stands in for the instant the task entered `active`; the
+    // task entity records no separate activation instant.
+    if task.state == State::Active {
+        let seconds = now.duration_since(task.created_at).as_secs().max(0);
+        let days = seconds / SECONDS_PER_DAY;
+        if days > 0 {
+            let weight = (days * WEIGHTS.task_starvation_per_day).min(WEIGHTS.task_starvation_cap);
+            contributions.push((weight, for_days("active", days)));
+        }
+    }
+
+    if let Some(until) = task.snooze_until
+        && until <= now
+    {
+        let elapsed = now.duration_since(until).as_secs();
+        if elapsed < SECONDS_PER_DAY {
+            contributions.push((
+                WEIGHTS.snooze_recent,
+                "snoozed less than a day ago".to_owned(),
+            ));
+        } else {
+            contributions.push((WEIGHTS.snooze_old, "snoozed over a day ago".to_owned()));
+        }
+    }
+
+    let score = contributions.iter().map(|(weight, _)| weight).sum();
+    // Stable sort: equal weights keep the table order above.
+    contributions.sort_by_key(|contribution| std::cmp::Reverse(contribution.0));
+    ScoredTask {
+        task,
+        score,
+        reasons: contributions
+            .into_iter()
+            .map(|(_, reason)| reason)
+            .collect(),
+    }
+}
+
+/// Joins the three heaviest reasons in `scored` with `" · "`.
+#[must_use]
+pub fn explain(scored: &ScoredTask<'_>) -> String {
+    scored
+        .reasons
+        .iter()
+        .take(3)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Returns the documented ordering key for `scored`.
+///
+/// The tuple holds the score, the raw due date, the creation instant, and the
+/// id, in that order. Scores sort descending and an absent due date sorts after
+/// every present one; [`compare`] applies those two rules. Sorting with
+/// [`compare`] is total and stable.
+#[must_use]
+pub const fn sort_key(scored: &ScoredTask<'_>) -> (i64, Option<LocalDate>, Timestamp, TaskId) {
+    (
+        scored.score,
+        scored.task.due_on,
+        scored.task.created_at,
+        scored.task.id,
+    )
+}
+
+/// Orders proposals by score descending, then due date ascending with undated
+/// tasks last, then creation instant ascending, then id ascending.
+#[must_use]
+pub fn compare(a: &ScoredTask<'_>, b: &ScoredTask<'_>) -> Ordering {
+    let (a_score, a_due, a_created, a_id) = sort_key(a);
+    let (b_score, b_due, b_created, b_id) = sort_key(b);
+    b_score
+        .cmp(&a_score)
+        .then_with(|| due_key(a_due).cmp(&due_key(b_due)))
+        .then_with(|| a_created.cmp(&b_created))
+        .then_with(|| a_id.cmp(&b_id))
+}
+
+/// Places an absent due date after every present one.
+fn due_key(due: Option<LocalDate>) -> (bool, LocalDate) {
+    due.map_or((true, LocalDate::MAX), |date| (false, date))
+}
+
+/// Formats a whole-day reason such as `deadline in 3 days`.
+fn in_days(prefix: &str, days: i64) -> String {
+    if days == 1 {
+        format!("{prefix} in 1 day")
+    } else {
+        format!("{prefix} in {days} days")
+    }
+}
+
+/// Formats a whole-day reason such as `active for 3 days`.
+fn for_days(prefix: &str, days: i64) -> String {
+    if days == 1 {
+        format!("{prefix} for 1 day")
+    } else {
+        format!("{prefix} for {days} days")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::day::{BlockKind, Flexibility};
+    use crate::entities::ProjectId;
+    use crate::task::{Priority, State, Task};
+    use crate::test_support::{date, ts};
+    use jiff::ToSpan;
+    use proptest::prelude::*;
+
+    const TODAY: LocalDate = date(2026, 12, 1);
+    const DAY_MS: i64 = 86_400_000;
+    /// The instant the default helpers score at: 100 days after the epoch.
+    const NOW_MS: i64 = 100 * DAY_MS;
+
+    fn empty_task() -> Task {
+        let mut task = Task::new("task", ts(0)).unwrap();
+        task.created_at = ts(0);
+        task.updated_at = ts(0);
+        task
+    }
+
+    fn task_with_id(encoded: &str) -> Task {
+        let mut task = empty_task();
+        task.id = encoded.parse().unwrap();
+        task
+    }
+
+    fn block_targeting(project_id: Option<ProjectId>) -> Block {
+        let mut block = Block::new(
+            TODAY,
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(0),
+        )
+        .unwrap();
+        block.project_id = project_id;
+        block
+    }
+
+    fn scored(task: &Task) -> ScoredTask<'_> {
+        score_task(task, TODAY, None, &HashMap::new(), ts(NOW_MS))
+    }
+
+    #[test]
+    fn weights_are_pinned() {
+        assert_eq!(WEIGHTS.priority, [1_000, 300, 150, 0]);
+        assert_eq!(WEIGHTS.deadline_overdue, 900);
+        assert_eq!(WEIGHTS.deadline_today, 500);
+        assert_eq!(WEIGHTS.deadline_soon, 200);
+        assert_eq!(WEIGHTS.deadline_this_week, 60);
+        assert_eq!(WEIGHTS.due_today, 200);
+        assert_eq!(WEIGHTS.due_soon, 80);
+        assert_eq!(WEIGHTS.due_past, 120);
+        assert_eq!(WEIGHTS.project_focus, 150);
+        assert_eq!(WEIGHTS.project_starvation_per_day, 40);
+        assert_eq!(WEIGHTS.project_starvation_cap, 200);
+        assert_eq!(WEIGHTS.task_starvation_per_day, 5);
+        assert_eq!(WEIGHTS.task_starvation_cap, 100);
+        assert_eq!(WEIGHTS.snooze_recent, -80);
+        assert_eq!(WEIGHTS.snooze_old, -20);
+    }
+
+    #[test]
+    fn priority_weights_are_exact() {
+        for (priority, expected, label) in [
+            (Priority::P1, 1_000, "P1"),
+            (Priority::P2, 300, "P2"),
+            (Priority::P3, 150, "P3"),
+            (Priority::P4, 0, "P4"),
+        ] {
+            let mut task = empty_task();
+            task.priority = priority;
+            let result = scored(&task);
+            assert_eq!(result.score, expected, "{label}");
+            assert_eq!(result.reasons, vec![label], "{label}");
+        }
+    }
+
+    #[test]
+    fn deadline_weights_use_day_differences() {
+        let cases = [
+            (-1_i64, 900_i64, Some("deadline overdue")),
+            (0, 500, Some("deadline today")),
+            (1, 200, Some("deadline in 1 day")),
+            (2, 200, Some("deadline in 2 days")),
+            (3, 60, Some("deadline in 3 days")),
+            (6, 60, Some("deadline in 6 days")),
+            (7, 0, None),
+            (30, 0, None),
+        ];
+        for (days, expected, reason) in cases {
+            let mut task = empty_task();
+            task.deadline_on = Some(TODAY.saturating_add(days.days()));
+            let result = scored(&task);
+            assert_eq!(result.score, expected, "deadline in {days} days");
+            match reason {
+                Some(reason) => assert!(
+                    result.reasons.contains(&reason.to_owned()),
+                    "missing {reason:?} in {:?}",
+                    result.reasons
+                ),
+                None => assert!(
+                    !result
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.starts_with("deadline")),
+                    "unexpected deadline reason in {:?}",
+                    result.reasons
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn due_weights_use_day_differences() {
+        let cases = [
+            (-1_i64, 120_i64, Some("due date passed")),
+            (0, 200, Some("due today")),
+            (1, 80, Some("due in 1 day")),
+            (2, 80, Some("due in 2 days")),
+            (3, 0, None),
+            (7, 0, None),
+        ];
+        for (days, expected, reason) in cases {
+            let mut task = empty_task();
+            task.due_on = Some(TODAY.saturating_add(days.days()));
+            let result = scored(&task);
+            assert_eq!(result.score, expected, "due in {days} days");
+            match reason {
+                Some(reason) => assert!(
+                    result.reasons.contains(&reason.to_owned()),
+                    "missing {reason:?} in {:?}",
+                    result.reasons
+                ),
+                None => assert!(
+                    !result
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.starts_with("due")),
+                    "unexpected due reason in {:?}",
+                    result.reasons
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn priority_deadline_and_due_stack_and_order_by_weight() {
+        let mut task = empty_task();
+        task.priority = Priority::P2;
+        task.deadline_on = Some(TODAY);
+        task.due_on = Some(TODAY);
+        let result = scored(&task);
+        assert_eq!(result.score, 300 + 500 + 200);
+        assert_eq!(result.reasons, vec!["deadline today", "P2", "due today"]);
+    }
+
+    #[test]
+    fn project_focus_only_applies_to_the_target_project() {
+        let project = ProjectId::new();
+        let other = ProjectId::new();
+        let mut task = empty_task();
+        task.project_id = Some(project);
+
+        let focused = block_targeting(Some(project));
+        let elsewhere = block_targeting(Some(other));
+        let unfocused = block_targeting(None);
+        let map = HashMap::new();
+
+        let with_focus = score_task(&task, TODAY, Some(&focused), &map, ts(NOW_MS));
+        let without_focus = score_task(&task, TODAY, Some(&elsewhere), &map, ts(NOW_MS));
+        let no_target = score_task(&task, TODAY, Some(&unfocused), &map, ts(NOW_MS));
+
+        assert_eq!(with_focus.score, 150);
+        assert_eq!(with_focus.score, without_focus.score + 150);
+        assert_eq!(with_focus.score, no_target.score + 150);
+        assert!(with_focus.reasons.contains(&"project focus".to_owned()));
+        assert!(!without_focus.reasons.contains(&"project focus".to_owned()));
+        assert!(!no_target.reasons.contains(&"project focus".to_owned()));
+    }
+
+    #[test]
+    fn a_task_without_a_project_never_gets_project_focus() {
+        let project = ProjectId::new();
+        let task = empty_task();
+        let focused = block_targeting(Some(project));
+        let result = score_task(&task, TODAY, Some(&focused), &HashMap::new(), ts(NOW_MS));
+        assert_eq!(result.score, 0);
+        assert!(!result.reasons.contains(&"project focus".to_owned()));
+    }
+
+    #[test]
+    fn project_starvation_is_per_day_and_capped() {
+        let project = ProjectId::new();
+        let mut task = empty_task();
+        task.project_id = Some(project);
+        let mut map = HashMap::new();
+
+        map.insert(project, 3);
+        let result = score_task(&task, TODAY, None, &map, ts(NOW_MS));
+        assert_eq!(result.score, 120);
+        assert!(
+            result
+                .reasons
+                .contains(&"no block for project in 3 days".to_owned())
+        );
+
+        map.insert(project, 4);
+        assert_eq!(score_task(&task, TODAY, None, &map, ts(NOW_MS)).score, 160);
+
+        map.insert(project, 5);
+        assert_eq!(score_task(&task, TODAY, None, &map, ts(NOW_MS)).score, 200);
+
+        map.insert(project, 30);
+        assert_eq!(score_task(&task, TODAY, None, &map, ts(NOW_MS)).score, 200);
+    }
+
+    #[test]
+    fn project_starvation_needs_a_project_and_a_nonzero_count() {
+        let project = ProjectId::new();
+        let mut task = empty_task();
+        task.project_id = Some(project);
+
+        let mut map = HashMap::new();
+        map.insert(project, 0);
+        assert_eq!(score_task(&task, TODAY, None, &map, ts(NOW_MS)).score, 0);
+
+        let other = ProjectId::new();
+        map.clear();
+        map.insert(other, 9);
+        assert_eq!(score_task(&task, TODAY, None, &map, ts(NOW_MS)).score, 0);
+
+        let unassigned = empty_task();
+        assert_eq!(
+            score_task(&unassigned, TODAY, None, &map, ts(NOW_MS)).score,
+            0
+        );
+    }
+
+    #[test]
+    fn task_starvation_counts_whole_days_active_since_creation() {
+        let now = ts(NOW_MS);
+
+        let mut task = empty_task();
+        task.state = State::Active;
+        task.created_at = ts(NOW_MS - 3 * DAY_MS);
+        let result = score_task(&task, TODAY, None, &HashMap::new(), now);
+        assert_eq!(result.score, 15);
+        assert!(result.reasons.contains(&"active for 3 days".to_owned()));
+
+        // Three days plus almost one more: only whole days count.
+        task.created_at = ts(NOW_MS - (4 * DAY_MS - 1_000));
+        let result = score_task(&task, TODAY, None, &HashMap::new(), now);
+        assert_eq!(result.score, 15);
+
+        // One whole day reads in the singular.
+        task.created_at = ts(NOW_MS - DAY_MS);
+        let result = score_task(&task, TODAY, None, &HashMap::new(), now);
+        assert_eq!(result.score, 5);
+        assert!(result.reasons.contains(&"active for 1 day".to_owned()));
+
+        // The cap is 100, reached after twenty whole days.
+        task.created_at = ts(NOW_MS - 30 * DAY_MS);
+        assert_eq!(
+            score_task(&task, TODAY, None, &HashMap::new(), now).score,
+            100
+        );
+    }
+
+    #[test]
+    fn task_starvation_ignores_non_active_states_and_future_creation() {
+        let now = ts(NOW_MS);
+
+        let mut inbox = empty_task();
+        inbox.created_at = ts(NOW_MS - 10 * DAY_MS);
+        let result = score_task(&inbox, TODAY, None, &HashMap::new(), now);
+        assert_eq!(result.score, 0);
+        assert!(
+            !result
+                .reasons
+                .iter()
+                .any(|reason| reason.starts_with("active"))
+        );
+
+        let mut active = empty_task();
+        active.state = State::Active;
+        active.created_at = ts(NOW_MS + DAY_MS);
+        assert_eq!(
+            score_task(&active, TODAY, None, &HashMap::new(), now).score,
+            0
+        );
+    }
+
+    #[test]
+    fn snooze_penalty_depends_on_how_long_ago_it_elapsed() {
+        let map = HashMap::new();
+        let now = ts(NOW_MS);
+        let cases = [
+            (-3_600_000_i64, -80_i64, Some("snoozed less than a day ago")),
+            (0, -80, Some("snoozed less than a day ago")),
+            (-DAY_MS, -20, Some("snoozed over a day ago")),
+            (-25 * 3_600_000, -20, Some("snoozed over a day ago")),
+            (3_600_000, 0, None),
+        ];
+        for (offset, expected, reason) in cases {
+            let mut task = empty_task();
+            task.snooze_until = Some(ts(NOW_MS + offset));
+            let result = score_task(&task, TODAY, None, &map, now);
+            assert_eq!(result.score, expected, "snooze offset {offset}ms");
+            match reason {
+                Some(reason) => assert!(
+                    result.reasons.contains(&reason.to_owned()),
+                    "missing {reason:?} in {:?}",
+                    result.reasons
+                ),
+                None => assert!(
+                    !result
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.starts_with("snooze")),
+                    "unexpected snooze reason in {:?}",
+                    result.reasons
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn every_contribution_orders_heaviest_first() {
+        let project = ProjectId::new();
+        let mut task = empty_task();
+        task.state = State::Active;
+        task.priority = Priority::P2;
+        task.deadline_on = Some(TODAY.saturating_add((-1).days()));
+        task.due_on = Some(TODAY);
+        task.project_id = Some(project);
+        task.created_at = ts(NOW_MS - DAY_MS);
+        task.snooze_until = Some(ts(NOW_MS - 25 * 3_600_000));
+
+        let block = block_targeting(Some(project));
+        let mut map = HashMap::new();
+        map.insert(project, 2);
+
+        let result = score_task(&task, TODAY, Some(&block), &map, ts(NOW_MS));
+        assert_eq!(result.score, 900 + 300 + 200 + 150 + 80 + 5 - 20);
+        assert_eq!(
+            result.reasons,
+            vec![
+                "deadline overdue",
+                "P2",
+                "due today",
+                "project focus",
+                "no block for project in 2 days",
+                "active for 1 day",
+                "snoozed over a day ago",
+            ]
+        );
+        assert_eq!(explain(&result), "deadline overdue · P2 · due today");
+    }
+
+    #[test]
+    fn explain_joins_up_to_the_three_heaviest_reasons() {
+        let mut task = empty_task();
+        task.priority = Priority::P1;
+        assert_eq!(explain(&scored(&task)), "P1");
+
+        let empty = ScoredTask {
+            task: &task,
+            score: 0,
+            reasons: Vec::new(),
+        };
+        assert_eq!(explain(&empty), "");
+    }
+
+    #[test]
+    fn a_task_with_no_contribution_reports_only_its_priority() {
+        let task = empty_task();
+        let result = scored(&task);
+        assert_eq!(result.score, 0);
+        assert_eq!(result.reasons, vec!["P4"]);
+    }
+
+    #[test]
+    fn sort_key_returns_the_task_components() {
+        let mut task = empty_task();
+        task.priority = Priority::P1;
+        task.due_on = Some(TODAY);
+        task.created_at = ts(7);
+        let result = scored(&task);
+        assert_eq!(sort_key(&result), (1_200, Some(TODAY), ts(7), task.id));
+    }
+
+    #[test]
+    fn compare_orders_score_desc_then_due_then_created_then_id() {
+        let mut high = empty_task();
+        high.priority = Priority::P1;
+        high.due_on = Some(TODAY.saturating_add(5.days()));
+        let mut low = empty_task();
+        low.due_on = Some(TODAY);
+        assert_eq!(compare(&scored(&high), &scored(&low)), Ordering::Less);
+        assert_eq!(compare(&scored(&low), &scored(&high)), Ordering::Greater);
+
+        let mut early = empty_task();
+        early.due_on = Some(TODAY);
+        let mut late = empty_task();
+        late.due_on = Some(TODAY.saturating_add(1.days()));
+        assert_eq!(compare(&scored(&early), &scored(&late)), Ordering::Less);
+
+        let undated = empty_task();
+        assert_eq!(compare(&scored(&late), &scored(&undated)), Ordering::Less);
+        assert_eq!(
+            compare(&scored(&undated), &scored(&early)),
+            Ordering::Greater
+        );
+
+        let mut older = empty_task();
+        older.due_on = Some(TODAY);
+        older.created_at = ts(1);
+        let mut newer = empty_task();
+        newer.due_on = Some(TODAY);
+        newer.created_at = ts(2);
+        assert_eq!(compare(&scored(&older), &scored(&newer)), Ordering::Less);
+
+        let first = task_with_id("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        let second = task_with_id("01ARZ3NDEKTSV4RRFFQ69G5FAW");
+        assert_eq!(compare(&scored(&first), &scored(&second)), Ordering::Less);
+        assert_eq!(
+            compare(&scored(&second), &scored(&first)),
+            Ordering::Greater
+        );
+        assert_eq!(compare(&scored(&first), &scored(&first)), Ordering::Equal);
+    }
+
+    fn task_strategy() -> impl Strategy<Value = Task> {
+        (
+            0_u8..4,
+            0_u8..5,
+            prop::option::of(-6_i64..40),
+            prop::option::of(-6_i64..40),
+            prop::option::of(0_i64..30),
+            prop::option::of(-3_i64..3),
+            any::<bool>(),
+        )
+            .prop_map(
+                |(priority, state, deadline, due, created_days, snooze_hours, has_project)| {
+                    let mut task = empty_task();
+                    task.priority = match priority {
+                        0 => Priority::P1,
+                        1 => Priority::P2,
+                        2 => Priority::P3,
+                        _ => Priority::P4,
+                    };
+                    task.state = match state {
+                        0 => State::Inbox,
+                        1 => State::Active,
+                        2 => State::Waiting,
+                        3 => State::Done,
+                        _ => State::Dropped,
+                    };
+                    task.deadline_on = deadline.map(|days| TODAY.saturating_add(days.days()));
+                    task.due_on = due.map(|days| TODAY.saturating_add(days.days()));
+                    task.created_at = ts((100 - created_days.unwrap_or(0)) * DAY_MS);
+                    task.snooze_until = snooze_hours.map(|hours| ts(NOW_MS + hours * 3_600_000));
+                    if has_project {
+                        task.project_id = Some(ProjectId::new());
+                    }
+                    task
+                },
+            )
+    }
+
+    proptest! {
+        #[test]
+        fn score_is_order_independent(a in task_strategy(), b in task_strategy()) {
+            let map = HashMap::new();
+            let forward = [a.clone(), b.clone()];
+            let backward = [b, a];
+            let score_of = |tasks: &[Task]| {
+                tasks
+                    .iter()
+                    .map(|task| {
+                        (
+                            task.id,
+                            score_task(task, TODAY, None, &map, ts(NOW_MS)).score,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let forward = score_of(&forward);
+            let backward = score_of(&backward);
+            for (id, score) in forward {
+                let (_, mirror) = backward
+                    .iter()
+                    .find(|(candidate, _)| *candidate == id)
+                    .unwrap();
+                prop_assert_eq!(score, *mirror);
+            }
+        }
+
+        #[test]
+        fn compare_is_total(a in task_strategy(), b in task_strategy(), c in task_strategy()) {
+            let map = HashMap::new();
+            let scored_a = score_task(&a, TODAY, None, &map, ts(NOW_MS));
+            let scored_b = score_task(&b, TODAY, None, &map, ts(NOW_MS));
+            let scored_c = score_task(&c, TODAY, None, &map, ts(NOW_MS));
+
+            let ab = compare(&scored_a, &scored_b);
+            prop_assert_eq!(ab, compare(&scored_b, &scored_a).reverse());
+            if ab == Ordering::Equal {
+                prop_assert_eq!(sort_key(&scored_a), sort_key(&scored_b));
+            }
+            let bc = compare(&scored_b, &scored_c);
+            let ac = compare(&scored_a, &scored_c);
+            if ab != Ordering::Greater && bc != Ordering::Greater {
+                prop_assert_ne!(ac, Ordering::Greater);
+            }
+        }
+
+        #[test]
+        fn sorting_is_independent_of_input_order(tasks in prop::collection::vec(task_strategy(), 0..12)) {
+            let map = HashMap::new();
+            let ordered_ids = |tasks: &[Task]| {
+                let mut scored = tasks
+                    .iter()
+                    .map(|task| score_task(task, TODAY, None, &map, ts(NOW_MS)))
+                    .collect::<Vec<_>>();
+                scored.sort_by(|a, b| compare(a, b));
+                scored.iter().map(|item| item.task.id).collect::<Vec<_>>()
+            };
+            let forward = tasks.clone();
+            let mut backward = tasks;
+            backward.reverse();
+            prop_assert_eq!(ordered_ids(&forward), ordered_ids(&backward));
+        }
+    }
+}
