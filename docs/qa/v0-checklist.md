@@ -35,7 +35,10 @@ Record the machine and the build first:
 
 ## 1. Launch-to-interactive release acceptance
 
-**Status: pending external measurement; the protocol below has not been run.**
+**Status: accepted by the owner by direct observation (2026-11-30); the filmed
+protocol below has not been run.** Launching the release build showed the list on
+screen and it responded to input. This is an owner acceptance, not a measured
+bound.
 The release target is **<200 ms from external launch to a visible task list
 that has visibly responded to input**, revised from 100 ms on 2026-11-30. Do
 not use a trace line or a window server entry as proof of pixels or input
@@ -395,7 +398,7 @@ row decoding, view-model refresh, window setup, or interactive startup.
 
 | Item | Pass | Evidence / notes |
 | --- | --- | --- |
-| 1. External launch-to-interactive < 200 ms, all predeclared runs | Pending | Warm app proxy 146–177 ms (4 runs, within target, not acceptance evidence); external protocol not run |
+| 1. External launch-to-interactive < 200 ms, all predeclared runs | Accepted by owner | Owner saw the window appear and respond to input; warm app proxy 146–177 ms (4 runs); filmed protocol not run |
 | 2. Capture from three apps | | |
 | 3. Japanese IME composition | | |
 | 4. 500-grapheme emoji title; 501 rejected | | |
