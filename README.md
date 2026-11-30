@@ -86,20 +86,25 @@ does not supply an online backup tool. Verify recovery on an isolated copy.
 
 ## Upgrading older vaults
 
-v0 used **schema version 1**, v1 used **schema version 2**, and v2a uses **schema
-version 3**. A v0 vault takes both upgrades on first launch; a v1 (v2) vault
-takes the last one. The v2→v3 step adds the `blocks`, `day_templates`, and
-`held_items` tables and the nullable `block_id`, `planned_order`, and
-`activated_at` columns on tasks. The v0→v2 step added projects, sections,
-persons, settings, and the task's `project_id` and `section_id`.
+v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
+version 3**, and v2b uses **schema version 4**. A v0 vault takes all upgrades
+on first launch; a v1 (v2) vault takes the last two, and a v2a (v3) vault takes
+the last one. The v3→v4 step adds the `undo_log` journal table and its `seq`
+index; it rewrites no existing table. The v2→v3 step added the `blocks`,
+`day_templates`, and `held_items` tables and the nullable `block_id`,
+`planned_order`, and `activated_at` columns on tasks. The v0→v2 step added
+projects, sections, persons, settings, and the task's `project_id` and
+`section_id`.
 
 Every upgrade runs in a transaction before any data is loaded, and each step
 records its version only after it succeeds, so a crash leaves the last good
-schema intact. Every existing task, event, project, section, person, and setting
-is preserved. Migrated tasks keep their project and section and start with no
-block: the day plan is empty until you accept a proposal. Today's weekday
-template materialises on the first v3 startup, so the Day view opens with its
-stored blocks and nothing scheduled. Reopening a v3 vault does nothing.
+schema intact. Every existing task, event, project, section, person, setting,
+block, template, and held row is preserved. A v3 vault upgrades with an empty
+journal, so nothing from before v2b can be undone. Migrated tasks keep their
+project and section and start with no block: the day plan is empty until you
+accept a proposal. Today's weekday template materialises on the first v4
+startup, so the Day view opens with its stored blocks and nothing scheduled.
+Reopening a v4 vault does nothing.
 
 The migrations only add storage. They do not rewrite task rows or events, and
 they cannot be reversed by an older Tally: an older binary refuses a newer schema
@@ -268,23 +273,28 @@ flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
 Creating projects, sections, or people and archiving a project are not
 undoable and write no journal entry. Automatic held expiry and the rollover's
 unplanning also write no journal entry, so **⌘Z** skips them and undoes the
-previous undoable command instead. Template materialisation during startup, a
-Day open, or a midnight rollover is different: it creates normal `create block`
-entries, one per block, so those blocks can be undone. Defer repair is folded
-into its single `resolve held item` entry instead.
+previous undoable command instead. Automatic template materialisation at
+startup, when the Day view opens, and after a midnight rollover writes no
+journal entry either: it does not enable undo, evict history, or clear a
+persisted redo side. The blocks it creates are still normal stored blocks and
+still log their `BlockCreated` events. Defer repair and the re-flow that
+follows a defer or swap are folded into the single `resolve held item` entry,
+so one action is one undo. After every undo or redo the rollover and held-expiry
+rules run again (unjournaled): a restored plan for a past date is cleared and a
+restored held row whose expiry has passed is resolved, rather than left stale.
 
 The journal is strictly LIFO and keeps the newest **50** entries across
 restarts. Undoing takes the newest entry and moves it to the redo side; redo
-takes the most recently undone entry first. Any new task, block, held-lane, or
-WIP change clears the redo side. Creating or archiving an entity writes no
-journal operations, so it leaves an existing redo side intact. Undo and redo are
-atomic: if any row cannot be restored, nothing changes and the notice reports
-the error. Every successful undo or redo refreshes the list, sidebar, triage
-queue, and Day timeline. If a command commits but its journal append fails, the
-command stays applied and the store tries to clear the redo side in a
-best-effort second write. When that cleanup succeeds, a restart cannot replay
-stale redo; if both writes fail, the old redo rows survive and a restart can
-still offer them.
+takes the most recently undone entry first. Any successful command clears the
+redo side, including a project, section, or person creation or an archive that
+writes no journal entry of its own. Undo and redo are atomic: if any row cannot
+be restored, nothing changes and the notice reports the error. Every successful
+undo or redo refreshes the list, sidebar, triage queue, and Day timeline, and a
+local-date change dismisses any undo/redo notice left from the previous day. If
+a command commits but its journal append fails, the command stays applied and
+the store tries to clear the redo side in a best-effort second write. When that
+cleanup succeeds, a restart cannot replay stale redo; if both writes fail, the
+old redo rows survive and a restart can still offer them.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
 and no input-method composition is active; while you are typing, `⌘Z` belongs to

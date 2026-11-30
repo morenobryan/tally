@@ -16,9 +16,9 @@ use jiff::civil::Weekday;
 use tally_core::test_support::{FixedClock, date, ts_within};
 use tally_core::{
     Block, BlockKind, Change, Command, Controller, ControllerSeed, Event, EventKind, Flexibility,
-    HeldId, HeldItem, HeldResolution, Kind, Person, PersonId, Priority, Project, ProposedAction,
-    Section, SinkError, State, Task, TaskId, TaskSink, Timestamp, UndoEntry, UndoId, UndoOp,
-    WipCap, default_template, settings_key,
+    HeldId, HeldItem, HeldResolution, Kind, LocalDate, Person, PersonId, Priority, Project,
+    ProposedAction, Section, SinkError, State, Task, TaskId, TaskSink, Timestamp, UndoEntry,
+    UndoId, UndoOp, WipCap, default_template, settings_key,
 };
 use tally_store::{
     KeyError, KeyProvider, StaticKeyProvider, StoreError, TaskStore, VaultLock, open, resolve_key,
@@ -3440,6 +3440,295 @@ fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_bloc
     assert_eq!(blocker_after_reopen.block_id, Some(full.id));
     assert_eq!(blocker_after_reopen.planned_order, Some(0));
     assert!(reopened.undo_entries(10).unwrap()[0].undone);
+}
+
+/// Builds a controller over a real store whose blocks are created in `order`.
+///
+/// Creation order fixes the ids, so a test can make a later-in-the-day block
+/// sort before an earlier one in an operation batch.
+fn controller_with_created_blocks(
+    path: &std::path::Path,
+    day: LocalDate,
+    order: &[(u16, u16, BlockKind, Flexibility)],
+) -> Controller<TaskStore> {
+    let store = TaskStore::open(path, &[3u8; 32]).unwrap();
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks: Vec::new(),
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: Vec::new(),
+            templates: Vec::new(),
+        },
+        store,
+        Box::new(FixedClock {
+            now: ts_within(day, 6, 0),
+            date: day,
+        }),
+    );
+    for (start_min, end_min, kind, flexibility) in order {
+        controller
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: *start_min,
+                end_min: *end_min,
+                kind: *kind,
+                flexibility: *flexibility,
+                project: None,
+                section: None,
+            })
+            .unwrap();
+    }
+    controller
+}
+
+fn blocks_on(controller: &Controller<TaskStore>, day: LocalDate) -> Vec<Block> {
+    controller.blocks(day).into_iter().cloned().collect()
+}
+
+/// Completes a planned task on a template day, then undo/redo round-trips the
+/// day's re-flowed flexible blocks through a real store.
+fn completion_reflow_round_trip(
+    path: &std::path::Path,
+    day: LocalDate,
+    order: &[(u16, u16, BlockKind, Flexibility)],
+) {
+    let mut controller = controller_with_created_blocks(path, day, order);
+    let Change::Captured(id) = controller
+        .dispatch(Command::Capture("planned /deep !p2".into()))
+        .unwrap()
+    else {
+        panic!("expected a capture");
+    };
+    controller.dispatch(Command::Accept(id)).unwrap();
+    controller
+        .dispatch(Command::AcceptPlan { date: day })
+        .unwrap();
+    assert!(
+        controller.get(id).unwrap().block_id.is_some(),
+        "the task is planned before it is completed"
+    );
+
+    let original = blocks_on(&controller, day);
+    controller.dispatch(Command::Complete(id)).unwrap();
+    let reflowed = blocks_on(&controller, day);
+    assert_ne!(
+        reflowed, original,
+        "completing the task reflows the flexible blocks"
+    );
+
+    assert_eq!(controller.undo().unwrap().label, "complete task");
+    assert_eq!(
+        blocks_on(&controller, day),
+        original,
+        "undo restores the original block times"
+    );
+    assert_eq!(controller.get(id).unwrap().state, State::Active);
+    assert!(controller.get(id).unwrap().completed_at.is_none());
+
+    assert_eq!(controller.redo().unwrap().label, "complete task");
+    assert_eq!(
+        blocks_on(&controller, day),
+        reflowed,
+        "redo reapplies the reflowed times in one batch"
+    );
+    assert_eq!(controller.get(id).unwrap().state, State::Done);
+
+    let store = controller.into_sink();
+    assert_eq!(store.all_blocks().unwrap(), reflowed);
+}
+
+#[test]
+fn a_real_store_completion_reflow_undo_and_redo_round_trip() {
+    let day = date(2026, 11, 25); // Wednesday
+    let dir = tempfile::tempdir().unwrap();
+    // The default Wednesday template creation order.
+    let order = [
+        (540, 660, BlockKind::Deep, Flexibility::Committed),
+        (660, 720, BlockKind::Reactive, Flexibility::Flexible),
+        (780, 900, BlockKind::Deep, Flexibility::Committed),
+        (900, 1020, BlockKind::Admin, Flexibility::Flexible),
+    ];
+
+    completion_reflow_round_trip(&dir.path().join("tally.db"), day, &order);
+}
+
+#[test]
+fn a_real_store_redo_restores_reflowed_blocks_created_in_reverse_id_order() {
+    let day = date(2026, 11, 25); // Wednesday
+    let dir = tempfile::tempdir().unwrap();
+    // The 900-1020 block is created before the 660-720 block, so its id sorts
+    // first. Redo then moves it onto 660-780 while 660-720 is still occupied.
+    let order = [
+        (540, 660, BlockKind::Deep, Flexibility::Committed),
+        (900, 1020, BlockKind::Admin, Flexibility::Flexible),
+        (780, 900, BlockKind::Deep, Flexibility::Committed),
+        (660, 720, BlockKind::Reactive, Flexibility::Flexible),
+    ];
+
+    completion_reflow_round_trip(&dir.path().join("tally.db"), day, &order);
+}
+
+#[test]
+fn a_real_store_defer_with_reflow_is_one_entry_that_undoes_the_whole_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let day = date(2026, 11, 25); // Wednesday
+    let clock = FixedClock {
+        now: ts_within(day, 9, 30),
+        date: day,
+    };
+    let mut incoming = Task::new("incoming", ts_within(day, 9, 0)).unwrap();
+    incoming.state = State::Active;
+    incoming.activated_at = Some(ts_within(day, 9, 0));
+    incoming.priority = Priority::P1;
+    incoming.kind = Kind::Deep;
+    incoming.estimate_min = Some(30);
+    let item = HeldItem {
+        id: HeldId::new(),
+        task_id: incoming.id,
+        arrived_at: ts_within(day, 9, 0),
+        expires_at: ts_within(day, 23, 0),
+        proposed_action: ProposedAction::Defer,
+        created_at: ts_within(day, 9, 0),
+    };
+    let store = {
+        let mut store = TaskStore::open(&path, &[3u8; 32]).unwrap();
+        store.insert(&incoming).unwrap();
+        store.insert_held(&item).unwrap();
+        store
+    };
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks: vec![incoming.clone()],
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: Vec::new(),
+            held: vec![item.clone()],
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: Vec::new(),
+            templates: vec![(Weekday::Wednesday, default_template(Weekday::Wednesday))],
+        },
+        store,
+        Box::new(clock),
+    );
+    // This is the automatic startup/Day-open path: it must not journal.
+    assert_eq!(controller.materialise_day(day).unwrap().len(), 4);
+    let before = blocks_on(&controller, day);
+
+    controller
+        .dispatch(Command::ResolveHeld {
+            id: item.id,
+            action: HeldResolution::Defer,
+        })
+        .unwrap();
+    assert_ne!(blocks_on(&controller, day), before, "defer reflows the day");
+    assert!(controller.get(incoming.id).unwrap().block_id.is_some());
+
+    controller.undo().unwrap();
+
+    assert_eq!(blocks_on(&controller, day), before);
+    assert_eq!(controller.get(incoming.id).unwrap().block_id, None);
+    assert_eq!(controller.held().len(), 1);
+    assert_eq!(controller.held()[0].id, item.id);
+
+    let store = controller.into_sink();
+    let journal = store.undo_entries(10).unwrap();
+    assert_eq!(journal.len(), 1, "one user action, one journal entry");
+    assert_eq!(journal[0].label, "resolve held item");
+    assert!(journal[0].undone);
+    assert_eq!(store.all_blocks().unwrap(), before);
+    assert_eq!(store.held_items().unwrap(), vec![item]);
+}
+
+#[test]
+fn an_automatic_template_materialisation_keeps_redo_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let day1 = date(2026, 11, 25); // Wednesday
+    let day2 = date(2026, 11, 26); // Thursday
+    let key = [3u8; 32];
+    let templates = vec![
+        (Weekday::Wednesday, default_template(Weekday::Wednesday)),
+        (Weekday::Thursday, default_template(Weekday::Thursday)),
+    ];
+    let task = Task::new("edited later", ts(1)).unwrap();
+    let store = {
+        let mut store = TaskStore::open(&path, &key).unwrap();
+        store.insert(&task).unwrap();
+        store
+    };
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks: vec![task.clone()],
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: Vec::new(),
+            templates: templates.clone(),
+        },
+        store,
+        Box::new(FixedClock::at(day1)),
+    );
+    controller
+        .dispatch(Command::SetPriority {
+            id: task.id,
+            priority: Priority::P2,
+        })
+        .unwrap();
+    controller.undo().unwrap();
+    assert!(controller.can_redo());
+
+    // Restart on the next day: roll over, then let the automatic startup path
+    // materialise the new weekday.
+    let store = controller.into_sink();
+    let entries = store.undo_entries(50).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].undone);
+    let mut restarted = Controller::new(
+        ControllerSeed {
+            tasks: store.all().unwrap(),
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: store.all_blocks().unwrap(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: entries,
+            templates,
+        },
+        store,
+        Box::new(FixedClock {
+            now: ts_within(day2, 9, 0),
+            date: day2,
+        }),
+    );
+    restarted.rollover(day2).unwrap();
+    assert_eq!(restarted.materialise_day(day2).unwrap().len(), 4);
+    assert!(
+        restarted.can_redo(),
+        "redo survives automatic materialisation"
+    );
+
+    assert_eq!(restarted.redo().unwrap().label, "set priority");
+    assert_eq!(restarted.get(task.id).unwrap().priority, Priority::P2);
+
+    let store = restarted.into_sink();
+    let journal = store.undo_entries(10).unwrap();
+    assert_eq!(journal.len(), 1, "materialisation writes no journal entry");
+    assert!(!journal[0].undone);
 }
 
 #[test]

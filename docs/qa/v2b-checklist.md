@@ -102,25 +102,37 @@ where the item names more than one row.
 - [ ] **Tally → Undo** and **Tally → Redo** do the same as the shortcuts. The
       item with an empty side is greyed out; undoing enables **Redo**, and a new
       task, block, held-lane, or WIP change clears and disables **Redo** again.
-      Creating or archiving an entity leaves any existing redo side intact.
+      Creating a project, section, or person, or archiving a project, writes no
+      journal entry but is still a successful command: it clears **Redo** too.
+- [ ] Automatic template materialisation (startup, opening Day, or a midnight
+      rollover) does not create undo entries, does not evict history, and does
+      not clear a persisted redo side. Reopen on the next day after undoing a
+      command and confirm **Redo** still applies it.
 - [ ] Holding **⌘Z** or **⇧⌘Z** issues one command, not a stream of repeats.
 - [ ] While the search field is focused, the management name field is open, or a
       triage picker is filtering, **⌘Z** and **⇧⌘Z** do nothing and the menu
       items are greyed; text editing keeps its own keys.
 - [ ] The capture overlay exposes **Undo** and **Redo** only while its draft is
       empty and no IME composition is active; the shortcuts act on the shared
-      journal there. Typing a draft makes `⌘Z` a text-field no-op for Tally.
-      The overlay paints no undo banner; the notice appears on the main screen.
+      journal there. While a draft has text, `⌘Z` edits that text instead of
+      Tally's journal. The overlay paints no undo banner; the notice appears on
+      the main screen.
 - [ ] The undo/redo notice disappears on the next non-undo mutation, row click,
-      sidebar filter, or management submit. A newer inline error is not masked
-      by the older success notice.
+      sidebar filter, management submit, or local-date change. A newer inline
+      error is not masked by the older success notice.
 - [ ] Restart persistence: quit and relaunch. Undo and redo still work in both
       directions across the restart, in the same LIFO order.
 - [ ] After more than 50 undoable commands, only the newest 50 can be undone.
 - [ ] A new task, block, held-lane, or WIP command after one or more undos
       clears the redo side, including across a restart.
 - [ ] Creating a project, section, or person, or archiving a project, writes no
-      journal operations and therefore does not clear an existing redo side.
+      journal operation but still clears the redo side.
+- [ ] Undo after midnight (or after advancing the clock a day): a restored plan
+      from the old day is cleared, not left in a past block.
+- [ ] Undo of a held resolution after the row expired: the restored held row is
+      resolved by the expiry sweep instead of sitting stale in the lane.
+- [ ] A defer that re-flows the day is one **Undo** action: the held row, the
+      task, and every moved block return together.
 - [ ] A refused undo (for example, undo with an empty journal) leaves the
       journal and every row unchanged and reports the refusal.
 - [ ] Failed undo atomicity: with the automated failure test as evidence, an
@@ -144,11 +156,11 @@ where the item names more than one row.
       and write no journal entry. **⌘Z** after either one undoes the previous
       user command, not the automatic change.
 - [ ] Template materialisation during startup, a Day open, or a midnight
-      rollover **is** journaled: one `create block` entry per block, and those
-      entries can be undone. Defer repair is different: its materialisation is
-      suppressed and folded into the single `resolve held item` entry. The
-      rollover's own unplanning still writes no journal entry, so the two
-      effects behave differently.
+      rollover is **not** undoable and writes no journal entry. It does not
+      evict history or clear a persisted redo side. Defer repair is the same:
+      its blocks are folded into the single `resolve held item` entry, not
+      separate `create block` entries. The rollover's own unplanning also
+      writes no journal entry.
 
 ## 2. Per-task unplan
 
@@ -212,14 +224,16 @@ tomorrow is a weekday with a template.
       undoes the previous user command if one exists), never the expiry.
 - [ ] Rollover preserves tomorrow's plan: defer a task into tomorrow, cross
       midnight, and confirm the task stays planned into tomorrow's block. The
-      rollover's unplanning writes no journal entry; materialising the new
-      day's template may add ordinary `create block` entries.
+      rollover's unplanning writes no journal entry, and the new day's template
+      materialises without adding one either.
 - [ ] Rollover clears yesterday's plan: plan a task into today, cross midnight,
       and confirm the task is unplanned and reproposed for the new day. This
-      unplanning writes no journal entry, while the new day's template blocks
-      are journaled normally.
+      unplanning writes no journal entry, and neither does the new day's
+      template.
 - [ ] After both rollover cases, undo/redo still operate on user commands and
-      on template `create block` entries, never on the rollover's unplanning.
+      never restore the rollover's unplanning or the new template blocks.
+- [ ] Undo of a day-1 edit after the rollover does not leave the task planned in
+      a day-1 block: the automatic rollover rules run again after the undo.
 
 ## 4. Migrate a v3 vault to schema v4
 
@@ -267,9 +281,11 @@ setting. The journal is new in v4, and migration itself creates no entries.
       expiry instants.
 - [ ] Projects, sections, people, and the WIP cap are unchanged. The archived
       **Old** project stays archived: it does not appear in the project picker.
-- [ ] **Redo** is greyed on first launch. **Undo** may be enabled if startup
-      materialised today's template, because each created block is a normal
-      journal entry. Migration itself adds no journal entries.
+- [ ] **Redo** is greyed on first launch and **Undo** stays greyed even when
+      startup materialises today's template: automatic template blocks are not
+      journal entries. Migration itself adds no journal entries either.
+- [ ] If a pre-migration copy had a redo side (or you create one before the
+      restart), startup materialisation on the next day leaves it intact.
 - [ ] Make an undoable change, press **⌘Z**, then **⇧⌘Z**. The journal works
       against the migrated rows immediately.
 - [ ] Quit and relaunch twice. The schema stays at version 4, rows do not
@@ -321,3 +337,14 @@ evidence includes:
 - `a_next_day_defer_undo_survives_a_restart`
 - `rollover_keeps_a_plan_made_for_tomorrow_until_its_date_arrives`
 - `rollover_clears_another_days_plan_and_reproposes_the_task`
+- `a_real_store_completion_reflow_undo_and_redo_round_trip` (real store: the
+  default Wednesday template, complete a planned task, one undo restores every
+  block, redo reapplies the re-flow)
+- `a_real_store_redo_restores_reflowed_blocks_created_in_reverse_id_order`
+  (the same round trip when block ids do not follow start order)
+- `a_real_store_defer_with_reflow_is_one_entry_that_undoes_the_whole_day`
+- `an_automatic_template_materialisation_keeps_redo_across_a_restart`
+- `undo_after_rollover_does_not_leave_a_task_in_a_past_block`
+- `undo_after_held_expiry_does_not_leave_a_stale_held_row`
+- `a_successful_entity_command_clears_the_redo_side_without_a_journal_entry`
+- `opening_day_from_search_focus_leaves_undo_available`
