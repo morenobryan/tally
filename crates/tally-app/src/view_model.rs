@@ -557,6 +557,10 @@ pub(crate) enum TriageKey {
     Project,
     /// Open the section picker for the task's project.
     Section,
+    /// Move the picker highlight down one match, clamped at the last row.
+    PickerDown,
+    /// Move the picker highlight up one match, clamped at the first row.
+    PickerUp,
     /// Close a picker, or leave triage when no picker is open.
     Escape,
 }
@@ -619,6 +623,14 @@ impl Picker {
     pub(crate) const fn selected(&self) -> usize {
         match self {
             Self::Project { selected, .. } | Self::Section { selected, .. } => *selected,
+        }
+    }
+
+    const fn set_selected(&mut self, index: usize) {
+        match self {
+            Self::Project { selected, .. } | Self::Section { selected, .. } => {
+                *selected = index;
+            }
         }
     }
 
@@ -732,6 +744,7 @@ impl TriageViewModel {
                 Some(TriageAction::Changed)
             }
             TriageKey::Section => self.open_section_picker(controller),
+            TriageKey::PickerDown | TriageKey::PickerUp => None,
             TriageKey::Escape => Some(TriageAction::Exit),
         }
     }
@@ -837,7 +850,39 @@ impl TriageViewModel {
                 Some(TriageAction::Changed)
             }
             TriageKey::Accept => self.confirm_picker(controller),
+            TriageKey::PickerDown => {
+                self.move_picker(controller, 1);
+                Some(TriageAction::Changed)
+            }
+            TriageKey::PickerUp => {
+                self.move_picker(controller, -1);
+                Some(TriageAction::Changed)
+            }
             _ => None,
+        }
+    }
+
+    /// Moves the picker highlight by `delta`, clamped to the matching rows.
+    fn move_picker<S: TaskSink>(&mut self, controller: &Controller<S>, delta: isize) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let len = match picker {
+            Picker::Project { query, .. } => filtered_projects(controller, query).len(),
+            Picker::Section { query, .. } => {
+                let Some(id) = self.current else {
+                    return;
+                };
+                let Some(project) = controller.get(id).and_then(|task| task.project_id) else {
+                    return;
+                };
+                filtered_sections(controller, project, query).len()
+            }
+        };
+        let last = len.saturating_sub(1);
+        let selected = picker.selected().saturating_add_signed(delta).min(last);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_selected(selected);
         }
     }
 
@@ -851,7 +896,8 @@ impl TriageViewModel {
             Picker::Project { query, selected } => {
                 let chosen = {
                     let matches = filtered_projects(controller, &query);
-                    matches.get(selected).map(|project| project.id)
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|project| project.id)
                 };
                 let project = chosen?;
                 match controller.dispatch(Command::AssignProject {
@@ -878,7 +924,8 @@ impl TriageViewModel {
                         return None;
                     };
                     let matches = filtered_sections(controller, project, &query);
-                    matches.get(selected).map(|section| section.id)
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|section| section.id)
                 };
                 let section = chosen?;
                 match controller.dispatch(Command::AssignSection {
@@ -1993,6 +2040,162 @@ mod tests {
             "Enter in the picker must not accept the task"
         );
         assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_down_selects_the_next_match_and_enter_assigns_it() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let workshop_id = workshop.id;
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        assert_eq!(
+            triage.project_matches(&controller).len(),
+            2,
+            "both names contain the query"
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerDown, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(workshop_id)
+        );
+    }
+
+    #[test]
+    fn picker_up_at_the_top_stays_on_the_first_match() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerUp, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            1,
+            "down stops at the last match"
+        );
+
+        triage.handle(TriageKey::PickerUp, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+    }
+
+    #[test]
+    fn changing_the_picker_query_resets_the_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        triage.type_char('s');
+
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "a longer query restarts at the first match"
+        );
+        triage.backspace();
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "backspace also restarts at the first match"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_picker_without_assigning() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let home = Project::new("Home", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, home]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None,
+            "Esc must not assign the highlighted project"
+        );
+    }
+
+    #[test]
+    fn section_picker_down_selects_the_next_section() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let work_id = work.id;
+        let ops = Section::new(work_id, "Ops", 0).unwrap();
+        let admin = Section::new(work_id, "Admin", 1).unwrap();
+        let admin_id = admin.id;
+        let mut task = fixture_task(FIRST, "first");
+        task.project_id = Some(work_id);
+        let mut controller = Controller::new(
+            vec![task],
+            vec![work],
+            vec![ops, admin],
+            Vec::new(),
+            WipCap::default(),
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Section, &mut controller);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().section_id,
+            Some(admin_id)
+        );
+    }
+
+    #[test]
+    fn picker_navigation_is_ignored_without_a_picker() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::PickerDown, &mut controller), None);
+        assert_eq!(triage.handle(TriageKey::PickerUp, &mut controller), None);
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.current, Some(first));
     }
 
     #[test]

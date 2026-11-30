@@ -158,9 +158,13 @@ fn picker_panel<S: TaskSink>(
         ),
     };
     let selected = picker.selected();
+    let window_start = selected
+        .saturating_sub(4)
+        .min(labels.len().saturating_sub(8));
     let mut rows: Vec<gpui::AnyElement> = labels
         .iter()
         .enumerate()
+        .skip(window_start)
         .take(8)
         .map(|(index, label)| picker_row(theme, label, index, index == selected).into_any_element())
         .collect();
@@ -248,6 +252,7 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("1–4 priority")
         .child("p project")
         .child("s section")
+        .child("↑↓ move")
         .child("esc back")
         .child("tab list")
 }

@@ -344,6 +344,8 @@ fn triage_key(key: &str, picker_open: bool) -> Option<TriageKey> {
     match key {
         "enter" => Some(TriageKey::Accept),
         "escape" => Some(TriageKey::Escape),
+        "down" if picker_open => Some(TriageKey::PickerDown),
+        "up" if picker_open => Some(TriageKey::PickerUp),
         _ if picker_open => None,
         "1" => Some(TriageKey::Priority(Priority::P1)),
         "2" => Some(TriageKey::Priority(Priority::P2)),
