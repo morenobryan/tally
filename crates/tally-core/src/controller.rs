@@ -11,7 +11,8 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::capture::parse_capture;
+use crate::capture::{NameResolver, Resolved, parse_capture};
+use crate::entities::{ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
@@ -67,6 +68,28 @@ pub enum Change {
     Dropped(TaskId),
     /// A task was hidden until a later instant.
     Snoozed(TaskId),
+}
+
+/// A resolver that knows no names.
+///
+/// The controller does not own the entity index yet, so every `@` and `#`
+/// token stays in the title exactly as before. Task 6 replaces this with a
+/// resolver built from the controller's projects and sections.
+#[derive(Debug)]
+struct NoopResolver;
+
+impl NameResolver for NoopResolver {
+    fn project(&self, _name: &str) -> Resolved<ProjectId> {
+        Resolved::NotFound
+    }
+
+    fn section(&self, _name: &str, _project: Option<ProjectId>) -> Resolved<SectionId> {
+        Resolved::NotFound
+    }
+
+    fn section_project(&self, _id: SectionId) -> Option<ProjectId> {
+        None
+    }
 }
 
 /// Applies commands to the domain and persists them before the index moves.
@@ -187,11 +210,12 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn capture(&mut self, input: &str, now: Timestamp) -> Result<Change, DomainError> {
-        let draft = parse_capture(input, self.clock.local_calendar(now).0)?.draft;
+        let draft = parse_capture(input, self.clock.local_calendar(now).0, &NoopResolver)?.draft;
 
         let mut task = Task::new(&draft.title, now)?;
         task.priority = draft.priority;
         task.kind = draft.kind;
+        task.assign_section(draft.section_id, draft.project_id, now)?;
         task.due_on = draft.due_on;
         task.deadline_on = draft.deadline_on;
 
@@ -331,7 +355,12 @@ mod tests {
             text: Some(private.to_owned()),
             ..q_at(clock.now)
         };
-        let parse = crate::parse_capture(&format!("title @{private}"), clock.date).unwrap();
+        let parse = crate::parse_capture(
+            &format!("title @{private}"),
+            clock.date,
+            &crate::test_support::FakeResolver::empty(),
+        )
+        .unwrap();
         let event = &c.sink().events()[0];
         for output in [
             command_debug,

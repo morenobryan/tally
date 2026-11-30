@@ -32,7 +32,7 @@ pub mod wip;
 pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
-pub use capture::{CaptureDraft, CaptureParse, parse_capture};
+pub use capture::{CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture};
 pub use controller::{Change, Command, Controller};
 pub use entities::{
     MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,

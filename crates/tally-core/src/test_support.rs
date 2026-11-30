@@ -2,7 +2,9 @@
 
 use jiff::tz::TimeZone;
 
+use crate::capture::{NameResolver, Resolved};
 use crate::controller::Controller;
+use crate::entities::{ProjectId, SectionId};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
@@ -173,4 +175,120 @@ pub fn task_with_priority(p: u8) -> Task {
     let mut task = Task::new("task", ts(10)).expect("the fixed test title is valid");
     task.priority = priority;
     task
+}
+
+/// An in-memory [`NameResolver`] for capture tests.
+///
+/// Names are folded with [`str::to_lowercase`], matching the store's
+/// `name_folded` columns. [`FakeResolver::with`] registers one project and one
+/// section; [`FakeResolver::ambiguous_section`] registers two projects that
+/// share a section name.
+#[derive(Debug, Clone)]
+pub struct FakeResolver {
+    /// Identifier of the project registered by [`FakeResolver::with`].
+    pub project_id: ProjectId,
+    /// Identifier of the section registered by [`FakeResolver::with`].
+    pub section_id: SectionId,
+    projects: Vec<(String, ProjectId)>,
+    sections: Vec<(String, SectionId, ProjectId)>,
+}
+
+impl Default for FakeResolver {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl FakeResolver {
+    /// Builds a resolver that knows no names.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            project_id: ProjectId::new(),
+            section_id: SectionId::new(),
+            projects: Vec::new(),
+            sections: Vec::new(),
+        }
+    }
+
+    /// Builds a resolver with one project named `project` containing one
+    /// section named `section`.
+    #[must_use]
+    pub fn with(project: &str, section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let project_id = resolver.add_project(project);
+        let section_id = resolver.add_section(section, project_id);
+        resolver.project_id = project_id;
+        resolver.section_id = section_id;
+        resolver
+    }
+
+    /// Builds a resolver where `section` belongs to two projects, named
+    /// `Alpha` and `Beta`, so an unscoped lookup is ambiguous.
+    #[must_use]
+    pub fn ambiguous_section(section: &str) -> Self {
+        let mut resolver = Self::empty();
+        let alpha = resolver.add_project("Alpha");
+        let beta = resolver.add_project("Beta");
+        resolver.add_section(section, alpha);
+        resolver.add_section(section, beta);
+        resolver
+    }
+
+    /// Registers a project and returns its identifier.
+    pub fn add_project(&mut self, name: &str) -> ProjectId {
+        let id = ProjectId::new();
+        self.projects.push((name.to_lowercase(), id));
+        id
+    }
+
+    /// Registers a section under `project` and returns its identifier.
+    pub fn add_section(&mut self, name: &str, project: ProjectId) -> SectionId {
+        let id = SectionId::new();
+        self.sections.push((name.to_lowercase(), id, project));
+        id
+    }
+}
+
+impl NameResolver for FakeResolver {
+    fn project(&self, name: &str) -> Resolved<ProjectId> {
+        let folded = name.to_lowercase();
+        let mut matches = self
+            .projects
+            .iter()
+            .filter(|(candidate, _)| candidate == &folded)
+            .map(|(_, id)| *id);
+        unique(&mut matches)
+    }
+
+    fn section(&self, name: &str, project: Option<ProjectId>) -> Resolved<SectionId> {
+        let folded = name.to_lowercase();
+        let mut matches = self
+            .sections
+            .iter()
+            .filter(|(candidate, _, owner)| {
+                candidate == &folded && project.is_none_or(|wanted| *owner == wanted)
+            })
+            .map(|(_, id, _)| *id);
+        unique(&mut matches)
+    }
+
+    fn section_project(&self, id: SectionId) -> Option<ProjectId> {
+        self.sections
+            .iter()
+            .find(|(_, candidate, _)| *candidate == id)
+            .map(|(_, _, project)| *project)
+    }
+}
+
+/// Turns an iterator of matches into a [`Resolved`], flagging duplicates.
+fn unique<T: Copy>(matches: &mut impl Iterator<Item = T>) -> Resolved<T> {
+    let Some(first) = matches.next() else {
+        return Resolved::NotFound;
+    };
+    if matches.next().is_some() {
+        Resolved::Ambiguous
+    } else {
+        Resolved::Unique(first)
+    }
 }
