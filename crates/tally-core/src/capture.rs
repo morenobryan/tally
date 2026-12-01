@@ -17,7 +17,8 @@
 //! the title and is reported in [`CaptureParse::rejected`]. Project, section,
 //! and person tokens are applied only when [`NameResolver`] finds exactly one
 //! active match; unknown and ambiguous names stay in the title. Text is never
-//! silently dropped. A person name is a single token, so a name containing
+//! silently dropped. A token starting with `~~` is markdown strikethrough: it
+//! is never a due date and is never reported as rejected. A person name is a single token, so a name containing
 //! whitespace cannot be addressed from capture and must be delegated in triage.
 
 use std::collections::HashSet;
@@ -191,7 +192,8 @@ pub fn parse_capture(
                     consumed.insert(index);
                 }
             }
-            Some('~') => {
+            // `~~` opens markdown strikethrough, never a due date.
+            Some('~') if !token.starts_with("~~") => {
                 if let Some(parsed) = token.get(1..).and_then(|s| parse_date(s, today)) {
                     due_on = Some(parsed);
                     consumed.insert(index);
@@ -288,10 +290,12 @@ fn next_token_is_plain(tokens: &[&str], index: usize) -> bool {
 /// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`) or
 /// an entity sigil (`@` for a project, `#` for a section).
 fn is_marker_token(token: &str) -> bool {
-    token
-        .chars()
-        .next()
-        .is_some_and(|c| matches!(c, '!' | '/' | '~' | '^' | '@' | '#'))
+    // `~~` opens markdown strikethrough, so it is plain text, not a sigil.
+    !token.starts_with("~~")
+        && token
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '!' | '/' | '~' | '^' | '@' | '#'))
 }
 
 /// Parses a `!p1`–`!p4` payload, case-insensitively.
@@ -435,6 +439,22 @@ mod tests {
         assert_eq!(p.draft.priority, Priority::P1);
         assert_eq!(p.draft.kind, Kind::Deep);
         assert_eq!(p.draft.due_on, Some(date(2026, 11, 27)));
+    }
+
+    #[test]
+    fn strikethrough_tokens_are_not_due_dates() {
+        let p = parsed("~~buy milk~~ ~tomorrow");
+        assert_eq!(p.draft.title, "~~buy milk~~");
+        assert_eq!(p.draft.due_on, Some(date(2026, 11, 26)));
+        assert_eq!(p.rejected, Vec::<String>::new());
+
+        let p = parsed("~~done~~");
+        assert_eq!(p.draft.title, "~~done~~");
+        assert_eq!(p.draft.due_on, None);
+        assert_eq!(p.rejected, Vec::<String>::new());
+
+        let p = parsed("~notaday");
+        assert_eq!(p.rejected, vec!["~notaday".to_string()]);
     }
 
     #[test]
