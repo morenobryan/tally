@@ -27,7 +27,7 @@ use crate::person_repo;
 use crate::project_repo;
 use crate::settings_repo;
 use crate::vault::VaultLock;
-use crate::{day_repo, held_repo, undo_repo};
+use crate::{day_repo, folder_repo, held_repo, undo_repo};
 
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
@@ -306,6 +306,38 @@ impl TaskStore {
 
     /// Returns every project, archived or not, ordered case-insensitively by
     /// name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
+    pub fn all_folders(&self) -> Result<Vec<tally_core::Folder>, StoreError> {
+        folder_repo::all_folders(&self.conn)
+    }
+
+    /// Returns folder and icon metadata for every project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored id cannot be decoded.
+    pub fn project_meta(
+        &self,
+    ) -> Result<std::collections::HashMap<tally_core::ProjectId, tally_core::ProjectMeta>, StoreError>
+    {
+        folder_repo::project_meta(&self.conn)
+    }
+
+    /// Returns every section icon, keyed by section.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Corrupt`] when a stored id cannot be decoded.
+    pub fn section_icons(
+        &self,
+    ) -> Result<std::collections::HashMap<tally_core::SectionId, String>, StoreError> {
+        folder_repo::section_icons(&self.conn)
+    }
+
+    /// Returns every project, archived or not, ordered by folded name.
     ///
     /// # Errors
     ///
@@ -779,6 +811,51 @@ impl TaskSink for TaskStore {
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         person_repo::write_person(&tx, person).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_folders(
+        &mut self,
+        folders: &[tally_core::Folder],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        for folder in folders {
+            folder_repo::upsert_folder(&tx, folder).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn delete_folder(&mut self, id: tally_core::FolderId, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        folder_repo::delete_folder_in(&tx, id).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn set_project_folder(
+        &mut self,
+        project: ProjectId,
+        folder: Option<tally_core::FolderId>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        folder_repo::set_project_folder(&tx, project, folder)
+            .map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn set_icon(
+        &mut self,
+        target: tally_core::IconTarget,
+        icon: Option<&str>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        folder_repo::set_icon(&tx, target, icon).map_err(|error| sink_error(&error))?;
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }

@@ -12,7 +12,7 @@ use thiserror::Error;
 use ulid::Ulid;
 
 use crate::day::{Block, BlockId, HeldId, HeldItem};
-use crate::entities::{Person, Project, Section};
+use crate::entities::{Folder, FolderId, IconTarget, Person, Project, ProjectId, Section};
 use crate::ids::TaskId;
 use crate::task::Task;
 use crate::time::Timestamp;
@@ -100,6 +100,24 @@ pub enum EventKind {
     Undone,
     /// An undo journal entry was redone.
     Redone,
+    /// A folder was created.
+    #[serde(rename = "folder_created")]
+    FolderCreated,
+    /// A folder was renamed.
+    #[serde(rename = "folder_renamed")]
+    FolderRenamed,
+    /// A folder was deleted.
+    #[serde(rename = "folder_deleted")]
+    FolderDeleted,
+    /// A folder changed position.
+    #[serde(rename = "folder_moved")]
+    FolderMoved,
+    /// A project was filed into a folder or unfiled.
+    #[serde(rename = "project_filed")]
+    ProjectFiled,
+    /// An icon was set or cleared.
+    #[serde(rename = "icon_changed")]
+    IconChanged,
 }
 
 /// One entry in the append-only audit log.
@@ -202,6 +220,48 @@ pub trait TaskSink {
     /// Returns [`SinkError`] when the backing store cannot write the row or the
     /// event; neither is kept in that case.
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError>;
+
+    /// Stores one or more folders together with one event.
+    ///
+    /// Used by create, rename, and reorder; a reorder writes every folder whose
+    /// position changed in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot write a row or the
+    /// event; neither is kept in that case.
+    fn commit_folders(&mut self, folders: &[Folder], event: &Event) -> Result<(), SinkError>;
+
+    /// Deletes a folder and unfiles its projects in one write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the folder is missing or the write fails.
+    fn delete_folder(&mut self, id: FolderId, event: &Event) -> Result<(), SinkError>;
+
+    /// Files `project` into `folder`, or unfiles it when `folder` is [`None`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the project is missing or the write fails.
+    fn set_project_folder(
+        &mut self,
+        project: ProjectId,
+        folder: Option<FolderId>,
+        event: &Event,
+    ) -> Result<(), SinkError>;
+
+    /// Sets or clears the icon on `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the row is missing or the write fails.
+    fn set_icon(
+        &mut self,
+        target: IconTarget,
+        icon: Option<&str>,
+        event: &Event,
+    ) -> Result<(), SinkError>;
 
     /// Stores `value` under `key` together with its event.
     ///

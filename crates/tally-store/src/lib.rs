@@ -20,6 +20,7 @@ pub mod day_repo;
 pub mod db;
 pub mod error;
 pub mod event_repo;
+pub mod folder_repo;
 pub mod held_repo;
 pub mod key;
 mod migrations;

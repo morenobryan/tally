@@ -4933,6 +4933,40 @@ mod tests {
             self.inner.commit_person(person, event)
         }
 
+        fn commit_folders(
+            &mut self,
+            folders: &[tally_core::Folder],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_folders(folders, event)
+        }
+
+        fn delete_folder(
+            &mut self,
+            id: tally_core::FolderId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_folder(id, event)
+        }
+
+        fn set_project_folder(
+            &mut self,
+            project: tally_core::ProjectId,
+            folder: Option<tally_core::FolderId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_project_folder(project, folder, event)
+        }
+
+        fn set_icon(
+            &mut self,
+            target: tally_core::IconTarget,
+            icon: Option<&str>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_icon(target, icon, event)
+        }
+
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
             self.inner.set_setting(key, value, event)
         }
@@ -6483,6 +6517,40 @@ mod tests {
             event: &Event,
         ) -> Result<(), SinkError> {
             self.inner.commit_person(person, event)
+        }
+
+        fn commit_folders(
+            &mut self,
+            folders: &[tally_core::Folder],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_folders(folders, event)
+        }
+
+        fn delete_folder(
+            &mut self,
+            id: tally_core::FolderId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_folder(id, event)
+        }
+
+        fn set_project_folder(
+            &mut self,
+            project: tally_core::ProjectId,
+            folder: Option<tally_core::FolderId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_project_folder(project, folder, event)
+        }
+
+        fn set_icon(
+            &mut self,
+            target: tally_core::IconTarget,
+            icon: Option<&str>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_icon(target, icon, event)
         }
 
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {

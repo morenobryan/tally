@@ -43,7 +43,8 @@ pub use day::{
     blocks_overlap, default_template,
 };
 pub use entities::{
-    MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId, Section, SectionId, validate_name,
+    Folder, FolderId, IconTarget, MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId,
+    ProjectMeta, Section, SectionId, validate_icon, validate_name,
 };
 pub use error::DomainError;
 pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_hold};

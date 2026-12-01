@@ -121,6 +121,134 @@ define_id! {
     PersonId
 }
 
+define_id! {
+    /// A stable, sortable identifier for a folder.
+    FolderId
+}
+
+/// A display grouping of projects, one level deep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// Stable identifier.
+    pub id: FolderId,
+    /// Required, trimmed display name. Spaces are allowed.
+    pub name: String,
+    /// Optional icon reference, `tabler:<slug>`.
+    pub icon: Option<String>,
+    /// Order in the sidebar, ascending.
+    pub position: u32,
+    /// Audit instant for creation.
+    pub created_at: Timestamp,
+}
+
+impl Folder {
+    /// Creates a folder at `position`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`] when
+    /// the name fails [`validate_name`]. Spaces are allowed.
+    pub fn new(name: &str, position: u32, now: Timestamp) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: FolderId::new(),
+            name: validate_name(name)?,
+            icon: None,
+            position,
+            created_at: now,
+        })
+    }
+
+    /// Replaces the folder name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`]; the
+    /// current name is left unchanged.
+    pub fn rename(&mut self, name: &str) -> Result<(), DomainError> {
+        self.name = validate_name(name)?;
+        Ok(())
+    }
+
+    /// Sets or clears the folder icon.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidIcon`] when the value is not
+    /// `tabler:<slug>`.
+    pub fn set_icon(&mut self, icon: Option<&str>) -> Result<(), DomainError> {
+        self.icon = validate_icon(icon)?;
+        Ok(())
+    }
+}
+
+/// Optional metadata attached to a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    /// Folder the project is filed under, if any.
+    pub folder: Option<FolderId>,
+    /// Optional icon reference.
+    pub icon: Option<String>,
+}
+
+impl ProjectMeta {
+    /// Sets or clears the folder; leaves the icon untouched.
+    pub const fn set_folder(&mut self, folder: Option<FolderId>) {
+        self.folder = folder;
+    }
+
+    /// Sets or clears the icon.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidIcon`] when the value is not
+    /// `tabler:<slug>`.
+    pub fn set_icon(&mut self, icon: Option<&str>) -> Result<(), DomainError> {
+        self.icon = validate_icon(icon)?;
+        Ok(())
+    }
+}
+
+/// An entity that can carry an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IconTarget {
+    /// A folder.
+    Folder(FolderId),
+    /// A project.
+    Project(ProjectId),
+    /// A project section.
+    Section(SectionId),
+}
+
+/// Validates an icon reference: `None`, or `tabler:` plus a lowercase slug.
+///
+/// # Errors
+///
+/// Returns [`DomainError::InvalidIcon`] when the value is not a Tabler slug.
+pub fn validate_icon(icon: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(icon) = icon else {
+        return Ok(None);
+    };
+    let invalid = || DomainError::InvalidIcon {
+        icon: icon.to_owned(),
+    };
+    if icon.len() > 64 {
+        return Err(invalid());
+    }
+    let Some(slug) = icon.strip_prefix("tabler:") else {
+        return Err(invalid());
+    };
+    if slug.is_empty()
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(invalid());
+    }
+    Ok(Some(icon.to_owned()))
+}
+
 /// A collection of tasks, optionally grouped into sections.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -397,11 +525,74 @@ mod tests {
     }
 
     #[test]
+    fn folder_names_allow_spaces_and_are_bounded() {
+        let folder = Folder::new("  Side Projects ", 0, ts(1)).unwrap();
+        assert_eq!(folder.name, "Side Projects");
+        assert_eq!(folder.icon, None);
+        assert_eq!(folder.position, 0);
+        assert!(matches!(
+            Folder::new("   ", 0, ts(1)),
+            Err(DomainError::EmptyName)
+        ));
+        assert!(matches!(
+            Folder::new(&"é".repeat(101), 0, ts(1)),
+            Err(DomainError::NameTooLong { .. })
+        ));
+        let mut folder = folder;
+        folder.rename("Personal").unwrap();
+        assert_eq!(folder.name, "Personal");
+        assert!(matches!(folder.rename(""), Err(DomainError::EmptyName)));
+        assert_eq!(folder.name, "Personal");
+    }
+
+    #[test]
+    fn icons_are_tabler_slugs_or_absent() {
+        assert_eq!(validate_icon(None).unwrap(), None);
+        assert_eq!(
+            validate_icon(Some("tabler:home")).unwrap().as_deref(),
+            Some("tabler:home")
+        );
+        assert_eq!(
+            validate_icon(Some("tabler:brand-github"))
+                .unwrap()
+                .as_deref(),
+            Some("tabler:brand-github")
+        );
+        for bad in [
+            "",
+            "home",
+            "tabler:",
+            "tabler:Home",
+            "tabler:home ",
+            "tabler:-home",
+            "tabler:home-",
+            "lucide:home",
+        ] {
+            assert!(
+                matches!(
+                    validate_icon(Some(bad)),
+                    Err(DomainError::InvalidIcon { .. })
+                ),
+                "{bad} should be rejected"
+            );
+        }
+        let mut meta = ProjectMeta::default();
+        meta.set_icon(Some("tabler:book")).unwrap();
+        assert_eq!(meta.icon.as_deref(), Some("tabler:book"));
+        meta.set_folder(Some(FolderId::new()));
+        assert!(meta.folder.is_some());
+        meta.set_folder(None);
+        assert_eq!(meta.folder, None);
+        assert_eq!(meta.icon.as_deref(), Some("tabler:book"));
+    }
+
+    #[test]
     fn ids_round_trip_through_text() {
         let id = ProjectId::new();
         let parsed: ProjectId = id.to_string().parse().unwrap();
         assert_eq!(parsed, id);
         assert_ne!(SectionId::new(), SectionId::new());
         assert_ne!(PersonId::new(), PersonId::new());
+        assert_ne!(FolderId::new(), FolderId::new());
     }
 }

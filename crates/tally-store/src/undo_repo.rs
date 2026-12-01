@@ -14,7 +14,7 @@ pub use tally_core::UNDO_LIMIT;
 use tally_core::{Event, UndoEntry, UndoId, UndoOp};
 
 use crate::error::StoreError;
-use crate::{day_repo, event_repo, held_repo, settings_repo, task_repo};
+use crate::{day_repo, event_repo, folder_repo, held_repo, settings_repo, task_repo};
 
 /// One undo journal row before its JSON payloads are decoded.
 struct RawEntry {
@@ -286,10 +286,14 @@ type Phase = fn(&UndoOp) -> bool;
 
 /// Phases in application order after block restores: task restores, block
 /// deletes, task deletes, held restores, held deletes, then setting restores.
-const PHASES: [Phase; 6] = [
+const PHASES: [Phase; 10] = [
+    |op| matches!(op, UndoOp::RestoreFolder(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
+    |op| matches!(op, UndoOp::SetProjectFolder { .. }),
+    |op| matches!(op, UndoOp::SetIcon { .. }),
     |op| matches!(op, UndoOp::DeleteBlock(_)),
     |op| matches!(op, UndoOp::DeleteTask(_)),
+    |op| matches!(op, UndoOp::DeleteFolder(_)),
     |op| matches!(op, UndoOp::RestoreHeld(_)),
     |op| matches!(op, UndoOp::DeleteHeld(_)),
     |op| matches!(op, UndoOp::RestoreSetting { .. }),
@@ -353,7 +357,27 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
             || settings_repo::clear_setting(conn, key),
             |value| settings_repo::set_setting(conn, key, value),
         ),
+        UndoOp::RestoreFolder(folder) => folder_repo::upsert_folder(conn, folder),
+        UndoOp::DeleteFolder(id) => {
+            if folder_exists(conn, *id)? {
+                folder_repo::delete_folder_in(conn, *id)?;
+            }
+            Ok(())
+        }
+        UndoOp::SetProjectFolder { project, folder } => {
+            folder_repo::set_project_folder(conn, *project, *folder)
+        }
+        UndoOp::SetIcon { target, icon } => folder_repo::set_icon(conn, *target, icon.as_deref()),
     }
+}
+
+fn folder_exists(conn: &Connection, id: tally_core::FolderId) -> Result<bool, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM folders WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 /// Deletes every entry beyond the newest [`UNDO_LIMIT`] rows.
@@ -496,6 +520,16 @@ mod tests {
             UndoOp::RestoreSetting {
                 key: "wip_cap".into(),
                 value: None,
+            },
+            UndoOp::RestoreFolder(Box::new(tally_core::Folder::new("Work", 0, ts(1)).unwrap())),
+            UndoOp::DeleteFolder(tally_core::FolderId::new()),
+            UndoOp::SetProjectFolder {
+                project: tally_core::ProjectId::new(),
+                folder: None,
+            },
+            UndoOp::SetIcon {
+                target: tally_core::IconTarget::Project(tally_core::ProjectId::new()),
+                icon: Some("tabler:home".into()),
             },
         ];
         let mut pushed = entry("all ops");
