@@ -117,6 +117,24 @@ The two bundles share the same vault and lock, so run one at a time. A new build
 changes the ad-hoc signature, so macOS may ask once for keychain access to the
 vault key.
 
+### Folders, icons, and shortcuts
+
+Projects live under one optional folder — Work, Personal, a client — in the
+sidebar. Folders are display names (spaces allowed), can be reordered, and
+deleting one unfiles its projects without deleting them. Create them from
+**+ Folder** in the sidebar or the Folders tab of the management panel.
+
+Folders, projects, and sections can carry an icon from the bundled Tabler set
+(about 5,500 marks, MIT). Click the icon button in the management panel or a
+section heading to search by name, tag, or category. Icons are monochrome and
+inherit the text colour; an icon name that this build does not know renders
+nothing rather than failing.
+
+The list has a permanent **New task…** row: click it or press `n`, type, and
+press Enter. It uses the same capture grammar as everywhere else. Press `?` on
+any non-text screen, or choose **Tally → Keyboard Shortcuts**, for the full
+reference.
+
 ## Where your data lives
 
 - **Database:** `~/Library/Application Support/Tally/tally.db`, plus the usual
@@ -134,6 +152,8 @@ vault key.
   to this user (`0700`). Each backup is one encrypted copy named
   `tally-YYYYMMDD-HHMMSS.db` (`0600`), readable only with the same Keychain
   key. See [Backing up and restoring](#backing-up-and-restoring).
+- **Folders and icons:** stored in the same encrypted vault (schema v6) and
+  included in backups.
 - **Appearance:** `~/Library/Application Support/Tally/appearance`, one word
   (`system`, `light`, or `dark`). Set by the Tally → Appearance menu.
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a

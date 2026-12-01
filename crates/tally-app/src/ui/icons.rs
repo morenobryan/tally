@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 
 use gpui::{AnyElement, AssetSource, Result, Rgba, SharedString, Styled, div, prelude::*, px, svg};
 
+/// How many icons a picker asks for at once.
+pub(crate) const PICKER_LIMIT: usize = 240;
+
 /// One icon and its search metadata.
 #[derive(Debug)]
 pub(crate) struct Icon {
@@ -144,15 +147,17 @@ pub(crate) fn search(query: &str, category: Option<&str>, limit: usize) -> Vec<&
 
 /// Renders an icon as a mask tinted by `color`, or an empty box when unknown.
 pub(crate) fn icon(stored: &str, size: f32, color: Rgba) -> AnyElement {
-    match slug(stored).filter(|slug| has(slug)) {
-        Some(slug) => svg()
-            .path(format!("icons/tabler/{slug}.svg"))
-            .size(px(size))
-            .flex_shrink_0()
-            .text_color(color)
-            .into_any_element(),
-        None => div().size(px(size)).flex_shrink_0().into_any_element(),
-    }
+    slug(stored).filter(|slug| has(slug)).map_or_else(
+        || div().size(px(size)).flex_shrink_0().into_any_element(),
+        |slug| {
+            svg()
+                .path(format!("icons/tabler/{slug}.svg"))
+                .size(px(size))
+                .flex_shrink_0()
+                .text_color(color)
+                .into_any_element()
+        },
+    )
 }
 
 /// Serves the compiled blob to GPUI's SVG renderer.
@@ -229,7 +234,7 @@ mod tests {
     fn the_catalogue_is_complete_and_every_icon_has_svg() {
         assert!(all().len() >= 5_000, "vendored set is present");
         for icon in all() {
-            assert!(!icon.name.is_empty());
+            assert_ne!(icon.name, "");
             assert!(icon.svg.starts_with(b"<svg"), "{} has SVG bytes", icon.name);
             assert!(icon.svg.ends_with(b"</svg>"), "{} is complete", icon.name);
         }
@@ -251,8 +256,8 @@ mod tests {
                 .iter()
                 .all(|icon| icon.category == "Buildings")
         );
-        assert!(search("zzzzzz", None, 20).is_empty());
-        assert!(!categories().is_empty());
+        assert_eq!(search("zzzzzz", None, 20).len(), 0);
+        assert_ne!(categories().len(), 0);
     }
 
     #[test]

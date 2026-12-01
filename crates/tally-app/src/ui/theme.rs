@@ -14,8 +14,6 @@ pub(crate) const SERIF: &str = "Charter";
 pub(crate) const ROW_HEIGHT: f32 = 44.0;
 /// Height of the blended title strip, in points.
 pub(crate) const TITLE_STRIP: f32 = 36.0;
-/// Top padding inside the sidebar, clearing the traffic lights, in points.
-pub(crate) const SIDEBAR_TOP: f32 = 40.0;
 /// Sidebar width, in points.
 pub(crate) const SIDEBAR_WIDTH: f32 = 208.0;
 /// Horizontal gutter inside the content column, in points.
@@ -44,6 +42,8 @@ pub(crate) struct Theme {
     pub(crate) selected_text: Rgba,
     /// The hover wash.
     pub(crate) hover: Rgba,
+    /// The pressed wash, one step stronger than hover.
+    pub(crate) pressed: Rgba,
     /// The sage accent: rules, dots, and focus, never body copy.
     pub(crate) accent: Rgba,
     /// Error text.
@@ -71,6 +71,7 @@ impl Theme {
             selected: rgb(0xE9_E2_D2),
             selected_text: rgb(0x26_31_1F),
             hover: rgb(0xF0_EA_DE),
+            pressed: rgb(0xE7_DF_CF),
             accent: rgb(0x6F_8F_72),
             danger: rgb(0xA9_48_3A),
             danger_background: rgb(0xF4_E4_DF),
@@ -94,6 +95,7 @@ impl Theme {
             selected: rgb(0x2E_2B_24),
             selected_text: rgb(0xF4_EF_E6),
             hover: rgb(0x22_1F_1B),
+            pressed: rgb(0x2A_26_20),
             accent: rgb(0x9C_BB_9C),
             danger: rgb(0xE2_90_7E),
             danger_background: rgb(0x38_23_20),

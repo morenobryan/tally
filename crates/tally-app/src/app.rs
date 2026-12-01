@@ -250,6 +250,10 @@ impl TallyApp {
     ///
     /// `started` is when `main` began; each phase is timed as it runs, and the
     /// view records entry into its first render.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "startup reads the vault in one traceable sequence"
+    )]
     pub(crate) fn load(started: Instant) -> Result<Self, StartupError> {
         let mut trace = StartupTrace::new(started);
 
@@ -3685,6 +3689,8 @@ actions!(
         #[derive(Eq)]
         BackUpVault,
         #[derive(Eq)]
+        ShowShortcuts,
+        #[derive(Eq)]
         Undo,
         #[derive(Eq)]
         Redo,
@@ -4025,12 +4031,18 @@ fn install_menu(cx: &mut App, live: bool) {
         cx.on_action(|_: &ShowOverview, cx| cx.defer(show_overview));
         cx.on_action(|_: &ShowWaiting, cx| cx.defer(show_waiting));
         cx.on_action(|_: &BackUpVault, cx| back_up_vault(cx));
+        cx.on_action(|_: &ShowShortcuts, cx| {
+            if let Some(list) = cx.global::<ShellState>().list {
+                let _ = list.update(cx, |view, _, cx| view.toggle_shortcuts(cx));
+            }
+        });
         cx.on_action(|_: &ThemeSystem, cx| set_appearance(cx, ThemeMode::System));
         cx.on_action(|_: &ThemeLight, cx| set_appearance(cx, ThemeMode::Light));
         cx.on_action(|_: &ThemeDark, cx| set_appearance(cx, ThemeMode::Dark));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-shift-b", BackUpVault, None),
+            KeyBinding::new("cmd-/", ShowShortcuts, None),
             KeyBinding::new("cmd-1", ShowList, None),
             KeyBinding::new("cmd-2", ShowDay, None),
             KeyBinding::new("cmd-3", ShowCalendar, None),
@@ -4052,6 +4064,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::action("Show Waiting", ShowWaiting),
             MenuItem::action("Capture…", Capture),
             MenuItem::action("Back Up Vault", BackUpVault),
+            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
             MenuItem::separator(),
             MenuItem::submenu(Menu {
                 name: "Appearance".into(),

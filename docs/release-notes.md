@@ -32,6 +32,12 @@ launch-to-interactive measurement also remains unrun (see
   grouped Waiting screen; derived chase dates; resume/push; schema v5.
 - **v4 — Diagnostics.** A local, read-only MCP server with eight tools, a
   metadata-only audit log, and a read-only vault open.
+- **v6 — Folders, icons, and interface polish.** One optional grouping level
+  above projects (Folder), a bundled Tabler icon set with a searchable picker,
+  icons on folders/projects/sections, section headings in the project list, a
+  real inline composer with caret, selection, and IME, hover/pressed states
+  throughout, the wordmark beside the traffic lights, and a `?` keyboard sheet.
+  Schema v6.
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
