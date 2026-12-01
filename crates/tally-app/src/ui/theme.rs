@@ -11,6 +11,8 @@ use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px
 pub(crate) const SERIF: &str = "Iowan Old Style";
 /// The bundled sans used for every piece of content.
 pub(crate) const SANS: &str = "Inter";
+/// Monospace family for inline code.
+pub(crate) const MONO: &str = "Menlo";
 /// The display serif used only for the wordmark: high-contrast and elegant.
 pub(crate) const WORDMARK: &str = "Baskerville";
 

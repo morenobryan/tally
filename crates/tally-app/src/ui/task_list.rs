@@ -4,6 +4,7 @@
 //! handed to [`TaskListViewModel`](crate::view_model::TaskListViewModel); the
 //! model decides what happens and dispatches through the controller.
 
+use crate::ui::markdown::{TextLook, styled_inline};
 use std::rc::Rc;
 
 use gpui::{
@@ -557,6 +558,15 @@ impl TaskListView {
         if let Some(editor) = self.details.as_mut() {
             editor.error = None;
         }
+    }
+
+    /// Click handler for a rendered title/notes box: focuses that field raw.
+    pub(crate) fn focus_details_field(&mut self, field: DetailsField, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.focus_field(field);
+        }
+        cx.notify();
     }
 
     /// Opens the details project picker.
@@ -2433,7 +2443,10 @@ fn row_element(
                 .truncate()
                 .text_size(px(13.0))
                 .text_color(title_color)
-                .child(row.title.clone()),
+                .child(styled_inline(
+                    &row.title_spans,
+                    TextLook::title(theme, title_color),
+                )),
         )
         .child(
             div()
@@ -3129,7 +3142,10 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
                 .truncate()
                 .text_size(px(10.0))
                 .text_color(theme.faint)
-                .child(menu.title.clone()),
+                .child(styled_inline(
+                    &crate::markdown::parse_title(&menu.title),
+                    TextLook::title(theme, theme.faint),
+                )),
         )
         .child(
             div()

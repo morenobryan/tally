@@ -3,6 +3,7 @@
 //! Rows and headers come from [`WaitingViewModel`]'s refresh cache; rendering
 //! never scans the controller.
 
+use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::LocalDate;
 
@@ -150,7 +151,17 @@ fn waiting_row(
                 } else {
                     theme.text
                 })
-                .child(row.title.clone()),
+                .child(styled_inline(
+                    &row.title_spans,
+                    TextLook::title(
+                        theme,
+                        if selected {
+                            theme.selected_text
+                        } else {
+                            theme.text
+                        },
+                    ),
+                )),
         )
         .child(
             div()

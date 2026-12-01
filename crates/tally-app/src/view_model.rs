@@ -14,6 +14,8 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::markdown::{InlineSpan, parse_title};
+
 /// The task states a fast list shows: everything still open.
 const OPEN_STATES: [State; 3] = [State::Inbox, State::Active, State::Waiting];
 /// Bound the delay after a sleep or wall-clock jump regardless of the next
@@ -30,6 +32,8 @@ pub(crate) struct TaskListRow {
     pub(crate) id: TaskId,
     /// Title, copied once per data change.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// Priority and date hint, formatted once per data change.
     pub(crate) meta: String,
     /// Priority label (`P1` through `P4`), for the row colour.
@@ -55,6 +59,7 @@ impl TaskListRow {
         Self {
             id: task.id,
             title: task.title.clone(),
+            title_spans: parse_title(&task.title),
             meta: meta_line(task, project, section, person, today),
             priority: priority_label(task.priority),
         }
@@ -2446,6 +2451,8 @@ pub(crate) struct FocusItem {
     pub(crate) task_id: TaskId,
     /// Title, copied once per refresh.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// Planner explanation; empty for work that is already planned.
     pub(crate) explanation: String,
 }
@@ -2793,6 +2800,7 @@ fn focus_next<S: TaskSink>(
         }
         next.push(FocusItem {
             task_id: item.task_id,
+            title_spans: parse_title(&task.title),
             title: task.title,
             explanation: item.explanation.clone(),
         });
@@ -2817,6 +2825,7 @@ fn focus_sections<S: TaskSink>(
             }
             grouped.entry(task.section_id).or_default().push(FocusItem {
                 task_id: task.id,
+                title_spans: parse_title(&task.title),
                 title: task.title.clone(),
                 explanation: String::new(),
             });
@@ -3129,6 +3138,8 @@ pub(crate) struct WaitingRow {
     pub(crate) task_id: TaskId,
     /// Title, copied once per refresh.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// Name of the person the task waits on.
     pub(crate) person: String,
     /// Whole local days since delegation, never negative.
@@ -3225,6 +3236,7 @@ impl WaitingViewModel {
                 let days = (today - delegated_date).get_days().max(0);
                 WaitingRow {
                     task_id: task.id,
+                    title_spans: parse_title(&task.title),
                     title: task.title.clone(),
                     person,
                     days_waiting: u32::try_from(days).unwrap_or(u32::MAX),
@@ -3580,6 +3592,8 @@ pub(crate) struct DayItemRow {
     pub(crate) task_id: TaskId,
     /// Title, copied once per refresh.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// Estimated minutes the task needs.
     pub(crate) minutes: u16,
     /// Planner explanation; empty for work that is already planned.
@@ -3638,6 +3652,8 @@ pub(crate) struct HeldRow {
     pub(crate) task_id: TaskId,
     /// Title, copied once per refresh.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// The action the controller proposes for this item.
     pub(crate) proposed_action: ProposedAction,
     /// Cached cost of swapping this task into today's plan.
@@ -3668,6 +3684,7 @@ impl HeldRow {
         Self {
             id,
             task_id,
+            title_spans: parse_title(&title),
             title,
             proposed_action,
             cost,
@@ -3684,6 +3701,8 @@ pub(crate) struct HeldPreviewRow {
     pub(crate) task_id: TaskId,
     /// Title, copied when the preview opens.
     pub(crate) title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub(crate) title_spans: Vec<InlineSpan>,
     /// Minutes the task would free.
     pub(crate) minutes: u16,
     /// Block the task would fit into afterwards, or [`None`] for no fit.
@@ -4157,17 +4176,21 @@ impl DayViewModel {
         self.held_preview_rows = preview
             .displaced
             .iter()
-            .map(|(task_id, minutes)| HeldPreviewRow {
-                task_id: *task_id,
-                title: controller
+            .map(|(task_id, minutes)| {
+                let title = controller
                     .get(*task_id)
-                    .map_or_else(|| "Missing task".to_owned(), |task| task.title),
-                minutes: *minutes,
-                next_fit: preview
-                    .next_fit
-                    .iter()
-                    .find(|(candidate, _)| candidate == task_id)
-                    .and_then(|(_, block)| *block),
+                    .map_or_else(|| "Missing task".to_owned(), |task| task.title);
+                HeldPreviewRow {
+                    task_id: *task_id,
+                    title_spans: parse_title(&title),
+                    title,
+                    minutes: *minutes,
+                    next_fit: preview
+                        .next_fit
+                        .iter()
+                        .find(|(candidate, _)| candidate == task_id)
+                        .and_then(|(_, block)| *block),
+                }
             })
             .collect();
         self.held_preview = Some((id, preview));
@@ -4382,6 +4405,7 @@ fn planned_tasks(items: &[DayItemRow]) -> impl Iterator<Item = TaskId> + '_ {
 fn item_from_task(task: &Task) -> DayItemRow {
     DayItemRow {
         task_id: task.id,
+        title_spans: parse_title(&task.title),
         title: task.title.clone(),
         minutes: task
             .estimate_min
@@ -4400,6 +4424,7 @@ fn item_from_proposal<S: TaskSink>(
         .map_or_else(|| "Missing task".to_owned(), |task| task.title);
     DayItemRow {
         task_id: item.task_id,
+        title_spans: parse_title(&title),
         title,
         minutes: item.minutes,
         explanation: item.explanation.clone(),
@@ -5553,6 +5578,15 @@ mod tests {
         assert_eq!(first.id, FIRST.parse().unwrap());
         assert_eq!(first.title, "first");
         assert_eq!(first.priority, "P4");
+    }
+
+    #[test]
+    fn rows_cache_title_spans_at_refresh() {
+        let task = fixture_task(FIRST, "**ship**");
+        let row = TaskListRow::from_task(&task, None, None, None, date(2026, 11, 25));
+        assert_eq!(row.title, "**ship**");
+        assert_eq!(row.title_spans, crate::markdown::parse_title("**ship**"));
+        assert!(row.title_spans.iter().any(|span| span.style.bold));
     }
 
     #[test]

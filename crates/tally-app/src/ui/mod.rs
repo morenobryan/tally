@@ -8,6 +8,7 @@ mod details;
 mod focus;
 pub(crate) mod icons;
 mod management;
+pub(crate) mod markdown;
 mod overview;
 mod shortcuts;
 mod sidebar;
