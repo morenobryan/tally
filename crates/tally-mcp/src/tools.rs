@@ -396,8 +396,8 @@ impl<'a> ToolService<'a> {
             })
             .count();
 
-        let carryover = carryover_count(&events, &tasks, context, from);
-        let wip_peak = wip_peak(&events, context, from, to);
+        let carryover = carryover_count(&events, context, from, to);
+        let wip_peak = wip_peak(&events, &tasks, context, from, to);
 
         let filters = json!({ "from": from.to_string(), "to": to.to_string() });
         Ok(ToolOutcome {
@@ -1133,10 +1133,11 @@ fn has_resume_between(
 
 /// Returns block-based plan survival for the range.
 ///
-/// Every block row dated in range is a plan. A distinct block named by a
-/// `BlockMoved` event in range is a change; automatic reflow counts as a
-/// change because it writes the same event. `survival` is `1 - moved / total`,
-/// or null when the range has no blocks.
+/// Every block row dated in range is a plan. A distinct in-range block named by
+/// a `BlockMoved` event is a change; moved ids for deleted or out-of-range
+/// blocks are ignored so they cannot lower survival. Automatic reflow counts as
+/// a change because it writes the same event. `survival` is
+/// `1 - moved / total`, or null when the range has no blocks.
 fn plan_survival(
     blocks: &[Block],
     events: &[Event],
@@ -1144,10 +1145,12 @@ fn plan_survival(
     from: LocalDate,
     to: LocalDate,
 ) -> Value {
-    let total = blocks
+    let in_range: BTreeSet<BlockId> = blocks
         .iter()
         .filter(|block| block.date >= from && block.date <= to)
-        .count();
+        .map(|block| block.id)
+        .collect();
+    let total = in_range.len();
     let mut moved: BTreeSet<BlockId> = BTreeSet::new();
     for event in events {
         if event.kind != EventKind::BlockMoved || !context.in_range(event.at, from, to) {
@@ -1166,7 +1169,9 @@ fn plan_survival(
                     .and_then(Value::as_str)
             })
             .and_then(|text| text.parse::<BlockId>().ok());
-        if let Some(id) = id {
+        if let Some(id) = id
+            && in_range.contains(&id)
+        {
             moved.insert(id);
         }
     }
@@ -1644,21 +1649,20 @@ fn planned_totals(blocks: &[Block], from: LocalDate, to: LocalDate) -> PlannedTo
     totals
 }
 
-/// Counts tasks planned before `from` that are still open and not waiting now.
+/// Counts tasks planned before `from` that are still open as of `to`.
 ///
 /// The plan is reconstructed from `TaskPlanned`, `PlanAccepted`, and
 /// `HeldResolved.after.assignments` events because `Task::block_id` is live
-/// placement only: completing, dropping, delegating, or rolling a task forward
-/// clears it. Any plan event before `from` marks the task; a later unplan or
-/// rollover does not erase the fact that it was planned. The task must still be
-/// open in the current rows: terminal tasks are excluded, and waiting
-/// (delegated) work is excluded because it is not active carryover. A task that
-/// was delegated and then resumed is active again and counts.
+/// placement only. A task is excluded when a `Completed` or `Dropped` event
+/// falls on or before `to`. Delegation is an exit only until a later `Resumed`
+/// event by `to`: a task waiting at `to` is excluded, while a task delegated
+/// and then resumed before `to` is active again and counts. This is history as
+/// of `to`; today's task rows do not change a past report.
 fn carryover_count(
     events: &[Event],
-    tasks: &[Task],
     context: &ToolContext,
     from: LocalDate,
+    to: LocalDate,
 ) -> usize {
     let mut planned: BTreeSet<TaskId> = BTreeSet::new();
     for event in events {
@@ -1677,12 +1681,35 @@ fn carryover_count(
             _ => {}
         }
     }
-    let open: BTreeSet<TaskId> = tasks
+
+    let mut ordered: Vec<&Event> = events
         .iter()
-        .filter(|task| !task.is_terminal() && task.state != State::Waiting)
-        .map(|task| task.id)
+        .filter(|event| context.date_of(event.at) <= to)
         .collect();
-    planned.intersection(&open).count()
+    ordered.sort_by_key(|event| event.at);
+    let mut waiting: BTreeSet<TaskId> = BTreeSet::new();
+    let mut terminal: BTreeSet<TaskId> = BTreeSet::new();
+    for event in ordered {
+        let Some(task) = event.task_id else {
+            continue;
+        };
+        match event.kind {
+            EventKind::Delegated => {
+                waiting.insert(task);
+            }
+            EventKind::Resumed => {
+                waiting.remove(&task);
+            }
+            EventKind::Completed | EventKind::Dropped => {
+                terminal.insert(task);
+            }
+            _ => {}
+        }
+    }
+    planned
+        .difference(&terminal)
+        .filter(|task| !waiting.contains(task))
+        .count()
 }
 
 /// Adds the task ids named by an event's `after.assignments` array.
@@ -1710,13 +1737,27 @@ fn insert_assignment_ids(event: &Event, planned: &mut BTreeSet<TaskId>) {
 ///
 /// Intervals come from `Started`, `Resumed`, `Delegated`, `Completed`, and
 /// `Dropped` events: a start opens an interval, a delegation or terminal event
-/// closes it, and a resume opens a new one. The waiting gap between a
-/// delegation and a resume is therefore never counted. Open intervals run
-/// through the range end. Intervals are clipped to the range and swept with
-/// end-before-start ties so touching intervals never overlap.
-fn wip_peak(events: &[Event], context: &ToolContext, from: LocalDate, to: LocalDate) -> usize {
+/// closes it, and a resume opens a new one only when its snapshot says the task
+/// had started. The waiting gap between delegation and resume is therefore
+/// never counted. A task that is currently active with `started_at` set was
+/// restored by undo, so its historical terminal events are ignored and the last
+/// stint stays open through the range end. Open intervals are clipped to the
+/// range, and end-before-start ties keep touching intervals separate.
+fn wip_peak(
+    events: &[Event],
+    tasks: &[Task],
+    context: &ToolContext,
+    from: LocalDate,
+    to: LocalDate,
+) -> usize {
     let range_start = context.start_of_day(from);
     let range_end = context.start_of_day(to.saturating_add(1.days()));
+    let restored: HashSet<TaskId> = tasks
+        .iter()
+        .filter(|task| task.state == State::Active && task.started_at.is_some())
+        .map(|task| task.id)
+        .collect();
+
     let mut ordered: Vec<&Event> = events
         .iter()
         .filter(|event| {
@@ -1739,10 +1780,18 @@ fn wip_peak(events: &[Event], context: &ToolContext, from: LocalDate, to: LocalD
             continue;
         };
         match event.kind {
-            EventKind::Started | EventKind::Resumed => {
+            EventKind::Started => {
                 open.entry(task).or_insert(event.at);
             }
+            EventKind::Resumed => {
+                if resumed_was_started(event) {
+                    open.entry(task).or_insert(event.at);
+                }
+            }
             EventKind::Delegated | EventKind::Completed | EventKind::Dropped => {
+                if event.kind != EventKind::Delegated && restored.contains(&task) {
+                    continue;
+                }
                 if let Some(started) = open.remove(&task)
                     && event.at > started
                 {
@@ -1774,6 +1823,15 @@ fn wip_peak(events: &[Event], context: &ToolContext, from: LocalDate, to: LocalD
         peak = peak.max(active);
     }
     usize::try_from(peak).unwrap_or(0)
+}
+
+/// Returns whether a `Resumed` event's after-snapshot records a start.
+fn resumed_was_started(event: &Event) -> bool {
+    event
+        .after
+        .as_ref()
+        .and_then(|value| value.get("started_at"))
+        .is_some_and(|started| !started.is_null())
 }
 
 fn held_action(event: &Event) -> Option<&str> {
@@ -1850,9 +1908,12 @@ fn ensure_private_directory(path: &Path) -> Result<(), ToolError> {
         builder.create(path).map_err(|error| {
             ToolError::new(format!("could not create the audit folder: {error}"))
         })?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
-            ToolError::new(format!("could not secure the audit folder: {error}"))
-        })?;
+        if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o700)) {
+            eprintln!(
+                "tally-mcp: warning: could not secure the audit folder at {}: {error}",
+                path.display()
+            );
+        }
     }
     #[cfg(not(unix))]
     {
@@ -1880,8 +1941,12 @@ fn open_private_audit(path: &Path) -> Result<std::fs::File, ToolError> {
                     path.display()
                 ))
             })?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| ToolError::new(format!("could not secure the audit log: {error}")))?;
+        if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            eprintln!(
+                "tally-mcp: warning: could not secure the audit log at {}: {error}",
+                path.display()
+            );
+        }
         Ok(file)
     }
     #[cfg(not(unix))]
@@ -2534,8 +2599,8 @@ mod tests {
             json!({ "from": "2026-11-02", "to": "2026-11-02" }),
         );
         assert_eq!(
-            during["carryover"], 1,
-            "only the task still open now is carryover"
+            during["carryover"], 2,
+            "the task completed after `to` still counts; the one completed before does not"
         );
         let after = invoke(
             &store,
@@ -2544,7 +2609,7 @@ mod tests {
         );
         assert_eq!(
             after["carryover"], 1,
-            "completed tasks are not carryover regardless of range"
+            "the task completed by `to` is excluded; the open one remains"
         );
     }
 
@@ -2606,6 +2671,15 @@ mod tests {
         let store = TaskStore::open(&dir.path().join("tally.db"), &[5_u8; 32]).unwrap();
         let resumed = TaskId::new();
         let gap = TaskId::new();
+        let mut resumed_event = event(
+            EventKind::Resumed,
+            at(d(2026, 12, 1), 10, 30),
+            Some(resumed),
+            None,
+        );
+        resumed_event.after = Some(json!({
+            "started_at": at(d(2026, 12, 1), 9, 0).to_string(),
+        }));
         for event in [
             event(
                 EventKind::Started,
@@ -2619,12 +2693,7 @@ mod tests {
                 Some(resumed),
                 None,
             ),
-            event(
-                EventKind::Resumed,
-                at(d(2026, 12, 1), 10, 30),
-                Some(resumed),
-                None,
-            ),
+            resumed_event,
             event(
                 EventKind::Completed,
                 at(d(2026, 12, 1), 12, 0),
@@ -2823,6 +2892,143 @@ mod tests {
         );
         assert_eq!(report["follow_up"]["tasks"], 0);
         assert!(report["follow_up"]["median_days"].is_null());
+    }
+
+    #[test]
+    fn wip_peak_keeps_an_undone_task_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[3_u8; 32]).unwrap();
+        let mut restored = active("Undone completion", at(d(2026, 12, 1), 8, 0));
+        restored.started_at = Some(at(d(2026, 12, 1), 9, 0));
+        store.insert(&restored).unwrap();
+        let mut other = active("Second stint", at(d(2026, 12, 1), 8, 0));
+        other.started_at = Some(at(d(2026, 12, 1), 10, 30));
+        other.complete(at(d(2026, 12, 1), 11, 0)).unwrap();
+        store.insert(&other).unwrap();
+
+        for event in [
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 9, 0),
+                Some(restored.id),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 10, 0),
+                Some(restored.id),
+                None,
+            ),
+            event(
+                EventKind::Undone,
+                at(d(2026, 12, 1), 10, 15),
+                Some(restored.id),
+                None,
+            ),
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 10, 30),
+                Some(other.id),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 11, 0),
+                Some(other.id),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-01", "to": "2026-12-01" }),
+        );
+        assert_eq!(
+            report["wip_peak"], 2,
+            "an undone completion keeps its stint open, so it overlaps the later task"
+        );
+    }
+
+    #[test]
+    fn wip_peak_ignores_a_resume_that_never_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[1_u8; 32]).unwrap();
+        let unstarted = TaskId::new();
+        let other = TaskId::new();
+        let mut resumed = event(
+            EventKind::Resumed,
+            at(d(2026, 12, 1), 10, 45),
+            Some(unstarted),
+            None,
+        );
+        resumed.after = Some(json!({ "started_at": null }));
+        for event in [
+            event(
+                EventKind::Delegated,
+                at(d(2026, 12, 1), 10, 0),
+                Some(unstarted),
+                None,
+            ),
+            resumed,
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 10, 30),
+                Some(other),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 11, 0),
+                Some(other),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-01", "to": "2026-12-01" }),
+        );
+        assert_eq!(
+            report["wip_peak"], 1,
+            "resuming never-started work must not open a stint"
+        );
+    }
+
+    #[test]
+    fn survival_ignores_moved_blocks_outside_the_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[2_u8; 32]).unwrap();
+        let block = Block::new(
+            d(2026, 12, 1),
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            at(d(2026, 12, 1), 8, 0),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let mut moved = event(EventKind::BlockMoved, at(d(2026, 12, 1), 15, 0), None, None);
+        moved.after = Some(json!({ "id": BlockId::new().to_string() }));
+        store.append(&moved).unwrap();
+
+        let report = invoke(
+            &store,
+            "diagnostics",
+            json!({ "from": "2026-12-01", "to": "2026-12-01" }),
+        );
+        assert_eq!(report["plan_survival"]["blocks"], 1);
+        assert_eq!(
+            report["plan_survival"]["blocks_moved"], 0,
+            "an out-of-range block id cannot lower survival"
+        );
+        assert_eq!(report["plan_survival"]["survival"], 1.0);
     }
 
     #[test]

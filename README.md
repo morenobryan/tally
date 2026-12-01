@@ -227,7 +227,7 @@ instead of a payload.
 | `list_tasks` | Filtered task summaries (`state`, project, person, priority, kind, due/deadline range) with `limit`/`offset`; future snoozes are hidden unless `include_snoozed: true`; never returns notes. |
 | `get_task` | One full task by ULID; `notes` is omitted unless `include_notes: true`. |
 | `search_tasks` | Case-insensitive title-only substring search; returns id, title, state, and project id, never notes. |
-| `day_report` | Historical planned minutes by kind and project, completion/drop/snooze/held counts, WIP peak, and event-derived carryover for a range. |
+| `day_report` | Historical planned minutes by kind and project, completion/drop/snooze/held counts, WIP peak, and carryover as of the range end from plan/delegation/resume events. |
 | `waiting_report` | Waiting-on ageing by person, including due-today and overdue counts, with each waiting task and days waited. |
 | `project_health` | Per non-archived project: open, overdue, waiting, and stale-active counts, plus days since its latest block. |
 | `completion_history` | Created, completed, and dropped counts for every local date in a range; reopened is not tracked yet. |
@@ -272,8 +272,8 @@ free text:
 
 Every dispatched `tools/call` appends one JSON line to
 `~/Library/Application Support/Tally/mcp-audit.log`, including calls that fail.
-A `tools/call` missing its tool name is rejected as invalid params before
-dispatch and is not audited.
+A `tools/call` missing its tool name, or whose `params` is not an object, is
+rejected as invalid params before dispatch and is not audited.
 
 ```json
 {"at":"2026-12-01T09:15:00Z","tool":"list_tasks","filters":{"state":"waiting","limit":100},"rows":3}
@@ -285,9 +285,10 @@ Errors log `rows: 0`; unknown tool names are logged as `unknown_tool`. The log
 is plain text, append-only, and separate from the encrypted vault. It is
 created `0600` inside the `0700` support folder, and it is not rotated: its
 size grows by one line per call, so delete or rotate it yourself if it becomes
-large. Delete it to clear the trail; the next call recreates it. If a successful
-read cannot be audited, the call becomes a tool error rather than returning
-unaudited data.
+large. If tightening permissions fails, the server writes a warning to stderr
+and keeps the successful result. Delete the log to clear the trail; the next
+call recreates it. If a successful read cannot be audited, the call becomes a
+tool error rather than returning unaudited data.
 
 ### Keychain access and ad-hoc builds
 

@@ -260,11 +260,12 @@ range that covers it; otherwise query today.
       Start one task and query: at least 1. Start a second: at least 2. Delegate
       one and leave it waiting: it does not count in the waiting gap. Resume it:
       only the new active interval counts, never the gap.
-- [ ] `carryover` counts tasks planned before `from` that are still open now
-      and not waiting. Plan a task today, then query a range starting tomorrow
-      while it is unfinished: carryover includes it. Complete or drop it: it is
-      excluded. Delegate it: waiting work is excluded. Delegate then resume it:
-      it counts again. A held-lane accepted plan also carries over.
+- [ ] `carryover` counts tasks planned before `from` that are still open as of
+      `to`. Plan a task today, then query a range starting tomorrow while it is
+      unfinished: carryover includes it. Complete or drop it by `to`: excluded.
+      Complete it after `to`: the earlier report still counts it. Delegate it by
+      `to`: waiting work is excluded. Delegate then resume it by `to`: it counts
+      again. A held-lane accepted plan also carries over.
 - [ ] An empty range (for example a future week with no data) returns zeroed
       planned minutes, zeroed counts, `wip_peak` 0, and `carryover` 0, not an
       error.
@@ -328,10 +329,10 @@ range that covers it; otherwise query today.
       `variance_min` is actual minus estimate. Compare with the seed's started
       and completed tasks.
 - [ ] `plan_survival.blocks` counts block rows dated in range;
-      `blocks_moved` counts distinct block ids named by `BlockMoved` events in
-      range, including automatic reflow. `survival` is `1 - moved / blocks`,
-      or `null` when there are no blocks. Match the move actions recorded while
-      seeding.
+      `blocks_moved` counts distinct in-range block ids named by `BlockMoved`
+      events, including automatic reflow. Deleted or out-of-range block ids are
+      ignored. `survival` is `1 - moved / blocks`, or `null` when there are no
+      blocks. Match the move actions recorded while seeding.
 - [ ] `interruptions` counts held arrivals and resolutions and splits
       `defer`/`swap`/`dismiss` as raw counts; there is no rate.
 - [ ] `follow_up.median_days` and `follow_up.tasks` reflect delegation→completion
@@ -582,6 +583,7 @@ MCP transport (`tally-mcp`):
 MCP tools and reports (`tally-mcp`):
 
 - `list_tasks_filters_and_paginates_without_notes`
+- `list_tasks_hides_future_snoozes_unless_asked`
 - `get_task_withholds_notes_unless_asked`
 - `search_matches_titles_only_and_returns_a_small_shape`
 - `day_report_aggregates_blocks_events_and_carryover`
@@ -589,15 +591,24 @@ MCP tools and reports (`tally-mcp`):
 - `carryover_is_reconstructed_from_plan_events`
 - `carryover_includes_held_resolved_assignments`
 - `carryover_excludes_delegated_work`
-- `wip_peak_ignores_delegated_work`
+- `carryover_counts_a_resumed_task_again`
+- `wip_peak_uses_events_and_ends_at_delegation`
+- `wip_peak_does_not_count_the_waiting_gap_after_resume`
+- `wip_peak_keeps_an_undone_task_open`
+- `wip_peak_ignores_a_resume_that_never_started`
+- `an_undone_completion_disappears_from_terminal_counts`
+- `follow_up_skips_a_pair_with_a_resume_between`
 - `waiting_report_groups_people_and_ages_chases`
 - `project_health_counts_and_block_recency`
 - `completion_history_reports_each_date_in_the_range`
 - `diagnostics_reports_shares_survival_interruptions_and_latency`
+- `survival_ignores_moved_blocks_outside_the_range`
 - `range_cap_counts_inclusive_dates`
 - `waiting_report_caps_items_and_flags_truncation`
 - `project_health_caps_the_project_list`
 - `report_dates_use_the_local_zone_across_midnight`
+- `start_of_day_uses_the_first_valid_instant_in_a_dst_gap`
+- `audit_files_and_folders_are_owner_only`
 - `malformed_arguments_are_tool_errors_and_do_not_crash`
 - `audit_lines_record_metadata_but_never_task_text`
 - `payload_shapes_are_snapshotted`
