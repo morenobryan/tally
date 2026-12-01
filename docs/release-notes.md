@@ -38,6 +38,13 @@ launch-to-interactive measurement also remains unrun (see
   real inline composer with caret, selection, and IME, hover/pressed states
   throughout, the wordmark beside the traffic lights, and a `?` keyboard sheet.
   Schema v6.
+- **v7 — Task details.** Right-click a task and choose **Open details…** for a
+  560 px modal that edits title, multiline notes, due date, deadline, project,
+  section, priority, and (for inbox/active tasks) delegation. Save is one
+  undoable `EditTask`; an unchanged save writes nothing; dates accept `today`,
+  `tomorrow`, a weekday, or `YYYY-MM-DD`. Editing to P1 or a near deadline can
+  enter the held lane. No schema change. See the
+  [QA checklist](qa/v7-checklist.md).
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
@@ -66,6 +73,8 @@ is not the startup acceptance build.
 
 ## Known limitations
 
+- **Task details notes have no mouse drag-selection** and no markdown
+  rendering yet; notes are plain text.
 - **Backup is local and manual.** One timestamped file per action, no schedule,
   retention, rotation, or in-app restore; the backup never includes the
   Keychain key, and Tally has no key export. A concurrent reader or writer can

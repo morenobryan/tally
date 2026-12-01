@@ -1,6 +1,6 @@
 # Tally task details — design
 
-Status: approved in conversation, 2026-12-01.
+Status: approved in conversation, 2026-12-01; implemented on feature/task-details.
 Queue position: item 2 of the post-v6 queue (after task right-click actions).
 
 ## Intent
