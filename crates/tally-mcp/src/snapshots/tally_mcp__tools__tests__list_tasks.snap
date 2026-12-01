@@ -1,0 +1,41 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "snap(\"list_tasks\", json!({ \"limit\": 1 }))"
+---
+{
+  "count": 1,
+  "filters": {
+    "from": null,
+    "kind": null,
+    "limit": 1,
+    "offset": 0,
+    "person_id": null,
+    "priority": null,
+    "project_id": null,
+    "state": null,
+    "to": null
+  },
+  "generated_at": "[timestamp]",
+  "limit": 1,
+  "offset": 0,
+  "tasks": [
+    {
+      "assignee_id": null,
+      "block_id": null,
+      "chase_on": null,
+      "created_at": "2026-11-10T09:00:00Z",
+      "deadline_on": null,
+      "due_on": "2026-11-20",
+      "estimate_min": 20,
+      "id": "[id]",
+      "kind": "admin",
+      "priority": 4,
+      "project_id": "[id]",
+      "section_id": null,
+      "state": "active",
+      "title": "Overdue invoice",
+      "updated_at": "2026-11-10T09:00:00Z"
+    }
+  ],
+  "total": 12
+}

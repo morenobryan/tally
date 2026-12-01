@@ -1,0 +1,29 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "invoke(\"project_health\", json!({}))"
+---
+{
+  "filters": {},
+  "generated_at": "[timestamp]",
+  "projects": [
+    {
+      "days_since_block": null,
+      "open": 2,
+      "overdue": 1,
+      "project_id": "[id]",
+      "project_name": "Home",
+      "stale_active": 0,
+      "waiting": 1
+    },
+    {
+      "days_since_block": 2,
+      "open": 4,
+      "overdue": 2,
+      "project_id": "[id]",
+      "project_name": "Work",
+      "stale_active": 2,
+      "waiting": 2
+    }
+  ],
+  "truncated": false
+}

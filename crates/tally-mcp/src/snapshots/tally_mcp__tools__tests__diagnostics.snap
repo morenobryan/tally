@@ -1,0 +1,43 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "invoke(\"diagnostics\", json!({ \"from\": \"2026-12-01\", \"to\": \"2026-12-07\" }))"
+---
+{
+  "estimate_vs_actual": {
+    "actual_min": 180.0,
+    "estimate_min": 90,
+    "tasks": 2,
+    "variance_min": 90.0
+  },
+  "filters": {
+    "from": "2026-12-01",
+    "to": "2026-12-07"
+  },
+  "follow_up": {
+    "median_days": 2.02,
+    "tasks": 1
+  },
+  "generated_at": "[timestamp]",
+  "interruptions": {
+    "defer": 1,
+    "dismiss": 1,
+    "held_arrived": 1,
+    "held_resolved": 3,
+    "rate": 1.0,
+    "swap": 1
+  },
+  "plan_survival": {
+    "blocks_moved": 1,
+    "plan_accepted": 2,
+    "survival": 0.6667
+  },
+  "planned": {
+    "admin_min": 0,
+    "admin_share": 0.0,
+    "deep_min": 120,
+    "deep_share": 0.6667,
+    "reactive_min": 60,
+    "reactive_share": 0.3333,
+    "total_min": 180
+  }
+}

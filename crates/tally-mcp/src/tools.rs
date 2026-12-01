@@ -5,7 +5,7 @@
 //! here writes to the database. The only write is the append-only audit line,
 //! which records the tool, filters, and row count — never a title or notes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -16,8 +16,8 @@ use jiff::ToSpan as _;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tally_core::{
-    Block, BlockId, Clock, Event, EventKind, Kind, LocalDate, PersonId, Priority, ProjectId, State,
-    SystemClock, Task, TaskId, Timestamp,
+    Block, BlockKind, Clock, Event, EventKind, Kind, LocalDate, PersonId, Priority, ProjectId,
+    State, SystemClock, Task, TaskId, Timestamp,
 };
 use tally_store::{StoreError, TaskStore};
 
@@ -25,6 +25,24 @@ use tally_store::{StoreError, TaskStore};
 pub const MAX_LIMIT: usize = 500;
 /// Default row count for list-shaped tools.
 pub const DEFAULT_LIMIT: usize = 100;
+/// Longest date range a report or filtered list accepts.
+pub const MAX_RANGE_DAYS: i64 = 366;
+/// Cap for unbounded report collections such as waiting items and projects.
+pub const REPORT_ROW_CAP: usize = 500;
+/// Active, unstarted tasks older than this many days are stale.
+pub const STALE_ACTIVE_DAYS: i64 = 14;
+
+/// The tools this server implements, in `tools/list` order.
+pub const TOOL_NAMES: [&str; 8] = [
+    "list_tasks",
+    "get_task",
+    "search_tasks",
+    "day_report",
+    "waiting_report",
+    "project_health",
+    "completion_history",
+    "diagnostics",
+];
 
 /// A malformed tool argument or a failed read, rendered as an MCP tool error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +126,14 @@ impl ToolContext {
         let date = self.date_of(at);
         date >= from && date <= to
     }
+
+    /// Returns local midnight at the start of `date`.
+    #[must_use]
+    pub fn start_of_day(&self, date: LocalDate) -> Timestamp {
+        date.at(0, 0, 0, 0)
+            .to_zoned_datetime(self.zone.clone())
+            .map_or(self.now, |zoned| zoned.timestamp())
+    }
 }
 
 /// A normalized tool result plus what the audit line needs.
@@ -118,7 +144,7 @@ pub struct ToolOutcome {
     /// Number of records the call returned.
     pub rows: usize,
     /// Filters with only validated values, safe to append to the audit log.
-    pub filters: Value,
+    pub audit_filters: Value,
 }
 
 /// The read-only tool dispatcher.
@@ -172,9 +198,14 @@ impl<'a> ToolService<'a> {
         let outcome = self.invoke(name, arguments, context);
         let (filters, rows) = outcome.as_ref().map_or_else(
             |_| (audit_filters(name, arguments), 0),
-            |outcome| (outcome.filters.clone(), outcome.rows),
+            |outcome| (outcome.audit_filters.clone(), outcome.rows),
         );
-        let audit = self.append_audit(name, &filters, rows, context);
+        let audit_tool = if TOOL_NAMES.contains(&name) {
+            name
+        } else {
+            "unknown_tool"
+        };
+        let audit = self.append_audit(audit_tool, &filters, rows, context);
         match outcome {
             Ok(outcome) => match audit {
                 Ok(()) => tool_success(&outcome.payload),
@@ -241,10 +272,11 @@ impl<'a> ToolService<'a> {
             .map(|task| task_summary(task))
             .collect();
         let rows = page.len();
+        let filters = query.filters_json();
         Ok(ToolOutcome {
             payload: json!({
                 "generated_at": context.now.to_string(),
-                "filters": query.filters_json(),
+                "filters": filters,
                 "total": total,
                 "count": rows,
                 "offset": query.offset,
@@ -252,12 +284,13 @@ impl<'a> ToolService<'a> {
                 "tasks": page,
             }),
             rows,
-            filters: query.filters_json(),
+            audit_filters: filters,
         })
     }
 
     fn get_task(&self, arguments: &Value, context: &ToolContext) -> Result<ToolOutcome, ToolError> {
         let object = arguments_object(arguments)?;
+        reject_unknown_keys(object, &["id", "include_notes"])?;
         let id: TaskId = required_id(object, "id")?;
         let include_notes = optional_bool(object, "include_notes")?;
         let filters = json!({ "id": id.to_string(), "include_notes": include_notes });
@@ -272,7 +305,7 @@ impl<'a> ToolService<'a> {
                 "task": task_full(&task, include_notes),
             }),
             rows: 1,
-            filters,
+            audit_filters: filters,
         })
     }
 
@@ -282,6 +315,7 @@ impl<'a> ToolService<'a> {
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
         let object = arguments_object(arguments)?;
+        reject_unknown_keys(object, &["query", "limit"])?;
         let query = optional_str(object, "query")?
             .map(str::trim)
             .filter(|query| !query.is_empty())
@@ -303,7 +337,8 @@ impl<'a> ToolService<'a> {
             })
             .collect();
         let rows = matches.len();
-        let filters = json!({ "query_length": query.chars().count(), "limit": limit });
+        let filters = json!({ "query": query, "limit": limit });
+        let audit = json!({ "query_length": query.chars().count(), "limit": limit });
         Ok(ToolOutcome {
             payload: json!({
                 "generated_at": context.now.to_string(),
@@ -313,7 +348,7 @@ impl<'a> ToolService<'a> {
                 "matches": matches,
             }),
             rows,
-            filters,
+            audit_filters: audit,
         })
     }
 
@@ -326,7 +361,7 @@ impl<'a> ToolService<'a> {
         let tasks = self.store.all()?;
         let blocks = self.store.all_blocks()?;
         let events = self.store.events()?;
-        let planned = planned_totals(&blocks, &tasks, from, to);
+        let planned = planned_totals(&blocks, from, to);
 
         let mut completed = 0_usize;
         let mut dropped = 0_usize;
@@ -345,17 +380,8 @@ impl<'a> ToolService<'a> {
             }
         }
 
-        let by_id: HashMap<BlockId, &Block> =
-            blocks.iter().map(|block| (block.id, block)).collect();
-        let carryover = tasks
-            .iter()
-            .filter(|task| task.state == State::Active)
-            .filter(|task| {
-                task.block_id
-                    .and_then(|id| by_id.get(&id))
-                    .is_some_and(|block| block.date < from)
-            })
-            .count();
+        let carryover = carryover_count(&events, context, from, to);
+        let wip_peak = wip_peak(&tasks, context, from, to);
 
         let filters = json!({ "from": from.to_string(), "to": to.to_string() });
         Ok(ToolOutcome {
@@ -369,10 +395,11 @@ impl<'a> ToolService<'a> {
                     "snoozed": snoozed,
                     "held_resolved": held_resolved,
                 },
+                "wip_peak": wip_peak,
                 "carryover": carryover,
             }),
             rows: 1,
-            filters,
+            audit_filters: filters,
         })
     }
 
@@ -381,7 +408,8 @@ impl<'a> ToolService<'a> {
         arguments: &Value,
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
-        let _ = arguments_object(arguments)?;
+        let object = arguments_object(arguments)?;
+        reject_unknown_keys(object, &[])?;
         let tasks = self.store.all()?;
         let persons = self.store.all_persons()?;
         let names: HashMap<PersonId, String> = persons
@@ -399,7 +427,6 @@ impl<'a> ToolService<'a> {
                 .get(&person_id)
                 .cloned()
                 .unwrap_or_else(|| "unknown".to_owned());
-            let due = task.chase_on.is_some_and(|chase| chase <= context.today);
             let days_waiting = task
                 .delegated_at
                 .map(|at| context.days_waiting(context.date_of(at)));
@@ -407,10 +434,13 @@ impl<'a> ToolService<'a> {
                 .entry(person_id.to_string())
                 .or_insert_with(|| PersonGroup::new(person_id.to_string(), person_name.clone()));
             group.count += 1;
-            if due {
-                group.due_count += 1;
-            }
             if let Some(chase) = task.chase_on {
+                if chase < context.today {
+                    group.overdue += 1;
+                } else if chase == context.today {
+                    group.due_today += 1;
+                }
+                group.due_count = group.due_today + group.overdue;
                 group.oldest_chase = Some(group.oldest_chase.map_or(chase, |old| old.min(chase)));
             }
             items.push((
@@ -427,6 +457,8 @@ impl<'a> ToolService<'a> {
             ));
         }
         items.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        let truncated = items.len() > REPORT_ROW_CAP;
+        items.truncate(REPORT_ROW_CAP);
 
         let mut by_person: Vec<PersonGroup> = groups.into_values().collect();
         by_person.sort_by(|left, right| {
@@ -444,6 +476,8 @@ impl<'a> ToolService<'a> {
                     "person_name": group.name,
                     "count": group.count,
                     "due_count": group.due_count,
+                    "due_today": group.due_today,
+                    "overdue": group.overdue,
                     "oldest_chase": group.oldest_chase.map(|date| date.to_string()),
                 })
             })
@@ -454,11 +488,12 @@ impl<'a> ToolService<'a> {
             payload: json!({
                 "generated_at": context.now.to_string(),
                 "filters": filters,
+                "truncated": truncated,
                 "by_person": person_rows,
                 "items": item_rows,
             }),
             rows,
-            filters,
+            audit_filters: filters,
         })
     }
 
@@ -467,7 +502,8 @@ impl<'a> ToolService<'a> {
         arguments: &Value,
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
-        let _ = arguments_object(arguments)?;
+        let object = arguments_object(arguments)?;
+        reject_unknown_keys(object, &[])?;
         let projects = self.store.all_projects()?;
         let tasks = self.store.all()?;
         let blocks = self.store.all_blocks()?;
@@ -479,7 +515,16 @@ impl<'a> ToolService<'a> {
             };
             let entry = counts.entry(project).or_default();
             match task.state {
-                State::Inbox | State::Active => entry.open += 1,
+                State::Inbox => entry.open += 1,
+                State::Active => {
+                    entry.open += 1;
+                    if task.started_at.is_none() {
+                        let age = task.activated_at.unwrap_or(task.created_at);
+                        if context.days_waiting(context.date_of(age)) > STALE_ACTIVE_DAYS {
+                            entry.stale_active += 1;
+                        }
+                    }
+                }
                 State::Waiting => entry.waiting += 1,
                 State::Done | State::Dropped => {}
             }
@@ -517,6 +562,7 @@ impl<'a> ToolService<'a> {
                     "open": counts.open,
                     "overdue": counts.overdue,
                     "waiting": counts.waiting,
+                    "stale_active": counts.stale_active,
                     "days_since_block": days_since_block,
                 })
             })
@@ -535,16 +581,19 @@ impl<'a> ToolService<'a> {
                 .cmp(&right_name.to_lowercase())
                 .then_with(|| order_key(left).cmp(order_key(right)))
         });
+        let truncated = rows.len() > REPORT_ROW_CAP;
+        rows.truncate(REPORT_ROW_CAP);
         let rows_count = rows.len();
         let filters = json!({});
         Ok(ToolOutcome {
             payload: json!({
                 "generated_at": context.now.to_string(),
                 "filters": filters,
+                "truncated": truncated,
                 "projects": rows,
             }),
             rows: rows_count,
-            filters,
+            audit_filters: filters,
         })
     }
 
@@ -588,6 +637,9 @@ impl<'a> ToolService<'a> {
         let mut created_total = 0_usize;
         let mut completed_total = 0_usize;
         let mut dropped_total = 0_usize;
+        // `reopened` is deliberately absent: the domain has no reopen command
+        // or event yet, so inventing a count would be a lie. See the v4 ledger
+        // ruling R9 for the deferral.
         let rows: Vec<Value> = days
             .iter()
             .map(|(date, counts)| {
@@ -616,7 +668,7 @@ impl<'a> ToolService<'a> {
                 },
             }),
             rows: rows_count,
-            filters,
+            audit_filters: filters,
         })
     }
 
@@ -629,7 +681,7 @@ impl<'a> ToolService<'a> {
         let tasks = self.store.all()?;
         let blocks = self.store.all_blocks()?;
         let events = self.store.events()?;
-        let planned = planned_totals(&blocks, &tasks, from, to);
+        let planned = planned_totals(&blocks, from, to);
         let measured = estimate_actual(&tasks, context, from, to);
         let counts = diagnostic_counts(&events, context, from, to);
         let latencies = follow_up_latencies(&events, &tasks, context, from, to);
@@ -646,8 +698,9 @@ impl<'a> ToolService<'a> {
                     "deep_min": planned.deep,
                     "reactive_min": planned.reactive,
                     "admin_min": planned.admin,
-                    "deep_share": share(planned.deep, total_planned).map_or(0.0, round4),
-                    "reactive_share": share(planned.reactive, total_planned).map_or(0.0, round4),
+                    "deep_share": optional_ratio(planned.deep, total_planned),
+                    "reactive_share": optional_ratio(planned.reactive, total_planned),
+                    "admin_share": optional_ratio(planned.admin, total_planned),
                 },
                 "estimate_vs_actual": {
                     "tasks": measured.tasks,
@@ -677,7 +730,7 @@ impl<'a> ToolService<'a> {
                 },
             }),
             rows: 1,
-            filters,
+            audit_filters: filters,
         })
     }
 }
@@ -698,12 +751,24 @@ struct ListQuery {
 
 impl ListQuery {
     fn parse(object: &Map<String, Value>) -> Result<Self, ToolError> {
+        reject_unknown_keys(
+            object,
+            &[
+                "state",
+                "project_id",
+                "person_id",
+                "priority",
+                "kind",
+                "from",
+                "to",
+                "limit",
+                "offset",
+            ],
+        )?;
         let from = optional_date(object, "from")?;
         let to = optional_date(object, "to")?;
-        if let (Some(from), Some(to)) = (from, to)
-            && from > to
-        {
-            return Err(ToolError::new("from must not be after to"));
+        if let (Some(from), Some(to)) = (from, to) {
+            validate_range(from, to)?;
         }
         let state = optional_str(object, "state")?
             .map(|text| {
@@ -792,7 +857,11 @@ impl ListQuery {
     }
 }
 
-/// Planned minutes for the blocks in one date range, grouped two ways.
+/// Planned minutes from the block rows in one date range.
+///
+/// Completion, dropping, delegation, and rollover clear `Task::block_id`, so
+/// task placement cannot describe a past day. The block row keeps its
+/// duration, kind, and project and is the historical source of truth.
 #[derive(Debug, Default)]
 struct PlannedTotals {
     total: u32,
@@ -803,12 +872,12 @@ struct PlannedTotals {
 }
 
 impl PlannedTotals {
-    fn add(&mut self, kind: Kind, project: Option<ProjectId>, minutes: u32) {
+    fn add(&mut self, kind: BlockKind, project: Option<ProjectId>, minutes: u32) {
         self.total = self.total.saturating_add(minutes);
         match kind {
-            Kind::Deep => self.deep = self.deep.saturating_add(minutes),
-            Kind::Reactive => self.reactive = self.reactive.saturating_add(minutes),
-            Kind::Admin => self.admin = self.admin.saturating_add(minutes),
+            BlockKind::Deep => self.deep = self.deep.saturating_add(minutes),
+            BlockKind::Reactive => self.reactive = self.reactive.saturating_add(minutes),
+            BlockKind::Admin => self.admin = self.admin.saturating_add(minutes),
         }
         let entry = self
             .by_project
@@ -840,12 +909,13 @@ impl PlannedTotals {
     }
 }
 
-/// Open, overdue, and waiting counts for one project.
+/// Open, overdue, waiting, and stale counts for one project.
 #[derive(Debug, Clone, Copy, Default)]
 struct HealthCounts {
     open: usize,
     overdue: usize,
     waiting: usize,
+    stale_active: usize,
 }
 
 /// Waiting tasks for one person.
@@ -855,6 +925,8 @@ struct PersonGroup {
     name: String,
     count: usize,
     due_count: usize,
+    due_today: usize,
+    overdue: usize,
     oldest_chase: Option<LocalDate>,
 }
 
@@ -865,6 +937,8 @@ impl PersonGroup {
             name,
             count: 0,
             due_count: 0,
+            due_today: 0,
+            overdue: 0,
             oldest_chase: None,
         }
     }
@@ -1080,27 +1154,27 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool_definition(
             "day_report",
-            "Planned minutes, completion counts, held resolutions, and carryover for a date range.",
+            "Historical planned minutes from block rows, completion counts, WIP peak, and event-derived carryover for a date range.",
             &range_schema(),
         ),
         tool_definition(
             "waiting_report",
-            "Waiting-on ageing by person, with each waiting task and days waited.",
+            "Waiting-on ageing by person (due today and overdue), with each waiting task and days waited.",
             &empty_schema(),
         ),
         tool_definition(
             "project_health",
-            "Open, overdue, and waiting counts plus days since each project's latest block.",
+            "Open, overdue, waiting, and stale-active counts plus days since each project's latest block.",
             &empty_schema(),
         ),
         tool_definition(
             "completion_history",
-            "Created, completed, and dropped counts for every local date in a range.",
+            "Created, completed, and dropped counts for every local date in a range. Reopened is not tracked yet.",
             &range_schema(),
         ),
         tool_definition(
             "diagnostics",
-            "Deep/reactive share, estimate versus actual, plan survival, interruptions, and follow-up latency.",
+            "Deep/reactive/admin planned shares, estimate versus actual, plan survival, interruptions, and follow-up latency.",
             &range_schema(),
         ),
     ]
@@ -1168,12 +1242,15 @@ fn audit_filters(name: &str, arguments: &Value) -> Value {
             {
                 filters.insert(String::from("kind"), json!(kind_name(kind)));
             }
-            for key in ["project_id", "person_id"] {
-                if let Some(text) = optional_str(object, key).ok().flatten()
-                    && text.parse::<tally_core::ProjectId>().is_ok()
-                {
-                    filters.insert(key.to_owned(), json!(text));
-                }
+            if let Some(text) = optional_str(object, "project_id").ok().flatten()
+                && text.parse::<ProjectId>().is_ok()
+            {
+                filters.insert(String::from("project_id"), json!(text));
+            }
+            if let Some(text) = optional_str(object, "person_id").ok().flatten()
+                && text.parse::<PersonId>().is_ok()
+            {
+                filters.insert(String::from("person_id"), json!(text));
             }
             if let Some(priority) = optional_u64(object, "priority").ok().flatten() {
                 filters.insert(String::from("priority"), json!(priority));
@@ -1330,12 +1407,33 @@ fn parse_offset(object: &Map<String, Value>) -> Result<usize, ToolError> {
 
 fn required_range(arguments: &Value) -> Result<(LocalDate, LocalDate), ToolError> {
     let object = arguments_object(arguments)?;
+    reject_unknown_keys(object, &["from", "to"])?;
     let from = optional_date(object, "from")?.ok_or_else(|| ToolError::new("from is required"))?;
     let to = optional_date(object, "to")?.ok_or_else(|| ToolError::new("to is required"))?;
+    validate_range(from, to)?;
+    Ok((from, to))
+}
+
+fn validate_range(from: LocalDate, to: LocalDate) -> Result<(), ToolError> {
     if from > to {
         return Err(ToolError::new("from must not be after to"));
     }
-    Ok((from, to))
+    let days = to.since(from).map_or(0, |span| i64::from(span.get_days()));
+    if days > MAX_RANGE_DAYS {
+        return Err(ToolError::new(format!(
+            "date range must be {MAX_RANGE_DAYS} days or less"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ToolError> {
+    for key in object.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(ToolError::new(format!("unknown argument: {key}")));
+        }
+    }
+    Ok(())
 }
 
 fn parse_state(text: &str) -> Option<State> {
@@ -1434,24 +1532,107 @@ fn estimate_of(task: &Task) -> u32 {
     )
 }
 
-fn planned_totals(
-    blocks: &[Block],
-    tasks: &[Task],
-    from: LocalDate,
-    to: LocalDate,
-) -> PlannedTotals {
-    let by_id: HashMap<BlockId, &Block> = blocks.iter().map(|block| (block.id, block)).collect();
+fn planned_totals(blocks: &[Block], from: LocalDate, to: LocalDate) -> PlannedTotals {
     let mut totals = PlannedTotals::default();
-    for task in tasks {
-        let Some(block) = task.block_id.and_then(|id| by_id.get(&id)) else {
-            continue;
-        };
+    for block in blocks {
         if block.date < from || block.date > to {
             continue;
         }
-        totals.add(task.kind, task.project_id, estimate_of(task));
+        totals.add(
+            block.kind,
+            block.project_id,
+            u32::from(block.duration_min()),
+        );
     }
     totals
+}
+
+/// Counts tasks planned before `from` that no terminal event has closed by `to`.
+///
+/// The plan is reconstructed from `TaskPlanned` and `PlanAccepted` events
+/// because `Task::block_id` is live placement only: completing, dropping,
+/// delegating, or rolling a task forward clears it. Any plan event before
+/// `from` marks the task; a later unplan or rollover does not erase the fact
+/// that it was planned, because that unfinished work is exactly what carries
+/// over. A task is still open when no `Completed` or `Dropped` event exists on
+/// or before `to`, even if it closed later.
+fn carryover_count(
+    events: &[Event],
+    context: &ToolContext,
+    from: LocalDate,
+    to: LocalDate,
+) -> usize {
+    let mut planned: BTreeSet<TaskId> = BTreeSet::new();
+    let mut terminal: BTreeSet<TaskId> = BTreeSet::new();
+    for event in events {
+        let date = context.date_of(event.at);
+        match event.kind {
+            EventKind::TaskPlanned if date < from => {
+                if let Some(task) = event.task_id {
+                    planned.insert(task);
+                }
+            }
+            EventKind::PlanAccepted if date < from => {
+                let Some(assignments) = event
+                    .after
+                    .as_ref()
+                    .and_then(|value| value.get("assignments"))
+                    .and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                for assignment in assignments {
+                    let task = assignment
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .and_then(|text| text.parse::<TaskId>().ok());
+                    if let Some(task) = task {
+                        planned.insert(task);
+                    }
+                }
+            }
+            EventKind::Completed | EventKind::Dropped if date <= to => {
+                if let Some(task) = event.task_id {
+                    terminal.insert(task);
+                }
+            }
+            _ => {}
+        }
+    }
+    planned.difference(&terminal).count()
+}
+
+/// Returns the peak number of tasks in flight between `from` and `to`.
+///
+/// A task is in flight from `started_at` until `completed_at` or
+/// `dropped_at`; an unfinished task stays in flight through the range end.
+/// Intervals are clipped to the range and swept with end-before-start ties so
+/// touching intervals never overlap.
+fn wip_peak(tasks: &[Task], context: &ToolContext, from: LocalDate, to: LocalDate) -> usize {
+    let range_start = context.start_of_day(from);
+    let range_end = context.start_of_day(to.saturating_add(1.days()));
+    let mut edges: Vec<(Timestamp, i32)> = Vec::new();
+    for task in tasks {
+        let Some(started) = task.started_at else {
+            continue;
+        };
+        let ended = task.completed_at.or(task.dropped_at).unwrap_or(range_end);
+        let start = started.max(range_start);
+        let end = ended.min(range_end);
+        if end <= start {
+            continue;
+        }
+        edges.push((start, 1));
+        edges.push((end, -1));
+    }
+    edges.sort_by_key(|(at, delta)| (*at, *delta));
+    let mut active = 0_i32;
+    let mut peak = 0_i32;
+    for (_, delta) in edges {
+        active += delta;
+        peak = peak.max(active);
+    }
+    usize::try_from(peak).unwrap_or(0)
 }
 
 fn held_action(event: &Event) -> Option<&str> {
@@ -1478,10 +1659,6 @@ fn ratio(part: u32, total: u32) -> Option<f64> {
 
 fn optional_ratio(part: u32, total: u32) -> Value {
     ratio(part, total).map_or(Value::Null, |value| json!(round4(value)))
-}
-
-fn share(part: u32, total: u32) -> Option<f64> {
-    ratio(part, total)
 }
 
 fn median(values: &[f64]) -> Option<f64> {
@@ -1524,7 +1701,7 @@ pub fn audit_path_in(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tally_core::{BlockKind, Flexibility, Person, Project, Section, SectionId};
+    use tally_core::{BlockId, Flexibility, Person, Project, Section, SectionId};
 
     fn d(year: i16, month: i8, day: i8) -> LocalDate {
         jiff::civil::date(year, month, day)
@@ -1780,6 +1957,7 @@ mod tests {
     }
 
     fn seed_events(store: &TaskStore, shipped: TaskId, follow_up: TaskId) {
+        seed_plan_events(store);
         let tasks = store.all().unwrap();
         let find = |title: &str| tasks.iter().find(|task| task.title == title).unwrap().id;
         let inbox = find("Inbox admin");
@@ -1856,6 +2034,35 @@ mod tests {
                 Some(ask),
                 Some("dismiss"),
             ),
+        ];
+        for event in &events {
+            store.append(event).unwrap();
+        }
+    }
+
+    fn seed_plan_events(store: &TaskStore) {
+        let tasks = store.all().unwrap();
+        let carryover = tasks
+            .iter()
+            .find(|task| task.title == "Carryover deep work")
+            .unwrap()
+            .id;
+        let old_block = store
+            .all_blocks()
+            .unwrap()
+            .into_iter()
+            .find(|block| block.date == d(2026, 11, 20))
+            .unwrap()
+            .id;
+        let mut planned_before = event(
+            EventKind::TaskPlanned,
+            at(d(2026, 11, 15), 9, 0),
+            Some(carryover),
+            None,
+        );
+        planned_before.after = Some(json!({ "block_id": old_block.to_string() }));
+        let events = [
+            planned_before,
             event(
                 EventKind::PlanAccepted,
                 at(d(2026, 12, 1), 9, 0),
@@ -1875,6 +2082,12 @@ mod tests {
         }
     }
 
+    fn task_planned(task: TaskId, at: Timestamp, block: Option<BlockId>) -> Event {
+        let mut event = event(EventKind::TaskPlanned, at, Some(task), None);
+        event.after = Some(json!({ "block_id": block.map(|id| id.to_string()) }));
+        event
+    }
+
     fn invoke(store: &TaskStore, name: &str, arguments: impl Into<Value>) -> Value {
         let arguments = arguments.into();
         let service = ToolService::new(store, "unused-mcp-audit.log");
@@ -1882,6 +2095,231 @@ mod tests {
             .invoke(name, &arguments, &context())
             .unwrap()
             .payload
+    }
+
+    /// Replaces random ULIDs with a stable placeholder and sorts keys so
+    /// snapshots do not depend on whether `serde_json/preserve_order` is on.
+    fn redact_ids(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                let mut entries: Vec<(String, Value)> =
+                    std::mem::take(object).into_iter().collect();
+                for (key, child) in &mut entries {
+                    if matches!(
+                        key.as_str(),
+                        "id" | "project_id"
+                            | "person_id"
+                            | "section_id"
+                            | "block_id"
+                            | "assignee_id"
+                    ) && child.is_string()
+                    {
+                        *child = json!("[id]");
+                    } else {
+                        redact_ids(child);
+                    }
+                }
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                for (key, child) in entries {
+                    object.insert(key, child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    redact_ids(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn lifecycle_store() -> (
+        tempfile::TempDir,
+        TaskStore,
+        ProjectId,
+        BlockId,
+        BlockId,
+        BlockId,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[4_u8; 32]).unwrap();
+        let now = at(d(2026, 11, 1), 8, 0);
+        let project = Project::new("Work", now).unwrap();
+        store.insert_project(&project).unwrap();
+        let mut deep = Block::new(
+            d(2026, 11, 1),
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            now,
+        )
+        .unwrap();
+        deep.project_id = Some(project.id);
+        store.insert_block(&deep).unwrap();
+        let mut reactive = Block::new(
+            d(2026, 11, 1),
+            780,
+            810,
+            BlockKind::Reactive,
+            Flexibility::Flexible,
+            now,
+        )
+        .unwrap();
+        reactive.project_id = Some(project.id);
+        store.insert_block(&reactive).unwrap();
+        let tomorrow = Block::new(
+            d(2026, 11, 2),
+            540,
+            585,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            now,
+        )
+        .unwrap();
+        store.insert_block(&tomorrow).unwrap();
+        (dir, store, project.id, deep.id, reactive.id, tomorrow.id)
+    }
+
+    #[test]
+    fn historical_minutes_survive_completion_and_rollover() {
+        let (_dir, mut store, project, deep, _reactive, tomorrow) = lifecycle_store();
+
+        let mut finished = active("Finish me", at(d(2026, 11, 1), 8, 0));
+        finished.project_id = Some(project);
+        finished.plan(Some(deep), Some(0), at(d(2026, 11, 1), 8, 0));
+        store.insert(&finished).unwrap();
+        let mut rolled = active("Roll me over", at(d(2026, 11, 1), 8, 5));
+        rolled.project_id = Some(project);
+        rolled.plan(Some(deep), Some(1), at(d(2026, 11, 1), 8, 5));
+        store.insert(&rolled).unwrap();
+        rolled.plan(Some(tomorrow), Some(0), at(d(2026, 11, 2), 8, 0));
+        store.update(&rolled).unwrap();
+        finished.complete(at(d(2026, 11, 2), 10, 0)).unwrap();
+        store.update(&finished).unwrap();
+
+        for (task, day, block) in [
+            (finished.id, d(2026, 11, 1), deep),
+            (rolled.id, d(2026, 11, 1), deep),
+            (rolled.id, d(2026, 11, 2), tomorrow),
+        ] {
+            store
+                .append(&task_planned(task, at(day, 8, 0), Some(block)))
+                .unwrap();
+        }
+        store
+            .append(&event(
+                EventKind::Completed,
+                at(d(2026, 11, 2), 10, 0),
+                Some(finished.id),
+                None,
+            ))
+            .unwrap();
+
+        let past = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-01", "to": "2026-11-01" }),
+        );
+        assert_eq!(past["planned_minutes"]["total"], 90);
+        assert_eq!(past["planned_minutes"]["by_kind"]["deep"], 60);
+        assert_eq!(past["planned_minutes"]["by_kind"]["reactive"], 30);
+
+        let shares = invoke(
+            &store,
+            "diagnostics",
+            json!({ "from": "2026-11-01", "to": "2026-11-01" }),
+        );
+        assert_eq!(shares["planned"]["deep_share"], 0.6667);
+        assert_eq!(shares["planned"]["reactive_share"], 0.3333);
+
+        let rollover_day = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-02", "to": "2026-11-02" }),
+        );
+        assert_eq!(rollover_day["planned_minutes"]["total"], 45);
+        assert_eq!(
+            rollover_day["carryover"], 1,
+            "the rolled-over task was planned before the day and is still open"
+        );
+    }
+
+    #[test]
+    fn carryover_is_reconstructed_from_plan_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[3_u8; 32]).unwrap();
+        let now = at(d(2026, 11, 1), 8, 0);
+        let project = Project::new("Work", now).unwrap();
+        store.insert_project(&project).unwrap();
+        let block = Block::new(
+            d(2026, 11, 1),
+            540,
+            600,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            now,
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+
+        let mut open = active("Still open", at(d(2026, 11, 1), 8, 0));
+        open.project_id = Some(project.id);
+        open.plan(Some(block.id), Some(0), at(d(2026, 11, 1), 8, 0));
+        store.insert(&open).unwrap();
+        let mut closed = active("Closed early", at(d(2026, 11, 1), 8, 5));
+        closed.project_id = Some(project.id);
+        closed.plan(Some(block.id), Some(1), at(d(2026, 11, 1), 8, 5));
+        store.insert(&closed).unwrap();
+        let mut late = active("Closed later", at(d(2026, 11, 1), 8, 10));
+        late.project_id = Some(project.id);
+        late.plan(Some(block.id), Some(2), at(d(2026, 11, 1), 8, 10));
+        store.insert(&late).unwrap();
+
+        for task in [&open, &closed, &late] {
+            store
+                .append(&task_planned(
+                    task.id,
+                    at(d(2026, 11, 1), 8, 0),
+                    Some(block.id),
+                ))
+                .unwrap();
+        }
+        store
+            .append(&event(
+                EventKind::Completed,
+                at(d(2026, 11, 1), 12, 0),
+                Some(closed.id),
+                None,
+            ))
+            .unwrap();
+        store
+            .append(&event(
+                EventKind::Completed,
+                at(d(2026, 11, 3), 12, 0),
+                Some(late.id),
+                None,
+            ))
+            .unwrap();
+
+        let during = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-02", "to": "2026-11-02" }),
+        );
+        assert_eq!(
+            during["carryover"], 2,
+            "open and not-yet-terminal tasks carry over; the early close does not"
+        );
+        let after = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-04", "to": "2026-11-04" }),
+        );
+        assert_eq!(
+            after["carryover"], 1,
+            "a task that closed before the range is not carryover"
+        );
     }
 
     #[test]
@@ -2009,18 +2447,21 @@ mod tests {
             "day_report",
             json!({ "from": "2026-12-01", "to": "2026-12-07" }),
         );
-        assert_eq!(report["planned_minutes"]["total"], 120);
-        assert_eq!(report["planned_minutes"]["by_kind"]["deep"], 90);
-        assert_eq!(report["planned_minutes"]["by_kind"]["reactive"], 30);
+        assert_eq!(report["planned_minutes"]["total"], 180);
+        assert_eq!(report["planned_minutes"]["by_kind"]["deep"], 120);
+        assert_eq!(report["planned_minutes"]["by_kind"]["reactive"], 60);
         assert_eq!(report["planned_minutes"]["by_kind"]["admin"], 0);
         let by_project = report["planned_minutes"]["by_project"].as_array().unwrap();
         assert_eq!(by_project.len(), 2);
         assert_eq!(by_project[0]["project_id"], fixture.work.to_string());
-        assert_eq!(by_project[0]["minutes"], 90);
+        assert_eq!(by_project[0]["minutes"], 120);
+        assert!(by_project[1]["project_id"].is_null());
+        assert_eq!(by_project[1]["minutes"], 60);
         assert_eq!(report["counts"]["completed"], 2);
         assert_eq!(report["counts"]["dropped"], 1);
         assert_eq!(report["counts"]["snoozed"], 1);
         assert_eq!(report["counts"]["held_resolved"], 3);
+        assert_eq!(report["wip_peak"], 2);
         assert_eq!(report["carryover"], 1);
         assert!(report["generated_at"].is_string());
         assert_eq!(report["filters"]["from"], "2026-12-01");
@@ -2033,6 +2474,7 @@ mod tests {
         assert_eq!(empty["planned_minutes"]["total"], 0);
         assert_eq!(empty["counts"]["completed"], 0);
         assert_eq!(empty["counts"]["held_resolved"], 0);
+        assert_eq!(empty["wip_peak"], 0);
     }
 
     #[test]
@@ -2044,10 +2486,15 @@ mod tests {
         assert_eq!(people[0]["person_name"], "Priya");
         assert_eq!(people[0]["count"], 2);
         assert_eq!(people[0]["due_count"], 1);
+        assert_eq!(people[0]["due_today"], 0);
+        assert_eq!(people[0]["overdue"], 1);
         assert_eq!(people[0]["oldest_chase"], "2026-12-02");
         assert_eq!(people[1]["person_name"], "Sam");
         assert_eq!(people[1]["count"], 1);
         assert_eq!(people[1]["due_count"], 1);
+        assert_eq!(people[1]["due_today"], 1);
+        assert_eq!(people[1]["overdue"], 0);
+        assert_eq!(report["truncated"], false);
 
         let items = report["items"].as_array().unwrap();
         assert_eq!(items.len(), 3);
@@ -2070,12 +2517,15 @@ mod tests {
         assert_eq!(projects[0]["open"], 2);
         assert_eq!(projects[0]["overdue"], 1);
         assert_eq!(projects[0]["waiting"], 1);
+        assert_eq!(projects[0]["stale_active"], 0);
         assert!(projects[0]["days_since_block"].is_null());
         assert_eq!(projects[1]["project_name"], "Work");
         assert_eq!(projects[1]["open"], 4);
         assert_eq!(projects[1]["overdue"], 2);
         assert_eq!(projects[1]["waiting"], 2);
+        assert_eq!(projects[1]["stale_active"], 2);
         assert_eq!(projects[1]["days_since_block"], 2);
+        assert_eq!(report["truncated"], false);
     }
 
     #[test]
@@ -2116,9 +2566,12 @@ mod tests {
             "diagnostics",
             json!({ "from": "2026-12-01", "to": "2026-12-07" }),
         );
-        assert_eq!(report["planned"]["total_min"], 120);
-        assert_eq!(report["planned"]["deep_share"], 0.75);
-        assert_eq!(report["planned"]["reactive_share"], 0.25);
+        assert_eq!(report["planned"]["total_min"], 180);
+        assert_eq!(report["planned"]["deep_min"], 120);
+        assert_eq!(report["planned"]["reactive_min"], 60);
+        assert_eq!(report["planned"]["deep_share"], 0.6667);
+        assert_eq!(report["planned"]["reactive_share"], 0.3333);
+        assert_eq!(report["planned"]["admin_share"], 0.0);
         assert_eq!(report["estimate_vs_actual"]["tasks"], 2);
         assert_eq!(report["estimate_vs_actual"]["estimate_min"], 90);
         assert_eq!(report["estimate_vs_actual"]["actual_min"], 180.0);
@@ -2141,7 +2594,9 @@ mod tests {
             json!({ "from": "2030-01-01", "to": "2030-01-02" }),
         );
         assert_eq!(empty["planned"]["total_min"], 0);
-        assert_eq!(empty["planned"]["deep_share"], 0.0);
+        assert!(empty["planned"]["deep_share"].is_null());
+        assert!(empty["planned"]["reactive_share"].is_null());
+        assert!(empty["planned"]["admin_share"].is_null());
         assert!(empty["plan_survival"]["survival"].is_null());
         assert!(empty["interruptions"]["rate"].is_null());
         assert!(empty["follow_up"]["median_days"].is_null());
@@ -2158,10 +2613,13 @@ mod tests {
                 .as_bool()
                 .unwrap()
         );
-        assert!(
-            !service.call("search_tasks", &json!({ "query": "MIGRATION" }), &context)["isError"]
-                .as_bool()
-                .unwrap()
+        let search = service.call("search_tasks", &json!({ "query": "MIGRATION" }), &context);
+        assert!(!search["isError"].as_bool().unwrap());
+        let search_payload: Value =
+            serde_json::from_str(search["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            search_payload["filters"]["query"], "MIGRATION",
+            "the response echoes the search query in filters"
         );
         assert!(
             !service.call(
@@ -2172,17 +2630,26 @@ mod tests {
                 .as_bool()
                 .unwrap()
         );
+        let unknown = service.call("not_a_tool", &json!({}), &context);
+        assert_eq!(unknown["isError"], true);
 
         let text = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3);
-        for line in lines {
-            let entry: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(lines.len(), 4);
+        let entries: Vec<Value> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for entry in &entries {
             assert!(entry["at"].is_string());
             assert!(entry["tool"].is_string());
             assert!(entry["filters"].is_object());
             assert!(entry["rows"].is_u64());
         }
+        assert_eq!(
+            entries[3]["tool"], "unknown_tool",
+            "unknown tool names are normalized in the audit log"
+        );
         for forbidden in ["SECRET NOTE", "Write migration plan", "MIGRATION", "Priya"] {
             assert!(
                 !text.contains(forbidden),
@@ -2205,26 +2672,47 @@ mod tests {
             ("list_tasks", json!({ "kind": "bogus" })),
             ("list_tasks", json!({ "from": "nope" })),
             ("list_tasks", json!({ "project_id": "nope" })),
+            ("list_tasks", json!({ "bogus": 1 })),
             (
                 "list_tasks",
                 json!({ "from": "2026-12-05", "to": "2026-12-01" }),
             ),
+            (
+                "list_tasks",
+                json!({ "from": "2000-01-01", "to": "2030-01-01" }),
+            ),
             ("get_task", json!({})),
             ("get_task", json!({ "id": "not-a-ulid" })),
+            ("get_task", json!({ "id": "not-a-ulid", "bogus": true })),
             ("search_tasks", json!({})),
             ("search_tasks", json!({ "query": "   " })),
             ("search_tasks", json!({ "query": "x", "limit": 999 })),
+            ("search_tasks", json!({ "query": "x", "offset": 1 })),
             ("day_report", json!({ "from": "2026-12-01" })),
             (
                 "day_report",
                 json!({ "from": "2026-12-05", "to": "2026-12-01" }),
             ),
             (
+                "day_report",
+                json!({ "from": "2000-01-01", "to": "2030-01-01" }),
+            ),
+            (
                 "completion_history",
                 json!({ "from": "nope", "to": "2026-12-01" }),
             ),
+            (
+                "completion_history",
+                json!({ "from": "2000-01-01", "to": "2030-01-01" }),
+            ),
             ("diagnostics", json!({ "from": "2026-12-01" })),
+            (
+                "diagnostics",
+                json!({ "from": "2000-01-01", "to": "2030-01-01" }),
+            ),
             ("waiting_report", json!([])),
+            ("waiting_report", json!({ "bogus": true })),
+            ("project_health", json!({ "bogus": true })),
             ("does_not_exist", json!({})),
         ];
         for (name, arguments) in &cases {
@@ -2241,5 +2729,154 @@ mod tests {
             .lines()
             .count();
         assert_eq!(lines, cases.len() + 1, "every call is audited");
+    }
+
+    #[test]
+    fn waiting_report_caps_items_and_flags_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[2_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        let person = Person::new("Priya", None, now).unwrap();
+        store.insert_person(&person).unwrap();
+        for index in 0..=REPORT_ROW_CAP {
+            let mut task = Task::new(&format!("Waiting {index}"), now).unwrap();
+            task.delegate(person.id, d(2026, 12, 2), d(2026, 12, 2), now)
+                .unwrap();
+            store.insert(&task).unwrap();
+        }
+
+        let report = invoke(&store, "waiting_report", json!({}));
+        assert_eq!(report["truncated"], true);
+        assert_eq!(
+            report["items"].as_array().unwrap().len(),
+            REPORT_ROW_CAP,
+            "items are capped"
+        );
+        assert_eq!(
+            report["by_person"][0]["count"],
+            REPORT_ROW_CAP + 1,
+            "aggregates still see every waiting task"
+        );
+    }
+
+    #[test]
+    fn project_health_caps_the_project_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[1_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        for index in 0..=REPORT_ROW_CAP {
+            let project = Project::new(&format!("P{index:04}"), now).unwrap();
+            store.insert_project(&project).unwrap();
+        }
+
+        let report = invoke(&store, "project_health", json!({}));
+        assert_eq!(report["truncated"], true);
+        assert_eq!(report["projects"].as_array().unwrap().len(), REPORT_ROW_CAP);
+    }
+
+    #[test]
+    fn report_dates_use_the_local_zone_across_midnight() {
+        let (_dir, store, _fixture) = fixture();
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(13));
+        let context = ToolContext {
+            now: at(d(2026, 12, 3), 12, 0),
+            today: d(2026, 12, 3),
+            zone,
+        };
+        let service = ToolService::new(&store, "unused-mcp-audit.log");
+        let dropped = at(d(2026, 12, 2), 11, 0);
+        assert_eq!(
+            context.date_of(dropped),
+            d(2026, 12, 3),
+            "11:00 UTC is midnight the next day at +13"
+        );
+
+        let day_two = service
+            .invoke(
+                "completion_history",
+                &json!({ "from": "2026-12-02", "to": "2026-12-02" }),
+                &context,
+            )
+            .unwrap()
+            .payload;
+        assert_eq!(
+            day_two["totals"]["dropped"], 0,
+            "the drop belongs to the local next day"
+        );
+
+        let day_three = service
+            .invoke(
+                "completion_history",
+                &json!({ "from": "2026-12-03", "to": "2026-12-03" }),
+                &context,
+            )
+            .unwrap()
+            .payload;
+        assert_eq!(day_three["totals"]["dropped"], 1);
+    }
+
+    #[test]
+    fn payload_shapes_are_snapshotted() {
+        let (_dir, store, fixture) = fixture();
+        let service = ToolService::new(&store, "unused-mcp-audit.log");
+        let context = context();
+        let snap = |name: &str, arguments: Value| {
+            let mut payload = service.invoke(name, &arguments, &context).unwrap().payload;
+            redact_ids(&mut payload);
+            payload
+        };
+
+        insta::assert_json_snapshot!(
+            "list_tasks",
+            snap("list_tasks", json!({ "limit": 1 })),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "get_task",
+            snap(
+                "get_task",
+                json!({ "id": fixture.secret.to_string(), "include_notes": false })
+            ),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "search_tasks",
+            snap("search_tasks", json!({ "query": "priya" })),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "day_report",
+            snap(
+                "day_report",
+                json!({ "from": "2026-12-01", "to": "2026-12-07" })
+            ),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "waiting_report",
+            snap("waiting_report", json!({})),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "project_health",
+            snap("project_health", json!({})),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "completion_history",
+            snap(
+                "completion_history",
+                json!({ "from": "2026-12-01", "to": "2026-12-03" })
+            ),
+            { ".generated_at" => "[timestamp]" }
+        );
+        insta::assert_json_snapshot!(
+            "diagnostics",
+            snap(
+                "diagnostics",
+                json!({ "from": "2026-12-01", "to": "2026-12-07" })
+            ),
+            { ".generated_at" => "[timestamp]" }
+        );
     }
 }

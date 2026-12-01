@@ -1,0 +1,55 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "invoke(\"waiting_report\", json!({}))"
+---
+{
+  "by_person": [
+    {
+      "count": 2,
+      "due_count": 1,
+      "due_today": 0,
+      "oldest_chase": "2026-12-02",
+      "overdue": 1,
+      "person_id": "[id]",
+      "person_name": "Priya"
+    },
+    {
+      "count": 1,
+      "due_count": 1,
+      "due_today": 1,
+      "oldest_chase": "2026-12-03",
+      "overdue": 0,
+      "person_id": "[id]",
+      "person_name": "Sam"
+    }
+  ],
+  "filters": {},
+  "generated_at": "[timestamp]",
+  "items": [
+    {
+      "chase_on": "2026-12-02",
+      "days_waiting": 2,
+      "id": "[id]",
+      "person_id": "[id]",
+      "person_name": "Priya",
+      "title": "Waiting on Priya report"
+    },
+    {
+      "chase_on": "2026-12-03",
+      "days_waiting": 5,
+      "id": "[id]",
+      "person_id": "[id]",
+      "person_name": "Sam",
+      "title": "Sam's design review"
+    },
+    {
+      "chase_on": "2026-12-05",
+      "days_waiting": 0,
+      "id": "[id]",
+      "person_id": "[id]",
+      "person_name": "Priya",
+      "title": "Ask Priya about budget"
+    }
+  ],
+  "truncated": false
+}

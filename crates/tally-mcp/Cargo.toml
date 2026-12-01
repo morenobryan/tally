@@ -15,4 +15,5 @@ tally-store = { version = "0.1.0", path = "../tally-store" }
 workspace = true
 
 [dev-dependencies]
+insta = { version = "1.49.0", features = ["json", "redactions"] }
 tempfile = "3.27.0"
