@@ -33,8 +33,8 @@ use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::{
     CalendarAction, CalendarKey, CalendarViewModel, DayViewModel, FocusAction, FocusKey,
-    FocusViewModel, ManagementViewModel, OverviewKey, OverviewViewModel, SidebarKind,
-    TaskListViewModel, TriageViewModel,
+    FocusViewModel, ManagementViewModel, OverviewKey, OverviewViewModel, TaskListViewModel,
+    TriageViewModel,
 };
 
 /// Width of the capture overlay, in points.
@@ -421,8 +421,8 @@ impl TallyApp {
         self.redo()
     }
 
-    /// Rebuilds the list, sidebar, triage queue, Day timeline, and calendar
-    /// after undo.
+    /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
+    /// and overview after undo or redo.
     ///
     /// All of them are refreshed because the shortcut is available from every
     /// screen, and an undo of a plan or held change can affect any of them.
@@ -510,17 +510,18 @@ impl TallyApp {
         }
     }
 
-    /// Shows one project's focus view from the list's current project filter.
+    /// Shows one project's focus view.
     ///
-    /// Without a project filter the screen prompts for a project instead of
-    /// guessing one; the picker can still choose from every active project.
+    /// A project selected in the list takes precedence. With no project filter,
+    /// the last picker selection is kept so `⌘4` and Escape do not throw it
+    /// away; a brand-new Focus view still shows the prompt.
     pub(crate) fn show_focus(&mut self) {
         self.management.close();
         let project = match self.view_model.view_filter {
             crate::view_model::ViewFilter::Project(id) => Some(id),
             crate::view_model::ViewFilter::All
             | crate::view_model::ViewFilter::Inbox
-            | crate::view_model::ViewFilter::Today => None,
+            | crate::view_model::ViewFilter::Today => self.focus.project,
         };
         self.show_focus_for(project);
     }
@@ -545,17 +546,8 @@ impl TallyApp {
         };
         match action {
             FocusAction::Changed => {}
-            FocusAction::OpenDay(project) => self.open_day_for(project),
+            FocusAction::OpenDay => self.show_day(),
             FocusAction::Leave => self.show_list(),
-        }
-    }
-
-    /// Opens today's Day view with `project` as the list filter.
-    fn open_day_for(&mut self, project: tally_core::ProjectId) {
-        self.show_day();
-        if let (Some(controller), AppMode::Day) = (self.controller.as_ref(), self.mode) {
-            self.view_model
-                .handle_sidebar(SidebarKind::Project(project), controller);
         }
     }
 
@@ -666,8 +658,9 @@ impl TallyApp {
         // held item can defer into the morning blocks.
         let expired = expire_held_now(controller);
         let refreshed = self.view_model.refresh_for_time(controller, now) || date_changed;
+        let focus_stale = self.mode == AppMode::Focus && self.focus.needs_refresh(now, today);
         let delay = self.view_model.delay_until_recheck(now);
-        if wake_requires_refresh(refreshed, day_stale, expired) {
+        if wake_requires_refresh(refreshed, day_stale, expired) || focus_stale {
             if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
             }
@@ -993,6 +986,94 @@ mod tests {
         assert_eq!(controller.blocks(saturday).len(), 0);
         let store = controller.into_sink();
         assert_eq!(store.events().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_focus_wake_refreshes_at_the_next_block_boundary() {
+        let day = date(2026, 11, 25);
+        let clock = MovableClock::at(day);
+        clock.advance(ts_within(day, 10, 59), day);
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[6u8; 32]).unwrap();
+        let project = Project::new("Alpha", ts(1)).unwrap();
+        let project_id = project.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![
+                    Block::new(
+                        day,
+                        540,
+                        660,
+                        BlockKind::Deep,
+                        Flexibility::Committed,
+                        ts(1),
+                    )
+                    .unwrap(),
+                    Block::new(
+                        day,
+                        780,
+                        900,
+                        BlockKind::Deep,
+                        Flexibility::Committed,
+                        ts(1),
+                    )
+                    .unwrap(),
+                ],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(clock.clone()),
+        );
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(project_id));
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.current_block.as_ref().map(|block| block.start_min),
+            Some(540)
+        );
+        let app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            calendar: CalendarViewModel::default(),
+            focus,
+            overview: OverviewViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode: AppMode::Focus,
+            last_date: day,
+            template_notice: None,
+            notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day, 11, 0), day);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            assert_eq!(
+                app.focus
+                    .current_block
+                    .as_ref()
+                    .map(|block| block.start_min),
+                Some(780),
+                "the one-second tick rebuilt Focus at 11:00"
+            );
+        });
     }
 
     #[test]
@@ -2336,6 +2417,18 @@ mod tests {
             assert_eq!(app.mode, AppMode::Focus);
             assert_eq!(app.focus.project, Some(project_id));
             assert_eq!(app.focus.project_name.as_deref(), Some("Alpha"));
+        });
+
+        cx.simulate_keystrokes(list, "enter");
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.mode, AppMode::Day);
+            assert_eq!(app.day.date, day);
+            assert_eq!(
+                app.view_model.view_filter,
+                crate::view_model::ViewFilter::All,
+                "Focus Enter does not change the persistent list filter"
+            );
         });
     }
 

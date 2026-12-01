@@ -79,11 +79,14 @@ fn picker_panel(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
     let query = picker.map_or("", |picker| picker.query.as_str());
     let selected = picker.map_or(0, |picker| picker.selected);
     let mut panel = div()
+        .id("focus-picker")
         .flex()
         .flex_col()
         .gap_1()
         .px_4()
         .py_3()
+        .max_h(px(240.0))
+        .overflow_y_scroll()
         .bg(theme.panel)
         .border_b_1()
         .border_color(theme.border)
@@ -157,26 +160,25 @@ fn block_card(theme: Theme, block: Option<&FocusBlock>) -> impl IntoElement {
         .child(div().text_sm().text_color(theme.muted).child("Now / next"));
     match block {
         Some(block) => {
-            card = card
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(22.0))
-                                .bg(kind_color(theme, block.kind)),
-                        )
-                        .child(div().text_lg().child(block.label.clone())),
-                )
-                .child(div().text_sm().text_color(theme.muted).child(format!(
-                    "{}–{} · {}",
-                    minutes(block.start_min),
-                    minutes(block.end_min),
-                    flex_label(block.flexibility),
-                )));
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(22.0))
+                            .bg(kind_color(theme, block.kind)),
+                    )
+                    .child(div().text_lg().child(format!(
+                        "{}–{} · {} · {}",
+                        minutes(block.start_min),
+                        minutes(block.end_min),
+                        kind_label(block.kind),
+                        flex_label(block.flexibility),
+                    ))),
+            );
         }
         None => {
             card = card.child(
@@ -192,10 +194,13 @@ fn block_card(theme: Theme, block: Option<&FocusBlock>) -> impl IntoElement {
 
 fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
     let mut panel = div()
+        .id("focus-next-panel")
         .flex()
         .flex_col()
         .gap_1()
         .p_3()
+        .max_h(px(260.0))
+        .overflow_y_scroll()
         .rounded_sm()
         .border_1()
         .border_color(theme.border)
@@ -272,7 +277,7 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
                 .child("No planned work yet."),
         );
     } else {
-        for section in sections {
+        for (section_index, section) in sections.iter().enumerate() {
             let mut card = div()
                 .flex()
                 .flex_col()
@@ -298,7 +303,10 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
             for (index, task) in section.tasks.iter().enumerate() {
                 card = card.child(
                     div()
-                        .id(("focus-section-task", index))
+                        .id((
+                            "focus-section-task",
+                            section_index.saturating_mul(100).saturating_add(index),
+                        ))
                         .text_sm()
                         .truncate()
                         .child(task.title.clone()),
@@ -341,6 +349,14 @@ const fn kind_color(theme: Theme, kind: BlockKind) -> Rgba {
         BlockKind::Deep => theme.accent,
         BlockKind::Reactive => theme.priority_2,
         BlockKind::Admin => theme.priority_4,
+    }
+}
+
+const fn kind_label(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => "Deep",
+        BlockKind::Reactive => "Reactive",
+        BlockKind::Admin => "Admin",
     }
 }
 

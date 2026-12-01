@@ -2,13 +2,17 @@
 //!
 //! Counts and totals come from [`OverviewViewModel`]'s refresh cache.
 
-use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 
 use crate::ui::theme::Theme;
 use crate::view_model::{OVERVIEW_FOOTER_HINTS, OverviewViewModel, ProjectRow};
 
 /// Renders the overview screen.
-pub(crate) fn overview_screen(theme: Theme, overview: &OverviewViewModel) -> impl IntoElement {
+pub(crate) fn overview_screen(
+    theme: Theme,
+    overview: &OverviewViewModel,
+    scroll_handle: &ScrollHandle,
+) -> impl IntoElement {
     let screen = div()
         .flex()
         .flex_col()
@@ -31,7 +35,16 @@ pub(crate) fn overview_screen(theme: Theme, overview: &OverviewViewModel) -> imp
                 ),
         )
         .child(summary(theme, overview));
-    let mut table = div().flex().flex_col().flex_1().min_h_0().px_4().py_2();
+    let mut table = div()
+        .id("overview-table")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .px_4()
+        .py_2()
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle);
     table = table.child(table_header(theme));
     if overview.rows.is_empty() {
         table = table.child(
@@ -43,7 +56,12 @@ pub(crate) fn overview_screen(theme: Theme, overview: &OverviewViewModel) -> imp
         );
     } else {
         for (index, row) in overview.rows.iter().enumerate() {
-            table = table.child(project_row(theme, row, index, index == overview.selected));
+            table = table.child(project_row(
+                theme,
+                row,
+                index,
+                overview.selected == Some(row.project),
+            ));
         }
     }
     screen.child(table).child(

@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    Keystroke, ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
@@ -23,9 +23,9 @@ use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen};
 use crate::view_model::{
     DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
-    ManagementMode, SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput,
-    TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for,
-    management_text, overview_key_for, route_triage_key,
+    ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel, TriageAction,
+    TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for,
+    focus_key_for, management_text, overview_key_for, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -44,6 +44,7 @@ pub(crate) struct TaskListView {
     app: Entity<TallyApp>,
     focus: FocusHandle,
     scroll_handle: UniformListScrollHandle,
+    overview_scroll: ScrollHandle,
     search_focused: bool,
     notice: Option<String>,
 }
@@ -78,6 +79,7 @@ impl TaskListView {
             app,
             focus,
             scroll_handle: UniformListScrollHandle::default(),
+            overview_scroll: ScrollHandle::default(),
             search_focused: false,
             notice: None,
         };
@@ -399,7 +401,12 @@ impl TaskListView {
     fn on_focus_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
         let picker_open = self.app.read(cx).focus.picker.is_some();
-        if let Some(key) = focus_key_for(picker_open, keystroke.key.as_str()) {
+        if let Some(key) = focus_key_for(
+            picker_open,
+            keystroke.key.as_str(),
+            keystroke.modifiers.control,
+            keystroke.modifiers.alt,
+        ) {
             if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
                 return;
             }
@@ -429,6 +436,13 @@ impl TaskListView {
             return;
         }
         self.app.update(cx, |app, _| app.handle_overview(key));
+        if matches!(key, OverviewKey::Next | OverviewKey::Prev) {
+            let app = self.app.read(cx);
+            if !app.overview.rows.is_empty() {
+                self.overview_scroll
+                    .scroll_to_item(app.overview.selected_index().saturating_add(1));
+            }
+        }
         self.search_focused = false;
         self.notice = None;
         self.reveal_selection(cx);
@@ -488,7 +502,7 @@ impl TaskListView {
             ),
             AppMode::Overview => (
                 "tally-overview-root",
-                overview_screen(theme, &app.overview).into_any_element(),
+                overview_screen(theme, &app.overview, &self.overview_scroll).into_any_element(),
             ),
             AppMode::List | AppMode::Day | AppMode::Triage => return None,
         };

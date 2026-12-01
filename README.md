@@ -315,8 +315,10 @@ The Day view is date-parametric. Opening a date from the calendar sets the
 screen to that date and materialises that weekday's template once when the date
 has no blocks. Opening today follows the clock across midnight; opening another
 date pins the view there until the next open. Plans for a future date are real
-stored blocks and can be accepted normally. Rollover and held expiry still act
-on **today only**, so opening tomorrow never changes today's plan.
+stored blocks and can be accepted normally. Past dates never materialise a
+template: they show only blocks that already exist, and accepting a plan or
+creating a block is refused. Rollover and held expiry still act on **today
+only**, so opening tomorrow never changes today's plan.
 
 A block has a half-open time range, a kind (Deep, Reactive, or Admin), and a
 flexibility. A **Committed** block accepts only tasks of its own kind; a
@@ -493,14 +495,16 @@ tasks appear; other projects never leak into the list or section groups.
 | Key | Action |
 | --- | --- |
 | `p` | open the project picker (type to filter) |
-| `Enter` | open today's Day view with this project filtered; or confirm the picker |
+| `Enter` | open today's Day view without changing the list filter; or confirm the picker |
 | `j` / `↓`, `k` / `↑` | move the picker highlight while it is open |
 | `Esc` | close the picker, or return to the list when it is closed |
 | typing, `Backspace` | filter the project picker |
 
 The picker lists every non-archived project by name. `⌘4` after selecting a
-project in the sidebar starts on that project; the picker can switch to another
-without changing the list filter first.
+project in the sidebar starts on that project. A project chosen in Focus is kept
+across `Esc` and `⌘4` until the sidebar selects another project. Focus refreshes
+at block start and end boundaries as well as on entry, date changes, expiries,
+capture, and undo/redo, so the current/next block does not go stale.
 
 ### Overview
 
@@ -518,8 +522,9 @@ block, hiding future snoozes.
 | `Esc` | return to the list |
 
 All three screens rebuild their rows on entry, after undo or redo, and on a wake
-that changes the date or expiries. Rendering reads only the cached rows; it does
-not scan the controller per frame.
+that changes the date or expiries. Focus also rebuilds at each block start and
+end, so its current/next block stays current without a per-frame scan. Rendering
+reads only the cached rows; it does not scan the controller per frame.
 
 ### Triage
 
