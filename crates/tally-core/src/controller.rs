@@ -584,6 +584,13 @@ impl<S: TaskSink> Controller<S> {
         self.sink
     }
 
+    /// Borrows the persistence backend for read-only work that is not a
+    /// command, such as writing a backup copy of the vault.
+    #[must_use]
+    pub const fn sink(&self) -> &S {
+        &self.sink
+    }
+
     /// Applies `cmd`, durably, and reports what changed.
     ///
     /// The change and its event are committed to the sink in one atomic write
@@ -1296,12 +1303,6 @@ impl<S: TaskSink> Controller<S> {
             unplanned.push(task.id);
         }
         Ok(unplanned)
-    }
-
-    /// Test-only read access to the sink.
-    #[cfg(test)]
-    pub(crate) const fn sink(&self) -> &S {
-        &self.sink
     }
 
     /// Test-only write access to the sink.

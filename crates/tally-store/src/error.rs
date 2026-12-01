@@ -66,6 +66,30 @@ pub enum StoreError {
     #[error(transparent)]
     Keychain(#[from] KeyError),
 
+    /// A read-only store has no database path it may copy.
+    #[error("a read-only store has no database file to back up")]
+    NoBackupSource,
+
+    /// The database failed `PRAGMA integrity_check`.
+    #[error("the database failed its integrity check: {result}")]
+    BackupUnhealthy {
+        /// The first row returned by `PRAGMA integrity_check`.
+        result: String,
+    },
+
+    /// A backup was asked to write over the database it is reading.
+    #[error("a backup cannot replace the live database")]
+    BackupTargetIsLive,
+
+    /// A backup destination cannot be resolved to a real folder.
+    #[error("the backup destination could not be resolved")]
+    BackupInvalidTarget,
+
+    /// A write in the WAL prevented the checkpoint that makes a backup
+    /// consistent.
+    #[error("the database is busy; try the backup again")]
+    BackupBusy,
+
     /// A stored value was not in the format this version of Tally expects.
     #[error("column {column} contains a value this version cannot read")]
     Corrupt {

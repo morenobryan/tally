@@ -7,7 +7,10 @@
 //! silently rewritten.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -41,12 +44,18 @@ pub struct TaskStore {
     // Fields drop in order: close SQLite (including any final checkpoint)
     // before another process can acquire the lock.
     conn: Connection,
+    /// The database file writable stores may copy for a backup. A read-only
+    /// store has no path and therefore refuses to back itself up.
+    db_path: Option<PathBuf>,
     /// The vault lock, held only by read-write stores. A read-only reader takes
     /// no lock and coexists with the running app.
     _vault: Option<VaultLock>,
     /// Test-only: panic after the task row and before its event (R9).
     #[cfg(test)]
     fault_after_row: bool,
+    /// Test-only: fail after writing the temp backup and before its rename.
+    #[cfg(test)]
+    fail_after_temp: bool,
 }
 
 impl TaskStore {
@@ -76,20 +85,27 @@ impl TaskStore {
         let conn = crate::db::open_readonly(path, key)?;
         Ok(Self {
             conn,
+            db_path: None,
             _vault: None,
             #[cfg(test)]
             fault_after_row: false,
+            #[cfg(test)]
+            fail_after_temp: false,
         })
     }
 
     pub(crate) fn open_locked(vault: VaultLock, key: &[u8; 32]) -> Result<Self, StoreError> {
         vault.database_exists()?;
-        let conn = crate::db::open(vault.path(), key)?;
+        let db_path = vault.path().to_owned();
+        let conn = crate::db::open(&db_path, key)?;
         Ok(Self {
             conn,
+            db_path: Some(db_path),
             _vault: Some(vault),
             #[cfg(test)]
             fault_after_row: false,
+            #[cfg(test)]
+            fail_after_temp: false,
         })
     }
 
@@ -119,6 +135,15 @@ impl TaskStore {
     #[cfg(test)]
     pub(crate) const fn begin_fault_injection(&mut self) {
         self.fault_after_row = true;
+    }
+
+    /// Test-only switch that fails a backup after its temp copy is complete.
+    ///
+    /// The failure flows through the same cleanup a failed rename uses, proving
+    /// no temp or final-name file survives.
+    #[cfg(test)]
+    pub(crate) const fn fail_backup_after_temp(&mut self) {
+        self.fail_after_temp = true;
     }
 
     /// Returns the task with `id`, or `None` when no row matches.
@@ -181,6 +206,82 @@ impl TaskStore {
     /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
     pub fn events(&self) -> Result<Vec<Event>, StoreError> {
         event_repo::read_all(&self.conn)
+    }
+
+    /// Writes an encrypted, self-contained copy of the vault to `dest`.
+    ///
+    /// The WAL is checkpointed and the database must pass `PRAGMA
+    /// integrity_check` before anything is copied, so the backup is a
+    /// consistent byte-for-byte encrypted image readable with the same key.
+    /// The copy goes to `<dest>.tmp`, is fsynced, and is then renamed into
+    /// place; a failure removes the temp file and leaves no final-name file.
+    /// The parent directory is created mode `0700` if needed and synced after
+    /// the rename.
+    ///
+    /// Path resolution fails closed: the live database is canonicalised and the
+    /// destination is resolved through its canonical parent before any copy.
+    /// A destination that cannot be resolved, or that names the live database,
+    /// its `-wal`, `-shm`, or `.lock`, is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NoBackupSource`] for a read-only store,
+    /// [`StoreError::BackupInvalidTarget`] when either path cannot be resolved,
+    /// [`StoreError::BackupTargetIsLive`] when `dest` is the live database or
+    /// one of its sidecars, [`StoreError::BackupBusy`] when a writer prevents
+    /// the checkpoint, [`StoreError::BackupUnhealthy`] when the integrity check
+    /// does not return `ok`, [`StoreError::Sqlite`] when a pragma fails, and
+    /// [`StoreError::Io`] when the copy, sync, or rename fails.
+    pub fn backup_to(&self, dest: &Path) -> Result<(), StoreError> {
+        let Some(source) = self.db_path.as_deref() else {
+            return Err(StoreError::NoBackupSource);
+        };
+        let parent = usable_parent(dest);
+        create_private_directory(parent)?;
+        let target = resolve_destination(dest)?;
+        refuse_live_target(source, &target)?;
+
+        // Only copy after both pragmas succeed: the checkpoint folds the WAL
+        // into the main file and the integrity check proves it is readable.
+        let (busy, _log, _checkpointed): (i64, i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+        if busy != 0 {
+            return Err(StoreError::BackupBusy);
+        }
+        let result: String = self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if result != "ok" {
+            return Err(StoreError::BackupUnhealthy { result });
+        }
+
+        let temp = backup_temp_path(dest);
+        // A stale temp from an interrupted run must not be renamed into place.
+        match fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        write_backup_copy(source, &temp)?;
+        // Test-only injection reuses the cleanup branch a failed rename needs.
+        #[cfg(test)]
+        let injected = self
+            .fail_after_temp
+            .then(|| StoreError::Io(io::Error::other("injected backup failure after temp")));
+        #[cfg(not(test))]
+        let injected: Option<StoreError> = None;
+        let placed =
+            injected.map_or_else(|| fs::rename(&temp, dest).map_err(StoreError::from), Err);
+        if let Err(error) = placed {
+            // Best effort: the original error is the one worth reporting.
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        sync_directory(parent)?;
+        Ok(())
     }
 
     /// Inserts `project` without an audit event.
@@ -838,6 +939,99 @@ fn block_sink_error(error: &StoreError) -> SinkError {
         StoreError::BlockOverlap => SinkError::BlockOverlap,
         other => sink_error(other),
     }
+}
+
+/// Returns the temp sibling `backup_to` writes before renaming into place.
+fn backup_temp_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Returns the folder holding `dest`, using the current directory for a bare
+/// file name.
+fn usable_parent(dest: &Path) -> &Path {
+    dest.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Creates `directory` and any missing parents mode `0700`.
+fn create_private_directory(directory: &Path) -> Result<(), StoreError> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(directory)?;
+    Ok(())
+}
+
+/// Canonicalises `dest`, failing closed when it cannot be resolved.
+///
+/// An existing destination is resolved through its own canonical path, so a
+/// symlink or a `..` spelling cannot hide the live database. A new file is
+/// resolved through its canonical parent plus the file name.
+fn resolve_destination(dest: &Path) -> Result<PathBuf, StoreError> {
+    match fs::symlink_metadata(dest) {
+        Ok(_) => {
+            let resolved = dest
+                .canonicalize()
+                .map_err(|_| StoreError::BackupInvalidTarget)?;
+            if !resolved.is_file() {
+                return Err(StoreError::BackupInvalidTarget);
+            }
+            Ok(resolved)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let name = dest.file_name().ok_or(StoreError::BackupInvalidTarget)?;
+            let parent = usable_parent(dest)
+                .canonicalize()
+                .map_err(|_| StoreError::BackupInvalidTarget)?;
+            Ok(parent.join(name))
+        }
+        Err(_) => Err(StoreError::BackupInvalidTarget),
+    }
+}
+
+/// Refuses a resolved destination that names the live database or a sidecar.
+fn refuse_live_target(source: &Path, dest: &Path) -> Result<(), StoreError> {
+    let source = source
+        .canonicalize()
+        .map_err(|_| StoreError::BackupInvalidTarget)?;
+    if dest == source {
+        return Err(StoreError::BackupTargetIsLive);
+    }
+    for suffix in ["-wal", "-shm", ".lock"] {
+        let mut sidecar = source.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if dest.as_os_str() == sidecar.as_os_str() {
+            return Err(StoreError::BackupTargetIsLive);
+        }
+    }
+    Ok(())
+}
+
+/// Flushes the destination directory so the rename survives a crash.
+fn sync_directory(directory: &Path) -> Result<(), StoreError> {
+    File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+/// Copies `source` to a fresh `temp` file and flushes it to disk.
+///
+/// The mode is private, and `create_new` never truncates an unrelated file. A
+/// failure after the temp is created removes it, so no partial copy remains.
+fn write_backup_copy(source: &Path, temp: &Path) -> Result<(), StoreError> {
+    let mut input = File::open(source)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temp)?;
+    let copied = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    if copied.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    copied?;
+    Ok(())
 }
 
 /// Returns whether a project row with `id` already exists.
@@ -2536,6 +2730,44 @@ mod tests {
             Err(StoreError::Corrupt {
                 column: "planned_order"
             })
+        ));
+    }
+
+    #[test]
+    fn a_failure_after_the_temp_copy_removes_it_and_writes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        store.fail_backup_after_temp();
+        let dest = dir.path().join("Backups").join("tally-20261201-080000.db");
+
+        let err = store.backup_to(&dest).unwrap_err();
+
+        assert!(
+            matches!(err, StoreError::Io(_)),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            !dest.exists(),
+            "a failed backup must not leave the final file"
+        );
+        assert!(
+            !backup_temp_path(&dest).exists(),
+            "a failed backup must remove its temp copy"
+        );
+    }
+
+    #[test]
+    fn an_unresolvable_destination_is_refused_before_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+
+        assert!(matches!(
+            store.backup_to(&dir.path().join("Backups").join("..")),
+            Err(StoreError::BackupInvalidTarget)
+        ));
+        assert!(matches!(
+            store.backup_to(Path::new("")),
+            Err(StoreError::BackupInvalidTarget)
         ));
     }
 }

@@ -17,11 +17,18 @@ pub fn vault_path(home: &Path) -> PathBuf {
     support_directory(home).join("tally.db")
 }
 
+/// Returns `~/Library/Application Support/Tally/Backups`, the folder holding
+/// timestamped encrypted copies.
+#[must_use]
+pub fn backup_directory(home: &Path) -> PathBuf {
+    support_directory(home).join("Backups")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{support_directory, vault_path};
+    use super::{backup_directory, support_directory, vault_path};
 
     #[test]
     fn vault_lives_in_application_support() {
@@ -33,6 +40,15 @@ mod tests {
         assert_eq!(
             vault_path(home),
             Path::new("/Users/example/Library/Application Support/Tally/tally.db")
+        );
+    }
+
+    #[test]
+    fn backups_live_beside_the_vault() {
+        let home = Path::new("/Users/example");
+        assert_eq!(
+            backup_directory(home),
+            Path::new("/Users/example/Library/Application Support/Tally/Backups")
         );
     }
 }

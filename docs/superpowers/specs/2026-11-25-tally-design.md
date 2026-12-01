@@ -504,6 +504,22 @@ Tests:
   `tally-store`. UI is excluded and tested manually against a checklist.
 - No test reaches for the network, the real clock, or the real keychain.
 
+## v5 backup decision (2026-12-01)
+
+This supersedes the earlier encryption paragraph's statements that export writes
+plaintext after a confirmation dialog and that the key can be shown and
+re-entered.
+
+v5 backups are atomic, encrypted byte copies of the SQLCipher vault. Tally
+checkpoints the WAL, requires `PRAGMA integrity_check` to return `ok`, copies to
+a private temp file, fsyncs, and renames into place under Application Support.
+There is **no plaintext export**, no key display, and no in-app key re-entry.
+The login Keychain item (`dev.tally` / `db-key`) is the only key; a backup
+copied without that item is unrecoverable. Restore is manual: quit Tally and any
+MCP client, confirm no `tally-mcp` process remains, remove `tally.db-wal` and
+`tally.db-shm`, replace `tally.db` with the backup, and relaunch. See
+[Backing up and restoring](../../../README.md#backing-up-and-restoring).
+
 ## Slices
 
 - **v0 — Fast list.** Workspace, store + encryption + migrations, event log,
