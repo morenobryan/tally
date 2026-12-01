@@ -19,4 +19,4 @@ pub mod paths;
 pub use frontmost::FrontmostApp;
 pub use keyboard::native_key_is_repeat;
 pub use keychain::MacKeychain;
-pub use paths::{support_directory, vault_path};
+pub use paths::{backup_directory, support_directory, vault_path};

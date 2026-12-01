@@ -6,7 +6,8 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,6 +110,18 @@ impl StartupError {
                 "Tally found a plaintext SQLite database where its encrypted vault belongs.",
                 "Move the plaintext file aside and restore the encrypted vault and its \
                  matching key from a backup, or relaunch Tally to create a new vault.",
+            ),
+            StoreError::NoBackupSource
+            | StoreError::BackupTargetIsLive
+            | StoreError::BackupBusy => Self::new(
+                format!("Tally could not run a backup: {error}."),
+                "Try Tally → Back Up Vault… again. If it keeps failing, quit any other \
+                 copy of Tally and retry.",
+            ),
+            StoreError::BackupUnhealthy { .. } => Self::new(
+                format!("Tally refused to back up the vault: {error}."),
+                "Restore the database from an earlier backup instead of continuing with a \
+                 damaged vault.",
             ),
             StoreError::Corrupt { column } => Self::new(
                 format!("A task row contains a value this version cannot read ({column})."),
@@ -441,6 +454,35 @@ impl TallyApp {
             return false;
         }
         self.redo()
+    }
+
+    /// Writes a timestamped encrypted backup into `directory`.
+    ///
+    /// The folder is created private to this user. Nothing in memory is
+    /// reloaded: the backup is a file copy of the store, so the models stay
+    /// exactly as they were.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the notice banner when the folder cannot be
+    /// created or the store refuses or fails the copy.
+    pub(crate) fn back_up(&self, directory: &Path) -> Result<PathBuf, String> {
+        self.back_up_at(directory, jiff::ZonedDateTime::now().datetime())
+    }
+
+    fn back_up_at(&self, directory: &Path, now: jiff::civil::DateTime) -> Result<PathBuf, String> {
+        let controller = self
+            .controller
+            .as_ref()
+            .ok_or_else(|| "Tally is quitting".to_owned())?;
+        ensure_private_directory(directory)
+            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+        let destination = next_backup_path(directory, now);
+        controller
+            .sink()
+            .backup_to(&destination)
+            .map_err(|error| format!("could not back up the vault: {error}"))?;
+        Ok(destination)
     }
 
     /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
@@ -873,6 +915,67 @@ fn database_path() -> Result<PathBuf, StartupError> {
         )
     })?;
     Ok(tally_platform::vault_path(&home))
+}
+
+/// Resolves `~/Library/Application Support/Tally/Backups`, creating it private.
+fn backups_directory() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| "Tally could not find your home folder".to_owned())?;
+    let directory = tally_platform::backup_directory(Path::new(&home));
+    ensure_private_directory(&directory)
+        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+    Ok(directory)
+}
+
+/// Creates `directory` if needed and makes it readable only by this user.
+fn ensure_private_directory(directory: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(directory)?;
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Builds `tally-YYYYMMDD-HHMMSS.db` from local wall-clock time.
+fn backup_stem(now: jiff::civil::DateTime) -> String {
+    format!(
+        "tally-{:04}{:02}{:02}-{:02}{:02}{:02}",
+        now.year(),
+        now.month(),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+/// Returns the first free backup path for `now`, adding `-1`, `-2`, and so on
+/// when the timestamped name is already taken.
+fn next_backup_path(directory: &Path, now: jiff::civil::DateTime) -> PathBuf {
+    let stem = backup_stem(now);
+    let mut suffix = 0_u32;
+    loop {
+        let name = if suffix == 0 {
+            format!("{stem}.db")
+        } else {
+            format!("{stem}-{suffix}.db")
+        };
+        let candidate = directory.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// Handles Tally → Back Up Vault…
+fn back_up_vault(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        let notice = match backups_directory().and_then(|directory| app.back_up(&directory)) {
+            Ok(path) => format!("backed up to {}", path.display()),
+            Err(error) => format!("could not back up: {error}"),
+        };
+        app.notice = Some(notice);
+        cx.notify();
+    });
 }
 
 /// Resolves held items whose expiry has passed, returning whether any moved.
@@ -2001,6 +2104,49 @@ mod tests {
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
         (app, dir)
+    }
+
+    #[test]
+    fn backup_writes_a_private_timestamped_copy_and_suffixes_collisions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const CANARY: &str = "PLAINTEXT-CANARY-APP-4K9Z";
+        let day = date(2026, 11, 25);
+        let task = Task::new(CANARY, ts(1)).unwrap();
+        let (app, dir) = wake_app_with(
+            MovableClock::at(day),
+            day,
+            AppMode::List,
+            vec![task.clone()],
+            vec![],
+        );
+        let backups = dir.path().join("Backups");
+        let now = day.at(12, 30, 5, 0);
+
+        let first = app.back_up_at(&backups, now).unwrap();
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some("tally-20261125-123005.db")
+        );
+        let mode = std::fs::metadata(&backups).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "the backup folder must be private");
+        let bytes = std::fs::read(&first).unwrap();
+        assert!(
+            !bytes
+                .windows(CANARY.len())
+                .any(|window| window == CANARY.as_bytes()),
+            "the backup must hold no plaintext canary"
+        );
+
+        let second = app.back_up_at(&backups, now).unwrap();
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("tally-20261125-123005-1.db"),
+            "a collision within the same second must not overwrite"
+        );
+
+        let reopened = TaskStore::open(&first, &[5u8; 32]).unwrap();
+        assert_eq!(reopened.all().unwrap(), vec![task]);
     }
 
     /// Builds an app on a screen with only `day`'s blocks materialised.
@@ -3305,6 +3451,8 @@ actions!(
         #[derive(Eq)]
         Capture,
         #[derive(Eq)]
+        BackUpVault,
+        #[derive(Eq)]
         Undo,
         #[derive(Eq)]
         Redo,
@@ -3619,8 +3767,10 @@ fn install_menu(cx: &mut App, live: bool) {
         cx.on_action(|_: &ShowFocus, cx| cx.defer(show_focus));
         cx.on_action(|_: &ShowOverview, cx| cx.defer(show_overview));
         cx.on_action(|_: &ShowWaiting, cx| cx.defer(show_waiting));
+        cx.on_action(|_: &BackUpVault, cx| back_up_vault(cx));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
+            KeyBinding::new("cmd-shift-b", BackUpVault, None),
             KeyBinding::new("cmd-1", ShowList, None),
             KeyBinding::new("cmd-2", ShowDay, None),
             KeyBinding::new("cmd-3", ShowCalendar, None),
@@ -3641,6 +3791,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::action("Show Overview", ShowOverview),
             MenuItem::action("Show Waiting", ShowWaiting),
             MenuItem::action("Capture…", Capture),
+            MenuItem::action("Back Up Vault…", BackUpVault),
             MenuItem::separator(),
         ]);
     }

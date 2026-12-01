@@ -12,6 +12,8 @@
     clippy::type_complexity
 )]
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use jiff::civil::Weekday;
 use tally_core::test_support::{FixedClock, date, ts_within};
 use tally_core::{
@@ -4217,4 +4219,141 @@ fn read_only_open_refuses_an_older_schema_without_migrating() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, 4, "a refused read-only open must not migrate");
+}
+
+/// Returns the sibling temp file `backup_to` writes before its rename.
+fn backup_temp_path(dest: &std::path::Path) -> std::path::PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(".tmp");
+    std::path::PathBuf::from(name)
+}
+
+/// Seeds a store with one task and one audit event whose text contains `title`.
+fn seeded_backup_source(path: &std::path::Path, key: &[u8; 32]) -> (TaskStore, Task, Event) {
+    let mut store = TaskStore::open(path, key).unwrap();
+    let task = Task::new("back up this task", ts(1)).unwrap();
+    store.insert(&task).unwrap();
+    let event = event_of(
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        Some(&task.id.to_string()),
+        EventKind::Captured,
+        "2026-12-01T08:00:00Z",
+    );
+    store.append(&event).unwrap();
+    (store, task, event)
+}
+
+#[test]
+fn backup_round_trips_tasks_and_events_with_the_same_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [31u8; 32];
+    let (store, task, event) = seeded_backup_source(&path, &key);
+    let dest = dir.path().join("Backups").join("tally-20261201-080000.db");
+
+    store.backup_to(&dest).unwrap();
+
+    assert!(dest.is_file(), "the backup must exist under its final name");
+    // The live store is still open: the backup must be a self-contained,
+    // independently decryptable copy, not a reference to the running vault.
+    let reopened = TaskStore::open(&dest, &key).unwrap();
+    assert_eq!(
+        reopened.schema_version().unwrap(),
+        store.schema_version().unwrap()
+    );
+    assert_eq!(reopened.all().unwrap(), vec![task]);
+    assert_eq!(reopened.events().unwrap(), vec![event]);
+}
+
+#[test]
+fn backup_holds_no_plaintext_canary_and_leaves_no_temp_file() {
+    const CANARY: &str = "PLAINTEXT-CANARY-6QK4-9WZ2-NEVER-IN-CIPHERTEXT";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [32u8; 32];
+    let mut store = TaskStore::open(&path, &key).unwrap();
+    let mut task = Task::new(CANARY, ts(1)).unwrap();
+    task.notes = Some(format!("{CANARY} notes"));
+    store.insert(&task).unwrap();
+    let dest = dir.path().join("Backups").join("tally-20261201-080000.db");
+
+    store.backup_to(&dest).unwrap();
+
+    let bytes = std::fs::read(&dest).unwrap();
+    assert!(
+        !bytes
+            .windows(CANARY.len())
+            .any(|window| window == CANARY.as_bytes()),
+        "the encrypted backup must not contain the plaintext canary"
+    );
+    assert!(
+        !backup_temp_path(&dest).exists(),
+        "a successful backup must leave no .tmp sibling"
+    );
+}
+
+#[test]
+fn read_only_store_refuses_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [33u8; 32];
+    let writer = TaskStore::open(&path, &key).unwrap();
+    let reader = TaskStore::open_readonly(&path, &key).unwrap();
+    let dest = dir.path().join("Backups").join("tally.db");
+
+    assert!(matches!(
+        reader.backup_to(&dest),
+        Err(StoreError::NoBackupSource)
+    ));
+    assert!(!dest.exists(), "a refused backup must write nothing");
+    drop(reader);
+    drop(writer);
+}
+
+#[test]
+fn backup_refuses_to_overwrite_the_live_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [34u8; 32];
+    let (store, task, _event) = seeded_backup_source(&path, &key);
+    let before = std::fs::read(&path).unwrap();
+
+    assert!(matches!(
+        store.backup_to(&path),
+        Err(StoreError::BackupTargetIsLive)
+    ));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "a refused backup must not touch the live database"
+    );
+    assert!(!backup_temp_path(&path).exists());
+    // The store still works after the refusal.
+    assert_eq!(store.get(&task.id).unwrap(), Some(task));
+}
+
+#[test]
+fn a_failed_backup_copy_leaves_no_final_or_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [35u8; 32];
+    let (store, _task, _event) = seeded_backup_source(&path, &key);
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let dest = locked.join("tally-20261201-080000.db");
+
+    let refused = store.backup_to(&dest);
+
+    // Restore write permission so the temporary directory can be removed.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(refused, Err(StoreError::Io(_))));
+    assert!(
+        !dest.exists(),
+        "a failed copy must never leave a partial final file"
+    );
+    assert!(
+        !backup_temp_path(&dest).exists(),
+        "a failed copy must remove its .tmp file"
+    );
 }

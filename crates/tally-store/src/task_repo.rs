@@ -7,7 +7,10 @@
 //! silently rewritten.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -41,6 +44,9 @@ pub struct TaskStore {
     // Fields drop in order: close SQLite (including any final checkpoint)
     // before another process can acquire the lock.
     conn: Connection,
+    /// The database file writable stores may copy for a backup. A read-only
+    /// store has no path and therefore refuses to back itself up.
+    db_path: Option<PathBuf>,
     /// The vault lock, held only by read-write stores. A read-only reader takes
     /// no lock and coexists with the running app.
     _vault: Option<VaultLock>,
@@ -76,6 +82,7 @@ impl TaskStore {
         let conn = crate::db::open_readonly(path, key)?;
         Ok(Self {
             conn,
+            db_path: None,
             _vault: None,
             #[cfg(test)]
             fault_after_row: false,
@@ -84,9 +91,11 @@ impl TaskStore {
 
     pub(crate) fn open_locked(vault: VaultLock, key: &[u8; 32]) -> Result<Self, StoreError> {
         vault.database_exists()?;
-        let conn = crate::db::open(vault.path(), key)?;
+        let db_path = vault.path().to_owned();
+        let conn = crate::db::open(&db_path, key)?;
         Ok(Self {
             conn,
+            db_path: Some(db_path),
             _vault: Some(vault),
             #[cfg(test)]
             fault_after_row: false,
@@ -181,6 +190,69 @@ impl TaskStore {
     /// Returns [`StoreError::Corrupt`] when a stored column cannot be decoded.
     pub fn events(&self) -> Result<Vec<Event>, StoreError> {
         event_repo::read_all(&self.conn)
+    }
+
+    /// Writes an encrypted, self-contained copy of the vault to `dest`.
+    ///
+    /// The WAL is checkpointed and the database must pass `PRAGMA
+    /// integrity_check` before anything is copied, so the backup is a
+    /// consistent byte-for-byte encrypted image readable with the same key.
+    /// The copy goes to `<dest>.tmp`, is fsynced, and is then renamed into
+    /// place; a failure removes the temp file and leaves no final-name file.
+    /// The parent directory is created if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NoBackupSource`] for a read-only store,
+    /// [`StoreError::BackupTargetIsLive`] when `dest` is the live database,
+    /// [`StoreError::BackupBusy`] when a writer prevents the checkpoint,
+    /// [`StoreError::BackupUnhealthy`] when the integrity check does not return
+    /// `ok`, [`StoreError::Sqlite`] when a pragma fails, and
+    /// [`StoreError::Io`] when the copy, sync, or rename fails.
+    pub fn backup_to(&self, dest: &Path) -> Result<(), StoreError> {
+        let Some(source) = self.db_path.as_deref() else {
+            return Err(StoreError::NoBackupSource);
+        };
+        if targets_live_database(source, dest) {
+            return Err(StoreError::BackupTargetIsLive);
+        }
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        // Only copy after both pragmas succeed: the checkpoint folds the WAL
+        // into the main file and the integrity check proves it is readable.
+        let (busy, _log, _checkpointed): (i64, i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+        if busy != 0 {
+            return Err(StoreError::BackupBusy);
+        }
+        let result: String = self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if result != "ok" {
+            return Err(StoreError::BackupUnhealthy { result });
+        }
+
+        let temp = backup_temp_path(dest);
+        // A stale temp from an interrupted run must not be renamed into place.
+        match fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        write_backup_copy(source, &temp)?;
+        if let Err(error) = fs::rename(&temp, dest) {
+            // Best effort: the original error is the one worth reporting.
+            let _ = fs::remove_file(&temp);
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     /// Inserts `project` without an audit event.
@@ -838,6 +910,50 @@ fn block_sink_error(error: &StoreError) -> SinkError {
         StoreError::BlockOverlap => SinkError::BlockOverlap,
         other => sink_error(other),
     }
+}
+
+/// Returns the temp sibling `backup_to` writes before renaming into place.
+fn backup_temp_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Whether `dest` resolves to `source`, the live encrypted database.
+///
+/// `dest` normally does not exist yet, so its parent is resolved instead of the
+/// file itself. A symlink or a different spelling of the same path still counts.
+fn targets_live_database(source: &Path, dest: &Path) -> bool {
+    let resolve = |path: &Path| -> Option<PathBuf> {
+        if path.exists() {
+            path.canonicalize().ok()
+        } else {
+            let parent = path.parent()?.canonicalize().ok()?;
+            Some(parent.join(path.file_name()?))
+        }
+    };
+    resolve(source)
+        .zip(resolve(dest))
+        .is_some_and(|(source, dest)| source == dest)
+}
+
+/// Copies `source` to a fresh `temp` file and flushes it to disk.
+///
+/// The mode is private, and `create_new` never truncates an unrelated file. A
+/// failure after the temp is created removes it, so no partial copy remains.
+fn write_backup_copy(source: &Path, temp: &Path) -> Result<(), StoreError> {
+    let mut input = File::open(source)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temp)?;
+    let copied = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    if copied.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    copied?;
+    Ok(())
 }
 
 /// Returns whether a project row with `id` already exists.
