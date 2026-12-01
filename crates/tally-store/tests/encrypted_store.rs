@@ -4128,6 +4128,22 @@ fn read_only_open_reports_a_wrong_key() {
 }
 
 #[test]
+fn read_only_open_distinguishes_a_plaintext_sqlite_file_from_a_wrong_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE visible (value TEXT);")
+        .unwrap();
+    drop(conn);
+    assert_eq!(&std::fs::read(&path).unwrap()[..16], b"SQLite format 3\0");
+
+    assert!(matches!(
+        TaskStore::open_readonly(&path, &[21u8; 32]),
+        Err(StoreError::PlaintextDatabase)
+    ));
+}
+
+#[test]
 fn read_only_open_refuses_a_newer_schema_without_migrating() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");

@@ -16,8 +16,8 @@ use jiff::ToSpan as _;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tally_core::{
-    Block, BlockKind, Clock, Event, EventKind, Kind, LocalDate, PersonId, Priority, ProjectId,
-    State, SystemClock, Task, TaskId, Timestamp,
+    Block, BlockId, BlockKind, Clock, Event, EventKind, Kind, LocalDate, PersonId, Priority,
+    ProjectId, State, SystemClock, Task, TaskId, Timestamp,
 };
 use tally_store::{StoreError, TaskStore};
 
@@ -122,12 +122,28 @@ impl ToolContext {
         date >= from && date <= to
     }
 
-    /// Returns local midnight at the start of `date`.
+    /// Returns the first valid local instant on `date`.
+    ///
+    /// Most days this is midnight. In a DST gap where 00:00 does not exist,
+    /// the search walks forward minute by minute to the first valid instant
+    /// after midnight instead of falling back to `now`.
     #[must_use]
     pub fn start_of_day(&self, date: LocalDate) -> Timestamp {
-        date.at(0, 0, 0, 0)
-            .to_zoned_datetime(self.zone.clone())
-            .map_or(self.now, |zoned| zoned.timestamp())
+        for minute in 0..1440_u16 {
+            let Ok(hour) = i8::try_from(minute / 60) else {
+                continue;
+            };
+            let Ok(minute) = i8::try_from(minute % 60) else {
+                continue;
+            };
+            if let Ok(zoned) = date
+                .at(hour, minute, 0, 0)
+                .to_zoned_datetime(self.zone.clone())
+            {
+                return zoned.timestamp();
+            }
+        }
+        self.now
     }
 }
 
@@ -225,9 +241,7 @@ impl<'a> ToolService<'a> {
         if let Some(parent) = self.audit_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|error| {
-                ToolError::new(format!("could not create the audit folder: {error}"))
-            })?;
+            ensure_private_directory(parent)?;
         }
         let line = serde_json::to_string(&json!({
             "at": context.now.to_string(),
@@ -236,16 +250,7 @@ impl<'a> ToolService<'a> {
             "rows": rows,
         }))
         .map_err(|error| ToolError::new(format!("could not encode the audit line: {error}")))?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.audit_path)
-            .map_err(|error| {
-                ToolError::new(format!(
-                    "could not open the audit log at {}: {error}",
-                    self.audit_path.display()
-                ))
-            })?;
+        let mut file = open_private_audit(&self.audit_path)?;
         writeln!(file, "{line}")
             .map_err(|error| ToolError::new(format!("could not append the audit line: {error}")))
     }
@@ -258,7 +263,10 @@ impl<'a> ToolService<'a> {
         let object = arguments_object(arguments)?;
         let query = ListQuery::parse(object)?;
         let tasks = self.store.all()?;
-        let matching: Vec<&Task> = tasks.iter().filter(|task| query.matches(task)).collect();
+        let matching: Vec<&Task> = tasks
+            .iter()
+            .filter(|task| query.matches(task, context.now))
+            .collect();
         let total = matching.len();
         let page: Vec<Value> = matching
             .iter()
@@ -358,8 +366,6 @@ impl<'a> ToolService<'a> {
         let events = self.store.events()?;
         let planned = planned_totals(&blocks, from, to);
 
-        let mut completed = 0_usize;
-        let mut dropped = 0_usize;
         let mut snoozed = 0_usize;
         let mut held_resolved = 0_usize;
         for event in &events {
@@ -367,16 +373,31 @@ impl<'a> ToolService<'a> {
                 continue;
             }
             match event.kind {
-                EventKind::Completed => completed += 1,
-                EventKind::Dropped => dropped += 1,
                 EventKind::Snoozed => snoozed += 1,
                 EventKind::HeldResolved => held_resolved += 1,
                 _ => {}
             }
         }
+        // Terminal counts read current rows, not events: undo restores the row
+        // (clearing completed_at/dropped_at) while the historical event remains,
+        // so event counts would keep reporting an undone completion.
+        let completed = tasks
+            .iter()
+            .filter(|task| {
+                task.completed_at
+                    .is_some_and(|at| context.in_range(at, from, to))
+            })
+            .count();
+        let dropped = tasks
+            .iter()
+            .filter(|task| {
+                task.dropped_at
+                    .is_some_and(|at| context.in_range(at, from, to))
+            })
+            .count();
 
-        let carryover = carryover_count(&events, context, from, to);
-        let wip_peak = wip_peak(&tasks, context, from, to);
+        let carryover = carryover_count(&events, &tasks, context, from);
+        let wip_peak = wip_peak(&events, context, from, to);
 
         let filters = json!({ "from": from.to_string(), "to": to.to_string() });
         Ok(ToolOutcome {
@@ -599,7 +620,6 @@ impl<'a> ToolService<'a> {
     ) -> Result<ToolOutcome, ToolError> {
         let (from, to) = required_range(arguments)?;
         let tasks = self.store.all()?;
-        let events = self.store.events()?;
 
         let mut days: BTreeMap<LocalDate, DayCounts> = BTreeMap::new();
         let mut date = from;
@@ -610,22 +630,24 @@ impl<'a> ToolService<'a> {
             }
             date = date.saturating_add(1.days());
         }
+        // Counts come from current rows, so an undone completion removes its
+        // own day's completed count even though the historical event remains.
         for task in &tasks {
             let created = context.date_of(task.created_at);
             if created >= from && created <= to {
                 days.entry(created).or_default().created += 1;
             }
-        }
-        for event in &events {
-            let day = context.date_of(event.at);
-            if day < from || day > to {
-                continue;
+            if let Some(completed) = task.completed_at {
+                let day = context.date_of(completed);
+                if day >= from && day <= to {
+                    days.entry(day).or_default().completed += 1;
+                }
             }
-            let entry = days.entry(day).or_default();
-            match event.kind {
-                EventKind::Completed => entry.completed += 1,
-                EventKind::Dropped => entry.dropped += 1,
-                _ => {}
+            if let Some(dropped) = task.dropped_at {
+                let day = context.date_of(dropped);
+                if day >= from && day <= to {
+                    days.entry(day).or_default().dropped += 1;
+                }
             }
         }
 
@@ -680,9 +702,9 @@ impl<'a> ToolService<'a> {
         let measured = estimate_actual(&tasks, context, from, to);
         let counts = diagnostic_counts(&events, context, from, to);
         let latencies = follow_up_latencies(&events, &tasks, context, from, to);
+        let survival = plan_survival(&blocks, &events, context, from, to);
 
         let total_planned = planned.total;
-        let interruptions = counts.interruptions();
         let filters = json!({ "from": from.to_string(), "to": to.to_string() });
         Ok(ToolOutcome {
             payload: json!({
@@ -703,21 +725,13 @@ impl<'a> ToolService<'a> {
                     "actual_min": round1(measured.actual_min()),
                     "variance_min": round1(measured.actual_min() - measured.estimate_as_float()),
                 },
-                "plan_survival": {
-                    "plan_accepted": counts.plan_accepted,
-                    "blocks_moved": counts.blocks_moved,
-                    "survival": optional_ratio(
-                        counts.plan_accepted,
-                        counts.plan_accepted + counts.blocks_moved,
-                    ),
-                },
+                "plan_survival": survival,
                 "interruptions": {
                     "held_arrived": counts.held_arrived,
                     "held_resolved": counts.held_resolved,
                     "defer": counts.defer,
                     "swap": counts.swap,
                     "dismiss": counts.dismiss,
-                    "rate": optional_ratio(interruptions, counts.plan_accepted),
                 },
                 "follow_up": {
                     "tasks": latencies.len(),
@@ -740,6 +754,7 @@ struct ListQuery {
     kind: Option<Kind>,
     from: Option<LocalDate>,
     to: Option<LocalDate>,
+    include_snoozed: bool,
     limit: usize,
     offset: usize,
 }
@@ -756,6 +771,7 @@ impl ListQuery {
                 "kind",
                 "from",
                 "to",
+                "include_snoozed",
                 "limit",
                 "offset",
             ],
@@ -794,12 +810,20 @@ impl ListQuery {
             kind,
             from,
             to,
+            include_snoozed: optional_bool(object, "include_snoozed")?,
             limit: parse_limit(object)?,
             offset: parse_offset(object)?,
         })
     }
 
-    fn matches(&self, task: &Task) -> bool {
+    fn matches(&self, task: &Task, now: Timestamp) -> bool {
+        if !self.include_snoozed
+            && task
+                .snooze_until
+                .is_some_and(|snooze_until| snooze_until > now)
+        {
+            return false;
+        }
         if self.state.is_some_and(|state| task.state != state) {
             return false;
         }
@@ -846,6 +870,7 @@ impl ListQuery {
             "kind": self.kind.map(kind_name),
             "from": self.from.map(|date| date.to_string()),
             "to": self.to.map(|date| date.to_string()),
+            "include_snoozed": self.include_snoozed,
             "limit": self.limit,
             "offset": self.offset,
         })
@@ -968,19 +993,11 @@ impl EstimateActual {
 /// Event counts that feed `diagnostics`.
 #[derive(Debug, Default)]
 struct DiagnosticCounts {
-    plan_accepted: u32,
-    blocks_moved: u32,
     held_arrived: u32,
     held_resolved: u32,
     defer: u32,
     swap: u32,
     dismiss: u32,
-}
-
-impl DiagnosticCounts {
-    const fn interruptions(&self) -> u32 {
-        self.defer + self.swap
-    }
 }
 
 fn estimate_actual(
@@ -1016,8 +1033,6 @@ fn diagnostic_counts(
             continue;
         }
         match event.kind {
-            EventKind::PlanAccepted => counts.plan_accepted += 1,
-            EventKind::BlockMoved => counts.blocks_moved += 1,
             EventKind::HeldArrived => counts.held_arrived += 1,
             EventKind::HeldResolved => {
                 counts.held_resolved += 1;
@@ -1041,20 +1056,8 @@ fn follow_up_latencies(
     from: LocalDate,
     to: LocalDate,
 ) -> Vec<f64> {
-    let mut latencies = Vec::new();
-    let mut counted: HashSet<TaskId> = HashSet::new();
-    for task in tasks {
-        let (Some(delegated), Some(completed)) = (task.delegated_at, task.completed_at) else {
-            continue;
-        };
-        if !context.in_range(completed, from, to) {
-            continue;
-        }
-        counted.insert(task.id);
-        latencies.push(days_between(delegated, completed));
-    }
-
     let mut delegated: HashMap<TaskId, Vec<Timestamp>> = HashMap::new();
+    let mut resumed: HashMap<TaskId, Vec<Timestamp>> = HashMap::new();
     let mut completions: HashMap<TaskId, Vec<Timestamp>> = HashMap::new();
     for event in events {
         let Some(task) = event.task_id else {
@@ -1062,9 +1065,26 @@ fn follow_up_latencies(
         };
         match event.kind {
             EventKind::Delegated => delegated.entry(task).or_default().push(event.at),
+            EventKind::Resumed => resumed.entry(task).or_default().push(event.at),
             EventKind::Completed => completions.entry(task).or_default().push(event.at),
             _ => {}
         }
+    }
+
+    let mut latencies = Vec::new();
+    let mut counted: HashSet<TaskId> = HashSet::new();
+    for task in tasks {
+        let (Some(delegated_at), Some(completed)) = (task.delegated_at, task.completed_at) else {
+            continue;
+        };
+        if !context.in_range(completed, from, to) {
+            continue;
+        }
+        if has_resume_between(resumed.get(&task.id), delegated_at, completed) {
+            continue;
+        }
+        counted.insert(task.id);
+        latencies.push(days_between(delegated_at, completed));
     }
 
     for (task, completed_ats) in &completions {
@@ -1085,11 +1105,86 @@ fn follow_up_latencies(
             else {
                 continue;
             };
+            if has_resume_between(resumed.get(task), *delegated, *completed) {
+                continue;
+            }
             latencies.push(days_between(*delegated, *completed));
         }
     }
     latencies.sort_by(f64::total_cmp);
     latencies
+}
+
+/// Returns whether a resume falls inside a delegation→completion pair.
+///
+/// A resumed task left waiting work behind, so pairing across the resume would
+/// measure two separate spells as one follow-up.
+fn has_resume_between(
+    resumed: Option<&Vec<Timestamp>>,
+    delegated: Timestamp,
+    completed: Timestamp,
+) -> bool {
+    resumed.is_some_and(|times| {
+        times
+            .iter()
+            .any(|resumed| *resumed > delegated && *resumed <= completed)
+    })
+}
+
+/// Returns block-based plan survival for the range.
+///
+/// Every block row dated in range is a plan. A distinct block named by a
+/// `BlockMoved` event in range is a change; automatic reflow counts as a
+/// change because it writes the same event. `survival` is `1 - moved / total`,
+/// or null when the range has no blocks.
+fn plan_survival(
+    blocks: &[Block],
+    events: &[Event],
+    context: &ToolContext,
+    from: LocalDate,
+    to: LocalDate,
+) -> Value {
+    let total = blocks
+        .iter()
+        .filter(|block| block.date >= from && block.date <= to)
+        .count();
+    let mut moved: BTreeSet<BlockId> = BTreeSet::new();
+    for event in events {
+        if event.kind != EventKind::BlockMoved || !context.in_range(event.at, from, to) {
+            continue;
+        }
+        let id = event
+            .after
+            .as_ref()
+            .and_then(|value| value.get("id"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                event
+                    .before
+                    .as_ref()
+                    .and_then(|value| value.get("id"))
+                    .and_then(Value::as_str)
+            })
+            .and_then(|text| text.parse::<BlockId>().ok());
+        if let Some(id) = id {
+            moved.insert(id);
+        }
+    }
+    let moved = moved.len();
+    let survival = if total == 0 {
+        Value::Null
+    } else {
+        let unchanged = total.saturating_sub(moved.min(total));
+        json!(round4(
+            f64::from(u32::try_from(unchanged).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
+        ))
+    };
+    json!({
+        "blocks": total,
+        "blocks_moved": moved,
+        "survival": survival,
+    })
 }
 
 /// Returns fractional days between two instants, never negative.
@@ -1115,6 +1210,7 @@ pub fn definitions() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["deep", "reactive", "admin"] },
                     "from": { "type": "string", "format": "date", "description": "Inclusive lower bound on due_on or deadline_on." },
                     "to": { "type": "string", "format": "date", "description": "Inclusive upper bound on due_on or deadline_on." },
+                    "include_snoozed": { "type": "boolean", "default": false, "description": "Include tasks snoozed into the future. False mirrors the app's list." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT },
                     "offset": { "type": "integer", "minimum": 0, "default": 0 }
                 },
@@ -1169,7 +1265,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool_definition(
             "diagnostics",
-            "Deep/reactive/admin planned shares, estimate versus actual, plan survival, interruptions, and follow-up latency.",
+            "Deep/reactive/admin planned shares, estimate versus actual, block-based plan survival (automatic reflow counts as change), raw interruption counts, and follow-up latency.",
             &range_schema(),
         ),
     ]
@@ -1259,6 +1355,9 @@ fn audit_filters(name: &str, arguments: &Value) -> Value {
                 && let Some(to) = to
             {
                 filters.insert(String::from("to"), json!(to.to_string()));
+            }
+            if let Ok(include_snoozed) = optional_bool(object, "include_snoozed") {
+                filters.insert(String::from("include_snoozed"), json!(include_snoozed));
             }
             if let Ok(limit) = optional_u64(object, "limit")
                 && let Some(limit) = limit
@@ -1486,6 +1585,7 @@ fn task_summary(task: &Task) -> Value {
         "assignee_id": task.assignee_id.map(|id| id.to_string()),
         "chase_on": task.chase_on.map(|date| date.to_string()),
         "block_id": task.block_id.map(|id| id.to_string()),
+        "snooze_until": task.snooze_until.map(|at| at.to_string()),
         "created_at": task.created_at.to_string(),
         "updated_at": task.updated_at.to_string(),
     })
@@ -1544,46 +1644,45 @@ fn planned_totals(blocks: &[Block], from: LocalDate, to: LocalDate) -> PlannedTo
     totals
 }
 
-/// Counts active tasks planned before `from` that no exit event has closed by
-/// `to`.
+/// Counts tasks planned before `from` that are still open and not waiting now.
 ///
 /// The plan is reconstructed from `TaskPlanned`, `PlanAccepted`, and
 /// `HeldResolved.after.assignments` events because `Task::block_id` is live
 /// placement only: completing, dropping, delegating, or rolling a task forward
 /// clears it. Any plan event before `from` marks the task; a later unplan or
-/// rollover does not erase the fact that it was planned, because that
-/// unfinished work is exactly what carries over. A task is still open when no
-/// `Completed`, `Dropped`, or `Delegated` event exists on or before `to`, even
-/// if it left later. Delegated work is excluded because it is waiting on
-/// someone else, not active work.
+/// rollover does not erase the fact that it was planned. The task must still be
+/// open in the current rows: terminal tasks are excluded, and waiting
+/// (delegated) work is excluded because it is not active carryover. A task that
+/// was delegated and then resumed is active again and counts.
 fn carryover_count(
     events: &[Event],
+    tasks: &[Task],
     context: &ToolContext,
     from: LocalDate,
-    to: LocalDate,
 ) -> usize {
     let mut planned: BTreeSet<TaskId> = BTreeSet::new();
-    let mut exited: BTreeSet<TaskId> = BTreeSet::new();
     for event in events {
-        let date = context.date_of(event.at);
+        if context.date_of(event.at) >= from {
+            continue;
+        }
         match event.kind {
-            EventKind::TaskPlanned if date < from => {
+            EventKind::TaskPlanned => {
                 if let Some(task) = event.task_id {
                     planned.insert(task);
                 }
             }
-            EventKind::PlanAccepted | EventKind::HeldResolved if date < from => {
+            EventKind::PlanAccepted | EventKind::HeldResolved => {
                 insert_assignment_ids(event, &mut planned);
-            }
-            EventKind::Completed | EventKind::Dropped | EventKind::Delegated if date <= to => {
-                if let Some(task) = event.task_id {
-                    exited.insert(task);
-                }
             }
             _ => {}
         }
     }
-    planned.difference(&exited).count()
+    let open: BTreeSet<TaskId> = tasks
+        .iter()
+        .filter(|task| !task.is_terminal() && task.state != State::Waiting)
+        .map(|task| task.id)
+        .collect();
+    planned.intersection(&open).count()
 }
 
 /// Adds the task ids named by an event's `after.assignments` array.
@@ -1609,34 +1708,56 @@ fn insert_assignment_ids(event: &Event, planned: &mut BTreeSet<TaskId>) {
 
 /// Returns the peak number of active tasks in flight between `from` and `to`.
 ///
-/// A started task is in flight until `completed_at` or `dropped_at`, or until
-/// `delegated_at` when it is waiting, whichever comes first. Delegated work is
-/// waiting on someone else and must not read as work in progress. An
-/// unfinished active task stays in flight through the range end. Intervals are
-/// clipped to the range and swept with end-before-start ties so touching
-/// intervals never overlap.
-fn wip_peak(tasks: &[Task], context: &ToolContext, from: LocalDate, to: LocalDate) -> usize {
+/// Intervals come from `Started`, `Resumed`, `Delegated`, `Completed`, and
+/// `Dropped` events: a start opens an interval, a delegation or terminal event
+/// closes it, and a resume opens a new one. The waiting gap between a
+/// delegation and a resume is therefore never counted. Open intervals run
+/// through the range end. Intervals are clipped to the range and swept with
+/// end-before-start ties so touching intervals never overlap.
+fn wip_peak(events: &[Event], context: &ToolContext, from: LocalDate, to: LocalDate) -> usize {
     let range_start = context.start_of_day(from);
     let range_end = context.start_of_day(to.saturating_add(1.days()));
-    let mut edges: Vec<(Timestamp, i32)> = Vec::new();
-    for task in tasks {
-        let Some(started) = task.started_at else {
+    let mut ordered: Vec<&Event> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::Started
+                    | EventKind::Resumed
+                    | EventKind::Delegated
+                    | EventKind::Completed
+                    | EventKind::Dropped
+            )
+        })
+        .collect();
+    ordered.sort_by_key(|event| event.at);
+
+    let mut open: HashMap<TaskId, Timestamp> = HashMap::new();
+    let mut spans: Vec<(Timestamp, Timestamp)> = Vec::new();
+    for event in ordered {
+        let Some(task) = event.task_id else {
             continue;
         };
-        let paused = if task.state == State::Waiting {
-            let Some(delegated) = task.delegated_at else {
-                continue;
-            };
-            Some(delegated)
-        } else {
-            None
-        };
-        let ended = match (task.completed_at.or(task.dropped_at), paused) {
-            (Some(finished), Some(paused)) => finished.min(paused),
-            (Some(finished), None) => finished,
-            (None, Some(paused)) => paused,
-            (None, None) => range_end,
-        };
+        match event.kind {
+            EventKind::Started | EventKind::Resumed => {
+                open.entry(task).or_insert(event.at);
+            }
+            EventKind::Delegated | EventKind::Completed | EventKind::Dropped => {
+                if let Some(started) = open.remove(&task)
+                    && event.at > started
+                {
+                    spans.push((started, event.at));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (_, started) in open {
+        spans.push((started, range_end));
+    }
+
+    let mut edges: Vec<(Timestamp, i32)> = Vec::new();
+    for (started, ended) in spans {
         let start = started.max(range_start);
         let end = ended.min(range_end);
         if end <= start {
@@ -1716,6 +1837,66 @@ fn order_key(value: &Value) -> &str {
 #[must_use]
 pub fn audit_path_in(home: &Path) -> PathBuf {
     tally_platform::support_directory(home).join("mcp-audit.log")
+}
+
+/// Creates the audit directory as owner-only (`0700`) on Unix.
+fn ensure_private_directory(path: &Path) -> Result<(), ToolError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path).map_err(|error| {
+            ToolError::new(format!("could not create the audit folder: {error}"))
+        })?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
+            ToolError::new(format!("could not secure the audit folder: {error}"))
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path).map_err(|error| {
+            ToolError::new(format!("could not create the audit folder: {error}"))
+        })?;
+    }
+    Ok(())
+}
+
+/// Opens the append-only audit log as owner-only (`0600`) on Unix.
+fn open_private_audit(path: &Path) -> Result<std::fs::File, ToolError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| {
+                ToolError::new(format!(
+                    "could not open the audit log at {}: {error}",
+                    path.display()
+                ))
+            })?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| ToolError::new(format!("could not secure the audit log: {error}")))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| {
+                ToolError::new(format!(
+                    "could not open the audit log at {}: {error}",
+                    path.display()
+                ))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -1989,6 +2170,18 @@ mod tests {
 
         let events = [
             event(
+                EventKind::Started,
+                at(d(2026, 12, 2), 8, 30),
+                Some(shipped),
+                None,
+            ),
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 2), 8, 0),
+                Some(follow_up),
+                None,
+            ),
+            event(
                 EventKind::Completed,
                 at(d(2026, 12, 2), 10, 0),
                 Some(shipped),
@@ -2081,6 +2274,15 @@ mod tests {
             None,
         );
         planned_before.after = Some(json!({ "block_id": old_block.to_string() }));
+        let moved_block = store
+            .all_blocks()
+            .unwrap()
+            .into_iter()
+            .find(|block| block.date == d(2026, 12, 1))
+            .unwrap()
+            .id;
+        let mut moved = event(EventKind::BlockMoved, at(d(2026, 12, 1), 15, 0), None, None);
+        moved.after = Some(json!({ "id": moved_block.to_string() }));
         let events = [
             planned_before,
             event(
@@ -2095,7 +2297,7 @@ mod tests {
                 None,
                 None,
             ),
-            event(EventKind::BlockMoved, at(d(2026, 12, 1), 15, 0), None, None),
+            moved,
         ];
         for event in &events {
             store.append(event).unwrap();
@@ -2305,6 +2507,10 @@ mod tests {
                 ))
                 .unwrap();
         }
+        closed.complete(at(d(2026, 11, 1), 12, 0)).unwrap();
+        store.update(&closed).unwrap();
+        late.complete(at(d(2026, 11, 3), 12, 0)).unwrap();
+        store.update(&late).unwrap();
         store
             .append(&event(
                 EventKind::Completed,
@@ -2328,8 +2534,8 @@ mod tests {
             json!({ "from": "2026-11-02", "to": "2026-11-02" }),
         );
         assert_eq!(
-            during["carryover"], 2,
-            "open and not-yet-terminal tasks carry over; the early close does not"
+            during["carryover"], 1,
+            "only the task still open now is carryover"
         );
         let after = invoke(
             &store,
@@ -2338,32 +2544,50 @@ mod tests {
         );
         assert_eq!(
             after["carryover"], 1,
-            "a task that closed before the range is not carryover"
+            "completed tasks are not carryover regardless of range"
         );
     }
 
     #[test]
-    fn wip_peak_ignores_delegated_work() {
+    fn wip_peak_uses_events_and_ends_at_delegation() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[8_u8; 32]).unwrap();
-        let now = at(d(2026, 12, 1), 8, 0);
-        let person = Person::new("Priya", None, now).unwrap();
-        store.insert_person(&person).unwrap();
-
-        let mut delegated = active("Started then delegated", now);
-        delegated.started_at = Some(at(d(2026, 12, 1), 9, 0));
-        delegated
-            .delegate(
-                person.id,
-                d(2026, 12, 2),
-                d(2026, 12, 1),
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[8_u8; 32]).unwrap();
+        let first = TaskId::new();
+        let second = TaskId::new();
+        for event in [
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 9, 0),
+                Some(first),
+                None,
+            ),
+            event(
+                EventKind::Delegated,
                 at(d(2026, 12, 1), 10, 0),
-            )
-            .unwrap();
-        store.insert(&delegated).unwrap();
-        let mut later = active("Started later", now);
-        later.started_at = Some(at(d(2026, 12, 1), 10, 30));
-        store.insert(&later).unwrap();
+                Some(first),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 11, 0),
+                Some(first),
+                None,
+            ),
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 10, 0),
+                Some(second),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 10, 30),
+                Some(second),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
 
         let report = invoke(
             &store,
@@ -2372,7 +2596,65 @@ mod tests {
         );
         assert_eq!(
             report["wip_peak"], 1,
-            "the delegated interval ends at delegated_at, so only the active task overlaps"
+            "the delegated interval ends at delegation, so it never overlaps the second task"
+        );
+    }
+
+    #[test]
+    fn wip_peak_does_not_count_the_waiting_gap_after_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[5_u8; 32]).unwrap();
+        let resumed = TaskId::new();
+        let gap = TaskId::new();
+        for event in [
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 9, 0),
+                Some(resumed),
+                None,
+            ),
+            event(
+                EventKind::Delegated,
+                at(d(2026, 12, 1), 10, 0),
+                Some(resumed),
+                None,
+            ),
+            event(
+                EventKind::Resumed,
+                at(d(2026, 12, 1), 10, 30),
+                Some(resumed),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 12, 0),
+                Some(resumed),
+                None,
+            ),
+            event(
+                EventKind::Started,
+                at(d(2026, 12, 1), 10, 0),
+                Some(gap),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 10, 30),
+                Some(gap),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-01", "to": "2026-12-01" }),
+        );
+        assert_eq!(
+            report["wip_peak"], 1,
+            "the wait between delegation and resume is not an active interval"
         );
     }
 
@@ -2455,6 +2737,95 @@ mod tests {
     }
 
     #[test]
+    fn carryover_counts_a_resumed_task_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5_u8; 32]).unwrap();
+        let now = at(d(2026, 11, 1), 8, 0);
+        let person = Person::new("Priya", None, now).unwrap();
+        store.insert_person(&person).unwrap();
+        let mut task = active("Delegated then resumed", now);
+        task.delegate(
+            person.id,
+            d(2026, 11, 2),
+            d(2026, 11, 1),
+            at(d(2026, 11, 1), 10, 0),
+        )
+        .unwrap();
+        task.resume(at(d(2026, 11, 1), 11, 0)).unwrap();
+        store.insert(&task).unwrap();
+        store
+            .append(&task_planned(
+                task.id,
+                at(d(2026, 11, 1), 8, 0),
+                Some(BlockId::new()),
+            ))
+            .unwrap();
+        store
+            .append(&event(
+                EventKind::Delegated,
+                at(d(2026, 11, 1), 10, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+        store
+            .append(&event(
+                EventKind::Resumed,
+                at(d(2026, 11, 1), 11, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-02", "to": "2026-11-02" }),
+        );
+        assert_eq!(
+            report["carryover"], 1,
+            "a resumed task is active and open again"
+        );
+    }
+
+    #[test]
+    fn follow_up_skips_a_pair_with_a_resume_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[4_u8; 32]).unwrap();
+        let task = TaskId::new();
+        for event in [
+            event(
+                EventKind::Delegated,
+                at(d(2026, 12, 1), 9, 0),
+                Some(task),
+                None,
+            ),
+            event(
+                EventKind::Resumed,
+                at(d(2026, 12, 1), 10, 0),
+                Some(task),
+                None,
+            ),
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 2), 10, 0),
+                Some(task),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let report = invoke(
+            &store,
+            "diagnostics",
+            json!({ "from": "2026-12-01", "to": "2026-12-02" }),
+        );
+        assert_eq!(report["follow_up"]["tasks"], 0);
+        assert!(report["follow_up"]["median_days"].is_null());
+    }
+
+    #[test]
     fn range_cap_counts_inclusive_dates() {
         let (_dir, store, _fixture) = fixture();
         let service = ToolService::new(&store, "unused-mcp-audit.log");
@@ -2476,6 +2847,57 @@ mod tests {
         assert!(
             error.message().contains("366") && error.message().contains("inclusive"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn an_undone_completion_disappears_from_terminal_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[2_u8; 32]).unwrap();
+        let mut task = active("Finish then undo", at(d(2026, 12, 1), 8, 0));
+        task.started_at = Some(at(d(2026, 12, 1), 9, 0));
+        task.complete(at(d(2026, 12, 1), 10, 0)).unwrap();
+        store.insert(&task).unwrap();
+        store
+            .append(&event(
+                EventKind::Completed,
+                at(d(2026, 12, 1), 10, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+
+        let day = json!({ "from": "2026-12-01", "to": "2026-12-01" });
+        assert_eq!(
+            invoke(&store, "day_report", day.clone())["counts"]["completed"],
+            1
+        );
+        assert_eq!(
+            invoke(&store, "completion_history", day.clone())["totals"]["completed"],
+            1
+        );
+
+        task.state = State::Active;
+        task.completed_at = None;
+        task.updated_at = at(d(2026, 12, 1), 11, 0);
+        store.update(&task).unwrap();
+        store
+            .append(&event(
+                EventKind::Undone,
+                at(d(2026, 12, 1), 11, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            invoke(&store, "day_report", day.clone())["counts"]["completed"],
+            0,
+            "terminal counts read current rows, so undo removes the completion"
+        );
+        assert_eq!(
+            invoke(&store, "completion_history", day)["totals"]["completed"],
+            0
         );
     }
 
@@ -2537,6 +2959,28 @@ mod tests {
         let beyond = invoke(&store, "list_tasks", json!({ "offset": 100 }));
         assert_eq!(beyond["count"], 0);
         assert_eq!(beyond["total"], fixture.task_count);
+    }
+
+    #[test]
+    fn list_tasks_hides_future_snoozes_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[9_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        let mut task = active("Snoozed away", now);
+        task.snooze(now, at(d(2026, 12, 4), 9, 0)).unwrap();
+        store.insert(&task).unwrap();
+
+        let hidden = invoke(&store, "list_tasks", json!({}));
+        assert_eq!(hidden["total"], 0, "future snoozes are hidden by default");
+        assert_eq!(hidden["filters"]["include_snoozed"], false);
+
+        let shown = invoke(&store, "list_tasks", json!({ "include_snoozed": true }));
+        assert_eq!(shown["total"], 1);
+        assert_eq!(shown["filters"]["include_snoozed"], true);
+        assert_eq!(
+            shown["tasks"][0]["snooze_until"], "2026-12-04T09:00:00Z",
+            "the summary exposes snooze_until"
+        );
     }
 
     #[test]
@@ -2733,15 +3177,15 @@ mod tests {
         assert_eq!(report["estimate_vs_actual"]["estimate_min"], 90);
         assert_eq!(report["estimate_vs_actual"]["actual_min"], 180.0);
         assert_eq!(report["estimate_vs_actual"]["variance_min"], 90.0);
-        assert_eq!(report["plan_survival"]["plan_accepted"], 2);
+        assert_eq!(report["plan_survival"]["blocks"], 2);
         assert_eq!(report["plan_survival"]["blocks_moved"], 1);
-        assert_eq!(report["plan_survival"]["survival"], 0.6667);
+        assert_eq!(report["plan_survival"]["survival"], 0.5);
         assert_eq!(report["interruptions"]["held_arrived"], 1);
         assert_eq!(report["interruptions"]["held_resolved"], 3);
         assert_eq!(report["interruptions"]["defer"], 1);
         assert_eq!(report["interruptions"]["swap"], 1);
         assert_eq!(report["interruptions"]["dismiss"], 1);
-        assert_eq!(report["interruptions"]["rate"], 1.0);
+        assert!(report["interruptions"].get("rate").is_none());
         assert_eq!(report["follow_up"]["tasks"], 1);
         assert_eq!(report["follow_up"]["median_days"], 2.02);
 
@@ -2754,8 +3198,8 @@ mod tests {
         assert!(empty["planned"]["deep_share"].is_null());
         assert!(empty["planned"]["reactive_share"].is_null());
         assert!(empty["planned"]["admin_share"].is_null());
+        assert_eq!(empty["plan_survival"]["blocks"], 0);
         assert!(empty["plan_survival"]["survival"].is_null());
-        assert!(empty["interruptions"]["rate"].is_null());
         assert!(empty["follow_up"]["median_days"].is_null());
     }
 
@@ -2975,6 +3419,53 @@ mod tests {
             .unwrap()
             .payload;
         assert_eq!(day_three["totals"]["dropped"], 1);
+    }
+
+    #[test]
+    fn start_of_day_uses_the_first_valid_instant_in_a_dst_gap() {
+        let zone = jiff::tz::TimeZone::get("America/Sao_Paulo").unwrap();
+        let day = d(2018, 11, 4);
+        let first_valid = day
+            .at(1, 0, 0, 0)
+            .to_zoned_datetime(zone.clone())
+            .unwrap()
+            .timestamp();
+        let context = ToolContext {
+            now: first_valid,
+            today: day,
+            zone,
+        };
+
+        assert_eq!(
+            context.start_of_day(day),
+            first_valid,
+            "midnight does not exist that day; the first valid instant is 01:00"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_files_and_folders_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (dir, store, _fixture) = fixture();
+        let folder = dir.path().join("Tally");
+        let log = folder.join("mcp-audit.log");
+        let service = ToolService::new(&store, &log);
+        let context = context();
+        assert_eq!(
+            service.call("list_tasks", &json!({}), &context)["isError"],
+            false
+        );
+
+        assert_eq!(
+            std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 
     #[test]

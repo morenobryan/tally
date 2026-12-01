@@ -257,6 +257,14 @@ fn store_error(path: &Path, error: &StoreError) -> StartupError {
             "Install a tally-mcp build linked with SQLCipher; a plain SQLite file is not \
              a Tally vault.",
         ),
+        StoreError::PlaintextDatabase => StartupError::new(
+            format!(
+                "The file at {} is a plaintext SQLite database, not an encrypted Tally vault.",
+                path.display()
+            ),
+            "Restore the encrypted vault and its matching key from a backup; Tally never \
+             stores tasks in plaintext.",
+        ),
         StoreError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             StartupError::new(
                 format!("tally-mcp could not read {}: {error}", path.display()),

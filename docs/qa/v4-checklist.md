@@ -228,7 +228,8 @@ that text instead of a payload.
 - [ ] `search_tasks` with `limit: 1` returns at most one match; an empty or
       whitespace query is a tool error.
 - [ ] Every successful response carries `generated_at` and a `filters` object.
-      `list_tasks.filters` has all nine filter names (null when unused);
+      `list_tasks.filters` has all ten filter names (null when unused), including
+      `include_snoozed: false` by default;
       `search_tasks.filters` echoes `query` and `limit`.
 - [ ] Calling any of these tools leaves the app's task list unchanged. Make a
       note of the first row, run all three, and confirm the app's list and
@@ -250,18 +251,20 @@ range that covers it; otherwise query today.
       live block placement but must not erase history.
 - [ ] Roll a planned task forward to tomorrow. Re-query the old date: its
       minutes are still reported. Query tomorrow: the block appears there.
-- [ ] `counts.completed`, `counts.dropped`, `counts.snoozed`, and
-      `counts.held_resolved` equal the events recorded in range. Completing a
-      task outside the range does not appear inside it.
-- [ ] `wip_peak` is the highest number of simultaneously started, active work
-      intervals in range. Start one task and query: at least 1. Start a second:
-      at least 2. Delegate one before starting the next: delegated/waiting work
-      never counts, so a range containing only that state reports 1, not 2.
-- [ ] `carryover` counts active work planned before `from` that is still open at
-      `to`. Plan a task today, then query a range starting tomorrow while the
-      task is unfinished: carryover includes it. Complete, drop, or delegate it
-      before `to`: the next query excludes it. A held-lane accepted plan also
-      carries over.
+- [ ] `counts.completed` and `counts.dropped` count current rows by
+      `completed_at`/`dropped_at` local date, so an undone completion
+      disappears. `counts.snoozed` and `counts.held_resolved` count events in
+      range. Completing a task outside the range does not appear inside it.
+- [ ] `wip_peak` is the highest number of simultaneously active work intervals
+      in range, built from Started/Resumed/Delegated/Completed/Dropped events.
+      Start one task and query: at least 1. Start a second: at least 2. Delegate
+      one and leave it waiting: it does not count in the waiting gap. Resume it:
+      only the new active interval counts, never the gap.
+- [ ] `carryover` counts tasks planned before `from` that are still open now
+      and not waiting. Plan a task today, then query a range starting tomorrow
+      while it is unfinished: carryover includes it. Complete or drop it: it is
+      excluded. Delegate it: waiting work is excluded. Delegate then resume it:
+      it counts again. A held-lane accepted plan also carries over.
 - [ ] An empty range (for example a future week with no data) returns zeroed
       planned minutes, zeroed counts, `wip_peak` 0, and `carryover` 0, not an
       error.
@@ -308,8 +311,8 @@ range that covers it; otherwise query today.
 - [ ] `dates` has one entry for every date in the range, including days with no
       activity, and the dates are in ascending order.
 - [ ] `created` counts tasks by local creation date; `completed` and `dropped`
-      count the corresponding events by local date. Compare today's row and the
-      `totals` with the seed.
+      count current rows by their final timestamps, so an undone completion
+      disappears. Compare today's row and the `totals` with the seed.
 - [ ] There is no `reopened` field, and the tool description says reopened is
       not tracked. Do not accept a fabricated zero as evidence.
 - [ ] A one-day range returns exactly one date. An empty range returns zeroes.
@@ -324,12 +327,13 @@ range that covers it; otherwise query today.
       `estimate_min` is their estimates, `actual_min` is measured minutes, and
       `variance_min` is actual minus estimate. Compare with the seed's started
       and completed tasks.
-- [ ] `plan_survival` compares accepted plans with blocks moved; `survival` is
-      a ratio in `[0, 1]` or `null` when the denominator is zero. Match the
-      accept/move actions recorded while seeding.
+- [ ] `plan_survival.blocks` counts block rows dated in range;
+      `blocks_moved` counts distinct block ids named by `BlockMoved` events in
+      range, including automatic reflow. `survival` is `1 - moved / blocks`,
+      or `null` when there are no blocks. Match the move actions recorded while
+      seeding.
 - [ ] `interruptions` counts held arrivals and resolutions and splits
-      `defer`/`swap`/`dismiss`. `rate` is a ratio, or `null` when its
-      denominator is zero.
+      `defer`/`swap`/`dismiss` as raw counts; there is no rate.
 - [ ] `follow_up.median_days` and `follow_up.tasks` reflect delegation→completion
       latency. If the seed has no completed delegated task, `tasks` is 0 and
       `median_days` is `null`, not a fabricated number.

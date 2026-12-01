@@ -46,11 +46,12 @@ pub fn handle_line(line: &str, tools: &ToolService<'_>) -> Option<String> {
         let id = id.as_ref().unwrap_or(&Value::Null);
         return Some(render_error(id, INVALID_REQUEST, "Invalid Request"));
     };
+    // A notification has no id and is silent. An id-bearing request for a
+    // notification method is still a request and gets an error response.
     let id = id?;
 
     let response = match method {
         "initialize" => render_result(&id, &initialize_result()),
-        "notifications/initialized" => return None,
         "ping" => render_result(&id, &json!({})),
         "tools/list" => render_result(&id, &json!({ "tools": definitions() })),
         "tools/call" => match call_tool(object.get("params"), tools) {
@@ -176,6 +177,34 @@ mod tests {
             "the server must advertise the tools capability: {init}"
         );
         assert_eq!(responses[1]["result"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn an_id_bearing_notification_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(concat!(
+                r#"{"jsonrpc":"2.0","id":10,"method":"notifications/initialized"}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                "\n",
+            )),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(responses.len(), 1, "only the id-bearing call answers");
+        assert_eq!(responses[0]["id"], 10);
+        assert_eq!(responses[0]["error"]["code"], METHOD_NOT_FOUND);
     }
 
     #[test]

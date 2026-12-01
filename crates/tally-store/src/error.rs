@@ -57,6 +57,11 @@ pub enum StoreError {
     #[error("SQLite was built without SQLCipher; refusing to store plaintext")]
     NotEncrypted,
 
+    /// The file is an ordinary plaintext SQLite database, not an encrypted
+    /// Tally vault.
+    #[error("this is a plaintext SQLite database, not an encrypted Tally vault")]
+    PlaintextDatabase,
+
     /// A key provider failed.
     #[error(transparent)]
     Keychain(#[from] KeyError),

@@ -95,7 +95,9 @@ single task-list window and registers the capture hotkey.
   The MCP reader does not take this lock.
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a
   plain-text JSONL file written by `tally-mcp`. It records tool metadata only —
-  never task text, titles, notes, or person names. See
+  never task text, titles, notes, or person names. It is created owner-only
+  (`0600`, inside the `0700` support folder), append-only, and not rotated;
+  delete it to clear the trail. See
   [Privacy and the audit log](#privacy-and-the-audit-log).
 
 The app is the only writer. `tally-mcp` is a reader: it opens the same database
@@ -222,25 +224,31 @@ instead of a payload.
 
 | Tool | One-line description |
 | --- | --- |
-| `list_tasks` | Filtered task summaries (`state`, project, person, priority, kind, due/deadline range) with `limit`/`offset`; never returns notes. |
+| `list_tasks` | Filtered task summaries (`state`, project, person, priority, kind, due/deadline range) with `limit`/`offset`; future snoozes are hidden unless `include_snoozed: true`; never returns notes. |
 | `get_task` | One full task by ULID; `notes` is omitted unless `include_notes: true`. |
 | `search_tasks` | Case-insensitive title-only substring search; returns id, title, state, and project id, never notes. |
 | `day_report` | Historical planned minutes by kind and project, completion/drop/snooze/held counts, WIP peak, and event-derived carryover for a range. |
 | `waiting_report` | Waiting-on ageing by person, including due-today and overdue counts, with each waiting task and days waited. |
 | `project_health` | Per non-archived project: open, overdue, waiting, and stale-active counts, plus days since its latest block. |
 | `completion_history` | Created, completed, and dropped counts for every local date in a range; reopened is not tracked yet. |
-| `diagnostics` | Deep/reactive/admin planned shares, estimate versus actual, plan survival, interruptions, and follow-up latency. |
+| `diagnostics` | Deep/reactive/admin planned shares, estimate versus actual, block-based plan survival, raw interruption counts, and follow-up latency. |
 
 Report ranges may span at most **366 inclusive dates**. `waiting_report.items`
 and `project_health.projects` cap at 500 and set `truncated: true` when more
 exist; the waiting aggregates still count every waiting task. There is no write
 tool in v4: the server cannot complete, plan, delegate, or edit anything.
 
+Each call reads the vault independently. A report is **not** a transaction
+snapshot across separate queries: a write between two calls can change the
+second result, and `generated_at` tells you when each was taken.
+
 ### Read-only guarantee
 
-- The vault is opened with `SQLITE_OPEN_READ_ONLY`, the key is applied, and
-  `PRAGMA query_only = ON` is set before any query. The key is verified by
-  reading `sqlite_master`; a wrong key is an error, never a fresh empty vault.
+- The vault is opened with `SQLITE_OPEN_READ_ONLY`; the key is applied and the
+  linked build is confirmed as SQLCipher. The key is verified by reading
+  `sqlite_master`; a wrong key is an error, never a fresh empty vault. Only
+  after that verification is `PRAGMA query_only = ON` set for the report
+  queries.
 - The server runs no migrations and never downgrades a newer schema. It does
   not create the database, a key, or `tally.db.lock`.
 - There are no write methods and no write tools. Unknown methods return
@@ -258,10 +266,14 @@ free text:
   only, so note text is neither searched nor exposed.
 - `get_task` omits `notes` unless the call explicitly sets `include_notes:
   true`. That is the only route by which notes leave the vault.
+- Task titles and person names are returned by the list and waiting tools by
+  design; they are metadata, not notes, and the client may forward them.
 - Titles, notes, and person names are never written to the audit log.
 
-Every `tools/call` appends one JSON line to
-`~/Library/Application Support/Tally/mcp-audit.log`, including calls that fail:
+Every dispatched `tools/call` appends one JSON line to
+`~/Library/Application Support/Tally/mcp-audit.log`, including calls that fail.
+A `tools/call` missing its tool name is rejected as invalid params before
+dispatch and is not audited.
 
 ```json
 {"at":"2026-12-01T09:15:00Z","tool":"list_tasks","filters":{"state":"waiting","limit":100},"rows":3}
@@ -270,9 +282,12 @@ Every `tools/call` appends one JSON line to
 The line contains the timestamp, tool name, validated filters, and the number
 of rows returned. `search_tasks` logs `query_length`, not the query text.
 Errors log `rows: 0`; unknown tool names are logged as `unknown_tool`. The log
-is plain text, append-only, and separate from the encrypted vault. Delete it to
-clear the trail; the next call recreates it. If a successful read cannot be
-audited, the call becomes a tool error rather than returning unaudited data.
+is plain text, append-only, and separate from the encrypted vault. It is
+created `0600` inside the `0700` support folder, and it is not rotated: its
+size grows by one line per call, so delete or rotate it yourself if it becomes
+large. Delete it to clear the trail; the next call recreates it. If a successful
+read cannot be audited, the call becomes a tool error rather than returning
+unaudited data.
 
 ### Keychain access and ad-hoc builds
 

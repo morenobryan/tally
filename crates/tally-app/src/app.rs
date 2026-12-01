@@ -105,6 +105,11 @@ impl StartupError {
                 "Install a Tally build that links SQLCipher. Tally refuses to store tasks \
                  in plaintext.",
             ),
+            StoreError::PlaintextDatabase => Self::new(
+                "Tally found a plaintext SQLite database where its encrypted vault belongs.",
+                "Move the plaintext file aside and restore the encrypted vault and its \
+                 matching key from a backup, or relaunch Tally to create a new vault.",
+            ),
             StoreError::Corrupt { column } => Self::new(
                 format!("A task row contains a value this version cannot read ({column})."),
                 "Restore the database from a backup. If the problem persists, report it \

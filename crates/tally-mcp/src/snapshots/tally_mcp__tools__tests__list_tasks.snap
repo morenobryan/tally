@@ -6,6 +6,7 @@ expression: "snap(\"list_tasks\", json!({ \"limit\": 1 }))"
   "count": 1,
   "filters": {
     "from": null,
+    "include_snoozed": false,
     "kind": null,
     "limit": 1,
     "offset": 0,
@@ -32,6 +33,7 @@ expression: "snap(\"list_tasks\", json!({ \"limit\": 1 }))"
       "priority": 4,
       "project_id": "[id]",
       "section_id": null,
+      "snooze_until": null,
       "state": "active",
       "title": "Overdue invoice",
       "updated_at": "2026-11-10T09:00:00Z"

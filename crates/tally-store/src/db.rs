@@ -23,8 +23,10 @@ use crate::migrations::MIGRATIONS;
 ///
 /// Returns [`StoreError::BadKey`] when `key` does not decrypt an existing file,
 /// [`StoreError::Io`] when the location cannot be created or written,
-/// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`, and
-/// [`StoreError::SchemaTooNew`] when the file was written by a newer Tally.
+/// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`,
+/// [`StoreError::PlaintextDatabase`] when the file is an ordinary plaintext
+/// SQLite database, and [`StoreError::SchemaTooNew`] when the file was written
+/// by a newer Tally.
 pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     let conn = Connection::open(path).map_err(map_sqlite_error)?;
 
@@ -32,7 +34,7 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .map_err(map_sqlite_error)?;
     check_encryption(&conn)?;
-    verify_key(&conn)?;
+    verify_key(&conn, path)?;
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
         .map_err(map_sqlite_error)?;
@@ -60,7 +62,8 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
 /// Returns [`StoreError::BadKey`] when `key` does not decrypt the file,
 /// [`StoreError::Io`] when the file is missing or unreadable,
 /// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`,
-/// [`StoreError::NotAVault`] when the file has no schema,
+/// [`StoreError::PlaintextDatabase`] when the file is an ordinary plaintext
+/// SQLite database, [`StoreError::NotAVault`] when the file has no schema,
 /// [`StoreError::SchemaTooOld`] when the app has not finished updating it, and
 /// [`StoreError::SchemaTooNew`] when it was written by a newer Tally.
 pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
@@ -75,7 +78,7 @@ pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreErr
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .map_err(map_sqlite_error)?;
     check_encryption(&conn)?;
-    verify_key(&conn)?;
+    verify_key(&conn, path)?;
 
     // `query_only` blocks writes even if a caller later finds a connection
     // handle that is not behind [`crate::TaskStore`].
@@ -158,19 +161,33 @@ fn check_encryption(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// Reads the schema table, which forces `SQLCipher` to decrypt the first page.
-fn verify_key(conn: &Connection) -> Result<(), StoreError> {
+fn verify_key(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     let _tables: i64 = conn
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
-        .map_err(classify_read_error)?;
+        .map_err(|error| classify_read_error(error, path))?;
     Ok(())
 }
 
 /// Maps a failed first read to the error the caller can act on.
-fn classify_read_error(err: rusqlite::Error) -> StoreError {
+fn classify_read_error(err: rusqlite::Error, path: &Path) -> StoreError {
     match err.sqlite_error_code() {
+        Some(ErrorCode::NotADatabase) if has_plaintext_sqlite_header(path) => {
+            StoreError::PlaintextDatabase
+        }
         Some(ErrorCode::NotADatabase) => StoreError::BadKey,
         _ => map_sqlite_error(err),
     }
+}
+
+/// Returns whether `path` starts with SQLite's plaintext file signature.
+fn has_plaintext_sqlite_header(path: &Path) -> bool {
+    use std::io::Read as _;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 16];
+    file.read_exact(&mut header).is_ok() && &header == b"SQLite format 3\0"
 }
 
 /// Maps file-level SQLite failures to [`StoreError::Io`] so the UI can say

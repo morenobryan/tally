@@ -1,6 +1,6 @@
 ---
 source: crates/tally-mcp/src/tools.rs
-expression: "invoke(\"diagnostics\", json!({ \"from\": \"2026-12-01\", \"to\": \"2026-12-07\" }))"
+expression: "snap(\"diagnostics\", json!({ \"from\": \"2026-12-01\", \"to\": \"2026-12-07\" }))"
 ---
 {
   "estimate_vs_actual": {
@@ -23,13 +23,12 @@ expression: "invoke(\"diagnostics\", json!({ \"from\": \"2026-12-01\", \"to\": \
     "dismiss": 1,
     "held_arrived": 1,
     "held_resolved": 3,
-    "rate": 1.0,
     "swap": 1
   },
   "plan_survival": {
+    "blocks": 2,
     "blocks_moved": 1,
-    "plan_accepted": 2,
-    "survival": 0.6667
+    "survival": 0.5
   },
   "planned": {
     "admin_min": 0,
