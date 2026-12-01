@@ -774,7 +774,7 @@ impl TallyApp {
         if let Err(error) = closed {
             eprintln!("tally: database close reported an error; keep all SQLite sidecars: {error}");
         }
-        Some(vault)
+        vault
     }
 }
 

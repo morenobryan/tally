@@ -4084,3 +4084,75 @@ fn undo_journal_persists_ops_and_flags_across_reopen() {
     reopened.apply_ops(&entries[0].redo_ops).unwrap();
     assert_eq!(reopened.get(&task.id).unwrap(), Some(task));
 }
+
+/// A read-only store must open the same encrypted file and refuse every write,
+/// even while the app's lock would otherwise be held.
+#[test]
+fn read_only_store_refuses_writes_and_takes_no_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [17u8; 32];
+
+    let mut writer = TaskStore::open(&path, &key).unwrap();
+    let task = Task::new("read-only fixture", ts(1)).unwrap();
+    writer.insert(&task).unwrap();
+    // Keep the writer (and therefore the vault lock) alive: the reader must
+    // coexist with a running Tally rather than fail as `AlreadyRunning`.
+    let reader = TaskStore::open_readonly(&path, &key).unwrap();
+    assert_eq!(reader.get(&task.id).unwrap(), Some(task));
+
+    let mut reader = reader;
+    let refused = reader
+        .insert(&Task::new("must not persist", ts(2)).unwrap())
+        .unwrap_err();
+    assert!(
+        matches!(refused, SinkError::Backend(_)),
+        "a write through a read-only store must fail: {refused:?}"
+    );
+    assert_eq!(reader.all().unwrap().len(), 1);
+
+    drop(reader);
+    drop(writer);
+}
+
+#[test]
+fn read_only_open_reports_a_wrong_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    TaskStore::open(&path, &[18u8; 32]).unwrap();
+
+    assert!(matches!(
+        TaskStore::open_readonly(&path, &[19u8; 32]),
+        Err(StoreError::BadKey)
+    ));
+}
+
+#[test]
+fn read_only_open_refuses_a_newer_schema_without_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [20u8; 32];
+    TaskStore::open(&path, &key).unwrap();
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "14".repeat(32)))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 999).unwrap();
+    drop(conn);
+
+    assert!(matches!(
+        TaskStore::open_readonly(&path, &key),
+        Err(StoreError::SchemaTooNew {
+            found: 999,
+            supported: 5
+        })
+    ));
+    // The refused open must not have migrated or downgraded the file.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "14".repeat(32)))
+        .unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 999);
+}

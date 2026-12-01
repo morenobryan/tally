@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/*"]
+members = [
+    "crates/tally-app",
+    "crates/tally-core",
+    "crates/tally-mcp",
+    "crates/tally-platform",
+    "crates/tally-store",
+]
 resolver = "2"
 
 [workspace.package]

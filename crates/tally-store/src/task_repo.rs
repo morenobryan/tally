@@ -41,7 +41,9 @@ pub struct TaskStore {
     // Fields drop in order: close SQLite (including any final checkpoint)
     // before another process can acquire the lock.
     conn: Connection,
-    _vault: VaultLock,
+    /// The vault lock, held only by read-write stores. A read-only reader takes
+    /// no lock and coexists with the running app.
+    _vault: Option<VaultLock>,
     /// Test-only: panic after the task row and before its event (R9).
     #[cfg(test)]
     fault_after_row: bool,
@@ -59,12 +61,33 @@ impl TaskStore {
         VaultLock::acquire(path)?.open(key)
     }
 
+    /// Opens the database at `path` for reading only, without the vault lock.
+    ///
+    /// The connection refuses writes (`query_only`), runs no migrations, and
+    /// takes no lock, so it can run beside the app. The schema version is still
+    /// checked, and a database from a newer Tally is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`crate::open_readonly`]: a wrong key, a
+    /// missing or unreadable file, a schema from the future, or a database that
+    /// is not encrypted.
+    pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Self, StoreError> {
+        let conn = crate::db::open_readonly(path, key)?;
+        Ok(Self {
+            conn,
+            _vault: None,
+            #[cfg(test)]
+            fault_after_row: false,
+        })
+    }
+
     pub(crate) fn open_locked(vault: VaultLock, key: &[u8; 32]) -> Result<Self, StoreError> {
         vault.database_exists()?;
         let conn = crate::db::open(vault.path(), key)?;
         Ok(Self {
             conn,
-            _vault: vault,
+            _vault: Some(vault),
             #[cfg(test)]
             fault_after_row: false,
         })
@@ -72,8 +95,9 @@ impl TaskStore {
 
     /// Closes SQLite explicitly, returning the ownership guard separately.
     /// This lets the app keep excluding other processes during final teardown,
-    /// including if closing the connection reports an error.
-    pub fn close(self) -> (VaultLock, Result<(), StoreError>) {
+    /// including if closing the connection reports an error. The guard is
+    /// `None` for a read-only store, which never held the lock.
+    pub fn close(self) -> (Option<VaultLock>, Result<(), StoreError>) {
         let Self {
             conn,
             _vault: vault,

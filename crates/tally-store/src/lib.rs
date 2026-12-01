@@ -30,7 +30,7 @@ pub mod task_repo;
 pub mod undo_repo;
 mod vault;
 
-pub use db::{ensure_schema, open};
+pub use db::{ensure_schema, open, open_readonly};
 pub use error::StoreError;
 pub use key::{KeyError, KeyProvider, StaticKeyProvider, resolve_key};
 pub use task_repo::TaskStore;

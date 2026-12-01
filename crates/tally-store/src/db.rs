@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 
 use crate::error::StoreError;
 use crate::migrations::MIGRATIONS;
@@ -46,6 +46,37 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     Ok(conn)
 }
 
+/// Opens the encrypted database at `path` without the ability to write.
+///
+/// The key is applied before any statement reads the file, `SQLCipher` is
+/// verified, `query_only` forbids writes for the life of the connection, and
+/// the stored schema version is checked. No migration runs and no vault lock is
+/// taken: a read-only reader coexists with the running app.
+///
+/// # Errors
+///
+/// Returns [`StoreError::BadKey`] when `key` does not decrypt the file,
+/// [`StoreError::Io`] when the file is missing or unreadable,
+/// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`, and
+/// [`StoreError::SchemaTooNew`] when the file was written by a newer Tally.
+pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(map_sqlite_error)?;
+
+    let key_hex = hex(key);
+    conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
+        .map_err(map_sqlite_error)?;
+    check_encryption(&conn)?;
+    verify_key(&conn)?;
+
+    // `query_only` blocks writes even if a caller later finds a connection
+    // handle that is not behind [`crate::TaskStore`].
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(map_sqlite_error)?;
+    check_schema_version(&conn)?;
+    Ok(conn)
+}
+
 /// Brings `conn` up to the newest schema version this binary knows.
 ///
 /// Each pending migration runs in its own transaction together with the
@@ -56,14 +87,7 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
 /// Returns [`StoreError::SchemaTooNew`] when the stored version is newer than
 /// this binary supports, and [`StoreError::Sqlite`] when a migration fails.
 pub fn ensure_schema(conn: &Connection) -> Result<(), StoreError> {
-    let found: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(map_sqlite_error)?;
-    let supported = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
-    if found > supported {
-        return Err(StoreError::SchemaTooNew { found, supported });
-    }
-
+    let found = check_schema_version(conn)?;
     let mut version = found.max(0);
     let start = usize::try_from(version).unwrap_or(MIGRATIONS.len());
     let pending = MIGRATIONS.get(start..).unwrap_or_default();
@@ -77,6 +101,20 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), StoreError> {
         version = next;
     }
     Ok(())
+}
+
+/// Reads `PRAGMA user_version`, refusing a database from a newer Tally.
+///
+/// The version is returned so [`ensure_schema`] can start migrating from it.
+fn check_schema_version(conn: &Connection) -> Result<i64, StoreError> {
+    let found: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(map_sqlite_error)?;
+    let supported = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    Ok(found)
 }
 
 /// Confirms that the linked SQLite really is `SQLCipher`.

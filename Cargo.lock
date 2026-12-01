@@ -5854,6 +5854,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tally-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tally-core",
+ "tally-platform",
+ "tally-store",
+ "tempfile",
+]
+
+[[package]]
 name = "tally-platform"
 version = "0.1.0"
 dependencies = [
