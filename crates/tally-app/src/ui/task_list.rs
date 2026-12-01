@@ -31,7 +31,7 @@ use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
     DayAction, DayKey, DelegatePickerKey, FocusKey, HeadingRow, ManagementAction,
-    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey, Picker,
+    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey,
     SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
     ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for, management_text,
     overview_key_for, route_triage_key, waiting_key_for,
@@ -600,7 +600,7 @@ impl TaskListView {
     }
 
     /// Sets the details draft's priority from a chip click.
-    fn set_details_priority(&mut self, priority: Priority, cx: &mut Context<'_, Self>) {
+    pub(crate) fn set_details_priority(&mut self, priority: Priority, cx: &mut Context<'_, Self>) {
         self.clear_details_error();
         if let Some(editor) = self.details.as_mut() {
             editor.set_priority(priority);
@@ -609,7 +609,7 @@ impl TaskListView {
     }
 
     /// Chooses a picker row by index and confirms it.
-    fn choose_details_picker(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+    pub(crate) fn choose_details_picker(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if let Some(editor) = self.details.as_mut() {
             editor.set_picker_selected(index);
         }
@@ -694,7 +694,9 @@ impl TaskListView {
                 return Err("Tally is quitting".to_owned());
             };
             for command in commands {
-                controller.dispatch(command).map_err(|error| error.to_string())?;
+                controller
+                    .dispatch(command)
+                    .map_err(|error| error.to_string())?;
             }
             Ok(())
         });
@@ -721,6 +723,34 @@ impl TaskListView {
     fn on_details_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
         let extend = keystroke.modifiers.shift;
+
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // While a picker is open it owns the keyboard. Printable filter
+            // characters are not handled here: they arrive through the IME
+            // path (`replace_text_in_range`), which feeds the picker instead
+            // of the text field, so handling `key_char` too would double them.
+            cx.stop_propagation();
+            match keystroke.key.as_str() {
+                "escape" => {
+                    if let Some(editor) = self.details.as_mut() {
+                        editor.close_picker();
+                    }
+                    cx.notify();
+                }
+                "up" => self.move_details_picker(-1, cx),
+                "down" => self.move_details_picker(1, cx),
+                "enter" if !(event.is_held || native_key_is_repeat()) => {
+                    self.confirm_details_picker(cx);
+                }
+                "backspace" => self.details_picker_backspace(cx),
+                _ => {}
+            }
+            return;
+        }
 
         if keystroke.modifiers.platform {
             match keystroke.key.as_str() {
@@ -764,9 +794,10 @@ impl TaskListView {
                     return;
                 }
                 if let Some(editor) = self.details.as_mut() {
-                    editor.focus = match editor.focus {
-                        DetailsField::Title => DetailsField::Notes,
-                        DetailsField::Notes => DetailsField::Title,
+                    editor.focus = if extend {
+                        editor.prev_field()
+                    } else {
+                        editor.next_field()
                     };
                 }
                 cx.notify();
@@ -1924,9 +1955,14 @@ impl Render for TaskListView {
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
-        let details = self.details.as_ref().map(|editor| {
-            details_modal(theme, editor, window.line_height(), &entity).into_any_element()
-        });
+        let details =
+            self.details
+                .as_ref()
+                .zip(app.controller.as_ref())
+                .map(|(editor, controller)| {
+                    details_modal(theme, editor, controller, window.line_height(), &entity)
+                        .into_any_element()
+                });
         let delegate_picker = app
             .controller
             .as_ref()
@@ -2799,6 +2835,17 @@ impl EntityInputHandler for TaskListView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // An open details picker takes typed text as its filter.
+            for ch in new_text.chars().filter(|ch| !ch.is_control()) {
+                self.details_picker_char(ch, cx);
+            }
+            return;
+        }
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_committed(range, new_text);
@@ -2814,6 +2861,15 @@ impl EntityInputHandler for TaskListView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // Composition is ignored while a details picker is open.
+            cx.notify();
+            return;
+        }
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_marked(range, new_text, new_selected_range_utf16);

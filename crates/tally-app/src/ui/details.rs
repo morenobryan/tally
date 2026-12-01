@@ -25,7 +25,9 @@ use crate::ui::text_field::{
     TextArea, TextAreaLayout, TextField, TextFieldState, text_area_index_at, text_area_position_for,
 };
 use crate::ui::theme::{Theme, label, section_title};
-use crate::view_model::{Picker, filtered_persons, filtered_projects, filtered_sections, priority_label};
+use crate::view_model::{
+    Picker, filtered_persons, filtered_projects, filtered_sections, priority_label,
+};
 
 /// Which field of the editor currently owns the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,11 +88,15 @@ impl DetailsEditor {
         let mut notes = TextFieldState::default();
         notes.text = task.notes.clone().unwrap_or_default();
         notes.move_to_end();
-        let mut due = TextFieldState::default();
-        due.text = format_date(task.due_on);
+        let mut due = TextFieldState {
+            text: format_date(task.due_on),
+            ..TextFieldState::default()
+        };
         due.move_to_end();
-        let mut deadline = TextFieldState::default();
-        deadline.text = format_date(task.deadline_on);
+        let mut deadline = TextFieldState {
+            text: format_date(task.deadline_on),
+            ..TextFieldState::default()
+        };
         deadline.move_to_end();
         Self {
             task: task.clone(),
@@ -253,7 +259,7 @@ impl DetailsEditor {
 
     /// Opens the project picker.
     pub(crate) fn open_project_picker(&mut self) {
-        self.picker = Some(Picker::project());
+        self.open_picker(Picker::project());
     }
 
     /// Opens the section picker, or reports that a project is needed first.
@@ -261,7 +267,7 @@ impl DetailsEditor {
         if self.project.is_none() {
             return Err("pick a project first");
         }
-        self.picker = Some(Picker::section());
+        self.open_picker(Picker::section());
         Ok(())
     }
 
@@ -273,7 +279,7 @@ impl DetailsEditor {
         if controller.persons().is_empty() {
             return Err("add someone in People");
         }
-        self.picker = Some(Picker::person());
+        self.open_picker(Picker::person());
         Ok(())
     }
 
@@ -283,12 +289,12 @@ impl DetailsEditor {
     }
 
     /// Borrows the open picker, if any.
-    pub(crate) fn picker(&self) -> Option<&Picker> {
+    pub(crate) const fn picker(&self) -> Option<&Picker> {
         self.picker.as_ref()
     }
 
     /// Sets the open picker's highlighted row.
-    pub(crate) fn set_picker_selected(&mut self, index: usize) {
+    pub(crate) const fn set_picker_selected(&mut self, index: usize) {
         if let Some(picker) = self.picker.as_mut() {
             picker.set_selected(index);
         }
@@ -337,7 +343,7 @@ impl DetailsEditor {
                     None
                 } else {
                     filtered_projects(controller, &query)
-                        .get(selected - 1)
+                        .get(selected.wrapping_sub(1))
                         .map(|project| project.id)
                 };
                 if chosen != self.project {
@@ -353,7 +359,7 @@ impl DetailsEditor {
                 } else {
                     self.project.and_then(|project| {
                         filtered_sections(controller, project, &query)
-                            .get(selected - 1)
+                            .get(selected.wrapping_sub(1))
                             .map(|section| section.id)
                     })
                 };
@@ -397,12 +403,12 @@ impl DetailsEditor {
     }
 
     /// Borrows the task being edited, for the person flow and the Waiting name.
-    pub(crate) fn task(&self) -> &Task {
+    pub(crate) const fn task(&self) -> &Task {
         &self.task
     }
 
     /// Sets the priority chip's value.
-    pub(crate) fn set_priority(&mut self, priority: Priority) {
+    pub(crate) const fn set_priority(&mut self, priority: Priority) {
         self.priority = priority;
     }
 
@@ -446,10 +452,9 @@ impl DetailsEditor {
     fn picker_row_count<S: TaskSink>(&self, controller: &Controller<S>) -> usize {
         match self.picker.as_ref() {
             Some(Picker::Project { query, .. }) => 1 + filtered_projects(controller, query).len(),
-            Some(Picker::Section { query, .. }) => match self.project {
-                Some(project) => 1 + filtered_sections(controller, project, query).len(),
-                None => 1,
-            },
+            Some(Picker::Section { query, .. }) => self.project.map_or(1, |project| {
+                1 + filtered_sections(controller, project, query).len()
+            }),
             Some(Picker::Person { query, .. }) => filtered_persons(controller, query).len(),
             None => 0,
         }
@@ -457,6 +462,10 @@ impl DetailsEditor {
 }
 
 /// Renders the dimmed overlay, the panel, and the Cancel/Save buttons.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the modal is one declarative element tree"
+)]
 pub(crate) fn details_modal<S: TaskSink>(
     theme: Theme,
     editor: &DetailsEditor,
@@ -565,8 +574,8 @@ pub(crate) fn details_modal<S: TaskSink>(
             .child(person_control(theme, editor, controller, entity))
             .child(label(theme, "Priority"))
             .child(priority_chips(theme, editor, entity))
-            .when_some(editor.picker.as_ref(), |this, _| {
-                this.child(picker_panel(theme, editor, controller, entity))
+            .when_some(editor.picker(), |this, picker| {
+                this.child(picker_panel(theme, editor, picker, controller, entity))
             })
             .when_some(error.as_deref(), |this, message| {
                 this.child(error_banner(theme, message))
@@ -681,21 +690,13 @@ fn priority_chips(
     editor: &DetailsEditor,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
-    let priorities = [
-        Priority::P1,
-        Priority::P2,
-        Priority::P3,
-        Priority::P4,
-    ];
-    div()
-        .flex()
-        .flex_row()
-        .gap(px(8.0))
-        .children(
-            priorities
-                .into_iter()
-                .map(|priority| priority_chip(theme, editor, priority, entity)),
-        )
+    let priorities = [Priority::P1, Priority::P2, Priority::P3, Priority::P4];
+    div().flex().flex_row().gap(px(8.0)).children(
+        priorities
+            .into_iter()
+            .enumerate()
+            .map(|(index, priority)| priority_chip(theme, editor, priority, index, entity)),
+    )
 }
 
 /// One priority chip, filled when it is the draft's priority.
@@ -703,13 +704,14 @@ fn priority_chip(
     theme: Theme,
     editor: &DetailsEditor,
     priority: Priority,
+    index: usize,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
     let active = editor.priority == priority;
     let label = priority_label(priority);
     let entity = entity.clone();
     div()
-        .id(("details-priority", label))
+        .id(("details-priority", index))
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(5.0))
@@ -733,13 +735,10 @@ fn priority_chip(
 fn picker_panel<S: TaskSink>(
     theme: Theme,
     editor: &DetailsEditor,
+    picker: &Picker,
     controller: &Controller<S>,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
-    let picker = editor
-        .picker
-        .as_ref()
-        .expect("picker_panel is rendered only while a picker is open");
     let selected = picker.selected();
 
     let (kind, labels): (&str, Vec<String>) = match picker {
@@ -840,7 +839,9 @@ fn picker_row(
         .text_size(px(12.5))
         .cursor_pointer()
         .when(selected, |this| this.bg(theme.selected))
-        .when(!selected, |this| this.hover(move |this| this.bg(theme.hover)))
+        .when(!selected, |this| {
+            this.hover(move |this| this.bg(theme.hover))
+        })
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.choose_details_picker(index, cx));
         })
@@ -1008,7 +1009,7 @@ mod tests {
 
     #[test]
     fn person_choice_saves_the_draft_before_delegating() {
-        let (controller, _alpha, _beta, _section, person) = seeded();
+        let (_controller, _alpha, _beta, _section, person) = seeded();
         let task = Task::new("draft", ts(1)).unwrap();
         let mut editor = DetailsEditor::from_task(&task);
         editor.title.replace_committed(None, "new");
@@ -1034,7 +1035,7 @@ mod tests {
 
     #[test]
     fn person_choice_skips_the_edit_when_the_draft_is_unchanged() {
-        let (controller, _alpha, _beta, _section, person) = seeded();
+        let (_controller, _alpha, _beta, _section, person) = seeded();
         let task = Task::new("draft", ts(1)).unwrap();
         let editor = DetailsEditor::from_task(&task);
 
@@ -1053,11 +1054,56 @@ mod tests {
 
     #[test]
     fn person_choice_stops_before_delegating_when_the_draft_is_invalid() {
-        let (controller, _alpha, _beta, _section, person) = seeded();
+        let (_controller, _alpha, _beta, _section, person) = seeded();
         let task = Task::new("draft", ts(1)).unwrap();
         let mut editor = DetailsEditor::from_task(&task);
         editor.title.replace_committed(None, "");
 
         assert!(editor.person_commands(person, TODAY, &task).is_err());
+    }
+
+    #[test]
+    fn tab_cycles_title_notes_due_deadline_and_back() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        let mut seen = vec![editor.focus];
+        for _ in 0..4 {
+            editor.focus = editor.next_field();
+            seen.push(editor.focus);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                DetailsField::Title,
+                DetailsField::Notes,
+                DetailsField::Due,
+                DetailsField::Deadline,
+                DetailsField::Title,
+            ]
+        );
+        for expected in [
+            DetailsField::Deadline,
+            DetailsField::Due,
+            DetailsField::Notes,
+            DetailsField::Title,
+        ] {
+            editor.focus = editor.prev_field();
+            assert_eq!(editor.focus, expected);
+        }
+    }
+
+    #[test]
+    fn closing_the_picker_leaves_the_draft_untouched() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.title.replace_committed(None, "edited");
+        editor.open_picker(Picker::project());
+        editor.picker_char('a');
+
+        editor.close_picker();
+
+        assert!(editor.picker().is_none());
+        assert_eq!(editor.title.text, "edited");
+        assert!(editor.project.is_none());
     }
 }
