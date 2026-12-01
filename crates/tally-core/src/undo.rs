@@ -230,6 +230,36 @@ mod tests {
     }
 
     #[test]
+    fn legacy_restore_task_json_defaults_delegation_fields() {
+        let json = r#"{
+            "RestoreTask": {
+                "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "title": "legacy restore",
+                "notes": null,
+                "state": "active",
+                "priority": "P4",
+                "kind": "admin",
+                "due_on": null,
+                "deadline_on": null,
+                "estimate_min": null,
+                "snooze_until": null,
+                "started_at": null,
+                "completed_at": null,
+                "dropped_at": null,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z"
+            }
+        }"#;
+        let op: UndoOp = serde_json::from_str(json).unwrap();
+        let UndoOp::RestoreTask(task) = op else {
+            panic!("expected a RestoreTask operation");
+        };
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+    }
+
+    #[test]
     fn an_entry_round_trips_through_json_with_both_op_lists() {
         let entry = UndoEntry {
             id: UndoId::new(),

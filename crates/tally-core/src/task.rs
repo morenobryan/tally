@@ -403,6 +403,9 @@ impl Task {
     /// it. A previously started task keeps [`Task::started_at`]; waiting work
     /// is simply excluded from the WIP count.
     ///
+    /// Delegating frees any plan slot and clears the snooze, so a waiting task
+    /// cannot occupy a block or hide from the chase lane.
+    ///
     /// # Errors
     ///
     /// Returns [`DomainError::AlreadyWaiting`] when the task is already waiting,
@@ -433,6 +436,9 @@ impl Task {
         self.assignee_id = Some(person);
         self.delegated_at = Some(now);
         self.chase_on = Some(chase_on);
+        self.block_id = None;
+        self.planned_order = None;
+        self.snooze_until = None;
         self.updated_at = now;
         Ok(())
     }
@@ -784,6 +790,25 @@ mod tests {
     }
 
     #[test]
+    fn delegating_a_planned_task_frees_its_slot() {
+        let mut task = active();
+        task.plan(Some(BlockId::new()), Some(3), ts(2));
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(3))
+            .unwrap();
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+    }
+
+    #[test]
+    fn delegating_a_snoozed_task_clears_the_snooze() {
+        let mut task = active();
+        task.snooze(ts(1), ts(99)).unwrap();
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(3))
+            .unwrap();
+        assert_eq!(task.snooze_until, None);
+    }
+
+    #[test]
     fn delegate_from_waiting_is_already_waiting() {
         let mut task = waiting();
         let before = task.clone();
@@ -952,6 +977,13 @@ mod tests {
     fn default_chase_date_skips_the_weekend() {
         let friday = date(2026, 11, 27);
         assert_eq!(default_chase_date(friday), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn default_chase_date_from_a_weekend_is_tuesday() {
+        // Saturday 2026-11-28 and Sunday 2026-11-29 both chase on Tuesday.
+        assert_eq!(default_chase_date(date(2026, 11, 28)), date(2026, 12, 1));
+        assert_eq!(default_chase_date(date(2026, 11, 29)), date(2026, 12, 1));
     }
 
     #[test]
