@@ -20,12 +20,12 @@ use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
-use crate::ui::{calendar_screen, focus_screen, overview_screen};
+use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
     DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
     ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel, TriageAction,
     TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for,
-    focus_key_for, management_text, overview_key_for, route_triage_key,
+    focus_key_for, management_text, overview_key_for, route_triage_key, waiting_key_for,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -46,6 +46,7 @@ pub(crate) struct TaskListView {
     scroll_handle: UniformListScrollHandle,
     overview_scroll: ScrollHandle,
     focus_scroll: ScrollHandle,
+    waiting_scroll: ScrollHandle,
     search_focused: bool,
     notice: Option<String>,
 }
@@ -82,6 +83,7 @@ impl TaskListView {
             scroll_handle: UniformListScrollHandle::default(),
             overview_scroll: ScrollHandle::default(),
             focus_scroll: ScrollHandle::default(),
+            waiting_scroll: ScrollHandle::default(),
             search_focused: false,
             notice: None,
         };
@@ -171,6 +173,11 @@ impl TaskListView {
         if mode == AppMode::Overview {
             cx.stop_propagation();
             self.on_overview_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Waiting {
+            cx.stop_propagation();
+            self.on_waiting_key(event, cx);
             return;
         }
 
@@ -329,6 +336,7 @@ impl TaskListView {
 
     fn apply_triage(&mut self, key: TriageKey, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
+        let before = self.app.read(cx).triage.current;
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.triage.handle(key, controller)
@@ -345,6 +353,12 @@ impl TaskListView {
                 return;
             }
             Some(TriageAction::Changed) | None => {
+                // Delegation advances the queue. Rebuild the Waiting cache only
+                // then; filter typing also reports `Changed` and must not scan
+                // every task on each keystroke.
+                if self.app.read(cx).triage.current != before {
+                    self.app.update(cx, |app, _| app.refresh_waiting());
+                }
                 self.notice = self.app.read(cx).triage.error().map(str::to_owned);
             }
         }
@@ -474,6 +488,28 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Sends one Waiting key to the app and scrolls the cursor into view.
+    fn on_waiting_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = waiting_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_waiting(key));
+        self.search_focused = false;
+        self.notice = self.app.read(cx).waiting.error().map(str::to_owned);
+        let selected = self.app.read(cx).waiting.selected_display_index();
+        if let Some(index) = selected {
+            self.waiting_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     /// Renders a screen inside the standard sidebar shell.
     fn render_named_screen(
         &self,
@@ -534,6 +570,17 @@ impl TaskListView {
                 "tally-overview-root",
                 overview_screen(theme, &app.overview, &self.overview_scroll).into_any_element(),
             ),
+            AppMode::Waiting => {
+                let today = app
+                    .controller
+                    .as_ref()
+                    .map_or(app.last_date, tally_core::Controller::today);
+                (
+                    "tally-waiting-root",
+                    waiting_screen(theme, &app.waiting, today, &self.waiting_scroll)
+                        .into_any_element(),
+                )
+            }
             AppMode::List | AppMode::Day | AppMode::Triage => return None,
         };
         Some(self.render_named_screen(theme, cx, can_undo, can_redo, id, content))

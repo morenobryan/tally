@@ -201,10 +201,14 @@ Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
 
 ### Projects, sections, and people
 
-The sidebar lists **Inbox**, **Today**, **All**, then every active project with
-its open-task count. Selecting a row filters the list for real. **+** creates a
-project; **People** opens the people list. Both open the same small management
-panel: type a name and press `Enter`, or `Esc` to close.
+The sidebar lists **Inbox**, **Today**, **Waiting**, **All**, then every active
+project with its open-task count. Selecting a row filters the list for real.
+**+** creates a project; **People** opens the people list. Both open the same
+small management panel: type a name and press `Enter`, or `Esc` to close.
+
+The **Waiting** row counts every delegated task, with a second badge for chases
+that are due today or earlier. Selecting it narrows the list to waiting work in
+chase order; `⌘6` opens the grouped Waiting screen instead.
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
@@ -219,8 +223,9 @@ panel: type a name and press `Enter`, or `Esc` to close.
   disappears from the sidebar, its existing tasks remain visible under **All**,
   and the name becomes available again for a new project. There is no
   unarchive. Capture and assignment refuse an archived project's name.
-- People are records in v2a; the panel creates and lists names. Tasks are not
-  delegated to them yet.
+- People are records with optional handles and notes; capture and triage can
+  delegate a task to one. A person is never an account and Tally never messages
+  them; see [Waiting on people](#waiting-on-people).
 
 ### The list
 
@@ -236,6 +241,7 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `⌘3` | open the week calendar |
 | `⌘4` | open focus for the current project filter |
 | `⌘5` | open the big-picture overview |
+| `⌘6` | open the Waiting screen grouped by person |
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
@@ -245,13 +251,15 @@ panel: type a name and press `Enter`, or `Esc` to close.
 Search is a case-insensitive substring match over titles and notes, evaluated
 against the in-memory index. Every view shows open tasks (inbox, active,
 waiting); **Inbox** narrows to untriaged tasks, **Today** to tasks due today or
-earlier (undated tasks are excluded), **All** to every open task, and a project
-row to that project. Future snoozes are hidden everywhere, and with an empty
-search each sidebar badge counts exactly the rows its filter shows. An open
-list refreshes at expiry and at local midnight without clearing its search or
-moving a still-visible selection. Completed tasks stay in the database and event log but
-leave the open list. Held `Enter`, `s`, `Space`, or `x` does not intentionally issue
-repeated commands; held navigation still moves the selection.
+earlier (undated tasks are excluded), **Waiting** to delegated work ordered by
+chase (due first, then the oldest chase, then title), **All** to every open task,
+and a project row to that project. Future snoozes are hidden everywhere, and
+with an empty search each sidebar badge counts exactly the rows its filter
+shows. An open list refreshes at expiry and at local midnight without clearing
+its search or moving a still-visible selection. Completed tasks stay in the
+database and event log but leave the open list. Held `Enter`, `s`, `Space`, or
+`x` does not intentionally issue repeated commands; held navigation still moves
+the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
@@ -550,6 +558,7 @@ what remains. Decisions are durable before the next task appears.
 | `t` | set the due date to today |
 | `p` | open the project picker |
 | `s` | open the section picker for the task's project |
+| `d` | delegate to a person (`↑`/`↓`, type to filter, `Enter`) |
 | `n` | snooze until tomorrow at 09:00 local time |
 | `x` | drop the task |
 | `Esc` | close an open picker, or leave triage when none is open |
@@ -558,14 +567,81 @@ what remains. Decisions are durable before the next task appears.
 
 The project picker lists active projects. The section picker lists the current
 task's project's sections and asks you to pick a project first when the task has
-none. While a picker is open, printable characters edit its filter first —
-including `p`, `s`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts only
-when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓` move the
-highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
-including P4, and does not count against WIP. Dropping, accepting, or snoozing
-removes the task from the queue and shows the next one.
+none. The person picker lists every person by name. While a picker is open,
+printable characters edit its filter first —
+including `p`, `s`, `d`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts
+only when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓`
+move the highlight, and `Esc` closes the picker. Accepting keeps every other
+field as-is, including P4, and does not count against WIP. Dropping, accepting,
+snoozing, or delegating removes the task from the queue and shows the next one.
+With no people yet, `d` does not open an empty picker; it says to add someone in
+People.
 
-## Known v2c limitations
+## Waiting on people
+
+Delegation moves a task to **waiting**: it leaves the active list, gets a person,
+and carries a chase date. Nothing is sent to that person — no email, no
+notification, no network. A person is only a record you keep for yourself, so
+Tally is a reminder and an audit trail, not a messaging tool.
+
+Delegate in two ways:
+
+- **Triage:** press `d` on the current task. Choose a person from the picker
+  (`↑`/`↓`, type to filter, `Enter`), or `Esc` to cancel. The default chase is
+  **two working days** from today (Mon–Fri; Friday becomes Tuesday). The picker
+  title shows the date that `Enter` will use.
+- **Capture:** add `/to:name`, for example `Draft the deck /to:Priya`. The name
+  is matched case-insensitively against existing people. `/to:` is one token, so
+  a name with spaces must be delegated from triage. An unknown or ambiguous name
+  stays in the title and the task is filed unassigned; capture never invents a
+  person.
+
+Delegating from Inbox or Active is allowed. A waiting task cannot be started
+with `Space`; resume it first. Delegation keeps any existing `started_at`, but a
+waiting task never counts against the WIP cap, even if it was started before it
+was delegated.
+
+### The Waiting screen
+
+`⌘6` opens the Waiting screen; the sidebar's **Waiting** row filters the list
+instead. Waiting tasks are grouped by person, and the groups are ordered by each
+person's earliest chase, so the most overdue relationship is first. Rows show
+the title, how many whole local days the task has been waiting, and its chase
+date. An overdue chase is highlighted; a chase due today is marked separately.
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓`, `k` / `↑` | move the selection, clamped at both ends |
+| `r` | resume the selected task as active work |
+| `p` | push the chase out two working days from today |
+| `Esc` | return to the list |
+
+**Resume** moves the task back to active and clears its assignee, delegation
+instant, and chase. The person remains in the audit event. If the task had
+already been started and the WIP cap is full, resume is refused with a notice
+and the task stays waiting with its delegation intact. **Push chase** requires a
+waiting task, sets `chase_on` to today's default (+2 working days), and logs an
+event; the row stays selected and moves in the group order. Resume and push are
+undoable like any other command, and every undo or redo refreshes the screen.
+
+### Chase semantics
+
+A chase is **derived, not a task**. A waiting task with `chase_on <= today` is
+due; it appears in the Waiting screen's due count and in the sidebar badge. There
+is no separate chase task, no link between tasks, and no duplicate to reconcile.
+Resolving a due chase means either pushing it out (still waiting) or resuming
+the task (you are doing it again). Nothing notifies the person; the due state
+exists only inside Tally.
+
+Chase dates are local civil dates. The default and every push skip weekends.
+An explicit chase date before today is refused. Completing or dropping a waiting
+task clears its assignee, delegation instant, and chase in the same transition.
+
+The list marks waiting rows with `→ Name`; a chase due today reads
+`chase today` and an overdue one `chase overdue`. These strings are built with
+the row cache on refresh, not scanned from the controller every frame.
+
+## Known limitations
 
 - **The revised <200 ms launch-to-interactive target is not yet externally
   measured.** A warm in-process proxy is 134–136 ms to first render, within the
@@ -598,8 +674,10 @@ removes the task from the queue and shows the next one.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.
-- **People are not attached to tasks.** Capture's `/to:person` token remains
-  reserved and stays in the title.
+- **Chase dates use the default in the UI.** Triage, capture, and `p` all use
+  +2 working days; there is no date picker for an arbitrary chase date yet.
+- **`/to:` is a single token.** Person names with spaces can be delegated from
+  triage, not from capture.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
 - **Limited text editing.** Capture supports marked IME text, paste and

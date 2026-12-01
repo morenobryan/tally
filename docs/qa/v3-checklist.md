@@ -1,0 +1,261 @@
+# Tally v3 — manual QA checklist
+
+This is the acceptance pass for **v3 delegation and chase**: delegating a task to
+a person from triage and capture, the Waiting screen and its chase actions, the
+derived chase lane, the row metadata and sidebar badge, schema v5, and the WIP
+interaction. It is a document, not a test suite: every item is done once, by a
+person, on a real Mac, against a release build. In-process tests cover the view
+models, the controller commands, the chase arithmetic, and migration; this pass
+is about the seams a test cannot reach — the window server, keyboard routing, the
+wall clock, and what the cached screens actually paint.
+
+The [v2c checklist](v2c-checklist.md) remains the record for the calendar, Focus,
+Overview, and the keyboard paths around them. The v2b, v2a, v1, and v0
+checklists remain the record for undo/redo, the day plan, triage, management, and
+launch acceptance. This pass only repeats the earlier checks that v3 can disturb.
+
+Record the machine and build first:
+
+- macOS version and model:
+- Display / refresh rate:
+- Date, time zone, and whether DST is in effect:
+- v2c commit / build used for the schema-v4 starting vault (`git rev-parse HEAD`):
+- v3 commit / build (`git rev-parse HEAD`, `cargo build --locked --release -p tally-app`):
+- Input sources enabled:
+
+## Safety and setup
+
+- [ ] Use a **disposable macOS account or VM**, synthetic data only, with a
+      separate login Keychain containing no real entries. This is mandatory for
+      migration, date arithmetic, chase ordering, and the weekend default. Never
+      point this pass at a real vault or Keychain.
+- [ ] Never change the host clock or host system settings. Use `TZ` per process,
+      a naturally occurring date/time, or the fixed-clock automated tests. If
+      the required date or weekday is unavailable, mark the item **blocked**
+      instead of bending the host.
+- [ ] Build the release binary and run it from Terminal so stderr is visible:
+      `cargo build --locked --release -p tally-app`.
+- [ ] Confirm the list contains only throwaway tasks and that the `dev.tally` /
+      `db-key` item belongs to the disposable account/VM.
+- [ ] **Reset between numbered items.** Each numbered item starts from a fresh
+      disposable vault unless it says otherwise. To reset, quit Tally, move the
+      whole `~/Library/Application Support/Tally` directory aside, delete the
+      disposable `dev.tally` / `db-key` item, then relaunch to create a new
+      vault. Never do this outside the disposable account.
+- [ ] Create three people (one name with an internal space, for example
+      **Priya Sharma**; one single-token name, for example **Sam**; and one more)
+      before the delegation items.
+
+## 1. Delegate from triage and from capture
+
+Start with at least three inbox tasks and the three people above.
+
+### 1.1 Triage picker
+
+- [ ] `Tab` opens triage. The footer shows `d delegate`.
+- [ ] Press `d`. A person picker opens, listing every person sorted by name; the
+      title shows the person and the default chase date.
+- [ ] Typing filters case-insensitively; `Backspace` shortens by one grapheme;
+      a no-match query shows an empty result. `↑`/`↓` move and clamp; `Enter`
+      confirms; `Esc` closes without delegating.
+- [ ] While the picker is open, printable keys — including `d`, `p`, `s`, `n`,
+      `t`, `x`, and `1`–`4` — edit the filter instead of running triage
+      shortcuts. Control/Alt chords do nothing.
+- [ ] `Enter` on a person delegates the current task: it leaves the triage
+      queue, the next inbox task appears, and the Waiting row's total count
+      rises by one. The task was Inbox/Active, never waiting already.
+- [ ] Delegate the person with a space in their name from triage. It succeeds;
+      this is the path `/to:` cannot take.
+- [ ] With **no people**, `d` does not open an empty picker; the notice says to
+      add someone in People.
+- [ ] Delegating does not start the task, does not raise the WIP count, and does
+      not send anything to the person; confirm no network activity and no mail
+      or notification opens.
+
+### 1.2 Capture `/to:`
+
+- [ ] Capture `Reply to Sam /to:Sam`. The task is filed as waiting, attributed to
+      Sam, with a chase two working days out.
+- [ ] Capture `Reply to sam /to:SAM`. The same person is matched
+      case-insensitively; no duplicate person is created.
+- [ ] Capture `Reply to Nobody /to:Nobody`. The task is still filed, unassigned,
+      and the exact text (including `/to:Nobody`) stays in the title. Nothing is
+      invented or dropped.
+- [ ] Capture `Reply to Priya Sharma /to:Priya Sharma`. Because `/to:` is a
+      single token, only a first token could match; the task is filed unassigned
+      or stays in the title as documented. Delegate that person from triage
+      instead.
+- [ ] A capture that fails to save leaves the whole draft in the overlay,
+      including the `/to:` token, and writes nothing.
+
+## 2. The Waiting screen and chase actions
+
+Start with waiting tasks across at least two people, with a mix of due and
+future chases.
+
+### 2.1 Grouping and ordering
+
+- [ ] `⌘6` opens **Waiting**. The header reads `N waiting · M due`.
+- [ ] Every row appears under its person's header, and no waiting task appears
+      under the wrong person.
+- [ ] Person groups are ordered by each group's **earliest** chase, regardless
+      of which task was delegated first. Within a group, rows follow chase date,
+      then title.
+- [ ] Rows show the title, whole days waiting, and the chase date. A chase before
+      today is highlighted as overdue; a chase due today is marked separately.
+- [ ] `N` equals the total number of waiting tasks and the sidebar **Waiting**
+      count. `M` equals the number of chases due today or earlier.
+- [ ] The sidebar **Waiting** row shows the total and a second `due` badge only
+      when at least one chase is due; it disappears at zero.
+
+### 2.2 Keys, resume, and push
+
+- [ ] `j`/`↓` and `k`/`↑` move the selection and clamp at the first and last row;
+      held keys repeat movement. The selected row scrolls into view.
+- [ ] `r` resumes the selected task: it disappears from Waiting, returns to the
+      list as active, and its assignee, delegated instant, and chase are cleared.
+      The person remains only in the audit event. The selection clamps to the
+      row that moved into its place.
+- [ ] `p` pushes the selected task's chase to **+2 working days** from today. The
+      row stays selected, its chase date updates, and its group may move.
+- [ ] `p` on a **Friday** moves the chase to **Tuesday**, not Sunday.
+- [ ] `Esc` returns to the list. A resumed task no longer appears under the
+      **Waiting** list filter, and the sidebar count drops.
+- [ ] The list filter shows waiting tasks ordered chase-due first, then the
+      oldest chase, then title. A waiting row's metadata ends with `→ Name`, and
+      a due chase adds `chase today` or `chase overdue`.
+- [ ] `Space` on a waiting task in the list is refused with a notice and keeps
+      its delegation; resume is the only way back to active work.
+
+### 2.3 WIP interaction
+
+- [ ] Start a task, delegate it from triage, and confirm the WIP meter drops by
+      one. The task keeps its start instant on resume.
+- [ ] With the WIP cap reached by another started task, press `r` on that
+      previously started waiting task. Resume is refused with the WIP notice and
+      the task stays waiting with its delegation intact.
+- [ ] Complete or drop the blocking task, then `r` again: resume succeeds and
+      the task counts against WIP with its original start instant.
+- [ ] An unstarted waiting task resumes without a WIP check.
+- [ ] Completing or dropping a waiting task (from the list) clears its assignee,
+      delegation instant, and chase in the same transition.
+
+## 3. Undo, redo, and refresh
+
+- [ ] `⌘Z` after a delegate restores the task to its previous state and the
+      Waiting counts return; `⇧⌘Z` delegates it again.
+- [ ] `⌘Z` after a resume restores the waiting row, its person, chase, and the
+      selection; `⇧⌘Z` resumes it again.
+- [ ] `⌘Z` after `p` restores the old chase date and row order; redo reapplies
+      the push.
+- [ ] Undo/redo work from the Waiting screen and show `undid: …` / `redid: …`
+      above the content. The Waiting rows update immediately.
+- [ ] Leaving Waiting and reopening rebuilds the rows; no stale chase or person
+      is shown after an undo made elsewhere.
+- [ ] Capturing while Waiting is open adds any delegated task to the screen, and
+      a delegated task from triage appears when Waiting is next opened.
+- [ ] Crossing local midnight while Waiting is open refreshes the day counts, the
+      `due` badges, and the days-waiting numbers without reopening the screen.
+- [ ] While the list search, a management name field, or a triage picker owns the
+      text focus, `⌘Z`/`⇧⌘Z` do nothing and the menu items are greyed.
+
+## 4. Schema v5 and migration
+
+- [ ] Launch a copy of a **v2c (v4)** vault with this build. It upgrades to v5 in
+      one transaction; every task, event, project, section, person, setting,
+      block, template, and held row is preserved.
+- [ ] Existing tasks start with no assignee, no delegation instant, and no
+      chase. A legacy `waiting` row that had no assignee is normalized to
+      `active` and keeps its start instant; no event is written by the
+      migration.
+- [ ] Reopening the same vault does nothing: no second migration, no duplicate
+      templates, no lost data, and the schema stays at 5.
+- [ ] A v3 (schema 5) vault backed up before this pass cannot be opened by an
+      older v2c binary; that binary refuses rather than damaging it.
+- [ ] The migration writes no chase badge: the Waiting count starts at zero until
+      something is delegated.
+
+## 5. Key scoping and navigation
+
+- [ ] `⌘1` list, `⌘2` day, `⌘3` calendar, `⌘4` focus, `⌘5` overview, `⌘6`
+      Waiting, and `Tab` triage route to the right screen from each other
+      screen. `Esc` leaves Waiting, calendar, focus, and overview for the list;
+      Day and triage keep their existing Escape order.
+- [ ] The menu's **Show Waiting** item opens the same screen as `⌘6`.
+- [ ] In Waiting, `j`, `k`, `r`, `p`, and `Esc` act only on Waiting; Control/Alt
+      chords do nothing. `r`/`p` do not repeat on a held key.
+- [ ] Selecting the sidebar **Waiting** row filters the list; it does not open
+      the ⌘6 screen, and the two counts still agree.
+- [ ] Selecting another sidebar row leaves Waiting for the list with that filter.
+
+## 6. v2c checks that still apply
+
+Run the full [v2c checklist](v2c-checklist.md). The items below are the ones v3
+is most likely to disturb; repeat them even if the rest of the v2c pass is
+carried forward from the previous release.
+
+- [ ] `⌘1`–`⌘5` routing, `Esc` on calendar/focus/overview, and `⌘Z`/`⇧⌘Z` from
+      every screen still behave as documented. (v2c section 5.)
+- [ ] The calendar stays read-only and month/year/DST week boundaries are
+      unchanged. (v2c sections 1.1 and 1.2.)
+- [ ] Past dates still refuse every mutating key, and future dates materialise
+      once. (v2c section 2.)
+- [ ] Focus isolation, the picker filter, and retention/archived clearing are
+      unchanged. (v2c section 3.)
+- [ ] Overview open/overdue/waiting counts, the WIP meter, and week totals still
+      match the controller; the waiting count now includes delegated work.
+      (v2c section 4.)
+- [ ] The v2b undo/redo, held-lane, rollover, and block-editing checks still
+      pass. (v2b checklist.)
+- [ ] The v2a/v1 triage keys other than `d` are unchanged, and the capture token
+      grammar still keeps unknown tokens in the title.
+
+## 7. Automated evidence
+
+Run `./scripts/check.sh` for the full gate, or
+`cargo nextest run --workspace` for the tests alone. The v3 evidence includes:
+
+Core delegation and chase (`tally-core`):
+
+- `delegate_moves_inbox_to_waiting_and_sets_the_fields`
+- `delegate_from_active_keeps_started_and_activated_instants`
+- `default_chase_date_skips_the_weekend`
+- `default_chase_date_from_a_weekend_is_tuesday`
+- `resume_returns_to_active_and_clears_delegation`
+- `push_chase_updates_a_waiting_task`
+- `push_chase_rejects_a_date_before_today`
+- `completing_a_waiting_task_clears_delegation`
+- `dropping_a_waiting_task_clears_delegation`
+- `delegate_defaults_the_chase_and_writes_one_event`
+- `starting_a_waiting_task_is_refused_and_keeps_its_delegation`
+- `resuming_started_work_at_the_wip_cap_is_refused_until_a_slot_frees`
+- `undoing_a_delegation_restores_the_inbox_row_and_redo_reapplies_it`
+- `undoing_a_resume_restores_the_waiting_row_and_redo_reapplies_it`
+- `undoing_a_push_chase_restores_the_previous_date_and_redo_reapplies_it`
+
+Storage and migration (`tally-store`):
+
+- `v4_fixture_migrates_to_v5_without_losing_rows`
+- `round_trips_a_delegated_task_exactly`
+- `malformed_delegation_columns_are_corrupt`
+- `waiting_without_an_assignee_is_corrupt`
+- `every_event_kind_round_trips_through_storage`
+
+View models and app (`tally-app`):
+
+- `waiting_rows_group_by_person_and_order_groups_by_earliest_chase`
+- `waiting_filter_orders_by_chase_and_appends_person_and_chase_metadata`
+- `waiting_sidebar_counts_every_row_and_the_due_badge`
+- `resume_removes_the_row_and_clamps_the_selection`
+- `push_chase_updates_the_row_moves_the_group_and_keeps_the_selection`
+- `resume_of_the_last_waiting_task_clears_the_selection`
+- `waiting_keys_map_and_ignore_chords`
+- `cmd_6_opens_waiting_and_escape_returns_to_the_list`
+- `undo_of_a_resume_restores_the_waiting_row_and_selection`
+- `a_waiting_wake_rebuilds_the_chase_and_days_waiting`
+- `capture_refreshes_the_waiting_cache_for_a_delegated_task`
+- `delegate_key_opens_a_person_picker_and_delegates_with_the_default_chase`
+- `space_refuses_to_start_waiting_work_and_keeps_its_delegation`
+
+These names are the current evidence; if a test is renamed, update this list and
+the item that cites it rather than dropping the check.

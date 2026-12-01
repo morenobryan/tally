@@ -10,6 +10,7 @@ mod sidebar;
 mod task_list;
 mod theme;
 mod triage;
+mod waiting;
 
 pub(crate) use calendar::calendar_screen;
 pub(crate) use capture_overlay::{CaptureEvent, CaptureOverlayView};
@@ -18,3 +19,4 @@ pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;
 #[cfg(test)]
 pub(crate) use task_list::named_screen_notice;
+pub(crate) use waiting::waiting_screen;
