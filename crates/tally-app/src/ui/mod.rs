@@ -1,12 +1,18 @@
 //! GPUI widgets. Business decisions live in the view model, not here.
 
+mod calendar;
 mod capture_overlay;
 mod day;
+mod focus;
 mod management;
+mod overview;
 mod sidebar;
 mod task_list;
 mod theme;
 mod triage;
 
+pub(crate) use calendar::calendar_screen;
 pub(crate) use capture_overlay::{CaptureEvent, CaptureOverlayView};
+pub(crate) use focus::focus_screen;
+pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;

@@ -20,10 +20,12 @@ use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
+use crate::ui::{calendar_screen, focus_screen, overview_screen};
 use crate::view_model::{
-    DayAction, DayKey, ManagementAction, ManagementCreated, ManagementKey, ManagementMode,
-    SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
-    ViewFilter, ViewKey, day_key_for, management_text, route_triage_key,
+    DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
+    ManagementMode, SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput,
+    TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for,
+    management_text, overview_key_for, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -152,30 +154,19 @@ impl TaskListView {
             self.on_day_key(event, cx);
             return;
         }
-        if matches!(mode, AppMode::Calendar | AppMode::Focus | AppMode::Overview) {
+        if mode == AppMode::Calendar {
             cx.stop_propagation();
-            if keystroke.key == "escape" {
-                self.app.update(cx, |app, _| app.show_list());
-                self.search_focused = false;
-                self.notice = None;
-                self.reveal_selection(cx);
-                cx.notify();
-                return;
-            }
-            if mode == AppMode::Calendar {
-                let move_by = match keystroke.key.as_str() {
-                    "h" | "left" => Some((-1, 0)),
-                    "l" | "right" => Some((1, 0)),
-                    "j" | "down" => Some((0, 1)),
-                    "k" | "up" => Some((0, -1)),
-                    _ => None,
-                };
-                if let Some((weeks, days)) = move_by {
-                    self.app.update(cx, |app, _| app.move_calendar(weeks, days));
-                    self.notice = None;
-                    cx.notify();
-                }
-            }
+            self.on_calendar_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Focus {
+            cx.stop_propagation();
+            self.on_focus_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Overview {
+            cx.stop_propagation();
+            self.on_overview_key(event, cx);
             return;
         }
 
@@ -389,6 +380,121 @@ impl TaskListView {
         self.apply_day(key, cx);
     }
 
+    /// Sends one calendar key to the app and repaints the cached grid.
+    fn on_calendar_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = calendar_key_for(event.keystroke.key.as_str()) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_calendar(key));
+        self.search_focused = false;
+        self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Sends one focus key, or typed picker text, to the app.
+    fn on_focus_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let picker_open = self.app.read(cx).focus.picker.is_some();
+        if let Some(key) = focus_key_for(picker_open, keystroke.key.as_str()) {
+            if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+                return;
+            }
+            self.app.update(cx, |app, _| app.handle_focus(key));
+        } else if picker_open
+            && !keystroke.modifiers.platform
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && let Some(text) = keystroke.key_char.as_deref()
+        {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                self.app
+                    .update(cx, |app, _| app.handle_focus(FocusKey::Char(ch)));
+            }
+        }
+        self.search_focused = false;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Sends one overview key to the app.
+    fn on_overview_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = overview_key_for(event.keystroke.key.as_str()) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_overview(key));
+        self.search_focused = false;
+        self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Renders a screen inside the standard sidebar shell.
+    fn render_named_screen(
+        &self,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+        id: &'static str,
+        content: AnyElement,
+    ) -> gpui::Stateful<gpui::Div> {
+        let app = self.app.read(cx);
+        let entity = cx.entity();
+        let view_filter = app.view_model.view_filter;
+        let root = div()
+            .id(id)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .flex()
+            .flex_row()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(sidebar(
+                theme,
+                &app.view_model.sidebar,
+                view_filter,
+                app.mode,
+                &entity,
+            ))
+            .child(div().flex().flex_1().min_w_0().child(content));
+        undo_actions(root, can_undo, can_redo, cx)
+    }
+
+    /// Renders the calendar, focus, or overview screen when one is active.
+    fn render_mode_screen(
+        &self,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let app = self.app.read(cx);
+        let (id, content) = match app.mode {
+            AppMode::Calendar => (
+                "tally-calendar-root",
+                calendar_screen(theme, &app.calendar).into_any_element(),
+            ),
+            AppMode::Focus => (
+                "tally-focus-root",
+                focus_screen(theme, &app.focus).into_any_element(),
+            ),
+            AppMode::Overview => (
+                "tally-overview-root",
+                overview_screen(theme, &app.overview).into_any_element(),
+            ),
+            AppMode::List | AppMode::Day | AppMode::Triage => return None,
+        };
+        Some(self.render_named_screen(theme, cx, can_undo, can_redo, id, content))
+    }
+
     /// Renders the one-task-at-a-time triage root.
     fn render_triage(
         &self,
@@ -418,34 +524,6 @@ impl TaskListView {
             .bg(theme.background)
             .text_color(theme.text)
             .child(content);
-        undo_actions(root, can_undo, can_redo, cx)
-    }
-
-    /// Renders the placeholder root for a mode whose screen lands later.
-    fn render_mode_stub(
-        &self,
-        app: &TallyApp,
-        theme: Theme,
-        cx: &Context<'_, Self>,
-        can_undo: bool,
-        can_redo: bool,
-    ) -> gpui::Stateful<gpui::Div> {
-        let title = match app.mode {
-            AppMode::Calendar => format!("Calendar {}", app.calendar.selected_date()),
-            AppMode::Focus => "Focus".to_owned(),
-            AppMode::Overview => "Overview".to_owned(),
-            AppMode::List => "List".to_owned(),
-            AppMode::Day => "Day".to_owned(),
-            AppMode::Triage => "Triage".to_owned(),
-        };
-        let root = div()
-            .id("tally-mode-stub-root")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.text)
-            .child(mode_stub(theme, title));
         undo_actions(root, can_undo, can_redo, cx)
     }
 
@@ -721,21 +799,6 @@ const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
     !is_held && !native_repeat
 }
 
-/// A placeholder screen for a mode whose full view lands in a later task.
-///
-/// Escape returns to the list; the hint names that one working key.
-fn mode_stub(theme: Theme, title: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .child(div().text_xl().child(title))
-        .child(div().text_sm().text_color(theme.muted).child("esc list"))
-}
-
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
@@ -751,11 +814,8 @@ impl Render for TaskListView {
         if app.mode == AppMode::Triage {
             return self.render_triage(app, theme, cx, can_undo, can_redo);
         }
-        if matches!(
-            app.mode,
-            AppMode::Calendar | AppMode::Focus | AppMode::Overview
-        ) {
-            return self.render_mode_stub(app, theme, cx, can_undo, can_redo);
+        if let Some(screen) = self.render_mode_screen(theme, cx, can_undo, can_redo) {
+            return screen;
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
