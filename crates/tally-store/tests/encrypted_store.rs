@@ -4254,6 +4254,8 @@ fn backup_round_trips_tasks_and_events_with_the_same_key() {
     store.backup_to(&dest).unwrap();
 
     assert!(dest.is_file(), "the backup must exist under its final name");
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the backup file must be private");
     // The live store is still open: the backup must be a self-contained,
     // independently decryptable copy, not a reference to the running vault.
     let reopened = TaskStore::open(&dest, &key).unwrap();
@@ -4311,24 +4313,53 @@ fn read_only_store_refuses_backup() {
 }
 
 #[test]
-fn backup_refuses_to_overwrite_the_live_database() {
+fn backup_refuses_the_live_database_sidecars_and_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let key = [34u8; 32];
     let (store, task, _event) = seeded_backup_source(&path, &key);
     let before = std::fs::read(&path).unwrap();
 
-    assert!(matches!(
-        store.backup_to(&path),
-        Err(StoreError::BackupTargetIsLive)
-    ));
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let alias = dir.path().join("alias.db");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let dotted = nested.join("..").join("tally.db");
+
+    for target in [path.clone(), dotted, alias] {
+        assert!(
+            matches!(
+                store.backup_to(&target),
+                Err(StoreError::BackupTargetIsLive)
+            ),
+            "{target:?} must be refused"
+        );
+        assert!(!backup_temp_path(&target).exists());
+    }
+
+    for suffix in ["-wal", "-shm", ".lock"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let target = std::path::PathBuf::from(name);
+        assert!(
+            target.exists(),
+            "{target:?} must exist while the store is open"
+        );
+        assert!(
+            matches!(
+                store.backup_to(&target),
+                Err(StoreError::BackupTargetIsLive)
+            ),
+            "{target:?} must be refused"
+        );
+    }
+
     assert_eq!(
         std::fs::read(&path).unwrap(),
         before,
         "a refused backup must not touch the live database"
     );
-    assert!(!backup_temp_path(&path).exists());
-    // The store still works after the refusal.
+    // The store still works after the refusals.
     assert_eq!(store.get(&task.id).unwrap(), Some(task));
 }
 

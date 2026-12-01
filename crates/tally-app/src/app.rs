@@ -113,16 +113,9 @@ impl StartupError {
             ),
             StoreError::NoBackupSource
             | StoreError::BackupTargetIsLive
-            | StoreError::BackupBusy => Self::new(
-                format!("Tally could not run a backup: {error}."),
-                "Try Tally → Back Up Vault… again. If it keeps failing, quit any other \
-                 copy of Tally and retry.",
-            ),
-            StoreError::BackupUnhealthy { .. } => Self::new(
-                format!("Tally refused to back up the vault: {error}."),
-                "Restore the database from an earlier backup instead of continuing with a \
-                 damaged vault.",
-            ),
+            | StoreError::BackupInvalidTarget
+            | StoreError::BackupBusy
+            | StoreError::BackupUnhealthy { .. } => Self::backup_error(error),
             StoreError::Corrupt { column } => Self::new(
                 format!("A task row contains a value this version cannot read ({column})."),
                 "Restore the database from a backup. If the problem persists, report it \
@@ -158,6 +151,42 @@ impl StartupError {
             | StoreError::BlockOrderConflict => Self::new(
                 format!("Tally could not read its day plan: {error}."),
                 "Reload Tally. If the problem persists, restore the database from a backup.",
+            ),
+        }
+    }
+}
+
+impl StartupError {
+    /// Describes a backup refusal truthfully; these are menu-time errors that
+    /// only reach the startup window in unusual reopens.
+    fn backup_error(error: &StoreError) -> Self {
+        match error {
+            StoreError::NoBackupSource => Self::new(
+                "This Tally session opened the vault read-only, so it cannot back it up.",
+                "Quit and relaunch Tally to open the vault for writing, then try the \
+                 backup again.",
+            ),
+            StoreError::BackupTargetIsLive => Self::new(
+                "A backup was asked to overwrite the live database or one of its files.",
+                "Choose a different backup folder and try again.",
+            ),
+            StoreError::BackupInvalidTarget => Self::new(
+                "The backup destination could not be resolved to a regular file.",
+                "Choose a different backup folder and try again.",
+            ),
+            StoreError::BackupBusy => Self::new(
+                "The database was busy, so Tally did not copy it.",
+                "Try the backup again once any reader, such as the MCP server, has \
+                 finished its query.",
+            ),
+            StoreError::BackupUnhealthy { .. } => Self::new(
+                format!("Tally refused to back up the vault: {error}."),
+                "Restore the database from an earlier backup instead of continuing with a \
+                 damaged vault.",
+            ),
+            other => Self::new(
+                format!("Tally could not run a backup: {other}."),
+                "Try Tally → Back Up Vault… again.",
             ),
         }
     }
@@ -460,12 +489,15 @@ impl TallyApp {
     ///
     /// The folder is created private to this user. Nothing in memory is
     /// reloaded: the backup is a file copy of the store, so the models stay
-    /// exactly as they were.
+    /// exactly as they were. It runs synchronously on the UI thread between
+    /// commands; the app is the only writer, so no command can commit between
+    /// the store's WAL checkpoint and the copy.
     ///
     /// # Errors
     ///
     /// Returns a message for the notice banner when the folder cannot be
-    /// created or the store refuses or fails the copy.
+    /// created or the store refuses or fails the copy. The caller adds the
+    /// single `could not back up:` prefix.
     pub(crate) fn back_up(&self, directory: &Path) -> Result<PathBuf, String> {
         self.back_up_at(directory, jiff::ZonedDateTime::now().datetime())
     }
@@ -477,11 +509,12 @@ impl TallyApp {
             .ok_or_else(|| "Tally is quitting".to_owned())?;
         ensure_private_directory(directory)
             .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+        sweep_stale_backup_temps(directory);
         let destination = next_backup_path(directory, now);
         controller
             .sink()
             .backup_to(&destination)
-            .map_err(|error| format!("could not back up the vault: {error}"))?;
+            .map_err(|error| error.to_string())?;
         Ok(destination)
     }
 
@@ -965,15 +998,43 @@ fn next_backup_path(directory: &Path, now: jiff::civil::DateTime) -> PathBuf {
     }
 }
 
-/// Handles Tally → Back Up Vault…
+/// Removes leftover `tally-*.db.tmp` files from an interrupted backup.
+///
+/// Only Tally's timestamped temp names are swept; unrelated files are left
+/// alone and a failure to remove one is ignored.
+fn sweep_stale_backup_temps(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with("tally-") && name.ends_with(".db.tmp") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The one notice both backup outcomes post.
+fn backup_notice(result: Result<PathBuf, String>) -> String {
+    match result {
+        Ok(path) => format!("backed up to {}", path.display()),
+        Err(error) => format!("could not back up: {error}"),
+    }
+}
+
+/// Handles Tally → Back Up Vault…, synchronously on the UI thread.
 fn back_up_vault(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
+    let directory = cx
+        .global::<ShellState>()
+        .backup_directory
+        .clone()
+        .map_or_else(backups_directory, Ok);
     app.update(cx, |app, cx| {
-        let notice = match backups_directory().and_then(|directory| app.back_up(&directory)) {
-            Ok(path) => format!("backed up to {}", path.display()),
-            Err(error) => format!("could not back up: {error}"),
-        };
-        app.notice = Some(notice);
+        app.notice = Some(backup_notice(directory.and_then(|path| app.back_up(&path))));
         cx.notify();
     });
 }
@@ -2006,6 +2067,7 @@ mod tests {
                 app,
                 list: None,
                 shutdown_vault: None,
+                backup_directory: None,
             });
             install_menu(cx, true);
             show_list(cx);
@@ -2149,6 +2211,70 @@ mod tests {
         assert_eq!(reopened.all().unwrap(), vec![task]);
     }
 
+    #[test]
+    fn backup_sweeps_only_its_own_stale_temps() {
+        let day = date(2026, 11, 25);
+        let (app, dir) = wake_app_with(
+            MovableClock::at(day),
+            day,
+            AppMode::List,
+            Vec::new(),
+            Vec::new(),
+        );
+        let backups = dir.path().join("Backups");
+        std::fs::create_dir(&backups).unwrap();
+        let stale = backups.join("tally-20260101-000000.db.tmp");
+        let unrelated = backups.join("notes.txt");
+        std::fs::write(&stale, b"stale").unwrap();
+        std::fs::write(&unrelated, b"keep").unwrap();
+
+        app.back_up_at(&backups, day.at(12, 0, 0, 0)).unwrap();
+
+        assert!(!stale.exists(), "a stale tally temp must be swept");
+        assert!(unrelated.exists(), "unrelated files must be left alone");
+    }
+
+    #[test]
+    fn back_up_vault_action_posts_the_path_then_a_single_failure_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = stored_controller(&dir);
+        let backups = dir.path().join("Backups");
+        let (cx, _list) = list_shell_with_backup_directory(controller, Some(backups.clone()));
+
+        // This is the app dispatch entry point GPUI's native menu uses.
+        cx.update(|cx| cx.dispatch_action(&BackUpVault));
+        cx.update(|cx| {
+            let app = cx.global::<ShellState>().app.read(cx);
+            let notice = app.notice.clone().expect("the action must post a notice");
+            let path = notice
+                .strip_prefix("backed up to ")
+                .expect("a success notice names the path");
+            let path = PathBuf::from(path);
+            assert!(path.is_file(), "{notice}");
+            assert_eq!(path.parent(), Some(backups.as_path()));
+        });
+
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, b"not a folder").unwrap();
+        cx.update(|cx| {
+            cx.global_mut::<ShellState>().backup_directory = Some(blocked);
+            cx.dispatch_action(&BackUpVault);
+        });
+        cx.update(|cx| {
+            let app = cx.global::<ShellState>().app.read(cx);
+            let notice = app
+                .notice
+                .clone()
+                .expect("the failed action must post a notice");
+            assert!(notice.starts_with("could not back up: "), "{notice}");
+            assert_eq!(
+                notice.matches("could not back up").count(),
+                1,
+                "the notice must not repeat its prefix: {notice}"
+            );
+        });
+    }
+
     /// Builds an app on a screen with only `day`'s blocks materialised.
     fn midnight_screen_app(
         mode: AppMode,
@@ -2207,6 +2333,13 @@ mod tests {
     }
 
     fn list_shell_with(controller: Controller<TaskStore>) -> (TestAppContext, AnyWindowHandle) {
+        list_shell_with_backup_directory(controller, None)
+    }
+
+    fn list_shell_with_backup_directory(
+        controller: Controller<TaskStore>,
+        backup_directory: Option<PathBuf>,
+    ) -> (TestAppContext, AnyWindowHandle) {
         let cx = TestAppContext::single();
         cx.update(|cx| {
             let mut state = TallyApp {
@@ -2235,6 +2368,7 @@ mod tests {
                 app,
                 list: None,
                 shutdown_vault: None,
+                backup_directory,
             });
             install_menu(cx, true);
             show_list(cx);
@@ -3465,6 +3599,11 @@ struct ShellState {
     app: Entity<TallyApp>,
     list: Option<WindowHandle<TaskListView>>,
     shutdown_vault: Option<VaultLock>,
+    /// Where the backup action writes; `None` uses Application Support.
+    ///
+    /// Tests set this to a temporary folder so dispatching `BackUpVault`
+    /// never touches the real home folder.
+    backup_directory: Option<PathBuf>,
 }
 
 impl Global for ShellState {}
@@ -3488,6 +3627,7 @@ pub(crate) fn run(app: TallyApp) {
             app: app.clone(),
             list: None,
             shutdown_vault: None,
+            backup_directory: None,
         });
         let shutdown = app.clone();
         cx.on_app_quit(move |cx| {

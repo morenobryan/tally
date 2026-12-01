@@ -81,6 +81,10 @@ pub enum StoreError {
     #[error("a backup cannot replace the live database")]
     BackupTargetIsLive,
 
+    /// A backup destination cannot be resolved to a real folder.
+    #[error("the backup destination could not be resolved")]
+    BackupInvalidTarget,
+
     /// A write in the WAL prevented the checkpoint that makes a backup
     /// consistent.
     #[error("the database is busy; try the backup again")]
