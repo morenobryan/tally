@@ -4,6 +4,7 @@
 //! Every label and row comes from [`FocusViewModel`]'s refresh cache. The
 //! screen never scans the controller.
 
+use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::{BlockKind, Flexibility};
 
@@ -279,7 +280,10 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(13.0))
-                                    .child(item.title.clone()),
+                                    .child(styled_inline(
+                                        &item.title_spans,
+                                        TextLook::title(theme, theme.text),
+                                    )),
                             ),
                     ),
             );
@@ -348,7 +352,10 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
                         .truncate()
                         .text_size(px(12.5))
                         .text_color(theme.text)
-                        .child(task.title.clone()),
+                        .child(styled_inline(
+                            &crate::markdown::parse_title(&task.title),
+                            TextLook::title(theme, theme.text),
+                        )),
                 );
             }
             column = column.child(card);

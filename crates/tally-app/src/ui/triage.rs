@@ -4,6 +4,7 @@
 //! controller, so a frame never rebuilds the full list. All decisions live in
 //! [`TriageViewModel`](crate::view_model::TriageViewModel).
 
+use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::{Controller, Task, TaskSink, default_chase_date};
 
@@ -90,7 +91,10 @@ fn task_card<S: TaskSink>(
                 .text_color(theme.text)
                 .text_center()
                 .max_w(px(680.0))
-                .child(task.title.clone()),
+                .child(styled_inline(
+                    &crate::markdown::parse_title(&task.title),
+                    TextLook::title(theme, theme.text),
+                )),
         )
         .child(
             div()

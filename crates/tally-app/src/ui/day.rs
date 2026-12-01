@@ -4,6 +4,7 @@
 //! timeline. Rendering walks that cache; it never scans the controller or
 //! clones a task during a frame.
 
+use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::SwapPreview;
 
@@ -213,7 +214,10 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> im
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
-                        .child(item.title.clone()),
+                        .child(styled_inline(
+                            &item.title_spans,
+                            TextLook::title(theme, theme.text),
+                        )),
                 )
                 .child(
                     div()
@@ -306,7 +310,10 @@ fn unplanned_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElem
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
-                        .child(item.title.clone()),
+                        .child(styled_inline(
+                            &item.title_spans,
+                            TextLook::title(theme, theme.text),
+                        )),
                 )
                 .child(
                     div()
@@ -422,12 +429,10 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
                 .flex()
                 .flex_col()
                 .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .truncate()
-                        .child(row.title.clone()),
-                )
+                .child(div().text_size(px(12.5)).truncate().child(styled_inline(
+                    &row.title_spans,
+                    TextLook::title(theme, theme.text),
+                )))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -469,7 +474,10 @@ fn held_row(theme: Theme, row: &HeldRow, index: usize, selected: bool) -> impl I
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
-                        .child(row.title.clone()),
+                        .child(styled_inline(
+                            &row.title_spans,
+                            TextLook::title(theme, theme.text),
+                        )),
                 )
                 .child(
                     div()
