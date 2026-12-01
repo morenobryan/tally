@@ -1,16 +1,20 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains **v3 delegation and chase** on top of the v2c
-calendar, focus, and overview, the v2a day planner, and v2b undo: capture a task
-from anywhere with a global hotkey, drain the inbox one task at a time,
-organise work into projects and sections, keep a visible WIP limit, delegate
-work to people and chase it, plan today into time blocks with accept-or-refuse
-proposals, handle urgent interruptions in a held lane, browse the week
-read-only, focus one project, and see every project at a glance — while still
-completing, snoozing and searching the fast list from v0. There are no accounts,
-no sync, and no network calls. Vaults created by v0 or v1 are upgraded
-automatically to schema v5 (see [Upgrading older vaults](#upgrading-older-vaults)).
+slices; this repository contains **v4 diagnostics** — a read-only Model Context
+Protocol (MCP) server for local AI clients — on top of **v3 delegation and
+chase**, the v2c calendar, focus, and overview, the v2a day planner, and v2b
+undo: capture a task from anywhere with a global hotkey, drain the inbox one
+task at a time, organise work into projects and sections, keep a visible WIP
+limit, delegate work to people and chase it, plan today into time blocks with
+accept-or-refuse proposals, handle urgent interruptions in a held lane, browse
+the week read-only, focus one project, and see every project at a glance —
+while still completing, snoozing and searching the fast list from v0. There are
+no accounts, no sync, and no network calls. Vaults created by v0 or v1 are
+upgraded automatically to schema v5 (see
+[Upgrading older vaults](#upgrading-older-vaults)). The MCP server is a
+separate, read-only process; see
+[Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp).
 
 ## Requirements
 
@@ -51,6 +55,18 @@ Later builds are incremental. The binary lands at
 ./target/release/tally-app
 ```
 
+The read-only MCP server is a separate binary in the same workspace. It does
+not link GPUI, so the Metal toolchain is not needed for it:
+
+```sh
+cargo build --locked --release -p tally-mcp
+./target/release/tally-mcp
+```
+
+Without a client on the other end of stdin, `tally-mcp` waits silently. See
+[Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp) for the
+client configuration.
+
 Without Xcode's Metal Toolchain, use the fallback feature. It compiles shaders
 at launch and is for development only, not startup acceptance:
 
@@ -76,6 +92,15 @@ single task-list window and registers the capture hotkey.
 - **Lock:** `tally.db.lock` prevents another Tally process from opening this
   vault. The file may remain after quitting; that does not mean Tally is
   running. Do not delete or replace it to get past an already-running error.
+  The MCP reader does not take this lock.
+- **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a
+  plain-text JSONL file written by `tally-mcp`. It records tool metadata only —
+  never task text, titles, notes, or person names. See
+  [Privacy and the audit log](#privacy-and-the-audit-log).
+
+The app is the only writer. `tally-mcp` is a reader: it opens the same database
+read-only, with the same key, and never migrates, locks, or writes it.
+Concurrent use is expected; the app stays usable while an MCP client queries.
 
 For a file backup, quit Tally with **⌘Q** and wait for all instances using the
 vault to exit. Back up the closed encrypted database and its **matching,
@@ -89,15 +114,15 @@ does not supply an online backup tool. Verify recovery on an isolated copy.
 ## Upgrading older vaults
 
 v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
-version 3**, v2b used **schema version 4**, and v3 uses **schema version 5**. A
-v0 vault takes all upgrades on first launch; a v1 (v2) vault takes the last
-three, a v2a (v3) vault takes the last two, and a v2b (v4) vault takes the last
-one. The v3→v4 step adds the `undo_log` journal table and its `seq`
-index; it rewrites no existing table. The v2→v3 step added the `blocks`,
-`day_templates`, and `held_items` tables and the nullable `block_id`,
-`planned_order`, and `activated_at` columns on tasks. The v0→v2 step added
-projects, sections, persons, settings, and the task's `project_id` and
-`section_id`.
+version 3**, v2b used **schema version 4**, and v3 and v4 use **schema version
+5**. A v0 vault takes all upgrades on first launch; a v1 vault (schema 2) takes
+the last three, a v2a vault (schema 3) takes the last two, and a v2b vault
+(schema 4) takes the last one. The schema 3→4 step adds the `undo_log` journal
+table and its `seq` index; it rewrites no existing table. The schema 2→3 step
+added the `blocks`, `day_templates`, and `held_items` tables and the nullable
+`block_id`, `planned_order`, and `activated_at` columns on tasks. The schema
+1→3 step added projects, sections, persons, settings, and the task's
+`project_id` and `section_id`.
 
 Every upgrade runs in a transaction before any data is loaded, and each step
 records its version only after it succeeds, so a crash leaves the last good
@@ -143,6 +168,162 @@ than deleting its key.
 For recovery testing, use a disposable macOS account or VM with synthetic
 data and a separate Keychain. Do not change a real database or Keychain to
 simulate a failure. See the [recovery checklist](docs/qa/v0-checklist.md#5-wrong-key-and-missing-key-recovery-messages).
+
+## Reading Tally with an AI client (MCP)
+
+`tally-mcp` is a local, read-only
+[Model Context Protocol](https://modelcontextprotocol.io) server. An MCP-capable
+client — Claude Desktop, Claude Code, an editor, or anything else that speaks
+MCP — launches it and asks diagnostic questions: where the week went, what is
+aging in waiting-on, what was dropped, how estimates compare with actual work.
+The server speaks newline-delimited JSON-RPC 2.0 over stdin/stdout. It makes no
+network calls; nothing leaves the machine unless the client sends it to its
+model provider.
+
+### Build and client configuration
+
+```sh
+cargo build --release -p tally-mcp
+```
+
+The binary is `target/release/tally-mcp`. It does not link GPUI, so the Metal
+toolchain is not needed. Point a stdio MCP client at its absolute path:
+
+```json
+{
+  "mcpServers": {
+    "tally": {
+      "command": "/Users/you/Developer/tally/target/release/tally-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+The surrounding file name and any client-specific keys vary; the two fields
+that matter are `command` and `args`. No arguments, environment variables, or
+working directory are required. Like the app, the server resolves `HOME` to
+find `~/Library/Application Support/Tally/tally.db`.
+
+The app is the writer and the MCP process is a reader. **Concurrent use is
+expected.** The reader opens the same encrypted file with the key from the
+login Keychain, takes no vault lock, and never migrates or writes. It also works
+while Tally is closed, provided the vault and key exist. Each call sees the
+latest committed data without blocking the app.
+
+### Tools
+
+All eight tools are read-only and require no write access. Each successful
+`tools/call` returns MCP content whose single `text` part is a stable JSON
+payload with `generated_at` and the normalized `filters`; report dates are
+inclusive local dates. List pages are limited to 500 rows, and report
+collections cap at 500. A tool error uses `isError: true` with a text message
+instead of a payload.
+
+| Tool | One-line description |
+| --- | --- |
+| `list_tasks` | Filtered task summaries (`state`, project, person, priority, kind, due/deadline range) with `limit`/`offset`; never returns notes. |
+| `get_task` | One full task by ULID; `notes` is omitted unless `include_notes: true`. |
+| `search_tasks` | Case-insensitive title-only substring search; returns id, title, state, and project id, never notes. |
+| `day_report` | Historical planned minutes by kind and project, completion/drop/snooze/held counts, WIP peak, and event-derived carryover for a range. |
+| `waiting_report` | Waiting-on ageing by person, including due-today and overdue counts, with each waiting task and days waited. |
+| `project_health` | Per non-archived project: open, overdue, waiting, and stale-active counts, plus days since its latest block. |
+| `completion_history` | Created, completed, and dropped counts for every local date in a range; reopened is not tracked yet. |
+| `diagnostics` | Deep/reactive/admin planned shares, estimate versus actual, plan survival, interruptions, and follow-up latency. |
+
+Report ranges may span at most **366 inclusive dates**. `waiting_report.items`
+and `project_health.projects` cap at 500 and set `truncated: true` when more
+exist; the waiting aggregates still count every waiting task. There is no write
+tool in v4: the server cannot complete, plan, delegate, or edit anything.
+
+### Read-only guarantee
+
+- The vault is opened with `SQLITE_OPEN_READ_ONLY`, the key is applied, and
+  `PRAGMA query_only = ON` is set before any query. The key is verified by
+  reading `sqlite_master`; a wrong key is an error, never a fresh empty vault.
+- The server runs no migrations and never downgrades a newer schema. It does
+  not create the database, a key, or `tally.db.lock`.
+- There are no write methods and no write tools. Unknown methods return
+  `-32601`; unknown arguments are rejected. The only write is the audit line
+  outside the vault.
+- No network I/O: the process uses stdin/stdout and the local files it opens.
+
+### Privacy and the audit log
+
+The MCP client is a separate program and may forward whatever it reads to a
+model provider. Tally cannot control that, so the default surface withholds
+free text:
+
+- `list_tasks` and `search_tasks` never return `notes`; search matches titles
+  only, so note text is neither searched nor exposed.
+- `get_task` omits `notes` unless the call explicitly sets `include_notes:
+  true`. That is the only route by which notes leave the vault.
+- Titles, notes, and person names are never written to the audit log.
+
+Every `tools/call` appends one JSON line to
+`~/Library/Application Support/Tally/mcp-audit.log`, including calls that fail:
+
+```json
+{"at":"2026-12-01T09:15:00Z","tool":"list_tasks","filters":{"state":"waiting","limit":100},"rows":3}
+```
+
+The line contains the timestamp, tool name, validated filters, and the number
+of rows returned. `search_tasks` logs `query_length`, not the query text.
+Errors log `rows: 0`; unknown tool names are logged as `unknown_tool`. The log
+is plain text, append-only, and separate from the encrypted vault. Delete it to
+clear the trail; the next call recreates it. If a successful read cannot be
+audited, the call becomes a tool error rather than returning unaudited data.
+
+### Keychain access and ad-hoc builds
+
+The server reads the same `dev.tally` / `db-key` generic password as the app and
+never creates or rotates it. macOS ties Keychain access to the binary's code
+signature. A `cargo build` produces an ad-hoc signature that changes on every
+rebuild, so an ad-hoc build can ask for permission again after each rebuild;
+choose **Always Allow** for that build. A signed release build has a stable
+identity and should prompt once. The app and `tally-mcp` are separate programs,
+so each may prompt separately for the same item.
+
+If access is denied, the server exits with a Keychain error. Unlock the login
+keychain and retry; do not delete the item to silence a prompt. If the item is
+genuinely missing, restore it from a backup as described above.
+
+### Why the MCP process reads the vault directly
+
+The design proposed the app hosting a Unix socket and the MCP shim forwarding
+read-only requests, so the app would remain the only key holder. v4 ships a
+stand-alone reader instead: `tally-mcp` opens the same encrypted file read-only
+and fetches the same Keychain item. This removes the socket lifecycle, the
+"app is not running" state, and a private protocol between two of our own
+processes, and it works with Tally closed. The trade-offs are that a second
+process holds the key while it runs and that ad-hoc builds may prompt for
+Keychain access. Tool shapes and the JSON-RPC surface would not change if a
+socket bridge replaced this later.
+
+### Troubleshooting
+
+Startup failures print one message and one recovery hint to stderr, then exit
+with status 1. The client sees the server fail to start, not an empty vault.
+
+| Symptom | What it means | What to do |
+| --- | --- | --- |
+| `Tally's database was not found at …` | The app has not created the vault, or `HOME` points elsewhere. | Launch Tally once, then restart the MCP client. |
+| `The database exists, but its key is missing from the keychain.` | The `dev.tally` / `db-key` item is absent. The server never mints one. | Restore the item, or the whole login keychain, from a backup. |
+| `The keychain key does not unlock the database.` | The stored key belongs to a different vault. | Restore the matching key. Without it the data cannot be read. |
+| A Keychain access prompt, or a Keychain error | The binary's signature is not yet allowed, or the login keychain is locked. | Unlock the keychain and choose **Always Allow**; ad-hoc builds may prompt again after a rebuild. |
+| `The database schema version N is older than this build supports (5).` | The app has not finished updating the vault. | Launch this Tally build once, let it migrate to schema 5, then restart the MCP client. |
+| `The database was written by a newer Tally (schema N; this build supports 5).` | A newer Tally opened the vault. The reader refuses rather than migrating or downgrading. | Update Tally and `tally-mcp`, or restore an older backup. |
+| `not a Tally vault (schema version 0)` | The file is empty or is not a Tally database. | Restore the real `tally.db`; the server leaves the file untouched. |
+| `could not read …: Permission denied` | The database folder or its `-wal`/`-shm` sidecars are unreadable. | Make the folder readable. Open Tally once to recover the WAL; keep the sidecars with the database when copying. |
+| `could not open the audit log at …` | The application-support folder is not writable. | Fix its permissions. The audit line is the only file the server writes. |
+| Client shows no tools, or a request hangs | The command path is wrong, or a wrapper is buffering stdio. | Use the absolute binary path, no shell wrapper, and restart the client. |
+| `-32601 Method not found` | The client called a method the server does not implement. | Use `tools/list`; only `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` exist. |
+| `-32700 Parse error` | A line was not valid JSON, not UTF-8, or over 4 MB. | Normal clients do not send this; the server continues with the next line. |
+
+A vault copied without its `-wal`/`-shm` files can be missing committed work or
+fail to open. Keep the sidecars with the database; open Tally once if a WAL is
+present and needs recovering. The MCP server does not checkpoint or repair a
+vault.
 
 ## Using Tally
 
@@ -700,6 +881,10 @@ the row cache on refresh, not scanned from the controller every frame.
   movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
   or custom wake time in v2c.
+- **The MCP surface is read-only and metadata-first.** It cannot complete,
+  plan, delegate, or edit; notes require `include_notes: true`; ranges are
+  limited to 366 dates and waiting/project collections to 500 rows. See
+  [Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp).
 
 ## Startup cost and acceptance
 
@@ -734,7 +919,9 @@ The single verification entry point is:
 It runs, in order: `cargo fmt --all --check`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings`,
 `cargo nextest run --locked --workspace --no-tests=fail`, and
-`cargo deny --locked check`. It must exit 0 before a release.
+`cargo deny --locked check`. It must exit 0 before a release. The workspace
+includes `tally-mcp`; its transport, tool, report, audit, and snapshot tests run
+in the same gate.
 
 The index benchmark is deliberately **not** part of `check.sh` (it is a
 measurement, not a correctness gate). Run it on the machine whose cold start
@@ -784,6 +971,8 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release starts with
+[`docs/qa/v4-checklist.md`](docs/qa/v4-checklist.md) for the read-only MCP
+server, then
 [`docs/qa/v3-checklist.md`](docs/qa/v3-checklist.md) for delegation, chase, and
 the Waiting screen. It keeps the v2c calendar, focus, and overview pass in
 [`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md), sends the v2b undo and
@@ -793,11 +982,12 @@ day-planning checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-che
 for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
 the historical v0 procedures that carry forward.
 
-## v3 scope boundary
+## Scope boundaries
 
-This slice adds delegation to people, the derived chase lane, the Waiting
-screen, and list/triage/capture delegation on top of the v2c views. It needs the
-schema-v5 migration and no new tables. Deliberately **not** here yet:
+v3 adds delegation to people, the derived chase lane, the Waiting screen, and
+list/triage/capture delegation on top of the v2c views. It needs the schema-v5
+migration and no new tables. v4 adds the read-only MCP server documented above;
+it does not change the app or the schema. Deliberately **not** here yet:
 
 - Per-person workload reports, arbitrary chase dates from the UI, and any
   notification to the delegate. Chase dates use the default +2 working days.
@@ -808,7 +998,8 @@ schema-v5 migration and no new tables. Deliberately **not** here yet:
 - Post-capture editing outside triage (title, notes, priority, due date), plus
   drag reordering or drag scheduling. Project, section, and person assignment
   exist in triage, and list delegation reuses the same person picker.
-- The read-only MCP server, the Unix socket, and diagnostics.
+- Write tools, an app-hosted Unix socket, and in-app diagnostics screens; the
+  v4 MCP server is read-only and cannot change tasks.
 - Sync, accounts, sharing, and any network I/O.
 
 Capture resolves `@project`, `#section`, and a single-token `/to:person`. A
