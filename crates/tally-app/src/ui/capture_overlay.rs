@@ -433,6 +433,7 @@ impl Render for CaptureOverlayView {
             .px(px(18.0))
             .py(px(14.0))
             .bg(theme.surface)
+            .font_family(crate::ui::theme::SANS)
             .text_color(theme.text)
             .child(
                 div()

@@ -4210,6 +4210,7 @@ impl Render for StartupErrorView {
             .gap_4()
             .p_8()
             .bg(theme.background)
+            .font_family(crate::ui::theme::SANS)
             .text_color(theme.text)
             .child(
                 div()
