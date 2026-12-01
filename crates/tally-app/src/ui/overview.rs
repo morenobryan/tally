@@ -4,7 +4,7 @@
 
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title};
 use crate::view_model::{OVERVIEW_FOOTER_HINTS, OverviewViewModel, ProjectRow};
 
 /// Renders the overview screen.
@@ -20,19 +20,24 @@ pub(crate) fn overview_screen(
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_end()
                 .justify_between()
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().text_xl().child("Overview"))
+                .gap(px(24.0))
+                .px(px(GUTTER))
+                .pt(px(4.0))
+                .pb(px(14.0))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(format!("WIP {} / {}", overview.wip.0, overview.wip.1)),
-                ),
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(label(theme, "All projects"))
+                        .child(screen_title(theme, "Overview")),
+                )
+                .child(meta(
+                    theme,
+                    format!("WIP {} / {}", overview.wip.0, overview.wip.1),
+                )),
         )
         .child(summary(theme, overview));
     let mut table = div()
@@ -41,16 +46,16 @@ pub(crate) fn overview_screen(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .px_4()
-        .py_2()
+        .px(px(GUTTER))
+        .pt(px(4.0))
         .overflow_y_scroll()
         .track_scroll(scroll_handle);
     table = table.child(table_header(theme));
     if overview.rows.is_empty() {
         table = table.child(
             div()
-                .py_4()
-                .text_sm()
+                .py(px(24.0))
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("No active projects."),
         );
@@ -69,13 +74,13 @@ pub(crate) fn overview_screen(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
+            .gap(px(18.0))
+            .px(px(GUTTER))
+            .py(px(10.0))
             .border_t_1()
             .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted)
+            .text_size(px(11.0))
+            .text_color(theme.faint)
             .children(OVERVIEW_FOOTER_HINTS.map(str::to_owned)),
     )
 }
@@ -83,31 +88,36 @@ pub(crate) fn overview_screen(
 fn summary(theme: Theme, overview: &OverviewViewModel) -> impl IntoElement {
     div()
         .flex()
-        .items_center()
-        .gap_6()
-        .px_4()
-        .py_2()
-        .border_b_1()
-        .border_color(theme.border)
-        .text_sm()
+        .flex_wrap()
+        .items_baseline()
+        .gap(px(28.0))
+        .px(px(GUTTER))
+        .pb(px(16.0))
+        .text_size(px(12.0))
         .child(
             div()
                 .flex()
-                .gap_2()
-                .child(div().text_color(theme.muted).child("This week"))
-                .child(format!(
+                .items_baseline()
+                .gap(px(8.0))
+                .child(label(theme, "This week"))
+                .child(div().text_color(theme.text).child(format!(
                     "{} min committed · {} min flexible · {} blocks",
                     overview.week.committed_min,
                     overview.week.flexible_min,
                     overview.week.block_count
-                )),
+                ))),
         )
         .child(
             div()
                 .flex()
-                .gap_2()
-                .child(div().text_color(theme.muted).child("Unscheduled active"))
-                .child(overview.unscheduled.to_string()),
+                .items_baseline()
+                .gap(px(8.0))
+                .child(label(theme, "Unscheduled"))
+                .child(
+                    div()
+                        .text_color(theme.text)
+                        .child(overview.unscheduled.to_string()),
+                ),
         )
 }
 
@@ -115,17 +125,16 @@ fn table_header(theme: Theme) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap_4()
-        .px_2()
-        .py_1()
+        .gap(px(16.0))
+        .py(px(6.0))
         .border_b_1()
         .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted)
-        .child(div().flex_1().child("Project"))
-        .child(div().w(px(64.0)).child("Open"))
-        .child(div().w(px(64.0)).child("Overdue"))
-        .child(div().w(px(64.0)).child("Waiting"))
+        .text_size(px(9.5))
+        .text_color(theme.faint)
+        .child(div().flex_1().child("PROJECT"))
+        .child(div().w(px(56.0)).child("OPEN"))
+        .child(div().w(px(64.0)).child("OVERDUE"))
+        .child(div().w(px(64.0)).child("WAITING"))
 }
 
 fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> impl IntoElement {
@@ -133,22 +142,41 @@ fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> 
         .id(("overview-row", index))
         .flex()
         .items_center()
-        .gap_4()
-        .px_2()
-        .py_2()
-        .rounded_sm()
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
+        .gap(px(16.0))
+        .h(px(38.0))
+        .pl(px(8.0))
+        .pr(px(2.0))
+        .rounded(px(5.0))
         .when(selected, |this| this.bg(theme.selected))
-        .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-        .child(div().w(px(64.0)).child(row.open.to_string()))
+        .when(!selected, |this| {
+            this.hover(move |this| this.bg(theme.hover))
+        })
+        .text_size(px(12.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if selected {
+                    theme.selected_text
+                } else {
+                    theme.text
+                })
+                .child(row.name.clone()),
+        )
+        .child(
+            div()
+                .w(px(56.0))
+                .text_color(theme.muted)
+                .child(row.open.to_string()),
+        )
         .child(
             div()
                 .w(px(64.0))
                 .text_color(if row.overdue > 0 {
                     theme.danger
                 } else {
-                    theme.muted
+                    theme.faint
                 })
                 .child(row.overdue.to_string()),
         )
@@ -156,9 +184,9 @@ fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> 
             div()
                 .w(px(64.0))
                 .text_color(if row.waiting > 0 {
-                    theme.priority_2
+                    theme.text
                 } else {
-                    theme.muted
+                    theme.faint
                 })
                 .child(row.waiting.to_string()),
         )

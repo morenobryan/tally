@@ -11,6 +11,10 @@
     clippy::redundant_pub_crate,
     reason = "`unreachable_pub` is denied workspace-wide, so items in this binary's private modules cannot be `pub`"
 )]
+#![allow(
+    clippy::large_types_passed_by_value,
+    reason = "`Theme` is a 17-colour Copy token set; passing it by value keeps view code free of borrow noise and costs one memcpy"
+)]
 
 //! Tally's desktop shell: a thin GPUI layer over the core view model.
 

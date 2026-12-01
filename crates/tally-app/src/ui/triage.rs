@@ -4,10 +4,10 @@
 //! controller, so a frame never rebuilds the full list. All decisions live in
 //! [`TriageViewModel`](crate::view_model::TriageViewModel).
 
-use gpui::{IntoElement, ParentElement, Styled, div, prelude::*};
+use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::{Controller, Task, TaskSink, default_chase_date};
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, SERIF, Theme, label, meta, screen_title, section_title};
 use crate::view_model::{Picker, TriageViewModel, priority_label};
 
 /// Renders the whole triage screen: the current task, the remaining count,
@@ -50,14 +50,21 @@ fn header(theme: Theme, remaining: u32) -> impl IntoElement {
     };
     div()
         .flex()
-        .items_center()
+        .items_end()
         .justify_between()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().text_xl().child("Triage"))
-        .child(div().text_sm().text_color(theme.muted).child(summary))
+        .gap(px(24.0))
+        .px(px(GUTTER))
+        .pt(px(4.0))
+        .pb(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(label(theme, "One at a time"))
+                .child(screen_title(theme, "Triage")),
+        )
+        .child(meta(theme, summary))
 }
 
 fn task_card<S: TaskSink>(
@@ -72,32 +79,43 @@ fn task_card<S: TaskSink>(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_4()
-        .p_8()
+        .gap(px(18.0))
+        .px(px(48.0))
+        .pb(px(48.0))
+        .child(label(theme, context_line(task, controller)))
         .child(
             div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(context_line(task, controller)),
+                .font_family(SERIF)
+                .text_size(px(34.0))
+                .text_color(theme.text)
+                .text_center()
+                .max_w(px(680.0))
+                .child(task.title.clone()),
         )
-        .child(div().text_3xl().text_center().child(task.title.clone()))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap(px(18.0))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.priority(priority))
-                        .child(priority),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(theme.priority(priority)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.muted)
+                                .child(priority),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(date_line(task)),
-                ),
+                .child(meta(theme, date_line(task))),
         )
 }
 
@@ -188,9 +206,9 @@ fn picker_panel<S: TaskSink>(
     if rows.is_empty() {
         rows.push(
             div()
-                .px_4()
-                .py_2()
-                .text_sm()
+                .px(px(GUTTER))
+                .py(px(6.0))
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("No matches.")
                 .into_any_element(),
@@ -200,12 +218,12 @@ fn picker_panel<S: TaskSink>(
         .border_t_1()
         .border_color(theme.border)
         .bg(theme.panel)
-        .py_2()
+        .py(px(8.0))
         .child(
             div()
-                .px_4()
-                .py_1()
-                .text_sm()
+                .px(px(GUTTER))
+                .py(px(4.0))
+                .text_size(px(11.0))
                 .text_color(theme.muted)
                 .child(title),
         )
@@ -215,9 +233,11 @@ fn picker_panel<S: TaskSink>(
 fn picker_row(theme: Theme, label: &str, index: usize, selected: bool) -> impl IntoElement {
     div()
         .id(("picker-row", index))
-        .px_4()
-        .py_2()
-        .text_sm()
+        .mx(px(8.0))
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(12.5))
         .when(selected, |this| this.bg(theme.selected))
         .child(label.to_owned())
 }
@@ -229,12 +249,12 @@ fn empty_state(theme: Theme) -> impl IntoElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
-        .p_8()
-        .child(div().text_xl().child("Inbox empty"))
+        .gap(px(8.0))
+        .pb(px(48.0))
+        .child(section_title(theme, "Inbox empty"))
         .child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Nothing left to triage. Press tab to return to the list."),
         )
@@ -242,10 +262,10 @@ fn empty_state(theme: Theme) -> impl IntoElement {
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
-        .px_4()
-        .py_2()
+        .px(px(GUTTER))
+        .py(px(9.0))
         .bg(theme.danger_background)
-        .text_sm()
+        .text_size(px(12.0))
         .text_color(theme.danger)
         .child(message.to_owned())
 }
@@ -255,13 +275,13 @@ fn footer(theme: Theme) -> impl IntoElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_4()
-        .px_4()
-        .py_2()
+        .gap(px(18.0))
+        .px(px(GUTTER))
+        .py(px(10.0))
         .border_t_1()
         .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted)
+        .text_size(px(11.0))
+        .text_color(theme.faint)
         .child("↵ accept")
         .child("x drop")
         .child("n snooze")

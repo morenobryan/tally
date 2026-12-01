@@ -7,8 +7,9 @@ documentation, and the final release QA.
 ## Status
 
 **v5 release candidate.** Last recorded local run:
-`./scripts/check.sh` on 2026-12-01 — exit 0, **846 tests passed, 0 skipped**;
-not independently reproduced. The v5 manual checklist has not been run for this
+`./scripts/check.sh` on 2026-12-01 — exit 0; the Paper & Ink redesign then ran
+**850 tests passed, 0 skipped** with clippy and rustfmt clean. Not independently
+reproduced. The v5 manual checklist has not been run for this
 build; it is the pending acceptance pass in
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms
 launch-to-interactive measurement also remains unrun (see
@@ -31,6 +32,13 @@ launch-to-interactive measurement also remains unrun (see
   grouped Waiting screen; derived chase dates; resume/push; schema v5.
 - **v4 — Diagnostics.** A local, read-only MCP server with eight tools, a
   metadata-only audit log, and a read-only vault open.
+- **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
+  ink serif titles, hairline structure, and a single sage accent, with a
+  separately designed dark scheme; a blended title bar where the traffic lights
+  sit on the sidebar; a custom icon family with a distinct dev build; and
+  `scripts/package.sh` for installing `Tally.app`. See
+  [`docs/design/board.html`](design/board.html) and the
+  [spec](superpowers/specs/2026-12-01-tally-visual-redesign.md).
 - **v5 — Backups and polish.** **Tally → Back Up Vault** (**⇧⌘B**, Cmd+Shift+B)
   writes an atomic, encrypted, timestamped copy while the vault is open; restore
   and key-loss behavior are documented; a v5 QA checklist and these notes close

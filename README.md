@@ -82,6 +82,41 @@ A debug build works too, but use the release binary for
 On first launch Tally creates its database and a random 256-bit key. It opens a
 single task-list window and registers the capture hotkey.
 
+## Design and appearance
+
+Tally uses one visual system, **Paper & Ink**: a warm paper canvas, ink serif
+titles (`.New York`), system sans for content, hairline structure, and a single
+sage accent. Colour is punctuation — the selection rule, priority dots, errors —
+not decoration. The window has no system title bar: the sidebar and content run
+to the top edge and the traffic lights sit on the sidebar, so the chrome blends
+into the interface.
+
+Light and dark are separate schemes, designed independently. By default Tally
+follows the system appearance; the **Tally → Appearance** menu pins one instead:
+
+| Choice | Result |
+| --- | --- |
+| Follow System | Track the macOS light/dark setting |
+| Light | Always Paper |
+| Dark | Always Lamp |
+
+The choice is written to
+`~/Library/Application Support/Tally/appearance` as one word (`system`, `light`,
+or `dark`). Delete the file to return to the default.
+
+### Install as a Mac app
+
+```sh
+scripts/package.sh --install          # Tally.app in /Applications
+scripts/package.sh --dev --install    # Tally Dev.app, graphite + amber icon
+```
+
+The script builds the release binary (precompiled Metal shaders), writes the
+bundle and `Info.plist`, installs the matching `.icns`, and ad-hoc signs it.
+The two bundles share the same vault and lock, so run one at a time. A new build
+changes the ad-hoc signature, so macOS may ask once for keychain access to the
+vault key.
+
 ## Where your data lives
 
 - **Database:** `~/Library/Application Support/Tally/tally.db`, plus the usual
@@ -99,6 +134,8 @@ single task-list window and registers the capture hotkey.
   to this user (`0700`). Each backup is one encrypted copy named
   `tally-YYYYMMDD-HHMMSS.db` (`0600`), readable only with the same Keychain
   key. See [Backing up and restoring](#backing-up-and-restoring).
+- **Appearance:** `~/Library/Application Support/Tally/appearance`, one word
+  (`system`, `light`, or `dark`). Set by the Tally → Appearance menu.
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a
   plain-text JSONL file written by `tally-mcp`. It records tool metadata only —
   never task text, titles, notes, or person names. It is created owner-only

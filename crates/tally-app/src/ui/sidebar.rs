@@ -3,17 +3,22 @@
 //! Every row chooses a [`ViewFilter`], so Inbox, Today, All, and each project
 //! all narrow the list for real. Rows are small and rebuilt from the view
 //! model's cache on refresh, never during a frame.
+//!
+//! The sidebar paints to the window's top edge; its first 40 points are empty
+//! so the traffic lights land on paper rather than on a control.
+
+use gpui::{
+    App, ClickEvent, Entity, FontWeight, ParentElement, Stateful, Styled, Window, div, prelude::*,
+    px,
+};
 
 use super::task_list::TaskListView;
-use super::theme::Theme;
+use super::theme::{SIDEBAR_TOP, SIDEBAR_WIDTH, Theme};
 use crate::app::AppMode;
 use crate::view_model::{SidebarItem, SidebarKind, ViewFilter};
-use gpui::{App, ClickEvent, Entity, ParentElement, Stateful, Styled, Window, div, prelude::*, px};
 
-/// Width of the sidebar, in points.
-const SIDEBAR_WIDTH: f32 = 190.0;
 /// Height of every sidebar row, in points.
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 30.0;
 
 /// Renders the sidebar from the cached rows.
 pub(crate) fn sidebar(
@@ -42,11 +47,20 @@ pub(crate) fn sidebar(
         .w(px(SIDEBAR_WIDTH))
         .h_full()
         .flex_shrink_0()
-        .border_r_1()
-        .border_color(theme.border)
         .bg(theme.panel)
-        .py_2()
+        .pt(px(SIDEBAR_TOP))
+        .pb(px(12.0))
         .overflow_y_scroll()
+        .child(
+            div()
+                .font_family(super::theme::SERIF)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted)
+                .px(px(18.0))
+                .pb(px(14.0))
+                .child("Tally"),
+        )
         .child(day_row(theme, mode, entity))
         .children(fixed_rows)
         .child(projects_heading(theme, entity, mode))
@@ -62,18 +76,47 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
         .flex()
         .items_center()
         .justify_between()
-        .gap_2()
+        .gap(px(8.0))
         .h(px(ROW_HEIGHT))
-        .mx_2()
-        .px_3()
+        .mx(px(8.0))
+        .pl(px(8.0))
+        .pr(px(10.0))
+        .rounded(px(5.0))
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| this.hover(move |this| this.bg(theme.hover)))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             entity.update(cx, TaskListView::open_day);
         })
-        .child(div().text_sm().child("Day"))
-        .child(div().text_sm().text_color(theme.muted).child("⌘2"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(14.0))
+                        .rounded_full()
+                        .when(active, |this| this.bg(theme.accent)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(if active {
+                            theme.selected_text
+                        } else {
+                            theme.text
+                        })
+                        .child("Day"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.faint)
+                .child("⌘2"),
+        )
 }
 
 /// The heading above the project rows, with create and people entry points.
@@ -89,10 +132,16 @@ fn projects_heading(
         .flex()
         .items_center()
         .justify_between()
-        .px_3()
-        .pt_2()
-        .pb_1()
-        .child(div().text_sm().text_color(theme.muted).child("Projects"));
+        .px(px(18.0))
+        .pt(px(22.0))
+        .pb(px(6.0))
+        .child(
+            div()
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.faint)
+                .child("PROJECTS"),
+        );
     if mode == AppMode::List {
         let projects_entity = entity.clone();
         let people_entity = entity.clone();
@@ -100,7 +149,7 @@ fn projects_heading(
             div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(px(2.0))
                 .child(sidebar_action(
                     theme,
                     "sidebar-add-project",
@@ -130,12 +179,13 @@ fn sidebar_action(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px_1()
-        .py_1()
-        .text_sm()
-        .rounded_sm()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .text_size(px(10.0))
+        .text_color(theme.muted)
         .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover))
+        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
         .child(label)
 }
@@ -151,43 +201,73 @@ fn sidebar_row(
     let kind = item.kind;
     let label = item.label.clone();
     let count = item.count;
+    let due = item.due;
     let entity = entity.clone();
     div()
         .id(("sidebar-row", index))
         .flex()
         .items_center()
         .justify_between()
-        .gap_2()
+        .gap(px(8.0))
         .h(px(ROW_HEIGHT))
-        .mx_2()
-        .px_3()
+        .mx(px(8.0))
+        .pl(px(8.0))
+        .pr(px(10.0))
+        .rounded(px(5.0))
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| this.hover(move |this| this.bg(theme.hover)))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.select_sidebar(kind, cx));
         })
-        .child(div().text_sm().truncate().child(label))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_1()
-                .when(item.due > 0, |this| {
+                .gap(px(8.0))
+                .min_w_0()
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(14.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .when(active, |this| this.bg(theme.accent)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(if active {
+                            theme.selected_text
+                        } else {
+                            theme.text
+                        })
+                        .child(label),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_shrink_0()
+                .when(due > 0, |this| {
                     this.child(
                         div()
-                            .text_xs()
-                            .px_1()
-                            .rounded_sm()
-                            .bg(theme.danger_background)
+                            .text_size(px(10.0))
                             .text_color(theme.danger)
-                            .child(format!("{} due", item.due)),
+                            .child(format!("{due} due")),
                     )
                 })
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted)
+                        .text_size(px(10.5))
+                        .text_color(if active {
+                            theme.selected_text
+                        } else {
+                            theme.faint
+                        })
                         .child(count.to_string()),
                 ),
         )

@@ -22,7 +22,6 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::app::{Redo, TallyApp, Undo};
 use crate::ui::theme::Theme;
-
 /// Messages the overlay and the hotkey listener send to the window manager
 /// task in [`app`](crate::app).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,8 +412,8 @@ impl EntityInputHandler for CaptureOverlayView {
 }
 
 impl Render for CaptureOverlayView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = Theme::dark();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.app.read(cx).theme_mode.resolve(window.appearance());
         let (can_undo, can_redo) = {
             let app = self.app.read(cx);
             if self.undo_keys_available() {
@@ -430,17 +429,28 @@ impl Render for CaptureOverlayView {
             .flex()
             .flex_col()
             .size_full()
-            .gap_2()
-            .p_4()
-            .bg(theme.panel)
+            .gap(px(10.0))
+            .px(px(18.0))
+            .py(px(14.0))
+            .bg(theme.surface)
             .text_color(theme.text)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child("Capture · ↵ add · esc cancel"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.muted)
+                            .child("CAPTURE"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.faint)
+                            .child("↵ add · esc cancel"),
+                    ),
             )
             .child(CaptureField {
                 view: cx.entity(),
