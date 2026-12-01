@@ -533,7 +533,10 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .child("Task title")
                             .into_any_element()
                     } else {
-                        styled_inline(&spans, TextLook::title(theme, theme.text)).into_any_element()
+                        div()
+                            .truncate()
+                            .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
+                            .into_any_element()
                     })
                     .into_any_element()
             })
@@ -556,22 +559,26 @@ pub(crate) fn details_modal<S: TaskSink>(
                 let notes_entity = entity.clone();
                 field_box(theme, false)
                     .id("details-notes-rendered")
-                    .h(line_height * 5.0)
-                    .overflow_y_scroll()
                     .cursor_text()
                     .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         notes_entity.update(cx, |view, cx| {
                             view.focus_details_field(DetailsField::Notes, cx);
                         });
                     })
-                    .child(if text.trim().is_empty() {
+                    .child(
                         div()
-                            .text_color(theme.muted)
-                            .child("Notes")
-                            .into_any_element()
-                    } else {
-                        notes_view("details-notes", &parse_notes(text), theme)
-                    })
+                            .id("details-notes-scroll")
+                            .h(line_height * 5.0)
+                            .overflow_y_scroll()
+                            .child(if text.trim().is_empty() {
+                                div()
+                                    .text_color(theme.muted)
+                                    .child("Notes")
+                                    .into_any_element()
+                            } else {
+                                notes_view("details-notes", &parse_notes(text), theme)
+                            }),
+                    )
                     .into_any_element()
             })
             .child(

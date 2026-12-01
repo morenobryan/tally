@@ -18,8 +18,9 @@
 //! and person tokens are applied only when [`NameResolver`] finds exactly one
 //! active match; unknown and ambiguous names stay in the title. Text is never
 //! silently dropped. A token starting with `~~` is markdown strikethrough: it
-//! is never a due date and is never reported as rejected. A person name is a single token, so a name containing
-//! whitespace cannot be addressed from capture and must be delegated in triage.
+//! is never a due date and is never reported as rejected. A person name is a
+//! single token, so a name containing whitespace cannot be addressed from
+//! capture and must be delegated in triage.
 
 use std::collections::HashSet;
 

@@ -51,7 +51,7 @@ launch-to-interactive measurement also remains unrun (see
   titles show as plain labels. In the details modal, Title and Notes show
   rendered when unfocused and raw when focused (**Tab** or a click swaps them).
   Notes render headings, lists, task lists, quotes, code blocks, tables, and
-  rules; nesting is capped at 64 levels and deeper content flattens. Only
+  rules; very deep nesting (past about 30 levels) flattens. Only
   `http`, `https`, and `mailto` links in notes are clickable; clicking one opens
   the browser and leaves the modal rendered. Stored text is unchanged, and
   capture treats `~~` as strikethrough, not a due date. No schema change. See
@@ -87,6 +87,8 @@ is not the startup acceptance build.
 - **Task details notes have no mouse drag-selection.**
 - **Markdown is display-only.** Task-list checkboxes in notes are read-only,
   code is not syntax-highlighted, and notes render only in the details modal.
+- **Bare URLs in notes are not clickable.** Only `<https://…>` and
+  `[text](url)` links are.
 - **Backup is local and manual.** One timestamped file per action, no schedule,
   retention, rotation, or in-app restore; the backup never includes the
   Keychain key, and Tally has no key export. A concurrent reader or writer can

@@ -287,8 +287,13 @@ impl NotesBuilder {
     }
 
     fn push_block(&mut self, block: Block) {
-        if let Some(Frame::Root(blocks) | Frame::Quote(blocks) | Frame::Item { blocks, .. }) =
-            self.stack.last_mut()
+        // A list frame holds only items, so content that lands directly in one
+        // (an overflowed item's text) goes to the nearest enclosing container.
+        if let Some(Frame::Root(blocks) | Frame::Quote(blocks) | Frame::Item { blocks, .. }) = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|frame| !matches!(frame, Frame::List { .. }))
         {
             blocks.push(block);
         }
@@ -381,10 +386,12 @@ impl NotesBuilder {
             Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item)
         );
         if opens && (self.overflow > 0 || self.stack.len() >= MAX_DEPTH) {
+            self.flush();
             self.overflow += 1;
             return;
         }
         if closes && self.overflow > 0 {
+            self.flush();
             self.overflow -= 1;
             return;
         }
@@ -736,5 +743,32 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         let lists = format!("{}deep", "- ".repeat(100_000));
         assert_eq!(parse_notes(&lists).len(), 1);
+    }
+
+    fn paragraph_texts(blocks: &[Block], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(spans) => out.push(text_of(spans)),
+                Block::Quote(inner) => paragraph_texts(inner, out),
+                Block::List { items, .. } => {
+                    for item in items {
+                        paragraph_texts(&item.blocks, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn overflowed_list_items_stay_separate_paragraphs() {
+        let lines: Vec<String> = (0..40)
+            .map(|depth| format!("{}- x{}", "  ".repeat(depth), depth + 1))
+            .collect();
+        let md = lines.join("\n");
+        let mut out = Vec::new();
+        paragraph_texts(&parse_notes(&md), &mut out);
+        assert!(out.contains(&"x39".to_owned()), "{out:?}");
+        assert!(out.contains(&"x40".to_owned()), "{out:?}");
     }
 }

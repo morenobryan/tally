@@ -353,7 +353,7 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
                         .text_size(px(12.5))
                         .text_color(theme.text)
                         .child(styled_inline(
-                            &crate::markdown::parse_title(&task.title),
+                            &task.title_spans,
                             TextLook::title(theme, theme.text),
                         )),
                 );

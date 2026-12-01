@@ -23,8 +23,6 @@ pub(crate) struct TextLook {
     pub(crate) link: Hsla,
     /// Font family of non-code runs.
     pub(crate) family: &'static str,
-    /// Strike every run (done/dropped rows keep their existing look).
-    pub(crate) struck: bool,
 }
 
 impl TextLook {
@@ -35,7 +33,6 @@ impl TextLook {
             code_background: theme.hover.into(),
             link: theme.accent.into(),
             family: SANS,
-            struck: false,
         }
     }
 }
@@ -71,7 +68,7 @@ pub(crate) fn inline_runs(spans: &[InlineSpan], look: TextLook) -> (SharedString
                 thickness: px(1.0),
                 wavy: false,
             }),
-            strikethrough: (span.style.strike || look.struck).then_some(StrikethroughStyle {
+            strikethrough: span.style.strike.then_some(StrikethroughStyle {
                 thickness: px(1.0),
                 color: Some(color),
             }),
@@ -306,20 +303,19 @@ mod tests {
         ui::theme::{MONO, SANS, SERIF},
     };
 
-    fn look(struck: bool) -> TextLook {
+    fn look() -> TextLook {
         TextLook {
             color: hsla(0.0, 0.0, 0.1, 1.0),
             code_background: hsla(0.5, 0.2, 0.9, 1.0),
             link: hsla(0.6, 0.8, 0.5, 1.0),
             family: SANS,
-            struck,
         }
     }
 
     #[test]
     fn inline_runs_cover_the_text_on_char_boundaries() {
         let spans = parse_title("café **🎉 done** 日本 `x`");
-        let (text, runs) = inline_runs(&spans, look(false));
+        let (text, runs) = inline_runs(&spans, look());
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
         let mut offset = 0;
         for run in &runs {
@@ -330,7 +326,7 @@ mod tests {
 
     #[test]
     fn inline_runs_style_bold_code_and_strike() {
-        let look = look(false);
+        let look = look();
         let spans = parse_title("**a** `b` ~~c~~");
         let (text, runs) = inline_runs(&spans, look);
         let run_for = |needle: &str| {
@@ -358,19 +354,11 @@ mod tests {
             &spans,
             TextLook {
                 family: SERIF,
-                ..look(false)
+                ..look()
             },
         );
         assert_eq!(runs[0].font.family.as_ref(), SERIF);
         assert_eq!(runs[1].font.family.as_ref(), MONO);
-    }
-
-    #[test]
-    fn struck_look_strikes_every_run() {
-        let spans = parse_title("plain **bold** `code`");
-        let (_, runs) = inline_runs(&spans, look(true));
-        assert_eq!(runs.len(), 4);
-        assert!(runs.iter().all(|run| run.strikethrough.is_some()));
     }
 
     #[test]
@@ -379,7 +367,7 @@ mod tests {
         let [crate::markdown::Block::Paragraph(spans)] = spans.as_slice() else {
             panic!("one paragraph");
         };
-        let (text, _) = inline_runs(spans, look(false));
+        let (text, _) = inline_runs(spans, look());
         let (ranges, urls) = super::link_targets(spans);
         assert_eq!(urls, ["https://x.test", "mailto:a@b.c"]);
         assert_eq!(&text[ranges[0].clone()], "é");
@@ -388,7 +376,7 @@ mod tests {
 
     #[test]
     fn empty_spans_yield_nothing() {
-        let (text, runs) = inline_runs(&[], look(false));
+        let (text, runs) = inline_runs(&[], look());
         assert!(text.is_empty() && runs.is_empty());
     }
 }
