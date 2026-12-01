@@ -551,6 +551,13 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Clears the open details editor's inline error, if one is showing.
+    fn clear_details_error(&mut self) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.error = None;
+        }
+    }
+
     /// Routes one key to the open details modal.
     #[allow(
         clippy::too_many_lines,
@@ -2626,6 +2633,7 @@ impl EntityInputHandler for TaskListView {
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_committed(range, new_text);
+        self.clear_details_error();
         cx.notify();
     }
 
@@ -2640,6 +2648,7 @@ impl EntityInputHandler for TaskListView {
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_marked(range, new_text, new_selected_range_utf16);
+        self.clear_details_error();
         cx.notify();
     }
 
