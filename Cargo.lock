@@ -5857,6 +5857,7 @@ dependencies = [
 name = "tally-mcp"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "serde_json",
  "tally-core",
  "tally-platform",

@@ -5,7 +5,8 @@
 //! when the client closes stdin.
 
 use serde_json::{Value, json};
-use tally_store::TaskStore;
+
+use crate::tools::{ToolContext, ToolService, definitions};
 
 /// Protocol revision this server implements.
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -18,8 +19,8 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 /// JSON-RPC `Method not found`.
 const METHOD_NOT_FOUND: i64 = -32601;
-/// JSON-RPC `Internal error`.
-const INTERNAL_ERROR: i64 = -32603;
+/// JSON-RPC `Invalid params`.
+const INVALID_PARAMS: i64 = -32602;
 
 /// Handles one line, returning the response line for a request that expects
 /// one. Notifications, including `notifications/initialized`, return `None`.
@@ -27,7 +28,7 @@ const INTERNAL_ERROR: i64 = -32603;
 /// A malformed line yields a `-32700` response rather than an error so the
 /// caller can keep serving.
 #[must_use]
-pub fn handle_line(line: &str, _store: &TaskStore) -> Option<String> {
+pub fn handle_line(line: &str, tools: &ToolService<'_>) -> Option<String> {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return Some(parse_error());
     };
@@ -51,11 +52,33 @@ pub fn handle_line(line: &str, _store: &TaskStore) -> Option<String> {
         "initialize" => render_result(&id, &initialize_result()),
         "notifications/initialized" => return None,
         "ping" => render_result(&id, &json!({})),
-        "tools/list" => render_result(&id, &json!({ "tools": [] })),
-        "tools/call" => render_error(&id, INTERNAL_ERROR, "tools/call is not implemented yet"),
+        "tools/list" => render_result(&id, &json!({ "tools": definitions() })),
+        "tools/call" => match call_tool(object.get("params"), tools) {
+            Ok(result) => render_result(&id, &result),
+            Err(message) => render_error(&id, INVALID_PARAMS, &message),
+        },
         _ => render_error(&id, METHOD_NOT_FOUND, "Method not found"),
     };
     Some(response)
+}
+
+/// Runs `tools/call` params. A missing tool name is a protocol-level invalid
+/// params error; malformed arguments become an MCP tool result with
+/// `isError: true`.
+fn call_tool(params: Option<&Value>, tools: &ToolService<'_>) -> Result<Value, String> {
+    let params = params
+        .and_then(Value::as_object)
+        .ok_or_else(|| String::from("tools/call requires a params object"))?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| String::from("tools/call requires a tool name"))?;
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let context = ToolContext::system();
+    Ok(tools.call(name, &arguments, &context))
 }
 
 /// The response line for a line that is not valid JSON (or not valid UTF-8).
@@ -107,8 +130,10 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{INTERNAL_ERROR, METHOD_NOT_FOUND, PARSE_ERROR, PROTOCOL_VERSION, SERVER_NAME};
+    use super::{INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR, PROTOCOL_VERSION, SERVER_NAME};
     use crate::run;
+    use crate::run_with;
+    use crate::tools::ToolService;
 
     /// Serves `input` and returns the parsed response lines.
     fn exchange(store: &tally_store::TaskStore, input: &str) -> Vec<Value> {
@@ -188,23 +213,130 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_is_empty_and_tools_call_is_an_error() {
+    fn tools_list_names_every_tool_with_a_schema_and_tools_call_runs_one() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
-        let responses = exchange(
-            &store,
-            concat!(
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(concat!(
                 r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_tasks"}}"#,
                 "\n",
-            ),
-        );
+            )),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
 
         assert_eq!(responses.len(), 2);
-        assert_eq!(responses[0]["result"]["tools"], serde_json::json!([]));
-        assert_eq!(responses[1]["error"]["code"], INTERNAL_ERROR);
-        assert_eq!(responses[1]["id"], 5);
+        let listed = responses[0]["result"]["tools"].as_array().unwrap();
+        assert_eq!(listed.len(), 8, "every read-only tool is advertised");
+        let names: Vec<&str> = listed
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for expected in [
+            "list_tasks",
+            "get_task",
+            "search_tasks",
+            "day_report",
+            "waiting_report",
+            "project_health",
+            "completion_history",
+            "diagnostics",
+        ] {
+            assert!(names.contains(&expected), "{expected} must be listed");
+        }
+        for tool in listed {
+            assert!(
+                tool["inputSchema"].is_object(),
+                "every tool needs a JSON schema: {tool}"
+            );
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        }
+        let by_name = |name: &str| listed.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(
+            by_name("get_task")["inputSchema"]["required"],
+            serde_json::json!(["id"])
+        );
+        assert_eq!(
+            by_name("day_report")["inputSchema"]["required"],
+            serde_json::json!(["from", "to"])
+        );
+        assert_eq!(
+            by_name("list_tasks")["inputSchema"]["properties"]["limit"]["maximum"],
+            serde_json::json!(500)
+        );
+
+        assert_eq!(responses[1]["result"]["isError"], false);
+        let text = responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let payload: Value = serde_json::from_str(text).unwrap();
+        assert!(payload["generated_at"].is_string());
+        assert!(payload["tasks"].is_array());
+    }
+
+    #[test]
+    fn malformed_tool_arguments_are_a_tool_error_and_the_loop_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(concat!(
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_tasks","arguments":{"limit":0}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#,
+                "\n",
+            )),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(responses.len(), 2);
+        assert_eq!(responses[0]["result"]["isError"], true);
+        assert!(
+            responses[0]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("limit"),
+            "the message names the bad argument: {}",
+            responses[0]
+        );
+        assert_eq!(responses[1]["result"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_tool_call_without_a_name_is_invalid_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(
+                r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"arguments":{}}}"#,
+            ),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let response: Value =
+            serde_json::from_str(String::from_utf8(output).unwrap().trim()).unwrap();
+        assert_eq!(response["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]

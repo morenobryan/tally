@@ -16,12 +16,15 @@
 //! never writes: the app remains the only writer.
 
 pub mod protocol;
+pub mod tools;
 
 use std::fmt;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use tally_store::{KeyProvider, StoreError, TaskStore, resolve_key};
+
+use crate::tools::ToolService;
 
 /// A startup or transport failure with an actionable recovery hint.
 #[derive(Debug, Clone)]
@@ -72,6 +75,27 @@ pub fn database_path_in(home: &Path) -> PathBuf {
     tally_platform::vault_path(home)
 }
 
+/// Returns `~/Library/Application Support/Tally/mcp-audit.log`.
+///
+/// # Errors
+///
+/// Returns [`StartupError`] when `HOME` is not set.
+pub fn audit_path() -> Result<PathBuf, StartupError> {
+    let home = std::env::var_os("HOME").ok_or_else(|| {
+        StartupError::new(
+            "tally-mcp could not find your home folder for the audit log.",
+            "Set the HOME environment variable and try again.",
+        )
+    })?;
+    Ok(audit_path_in(Path::new(&home)))
+}
+
+/// Returns the audit log path inside `home`.
+#[must_use]
+pub fn audit_path_in(home: &Path) -> PathBuf {
+    tools::audit_path_in(home)
+}
+
 /// Opens the vault read-only, resolving its key through `provider`.
 ///
 /// The database must already exist: this server never provisions a key or a
@@ -105,10 +129,25 @@ pub fn open_vault(path: &Path, provider: &dyn KeyProvider) -> Result<TaskStore, 
 ///
 /// Returns an I/O error when reading or writing fails for a reason other than
 /// the client closing its end of the pipe.
-pub fn run<R: BufRead, W: Write>(
+pub fn run<R: BufRead, W: Write>(reader: R, writer: W, store: &TaskStore) -> std::io::Result<()> {
+    let path = audit_path().unwrap_or_else(|_| PathBuf::from("mcp-audit.log"));
+    let tools = ToolService::new(store, path);
+    run_with(reader, writer, &tools)
+}
+
+/// Serves newline-delimited JSON-RPC with an explicit tool dispatcher.
+///
+/// The dispatcher names the audit log, so tests can keep their writes inside a
+/// temporary directory instead of the person's application-support folder.
+///
+/// # Errors
+///
+/// Returns an I/O error when reading or writing fails for a reason other than
+/// the client closing its end of the pipe.
+pub fn run_with<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
-    store: &TaskStore,
+    tools: &ToolService<'_>,
 ) -> std::io::Result<()> {
     let mut line = Vec::new();
     loop {
@@ -135,7 +174,7 @@ pub fn run<R: BufRead, W: Write>(
         if text.trim().is_empty() {
             continue;
         }
-        if let Some(response) = protocol::handle_line(text, store)
+        if let Some(response) = protocol::handle_line(text, tools)
             && !write_line(&mut writer, &response)?
         {
             return Ok(());
@@ -241,7 +280,7 @@ mod tests {
 
     use tally_store::{StaticKeyProvider, TaskStore};
 
-    use super::{MAX_LINE_BYTES, database_path_in, open_vault, run};
+    use super::{MAX_LINE_BYTES, audit_path_in, database_path_in, open_vault, run};
 
     #[test]
     fn database_path_is_inside_application_support() {
@@ -249,6 +288,15 @@ mod tests {
         assert_eq!(
             path,
             Path::new("/Users/example/Library/Application Support/Tally/tally.db")
+        );
+    }
+
+    #[test]
+    fn audit_path_is_inside_application_support() {
+        let path = audit_path_in(Path::new("/Users/example"));
+        assert_eq!(
+            path,
+            Path::new("/Users/example/Library/Application Support/Tally/mcp-audit.log")
         );
     }
 
