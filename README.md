@@ -485,12 +485,14 @@ today's plan, or enables undo.
 
 ### Focus
 
-`⌘4` shows one project's focus. Focus uses the list's current project filter; if
-no project is selected the screen prompts for one instead of guessing. The
-screen shows the block containing now (or the next block today), the next three
-proposal items for that project with the planner's explanation, and today's
-already-planned work grouped by section position. Only the focused project's
-tasks appear; other projects never leak into the list or section groups.
+`⌘4` shows one project's focus. Focus starts from the list's current project
+filter; when the list has no project filter it keeps the project last chosen in
+Focus, and only a brand-new Focus view with no choice prompts for one instead of
+guessing. The screen shows the block containing now (or the next block today),
+the next three proposal items for that project with the planner's explanation,
+and today's already-planned work grouped by section position. Only the focused
+project's tasks appear; other projects never leak into the list or section
+groups.
 
 | Key | Action |
 | --- | --- |
@@ -502,9 +504,11 @@ tasks appear; other projects never leak into the list or section groups.
 
 The picker lists every non-archived project by name. `⌘4` after selecting a
 project in the sidebar starts on that project. A project chosen in Focus is kept
-across `Esc` and `⌘4` until the sidebar selects another project. Focus refreshes
-at block start and end boundaries as well as on entry, date changes, expiries,
-capture, and undo/redo, so the current/next block does not go stale.
+across `Esc` and `⌘4`, and by reopening Focus when the list has no project
+filter, until the sidebar selects another project or that project is archived or
+removed. Focus then drops the stale choice and returns to the prompt. Focus
+refreshes at block start and end boundaries as well as on entry, date changes,
+expiries, capture, and undo/redo, so the current/next block does not go stale.
 
 ### Overview
 
@@ -567,6 +571,9 @@ removes the task from the queue and shows the next one.
 - **The calendar is read-only.** It shows the week and opens a date, but v2c has
   no drag-and-drop and no week planner. Blocks are created, retimed, or deleted
   in the Day view, or moved by flexible re-flow.
+- **No past-date planning.** Opening a past date shows only blocks that already
+  exist. Accepting its proposal or creating a block there is refused with a
+  notice and writes nothing; only today and future dates can be planned.
 - **Block editing covers kind, flexibility, and delete.** `n` always creates a
   60-minute Admin/Flexible block at the first free hour, `t` cycles its kind,
   `c` toggles Committed/Flexible, and `d` deletes an empty block. `[`/`]` select
@@ -676,7 +683,9 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release starts with
-[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md). It reuses
+[`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md) for the calendar, focus,
+and overview screens. It sends the v2b undo and migration checks to
+[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md), reuses
 [`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the day-planning
 checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md)
 for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
@@ -689,7 +698,8 @@ navigation, a per-project Focus view, and a big-picture overview of every active
 project and the week's load. It builds on the v2a day planner and v2b undo and
 needs no schema change. Deliberately **not** here yet:
 
-- Drag-and-drop on the calendar or week planning beyond opening a date.
+- Drag-and-drop on the calendar or week planning beyond opening a date; past
+  dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
 - Delegation of tasks to people, and any per-person workload.
 - Recurring tasks, reminders, notifications, and launch at login.
