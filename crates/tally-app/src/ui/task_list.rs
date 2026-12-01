@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
-    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy,
-    Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea, div, prelude::*,
-    px, uniform_list,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render, ScrollHandle,
+    ScrollStrategy, Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea,
+    div, prelude::*, px, uniform_list,
 };
 use tally_core::{
     Command, DomainError, LocalDate, ProjectId, TaskId, TaskSink, default_chase_date,
@@ -62,6 +62,7 @@ pub(crate) struct TaskListView {
     composer_focused: bool,
     shortcuts_open: bool,
     project_menu: Option<ProjectMenu>,
+    task_menu: Option<TaskMenu>,
     notice: Option<String>,
 }
 
@@ -104,6 +105,7 @@ impl TaskListView {
             composer_focused: false,
             shortcuts_open: false,
             project_menu: None,
+            task_menu: None,
             notice: None,
         };
         view.reveal_selection(cx);
@@ -154,9 +156,10 @@ impl TaskListView {
         // stop dispatch before this handler runs, so their notice survives.
         self.clear_app_notice(cx);
         let keystroke = &event.keystroke;
-        if self.project_menu.is_some() && keystroke.key == "escape" {
+        if (self.project_menu.is_some() || self.task_menu.is_some()) && keystroke.key == "escape" {
             cx.stop_propagation();
             self.project_menu = None;
+            self.task_menu = None;
             cx.notify();
             return;
         }
@@ -415,6 +418,43 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Opens the task context menu at `at`.
+    #[allow(
+        clippy::redundant_clone,
+        reason = "the title is borrowed from the controller and copied into the menu"
+    )]
+    pub(crate) fn open_task_menu(
+        &mut self,
+        task: TaskId,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let title = self
+            .app
+            .read(cx)
+            .controller
+            .as_ref()
+            .and_then(|controller| controller.get(task))
+            .map_or_else(String::new, |found| found.title.clone());
+        self.task_menu = Some(TaskMenu { task, title, at });
+        self.project_menu = None;
+        cx.notify();
+    }
+
+    /// Dispatches one task command from the context menu and refreshes.
+    fn act_on_task(&self, task: TaskId, command: Command, cx: &mut Context<'_, Self>) {
+        let _ = task;
+        let done = self.app.update(cx, |app, _| {
+            app.controller
+                .as_mut()
+                .is_some_and(|controller| controller.dispatch(command).is_ok())
+        });
+        if done {
+            self.app.update(cx, |app, _| app.refresh_rows());
+        }
+        cx.notify();
+    }
+
     /// Opens or closes the keyboard reference.
     pub(crate) fn toggle_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
         self.shortcuts_open = !self.shortcuts_open;
@@ -440,6 +480,9 @@ impl TaskListView {
         }
         if let Some(menu) = &self.project_menu {
             root = root.child(project_menu(theme, menu, cx.entity()));
+        }
+        if let Some(menu) = &self.task_menu {
+            root = root.child(task_menu(theme, menu, cx.entity()));
         }
         root
     }
@@ -1795,6 +1838,7 @@ fn row_element(
     entity: Entity<TaskListView>,
 ) -> gpui::Stateful<gpui::Div> {
     let id = row.id;
+    let menu_entity = entity.clone();
     let title_color = if selected {
         theme.selected_text
     } else {
@@ -1821,6 +1865,14 @@ fn row_element(
                 cx.notify();
             });
         })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                menu_entity.update(cx, |this, cx| {
+                    this.open_task_menu(id, event.position, cx);
+                });
+            },
+        )
         .child(
             div()
                 .w(px(2.0))
@@ -2477,4 +2529,141 @@ fn menu_item(
             entity.update(cx, |this, cx| action(this, cx));
         })
         .child(label)
+}
+
+/// A task's right-click menu and where it opened.
+#[derive(Debug)]
+pub(crate) struct TaskMenu {
+    task: TaskId,
+    title: String,
+    at: gpui::Point<gpui::Pixels>,
+}
+
+/// Renders the task menu over the window.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the entity is cloned into several callbacks"
+)]
+fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> AnyElement {
+    let task = menu.task;
+    let close = entity.clone();
+    let complete = entity.clone();
+    let due = entity.clone();
+    let snooze = entity.clone();
+    let drop_it = entity.clone();
+    let panel = div()
+        .id("task-menu-panel")
+        .absolute()
+        .left(menu.at.x)
+        .top(menu.at.y)
+        .w(px(232.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .p(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(3.0))
+                .truncate()
+                .text_size(px(10.0))
+                .text_color(theme.faint)
+                .child(menu.title.clone()),
+        )
+        .child(menu_item(theme, "Complete", complete, move |this, cx| {
+            this.task_menu = None;
+            this.act_on_task(task, Command::Complete(task), cx);
+        }))
+        .child(menu_item(theme, "Due today", due, move |this, cx| {
+            this.task_menu = None;
+            this.act_on_task(task, Command::SetDueToday(task), cx);
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .child(label(theme, "Priority")),
+        )
+        .child(priority_row(theme, task, entity))
+        .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
+        .child(menu_item(
+            theme,
+            "Snooze to tomorrow",
+            snooze,
+            move |this, cx| {
+                this.task_menu = None;
+                this.act_on_task(task, Command::SnoozeTomorrow(task), cx);
+            },
+        ))
+        .child(menu_item(theme, "Drop", drop_it, move |this, cx| {
+            this.task_menu = None;
+            this.act_on_task(task, Command::Drop(task), cx);
+        }));
+    div()
+        .id("task-menu-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            close.update(cx, |this, cx| {
+                this.task_menu = None;
+                cx.notify();
+            });
+        })
+        .child(panel)
+        .into_any_element()
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the entity is cloned for each priority cell"
+)]
+fn priority_row(theme: Theme, task: TaskId, entity: Entity<TaskListView>) -> impl IntoElement {
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(8.0))
+        .py(px(2.0));
+    for (label, priority) in [
+        ("P1", tally_core::Priority::P1),
+        ("P2", tally_core::Priority::P2),
+        ("P3", tally_core::Priority::P3),
+        ("P4", tally_core::Priority::P4),
+    ] {
+        let entity = entity.clone();
+        row = row.child(
+            div()
+                .id(label)
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .text_size(px(10.0))
+                .text_color(theme.text)
+                .border_1()
+                .border_color(theme.border)
+                .cursor_pointer()
+                .hover(move |this| this.bg(theme.hover))
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    entity.update(cx, |this, cx| {
+                        this.task_menu = None;
+                        this.act_on_task(task, Command::SetPriority { id: task, priority }, cx);
+                    });
+                })
+                .child(label),
+        );
+    }
+    row
 }
