@@ -1,5 +1,7 @@
 //! Shared instants and calendar dates, plus the clock port.
 
+use jiff::ToSpan as _;
+use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
 
 /// An instant in UTC with nanosecond precision.
@@ -7,6 +9,39 @@ pub type Timestamp = jiff::Timestamp;
 
 /// A local calendar date with no timezone attached.
 pub type LocalDate = jiff::civil::Date;
+
+/// Returns the Monday that starts the week containing `date`.
+///
+/// Weeks are Monday-first. The calculation is pure civil-date arithmetic, so a
+/// daylight-saving transition cannot shorten or lengthen a week.
+#[must_use]
+pub fn week_start(date: LocalDate) -> LocalDate {
+    let days_since_monday = match date.weekday() {
+        Weekday::Monday => 0,
+        Weekday::Tuesday => 1,
+        Weekday::Wednesday => 2,
+        Weekday::Thursday => 3,
+        Weekday::Friday => 4,
+        Weekday::Saturday => 5,
+        Weekday::Sunday => 6,
+    };
+    date.saturating_sub(days_since_monday.days())
+}
+
+/// Returns the seven civil dates from Monday `start` through Sunday.
+///
+/// `start` is returned as the first element unchanged. The result is a civil
+/// calendar sequence; no timezone or daylight-saving rule applies.
+#[must_use]
+pub fn week_days(start: LocalDate) -> [LocalDate; 7] {
+    let mut days = [start; 7];
+    let mut date = start;
+    for slot in &mut days {
+        *slot = date;
+        date = date.saturating_add(1.day());
+    }
+    days
+}
 
 /// The source of the current instant and the current local civil date.
 ///
@@ -90,8 +125,9 @@ impl Clock for FixedClock {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, FixedClock, SystemClock, Timestamp};
+    use super::{Clock, FixedClock, SystemClock, Timestamp, week_days, week_start};
     use crate::test_support::{date, ts_within};
+    use jiff::ToSpan as _;
 
     #[test]
     fn today_is_recomputed_across_midnight_and_never_cached() {
@@ -126,5 +162,61 @@ mod tests {
         let now = ts_within(date(2026, 11, 25), 23, 59);
         let expected = now.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
         assert_eq!(clock.local_calendar(now).0, expected);
+    }
+
+    #[test]
+    fn week_start_is_monday_for_a_mid_week_date() {
+        // Wednesday 2026-12-02 starts the week on Monday 2026-11-30.
+        assert_eq!(week_start(date(2026, 12, 2)), date(2026, 11, 30));
+        assert_eq!(week_days(date(2026, 11, 30))[0], date(2026, 11, 30));
+        assert_eq!(week_days(date(2026, 11, 30))[6], date(2026, 12, 6));
+    }
+
+    #[test]
+    fn week_start_keeps_monday_itself() {
+        assert_eq!(week_start(date(2026, 11, 30)), date(2026, 11, 30));
+    }
+
+    #[test]
+    fn week_start_goes_back_six_days_for_sunday() {
+        assert_eq!(week_start(date(2026, 11, 29)), date(2026, 11, 23));
+    }
+
+    #[test]
+    fn week_start_crosses_a_month_and_a_year_boundary() {
+        // Tuesday 2026-12-01 belongs to the week starting Monday 2026-11-30.
+        assert_eq!(week_start(date(2026, 12, 1)), date(2026, 11, 30));
+        // Thursday 2026-01-01 belongs to the week starting Monday 2025-12-29.
+        assert_eq!(week_start(date(2026, 1, 1)), date(2025, 12, 29));
+        assert_eq!(
+            week_days(date(2025, 12, 29)),
+            [
+                date(2025, 12, 29),
+                date(2025, 12, 30),
+                date(2025, 12, 31),
+                date(2026, 1, 1),
+                date(2026, 1, 2),
+                date(2026, 1, 3),
+                date(2026, 1, 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn week_days_span_dst_days_as_plain_civil_dates() {
+        // US spring forward 2026-03-08 is a Sunday in this week.
+        let spring = week_days(week_start(date(2026, 3, 8)));
+        assert_eq!(spring[0], date(2026, 3, 2));
+        assert_eq!(spring[6], date(2026, 3, 8));
+        for (index, day) in spring.iter().enumerate() {
+            let expected =
+                date(2026, 3, 2).saturating_add(i64::try_from(index).unwrap_or(0).days());
+            assert_eq!(*day, expected);
+        }
+
+        // US fall back 2026-11-01 is also a Sunday.
+        let fall = week_days(week_start(date(2026, 11, 1)));
+        assert_eq!(fall[0], date(2026, 10, 26));
+        assert_eq!(fall[6], date(2026, 11, 1));
     }
 }

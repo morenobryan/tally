@@ -1,14 +1,15 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains **v2a day planning**: capture a task from
-anywhere with a global hotkey, drain the inbox one task at a time, organise work
-into projects and sections, keep a visible WIP limit, plan today into time
-blocks with accept-or-refuse proposals, and handle urgent interruptions in a
-held lane — while still completing, snoozing and searching the fast list from
-v0. There are no accounts, no sync, and no network calls. Vaults created by v0
-or v1 are upgraded automatically to schema v3 (see
-[Upgrading older vaults](#upgrading-older-vaults)).
+slices; this repository contains **v2c calendar, focus, and overview** on top of
+the v2a day planner and v2b undo: capture a task from anywhere with a global
+hotkey, drain the inbox one task at a time, organise work into projects and
+sections, keep a visible WIP limit, plan today into time blocks with
+accept-or-refuse proposals, handle urgent interruptions in a held lane, browse
+the week read-only, focus one project, and see every project at a glance — while
+still completing, snoozing and searching the fast list from v0. There are no
+accounts, no sync, and no network calls. Vaults created by v0 or v1 are upgraded
+automatically to schema v4 (see [Upgrading older vaults](#upgrading-older-vaults)).
 
 ## Requirements
 
@@ -226,7 +227,10 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `x` | drop the selected task |
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
-| `⌘1` | return to the list from the day or triage |
+| `⌘3` | open the week calendar |
+| `⌘4` | open focus for the current project filter |
+| `⌘5` | open the big-picture overview |
+| `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
 | `⌘K` | focus the search field |
@@ -264,8 +268,9 @@ The Carbon hotkey does not require Accessibility permission.
 **⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
 carries the same **Undo** and **Redo** items; each is greyed out when its side
 of the journal is empty. A successful command shows `undid: <label>` or
-`redid: <label>`, for example `undid: complete task`, on whichever screen is
-open. Held or repeated presses do not repeat the command.
+`redid: <label>`, for example `undid: complete task`, as a banner above the
+content on every screen, including the calendar, focus, and overview. Held or
+repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
 triage accept; capture; plan and block accept; block create, move, kind,
@@ -298,15 +303,24 @@ old redo rows survive and a restart can still offer them.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
 and no input-method composition is active; while you are typing, `⌘Z` is a no-op in the overlay rather than a journal undo (the draft field has no text undo). The overlay does not paint the undo/redo banner itself; the
-notice appears on the list, Day, or triage screen.
+notice appears on whichever Tally screen is behind the overlay.
 
 ### The day
 
 `⌘2` (or the sidebar's **Day** row) opens today's plan. The screen shows today's
 blocks on the left, the work each block proposes or already holds, and a **Not
 planned** column with the candidates that did not fit. `⌘1`, `Esc`, or the list
-row returns to the task list. The Day view is always today; there is no
-previous/next-day navigation in v2a.
+row returns to the task list.
+
+The Day view is date-parametric. Opening a date from the calendar sets the
+screen to that date and materialises that weekday's template once when the date
+has no blocks. Opening today follows the clock across midnight; opening another
+date pins the view there until the next open. Plans for a future date are real
+stored blocks and can be accepted normally. Past dates cannot be planned or
+edited: they never materialise a template, show only blocks that already exist,
+and refuse every mutating key with a notice and no write. Rollover and held
+expiry still act on **today only**, so opening tomorrow never changes today's
+plan.
 
 A block has a half-open time range, a kind (Deep, Reactive, or Admin), and a
 flexibility. A **Committed** block accepts only tasks of its own kind; a
@@ -327,7 +341,7 @@ The built-in weekday template is four blocks, Monday through Friday:
 Weekends have an empty template. Tally seeds the default template when the store
 has none, loads all seven weekdays at startup, and applies the current day's
 template whenever a date has no blocks: on launch, when the Day screen opens,
-and when a midnight wake rolls the open Day onto a new date. The guard is the
+and on any midnight wake, in every screen mode. The guard is the
 **empty date**, not a one-time marker: a day with blocks is never duplicated,
 while an emptied day gets the template back the next time it is opened or
 re-entered. Each created block is one `BlockCreated` event. If a block fails to
@@ -450,6 +464,73 @@ wake ticks; an expired item is resolved by **defer**, so urgent work is not
 silently dropped. If no block still fits, the task stays open and unplanned. A
 held item whose task was finished elsewhere is removed on the next sweep.
 
+### Calendar
+
+`⌘3` opens a read-only week calendar. Weeks start on **Monday** and show seven
+columns with the date, today's highlight, each block as a compact bar with its
+start–end time, kind colour, and committed/flexible marker, plus the number of
+open tasks due that day. There is no drag-and-drop in v2c: move blocks in the
+Day view or let re-flow move flexible blocks.
+
+| Key | Action |
+| --- | --- |
+| `h` / `←`, `l` / `→` | previous or next week |
+| `j` / `↓`, `k` / `↑` | select the next or previous day in the week |
+| `Enter` | open the selected date in the Day view |
+| `t` | return to today's week and select today |
+| `Esc` | return to the list |
+
+The calendar follows today's week when it opens. Moving to another week stops
+that follow until the calendar is opened again or `t` is pressed. Opening a
+date materialises only that date's template; it never duplicates a day, changes
+today's plan, or enables undo.
+
+### Focus
+
+`⌘4` shows one project's focus. Focus starts from the list's current project
+filter. With no filter it remembers the project last chosen in Focus, so leaving
+and reopening does not drop it; only a view with no remembered choice shows the
+choose-a-project prompt instead of guessing. The screen shows the block
+containing now (or the next block today), the next three proposal items for that
+project with the planner's explanation, and today's already-planned work grouped
+by section position. Only the focused project's tasks appear; other projects
+never leak into the list or section groups.
+
+| Key | Action |
+| --- | --- |
+| `p` | open the project picker (type to filter) |
+| `Enter` | open today's Day view without changing the list filter; or confirm the picker |
+| `↑` / `↓` | move the picker highlight while it is open |
+| `Esc` | close the picker, or return to the list when it is closed |
+| typing, `Backspace` | filter the project picker; `j` and `k` are ordinary filter text |
+
+The picker lists every non-archived project by name. A Focus choice survives
+`Esc` and `⌘4` while the list has no project filter; selecting a sidebar project
+replaces it. Archiving or removing that project clears the choice on the next
+refresh and shows the prompt again. Focus refreshes at block start and end
+boundaries as well as on entry, date changes, expiries, capture, and undo/redo,
+so the current/next block does not go stale.
+
+### Overview
+
+`⌘5` shows the big picture. Every non-archived project is listed by name with
+its open (non-terminal), overdue, and waiting counts. Overdue means a deadline
+or due date before today. The header carries the same **WIP** meter as the list.
+The week summary counts Monday through Sunday: committed minutes, flexible
+minutes, and the number of blocks. A second count shows active tasks with no
+block, hiding future snoozes.
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓`, `k` / `↑` | select a project row |
+| `Enter` | open Focus for the selected project |
+| `Esc` | return to the list |
+
+All three screens rebuild their rows on entry, after undo or redo, and on a wake
+that changes the date or expiries. Focus also rebuilds at each block start and
+end, so its current/next block stays current without a per-frame scan. Rendering
+reads only the cached rows; it does not scan the controller per frame.
+
 ### Triage
 
 `Tab` opens the triage screen; `Tab` again returns to the list. Triage shows one
@@ -478,7 +559,7 @@ highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
 including P4, and does not count against WIP. Dropping, accepting, or snoozing
 removes the task from the queue and shows the next one.
 
-## Known v2a limitations
+## Known v2c limitations
 
 - **The revised <200 ms launch-to-interactive target is not yet externally
   measured.** A warm in-process proxy is 134–136 ms to first render, within the
@@ -488,11 +569,13 @@ removes the task from the queue and shows the next one.
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   are available as described above; the held lane is not an undo stack, and
   there is still no skip command.
-- **No date navigation.** The four-block weekday template is seeded in the store,
-  loaded for all seven days, and applied to an empty today at startup, when Day
-  opens, or after a midnight rollover, but the Day view is today only. There is
-  no previous/next-day view; next-day defer is the only path that creates a
-  template for another date.
+- **The calendar is read-only.** It shows the week and opens a date, but v2c has
+  no drag-and-drop and no week planner. Blocks are created, retimed, or deleted
+  in the Day view, or moved by flexible re-flow.
+- **Past dates cannot be planned or edited.** Opening a past date shows only
+  blocks that already exist. Accepting, unplanning, creating, changing, or
+  deleting there is refused with a notice and writes nothing; only today and
+  future dates accept planning and block edits.
 - **Block editing covers kind, flexibility, and delete.** `n` always creates a
   60-minute Admin/Flexible block at the first free hour, `t` cycles its kind,
   `c` toggles Committed/Flexible, and `d` deletes an empty block. `[`/`]` select
@@ -502,10 +585,10 @@ removes the task from the queue and shows the next one.
 - **Held work is automatic.** The lane fills from urgent capture, triage accept,
   and priority changes. There is no key to push an ordinary task into the lane
   without changing its priority or deadline.
-- **Calendar and focus mode are still to come.** There is no calendar
-  integration, no focus view, and no week planner. Next-day defer materialises
-  tomorrow's template for held work, but there is no UI for creating arbitrary
-  future blocks.
+- **Focus has no kind filter yet.** The screen follows the project filter and
+  groups planned work by section; the design's per-kind filter remains future
+  work. Focus lists the next three proposal items in day order (blocks first,
+  then the unplanned ranking) rather than a separate cross-block score.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.
@@ -517,7 +600,7 @@ removes the task from the queue and shows the next one.
   grapheme backspace, not a general-purpose editor with arbitrary cursor
   movement, selection or click-to-position. The list's search field is simpler.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
-  or custom wake time in v2a.
+  or custom wake time in v2c.
 
 ## Startup cost and acceptance
 
@@ -602,20 +685,24 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release starts with
-[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md). It reuses
+[`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md) for the calendar, focus,
+and overview screens. It sends the v2b undo and migration checks to
+[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md), reuses
 [`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the day-planning
 checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md)
 for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
 the historical v0 procedures that carry forward.
 
-## v2a scope boundary
+## v2c scope boundary
 
-This slice adds day blocks, the weekday template, planner proposals, plan
-acceptance, held-lane resolution, and flexible re-flow on top of v1 triage. It
-also records schema v3. Deliberately **not** here yet (v2b):
+This slice adds a read-only Monday-first week calendar, date-parametric Day
+navigation, a per-project Focus view, and a big-picture overview of every active
+project and the week's load. It builds on the v2a day planner and v2b undo and
+needs no schema change. Deliberately **not** here yet:
 
-- Calendar integration, calendar events, and a week view.
-- Focus mode and its project/kind filters.
+- Drag-and-drop on the calendar or week planning beyond opening a date; past
+  dates stay read-only and cannot be planned.
+- Focus's per-kind filter and a section-level focus target.
 - Delegation of tasks to people, and any per-person workload.
 - Recurring tasks, reminders, notifications, and launch at login.
 - Post-capture editing outside triage (title, notes, priority, due date), plus

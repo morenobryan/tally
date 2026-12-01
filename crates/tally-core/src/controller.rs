@@ -888,6 +888,34 @@ impl<S: TaskSink> Controller<S> {
         self.clock.today()
     }
 
+    /// Returns the current local minute, counted from local midnight.
+    ///
+    /// The date and timezone come from the same clock sample, so a view can
+    /// find the block containing "now" without reading the system timezone.
+    #[must_use]
+    pub fn local_minute_of_day(&self) -> u16 {
+        let now = self.now();
+        let (_, zone) = self.clock.local_calendar(now);
+        held::minute_of_day(now, &zone)
+    }
+
+    /// Returns the instant at `minute` local time on `date`, if representable.
+    ///
+    /// Used by a cached view to schedule one wake at the next block boundary
+    /// without re-reading the clock's timezone every tick.
+    #[must_use]
+    pub fn local_instant_at(&self, date: LocalDate, minute: u16) -> Option<Timestamp> {
+        let now = self.now();
+        let (_, zone) = self.clock.local_calendar(now);
+        let minute = minute.min(1439);
+        let hour = i8::try_from(minute / 60).ok()?;
+        let minute = i8::try_from(minute % 60).ok()?;
+        date.at(hour, minute, 0, 0)
+            .to_zoned_datetime(zone)
+            .ok()
+            .map(|zoned| zoned.timestamp())
+    }
+
     /// Returns whether an entry can be undone.
     #[must_use]
     pub fn can_undo(&self) -> bool {
@@ -3418,6 +3446,27 @@ mod tests {
     fn today_delegates_to_the_injected_clock() {
         let c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
         assert_eq!(c.today(), date(2026, 11, 25));
+    }
+
+    #[test]
+    fn local_minute_of_day_uses_the_clock_zone() {
+        let day = date(2026, 11, 25);
+        let c = controller_with(
+            vec![],
+            FixedClock {
+                now: ts_within(day, 13, 45),
+                date: day,
+            },
+        );
+        assert_eq!(c.local_minute_of_day(), 13 * 60 + 45);
+        assert_eq!(
+            c.local_instant_at(day, 13 * 60 + 45),
+            Some(ts_within(day, 13, 45))
+        );
+        assert_eq!(
+            c.local_instant_at(day, u16::MAX),
+            Some(ts_within(day, 23, 59))
+        );
     }
 
     #[test]

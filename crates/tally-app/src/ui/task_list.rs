@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    Keystroke, ParentElement, Render, ScrollStrategy, Styled, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use tally_core::{Command, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
@@ -20,10 +20,12 @@ use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
+use crate::ui::{calendar_screen, focus_screen, overview_screen};
 use crate::view_model::{
-    DayAction, DayKey, ManagementAction, ManagementCreated, ManagementKey, ManagementMode,
-    SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
-    ViewFilter, ViewKey, day_key_for, management_text, route_triage_key,
+    DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
+    ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel, TriageAction,
+    TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for,
+    focus_key_for, management_text, overview_key_for, route_triage_key,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -42,6 +44,8 @@ pub(crate) struct TaskListView {
     app: Entity<TallyApp>,
     focus: FocusHandle,
     scroll_handle: UniformListScrollHandle,
+    overview_scroll: ScrollHandle,
+    focus_scroll: ScrollHandle,
     search_focused: bool,
     notice: Option<String>,
 }
@@ -76,6 +80,8 @@ impl TaskListView {
             app,
             focus,
             scroll_handle: UniformListScrollHandle::default(),
+            overview_scroll: ScrollHandle::default(),
+            focus_scroll: ScrollHandle::default(),
             search_focused: false,
             notice: None,
         };
@@ -150,6 +156,21 @@ impl TaskListView {
         if mode == AppMode::Day {
             cx.stop_propagation();
             self.on_day_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Calendar {
+            cx.stop_propagation();
+            self.on_calendar_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Focus {
+            cx.stop_propagation();
+            self.on_focus_key(event, cx);
+            return;
+        }
+        if mode == AppMode::Overview {
+            cx.stop_propagation();
+            self.on_overview_key(event, cx);
             return;
         }
 
@@ -361,6 +382,193 @@ impl TaskListView {
             return;
         }
         self.apply_day(key, cx);
+    }
+
+    /// Sends one calendar key to the app and repaints the cached grid.
+    fn on_calendar_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = calendar_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_calendar(key));
+        self.search_focused = false;
+        self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Sends one focus key, or typed picker text, to the app.
+    fn on_focus_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let picker_open = self.app.read(cx).focus.picker.is_some();
+        if let Some(key) = focus_key_for(
+            picker_open,
+            keystroke.key.as_str(),
+            keystroke.modifiers.control,
+            keystroke.modifiers.alt,
+        ) {
+            if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+                return;
+            }
+            self.app.update(cx, |app, _| app.handle_focus(key));
+            if matches!(key, FocusKey::PickerDown | FocusKey::PickerUp) {
+                let app = self.app.read(cx);
+                if let Some(picker) = app.focus.picker.as_ref()
+                    && !app.focus.picker_rows.is_empty()
+                {
+                    self.focus_scroll.scroll_to_item(picker.selected);
+                }
+            } else if key == FocusKey::Backspace {
+                self.focus_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            }
+        } else if picker_open
+            && !keystroke.modifiers.platform
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && let Some(text) = keystroke.key_char.as_deref()
+        {
+            let mut typed = false;
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                typed = true;
+                self.app
+                    .update(cx, |app, _| app.handle_focus(FocusKey::Char(ch)));
+            }
+            if typed {
+                self.focus_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            }
+        }
+        self.search_focused = false;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Sends one overview key to the app.
+    fn on_overview_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = overview_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_overview(key));
+        if matches!(key, OverviewKey::Next | OverviewKey::Prev) {
+            let app = self.app.read(cx);
+            if !app.overview.rows.is_empty() {
+                self.overview_scroll
+                    .scroll_to_item(app.overview.selected_index().saturating_add(1));
+            }
+        }
+        self.search_focused = false;
+        self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Renders a screen inside the standard sidebar shell.
+    fn render_named_screen(
+        &self,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+        id: &'static str,
+        content: AnyElement,
+    ) -> gpui::Stateful<gpui::Div> {
+        let app = self.app.read(cx);
+        let entity = cx.entity();
+        let view_filter = app.view_model.view_filter;
+        let mut main = div().flex().flex_col().flex_1().min_w_0();
+        if let Some(message) = named_screen_notice(app) {
+            main = main.child(notice_banner(theme, message));
+        }
+        main = main.child(div().flex().flex_1().min_h_0().min_w_0().child(content));
+        let root = div()
+            .id(id)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .flex()
+            .flex_row()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(sidebar(
+                theme,
+                &app.view_model.sidebar,
+                view_filter,
+                app.mode,
+                &entity,
+            ))
+            .child(main);
+        undo_actions(root, can_undo, can_redo, cx)
+    }
+
+    /// Renders the calendar, focus, or overview screen when one is active.
+    fn render_mode_screen(
+        &self,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let app = self.app.read(cx);
+        let (id, content) = match app.mode {
+            AppMode::Calendar => (
+                "tally-calendar-root",
+                calendar_screen(theme, &app.calendar).into_any_element(),
+            ),
+            AppMode::Focus => (
+                "tally-focus-root",
+                focus_screen(theme, &app.focus, &self.focus_scroll).into_any_element(),
+            ),
+            AppMode::Overview => (
+                "tally-overview-root",
+                overview_screen(theme, &app.overview, &self.overview_scroll).into_any_element(),
+            ),
+            AppMode::List | AppMode::Day | AppMode::Triage => return None,
+        };
+        Some(self.render_named_screen(theme, cx, can_undo, can_redo, id, content))
+    }
+
+    /// Renders the one-task-at-a-time triage root.
+    fn render_triage(
+        &self,
+        app: &TallyApp,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let notice = app.notice.clone().or_else(|| self.notice.clone());
+        let content = app.controller.as_ref().map_or_else(
+            || {
+                div()
+                    .text_sm()
+                    .child("Tally is quitting")
+                    .into_any_element()
+            },
+            |controller| {
+                triage_screen(theme, &app.triage, controller, notice.as_deref()).into_any_element()
+            },
+        );
+        let root = div()
+            .id("tally-triage-root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(content);
+        undo_actions(root, can_undo, can_redo, cx)
     }
 
     /// Handles the Undo action from the menu or `⌘Z`.
@@ -648,28 +856,10 @@ impl Render for TaskListView {
         let theme = Theme::dark();
         let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
-            let notice = app.notice.clone().or_else(|| self.notice.clone());
-            let content = app.controller.as_ref().map_or_else(
-                || {
-                    div()
-                        .text_sm()
-                        .child("Tally is quitting")
-                        .into_any_element()
-                },
-                |controller| {
-                    triage_screen(theme, &app.triage, controller, notice.as_deref())
-                        .into_any_element()
-                },
-            );
-            let root = div()
-                .id("tally-triage-root")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::on_key_down))
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.text)
-                .child(content);
-            return undo_actions(root, can_undo, can_redo, cx);
+            return self.render_triage(app, theme, cx, can_undo, can_redo);
+        }
+        if let Some(screen) = self.render_mode_screen(theme, cx, can_undo, can_redo) {
+            return screen;
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
@@ -738,6 +928,14 @@ impl Render for TaskListView {
         }
         root
     }
+}
+
+/// Returns the app-wide banner a named screen paints above its content.
+///
+/// Calendar, Focus, and Overview share the undo/redo notice with the list, Day,
+/// and triage screens; it is app state, not per-screen state.
+pub(crate) fn named_screen_notice(app: &TallyApp) -> Option<&str> {
+    app.notice.as_deref()
 }
 
 /// Adds Undo/Redo action listeners only while each command is available.
