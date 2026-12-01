@@ -1045,11 +1045,12 @@ impl<S: TaskSink> Controller<S> {
         undone: bool,
     ) -> Result<UndoOutcome, DomainError> {
         let now = self.now();
-        let ops = if undone {
+        let mut ops = if undone {
             entry.undo_ops.clone()
         } else {
             entry.redo_ops.clone()
         };
+        Self::normalize_restore_tasks(&mut ops);
         let kind = if undone {
             EventKind::Undone
         } else {
@@ -1153,6 +1154,15 @@ impl<S: TaskSink> Controller<S> {
             {
                 self.cap = wip::parse_stored_cap(value.as_deref());
                 self.cap_persisted = value.is_some();
+            }
+        }
+    }
+
+    /// Normalizes legacy waiting snapshots before any restore is applied.
+    fn normalize_restore_tasks(ops: &mut [UndoOp]) {
+        for op in ops {
+            if let UndoOp::RestoreTask(task) = op {
+                task.normalize_legacy_waiting();
             }
         }
     }
@@ -2671,7 +2681,10 @@ impl<S: TaskSink> Controller<S> {
         apply(&mut updated, now)?;
 
         let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
-        let held = if updated.is_terminal() {
+        // Terminal work and delegated work leave the held lane: neither may
+        // keep a row that offers swaps or deferrals for work that is no longer
+        // in the plan. The unhold is committed with the task in one batch.
+        let held = if updated.is_terminal() || updated.state == State::Waiting {
             self.held_for_task(id)
         } else {
             None
@@ -7378,6 +7391,49 @@ mod tests {
 
     fn person(name: &str) -> Person {
         Person::new(name, None, ts(1)).unwrap()
+    }
+
+    #[test]
+    fn delegating_a_held_task_removes_the_held_row() {
+        let day = date(2026, 11, 25);
+        let mut c = controller_with(vec![], FixedClock::at(day));
+        c.dispatch(Command::CreateBlock {
+            date: day,
+            start_min: 540,
+            end_min: 600,
+            kind: BlockKind::Admin,
+            flexibility: Flexibility::Flexible,
+            project: None,
+            section: None,
+        })
+        .unwrap();
+        let Change::Captured(id) = c.dispatch(Command::Capture("urgent !p1".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(c.held().len(), 1, "P1 capture enters the held lane");
+
+        let Change::PersonCreated(person) = c
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::Delegate {
+            id,
+            person,
+            chase_on: None,
+        })
+        .unwrap();
+
+        assert!(
+            c.held().is_empty(),
+            "delegation frees the held slot in the same transaction"
+        );
+        assert_eq!(c.get(id).unwrap().state, State::Waiting);
     }
 
     #[test]

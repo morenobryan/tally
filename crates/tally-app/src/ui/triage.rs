@@ -168,13 +168,8 @@ fn picker_panel<S: TaskSink>(
     let selected = picker.selected();
     let title = match picker {
         Picker::Person { .. } => {
-            let matches = triage.person_matches(controller);
-            let index = selected.min(matches.len().saturating_sub(1));
             let chase_on = default_chase_date(controller.today());
-            matches.get(index).map_or_else(
-                || format!("Delegate · chase {chase_on}"),
-                |person| format!("Delegate to {} · chase {chase_on}", person.name),
-            )
+            format!("Person: {} · chase {chase_on}", picker.query())
         }
         Picker::Project { .. } | Picker::Section { .. } => {
             format!("{kind}: {}", picker.query())

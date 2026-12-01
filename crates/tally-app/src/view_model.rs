@@ -80,12 +80,34 @@ pub(crate) enum ViewKey {
     Snooze,
     /// Drop the selected task.
     Drop,
+    /// Delegate the selected task to a person.
+    Delegate,
 }
 
 impl ViewKey {
     pub(crate) const fn accepts_repeat(self) -> bool {
-        !matches!(self, Self::Enter | Self::Snooze | Self::Start | Self::Drop)
+        !matches!(
+            self,
+            Self::Enter | Self::Snooze | Self::Start | Self::Drop | Self::Delegate
+        )
     }
+}
+
+/// One keystroke while the list's delegate person picker is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelegatePickerKey {
+    /// Move the highlight to the next person.
+    Next,
+    /// Move the highlight to the previous person.
+    Prev,
+    /// Delegate to the highlighted person.
+    Confirm,
+    /// Close the picker without delegating.
+    Cancel,
+    /// Remove one grapheme from the filter.
+    Backspace,
+    /// Append filter text.
+    Char(char),
 }
 
 /// What the view should do after a key was handled.
@@ -184,6 +206,8 @@ pub(crate) struct TaskListViewModel {
     pub(crate) wip: (u32, u8),
     /// Sidebar rows, rebuilt with the counts on every refresh.
     pub(crate) sidebar: Rc<Vec<SidebarItem>>,
+    /// Open person picker for delegating the selected list task.
+    pub(crate) delegate_picker: Option<Picker>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
     /// Local date the rows and badges were last built for.
@@ -212,6 +236,7 @@ impl TaskListViewModel {
             inbox_count: 0,
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
+            delegate_picker: None,
             error: None,
             refreshed_at: None,
             refreshed_on: None,
@@ -315,6 +340,10 @@ impl TaskListViewModel {
                 .collect(),
         );
         self.selected = self.selection_after_refresh(previous, previous_index);
+        if self.delegate_picker.is_some() && self.selected.is_none_or(|id| !self.rows.contains(&id))
+        {
+            self.delegate_picker = None;
+        }
         self.error = None;
         self.refresh_summaries(controller, now);
     }
@@ -461,6 +490,10 @@ impl TaskListViewModel {
                 Some(ViewAction::ClearSearch)
             }
             ViewKey::Snooze => self.selected.map(ViewAction::Snooze),
+            ViewKey::Delegate => {
+                self.open_delegate_picker(controller);
+                None
+            }
         }
     }
 
@@ -492,6 +525,139 @@ impl TaskListViewModel {
             }
         }
         self.handle_key(key, controller)
+    }
+
+    /// Opens the person picker for the selected Inbox or Active task.
+    ///
+    /// Waiting and finished work cannot be delegated again; the refusal is
+    /// recorded for the list notice.
+    pub(crate) fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        self.error = None;
+        let Some(id) = self.selected else {
+            self.error = Some("select a task first".to_owned());
+            return;
+        };
+        let Some(task) = controller.get(id) else {
+            self.error = Some(DomainError::NotFound(id).to_string());
+            return;
+        };
+        match task.state {
+            State::Inbox | State::Active => {}
+            State::Waiting => {
+                self.error = Some(DomainError::AlreadyWaiting.to_string());
+                return;
+            }
+            State::Done | State::Dropped => {
+                self.error = Some(
+                    DomainError::InvalidTransition {
+                        action: "delegate",
+                        state: task.state,
+                    }
+                    .to_string(),
+                );
+                return;
+            }
+        }
+        if controller.persons().is_empty() {
+            self.error = Some("add someone in People".to_owned());
+            return;
+        }
+        self.delegate_picker = Some(Picker::person());
+    }
+
+    /// Returns the people matching the open delegate picker's filter.
+    #[must_use]
+    pub(crate) fn delegate_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Person> {
+        self.delegate_picker
+            .as_ref()
+            .map_or_else(Vec::new, |picker| {
+                filtered_persons(controller, picker.query())
+            })
+    }
+
+    /// Applies one key to the delegate picker, returning whether a task was
+    /// delegated.
+    pub(crate) fn handle_delegate_picker<S: TaskSink>(
+        &mut self,
+        key: DelegatePickerKey,
+        controller: &mut Controller<S>,
+    ) -> bool {
+        self.error = None;
+        match key {
+            DelegatePickerKey::Cancel => {
+                self.delegate_picker = None;
+                false
+            }
+            DelegatePickerKey::Next | DelegatePickerKey::Prev => {
+                self.move_delegate_picker(controller, key == DelegatePickerKey::Next);
+                false
+            }
+            DelegatePickerKey::Backspace => {
+                if let Some(picker) = self.delegate_picker.as_mut() {
+                    picker.backspace();
+                }
+                false
+            }
+            DelegatePickerKey::Char(ch) => {
+                if let Some(picker) = self.delegate_picker.as_mut() {
+                    picker.push_char(ch);
+                }
+                false
+            }
+            DelegatePickerKey::Confirm => {
+                let Some(id) = self.selected else {
+                    self.delegate_picker = None;
+                    return false;
+                };
+                let chosen = {
+                    let query = self
+                        .delegate_picker
+                        .as_ref()
+                        .map_or("", |picker| picker.query());
+                    let matches = filtered_persons(controller, query);
+                    let index = self
+                        .delegate_picker
+                        .as_ref()
+                        .map_or(0, Picker::selected)
+                        .min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|person| person.id)
+                };
+                let Some(person) = chosen else {
+                    return false;
+                };
+                match controller.dispatch(Command::Delegate {
+                    id,
+                    person,
+                    chase_on: None,
+                }) {
+                    Ok(_) => {
+                        self.delegate_picker = None;
+                        self.refresh(controller, controller.now());
+                        true
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("could not delegate the task: {error}"));
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn move_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>, forward: bool) {
+        let len = self.delegate_matches(controller).len();
+        let last = len.saturating_sub(1);
+        if let Some(picker) = self.delegate_picker.as_mut() {
+            let selected = if forward {
+                picker.selected().saturating_add(1).min(last)
+            } else {
+                picker.selected().saturating_sub(1)
+            };
+            picker.set_selected(selected);
+        }
     }
 
     /// Removes the last grapheme from the search text, if any.
@@ -2538,8 +2704,8 @@ pub(crate) struct WaitingRow {
     pub(crate) person: String,
     /// Whole local days since delegation, never negative.
     pub(crate) days_waiting: u32,
-    /// The date the task is next chased.
-    pub(crate) chase_on: LocalDate,
+    /// The date the task is next chased, or `None` for a legacy row without one.
+    pub(crate) chase_on: Option<LocalDate>,
     /// Whether `chase_on` is today or earlier.
     pub(crate) due: bool,
 }
@@ -2619,23 +2785,23 @@ impl WaitingViewModel {
         });
         let mut rows: Vec<WaitingRow> = tasks
             .into_iter()
-            .filter_map(|task| {
+            .map(|task| {
                 let person = task
                     .assignee_id
                     .and_then(|id| names.get(&id))
                     .cloned()
                     .unwrap_or_default();
-                let chase_on = task.chase_on?;
+                let chase_on = task.chase_on;
                 let delegated_date = task.delegated_at.map_or(today, local_date_of);
                 let days = (today - delegated_date).get_days().max(0);
-                Some(WaitingRow {
+                WaitingRow {
                     task_id: task.id,
                     title: task.title.clone(),
                     person,
                     days_waiting: u32::try_from(days).unwrap_or(u32::MAX),
                     chase_on,
-                    due: chase_on <= today,
-                })
+                    due: chase_on.is_some_and(|chase_on| chase_on <= today),
+                }
             })
             .collect();
         // Person groups by their earliest chase, then name; rows inside a group
@@ -2646,7 +2812,7 @@ impl WaitingViewModel {
             (
                 earliest.get(&row.person).copied().unwrap_or(LocalDate::MAX),
                 row.person.to_lowercase(),
-                row.chase_on,
+                row.chase_on.unwrap_or(LocalDate::MAX),
                 row.title.to_lowercase(),
                 row.task_id,
             )
@@ -2783,10 +2949,13 @@ impl WaitingViewModel {
 fn earliest_chase_by_person(rows: &[WaitingRow]) -> HashMap<String, LocalDate> {
     let mut earliest: HashMap<String, LocalDate> = HashMap::new();
     for row in rows {
+        let Some(chase_on) = row.chase_on else {
+            continue;
+        };
         earliest
             .entry(row.person.clone())
-            .and_modify(|date| *date = (*date).min(row.chase_on))
-            .or_insert(row.chase_on);
+            .and_modify(|date| *date = (*date).min(chase_on))
+            .or_insert(chase_on);
     }
     earliest
 }
@@ -8797,7 +8966,7 @@ mod tests {
         );
         assert_eq!(
             waiting.rows.last().map(|row| row.chase_on),
-            Some(default_chase)
+            Some(Some(default_chase))
         );
         assert_eq!(waiting.rows.last().map(|row| row.due), Some(false));
     }
@@ -8890,6 +9059,80 @@ mod tests {
         let action = vm.handle_sidebar(SidebarKind::Waiting, &controller);
         assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Waiting)));
         assert_eq!(vm.rows.len(), 4);
+    }
+
+    #[test]
+    fn list_delegation_moves_started_active_work_to_waiting_and_frees_wip() {
+        let day = date(2026, 11, 25);
+        let task = started_task();
+        let id = task.id;
+        let mut controller = controller_with(vec![task], FixedClock::at(day));
+        let Change::PersonCreated(person) = controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.wip.0, 1, "the started task counts before delegation");
+
+        vm.open_delegate_picker(&controller);
+        assert!(vm.delegate_picker.is_some());
+        assert!(vm.handle_delegate_picker(DelegatePickerKey::Confirm, &mut controller));
+
+        let waiting = controller.get(id).unwrap();
+        assert_eq!(waiting.state, State::Waiting);
+        assert_eq!(waiting.assignee_id, Some(person));
+        assert_eq!(waiting.chase_on, Some(tally_core::default_chase_date(day)));
+        assert_eq!(vm.wip.0, 0, "waiting work leaves the WIP meter");
+        assert!(vm.delegate_picker.is_none());
+        assert!(vm.error().is_none());
+
+        vm.open_delegate_picker(&controller);
+        assert!(vm.delegate_picker.is_none());
+        assert_eq!(vm.error(), Some("that task is already waiting on someone"));
+    }
+
+    #[test]
+    fn waiting_keeps_a_chase_less_row_and_counts_it() {
+        let day = date(2026, 11, 25);
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        let mut task = fixture_task(FIRST, "legacy waiting");
+        task.state = State::Waiting;
+        task.assignee_id = Some(person.id);
+        task.delegated_at = Some(local_noon(day));
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+
+        assert_eq!(waiting.rows.len(), 1, "no waiting row is silently dropped");
+        assert_eq!(waiting.rows[0].chase_on, None);
+        assert!(!waiting.rows[0].due);
+        assert_eq!(
+            waiting.person_count("Priya"),
+            WaitingPersonCount { total: 1, due: 0 }
+        );
+        assert_eq!(waiting.selected, Some(FIRST.parse().unwrap()));
     }
 
     #[test]

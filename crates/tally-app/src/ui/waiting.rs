@@ -113,11 +113,14 @@ fn waiting_row(
     today: LocalDate,
     selected: bool,
 ) -> impl IntoElement {
-    let (chase, chase_color) = match row.chase_on.cmp(&today) {
-        std::cmp::Ordering::Less => (format!("chase {} · overdue", row.chase_on), theme.danger),
-        std::cmp::Ordering::Equal => ("chase today".to_owned(), theme.priority_2),
-        std::cmp::Ordering::Greater => (format!("chase {}", row.chase_on), theme.muted),
-    };
+    let (chase, chase_color) = row.chase_on.map_or_else(
+        || ("no chase date".to_owned(), theme.muted),
+        |chase_on| match chase_on.cmp(&today) {
+            std::cmp::Ordering::Less => (format!("chase {chase_on} · overdue"), theme.danger),
+            std::cmp::Ordering::Equal => ("chase today".to_owned(), theme.priority_2),
+            std::cmp::Ordering::Greater => (format!("chase {chase_on}"), theme.muted),
+        },
+    );
     div()
         .id(("waiting-row", index))
         .flex()

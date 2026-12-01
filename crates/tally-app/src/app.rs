@@ -3163,7 +3163,7 @@ mod tests {
             assert_eq!(waiting.rows[0].task_id, id);
             assert_eq!(waiting.rows[0].days_waiting, 1, "a day passed");
             assert!(waiting.rows[0].due, "yesterday's chase is overdue");
-            assert_eq!(waiting.rows[0].chase_on, day1);
+            assert_eq!(waiting.rows[0].chase_on, Some(day1));
         });
     }
 

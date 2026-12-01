@@ -378,6 +378,26 @@ impl Task {
         Ok(())
     }
 
+    /// Clears delegation from a waiting row that predates schema v5.
+    ///
+    /// A `waiting` task without an assignee, delegation instant, or chase date
+    /// cannot be interpreted as delegated work. The v5 migration already
+    /// normalizes such stored rows to [`State::Active`], keeping their start
+    /// instant; this applies the same rule to legacy `RestoreTask` undo
+    /// snapshots before they are written back.
+    pub fn normalize_legacy_waiting(&mut self) {
+        if self.state == State::Waiting
+            && (self.assignee_id.is_none()
+                || self.delegated_at.is_none()
+                || self.chase_on.is_none())
+        {
+            self.state = State::Active;
+            self.assignee_id = None;
+            self.delegated_at = None;
+            self.chase_on = None;
+        }
+    }
+
     /// Hides the task from active views until `until`, without changing its state.
     ///
     /// `until` must be later than `now`. The audit instant [`Task::updated_at`]

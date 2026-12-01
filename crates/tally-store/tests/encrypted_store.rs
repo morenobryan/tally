@@ -2762,6 +2762,71 @@ fn v4_fixture_migrates_to_v5_without_losing_rows() {
 }
 
 #[test]
+fn v4_legacy_waiting_restore_task_normalizes_on_undo_and_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v4_fixture(&path);
+
+    let mut undo_task = Task::new("legacy waiting undo", ts(1)).unwrap();
+    undo_task.id = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
+    undo_task.state = State::Waiting;
+    let mut redo_task = Task::new("legacy waiting redo", ts(1)).unwrap();
+    redo_task.id = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+    redo_task.state = State::Waiting;
+    let undo_json =
+        serde_json::to_string(&vec![UndoOp::RestoreTask(Box::new(undo_task.clone()))]).unwrap();
+    let redo_json =
+        serde_json::to_string(&vec![UndoOp::RestoreTask(Box::new(redo_task.clone()))]).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "04".repeat(32)))
+            .unwrap();
+        conn.execute(
+            "UPDATE undo_log SET undo_json = ?1, redo_json = ?2 WHERE id = ?3",
+            rusqlite::params![undo_json, redo_json, "01ARZ3NDEKTSV4RRFFQ69G5FC1"],
+        )
+        .unwrap();
+    }
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    let tasks = store.all().unwrap();
+    let undo_entries = store.undo_entries(50).unwrap();
+    let templates = store.day_templates().unwrap();
+    let mut controller = Controller::new(
+        ControllerSeed {
+            undo_entries,
+            templates,
+            tasks,
+            projects: store.all_projects().unwrap(),
+            sections: store.all_sections().unwrap(),
+            persons: store.all_persons().unwrap(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+        },
+        store,
+        Box::new(FixedClock::at(date(2026, 12, 1))),
+    );
+
+    let undone = controller.undo().unwrap();
+    assert_eq!(undone.label, "legacy entry");
+    let restored = controller.get(undo_task.id).unwrap();
+    assert_eq!(restored.state, State::Active, "legacy waiting undo");
+    assert_eq!(restored.assignee_id, None);
+    assert_eq!(restored.delegated_at, None);
+    assert_eq!(restored.chase_on, None);
+
+    let redone = controller.redo().unwrap();
+    assert_eq!(redone.label, "legacy entry");
+    let restored = controller.get(redo_task.id).unwrap();
+    assert_eq!(restored.state, State::Active, "legacy waiting redo");
+    assert_eq!(restored.assignee_id, None);
+    assert_eq!(restored.delegated_at, None);
+    assert_eq!(restored.chase_on, None);
+}
+
+#[test]
 fn v3_fixture_migrates_to_v5_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");

@@ -11,7 +11,7 @@ use gpui::{
     Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use tally_core::{Command, DomainError, ProjectId, TaskId};
+use tally_core::{Command, DomainError, ProjectId, TaskId, TaskSink, default_chase_date};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
@@ -22,10 +22,11 @@ use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
-    DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
-    ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel, TriageAction,
-    TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for,
-    focus_key_for, management_text, overview_key_for, route_triage_key, waiting_key_for,
+    DayAction, DayKey, DelegatePickerKey, FocusKey, ManagementAction, ManagementCreated,
+    ManagementKey, ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel,
+    TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for,
+    day_key_for, focus_key_for, management_text, overview_key_for, route_triage_key,
+    waiting_key_for,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -36,6 +37,12 @@ const ROW_HEIGHT: f32 = 40.0;
 struct ProjectHeader {
     id: ProjectId,
     name: String,
+}
+
+/// Banner and picker elements layered under the list header.
+struct ListOverlays<'a> {
+    notice: Option<&'a str>,
+    delegate_picker: Option<AnyElement>,
 }
 
 /// The root view of the task-list window.
@@ -180,6 +187,11 @@ impl TaskListView {
             self.on_waiting_key(event, cx);
             return;
         }
+        if self.delegate_picker_open(cx) {
+            cx.stop_propagation();
+            self.on_delegate_picker_key(event, cx);
+            return;
+        }
 
         let key = match keystroke.key.as_str() {
             "up" => Some(ViewKey::Up),
@@ -188,6 +200,7 @@ impl TaskListView {
             "escape" => Some(ViewKey::Escape),
             "s" if !self.search_focused => Some(ViewKey::Snooze),
             "x" if !self.search_focused => Some(ViewKey::Drop),
+            "d" if !self.search_focused => Some(ViewKey::Delegate),
             "space" if !self.search_focused => Some(ViewKey::Start),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
@@ -484,6 +497,59 @@ impl TaskListView {
         }
         self.search_focused = false;
         self.notice = None;
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Returns whether the list's delegate person picker is open.
+    fn delegate_picker_open(&self, cx: &App) -> bool {
+        self.app.read(cx).view_model.delegate_picker.is_some()
+    }
+
+    /// Sends one key to the open delegate picker, or edits its filter.
+    fn on_delegate_picker_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
+            return;
+        }
+        let key = match keystroke.key.as_str() {
+            "escape" => Some(DelegatePickerKey::Cancel),
+            "enter" => Some(DelegatePickerKey::Confirm),
+            "up" => Some(DelegatePickerKey::Prev),
+            "down" => Some(DelegatePickerKey::Next),
+            "backspace" => Some(DelegatePickerKey::Backspace),
+            _ => None,
+        };
+        if matches!(
+            key,
+            Some(DelegatePickerKey::Confirm | DelegatePickerKey::Cancel)
+        ) && (event.is_held || native_key_is_repeat())
+        {
+            return;
+        }
+        let mut delegated = false;
+        if let Some(key) = key {
+            delegated = self.app.update(cx, |app, _| {
+                let controller = app.controller.as_mut()?;
+                Some(app.view_model.handle_delegate_picker(key, controller))
+            }) == Some(true);
+        } else if let Some(text) = keystroke.key_char.as_deref() {
+            self.app.update(cx, |app, _| {
+                let Some(controller) = app.controller.as_mut() else {
+                    return;
+                };
+                for ch in text.chars().filter(|ch| !ch.is_control()) {
+                    app.view_model
+                        .handle_delegate_picker(DelegatePickerKey::Char(ch), controller);
+                }
+            });
+        }
+        if delegated {
+            // The delegate path also changed the Waiting cache and its badge.
+            self.app.update(cx, |app, _| app.refresh_waiting());
+        }
+        self.search_focused = false;
+        self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
         self.reveal_selection(cx);
         cx.notify();
     }
@@ -953,13 +1019,20 @@ impl Render for TaskListView {
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
+        let delegate_picker = app
+            .controller
+            .as_ref()
+            .and_then(|controller| delegate_picker_element(theme, &app.view_model, controller));
         let notice = app.notice.as_deref().or(self.notice.as_deref());
         let main = list_panel(
             theme,
             &app.view_model,
             self.search_focused,
-            notice,
             project_header.as_ref(),
+            ListOverlays {
+                notice,
+                delegate_picker,
+            },
             self.scroll_handle.clone(),
             entity.clone(),
         );
@@ -1060,15 +1133,79 @@ fn management_element(
     })
 }
 
+/// Builds the list's delegate person picker when it is open.
+fn delegate_picker_element<S: TaskSink>(
+    theme: Theme,
+    view_model: &TaskListViewModel,
+    controller: &tally_core::Controller<S>,
+) -> Option<AnyElement> {
+    let picker = view_model.delegate_picker.as_ref()?;
+    let matches = view_model.delegate_matches(controller);
+    let selected = picker.selected();
+    let chase_on = default_chase_date(controller.today());
+    let title = format!("Person: {} · chase {chase_on}", picker.query());
+    let window_start = selected
+        .saturating_sub(4)
+        .min(matches.len().saturating_sub(8));
+    let mut rows: Vec<AnyElement> = matches
+        .iter()
+        .enumerate()
+        .skip(window_start)
+        .take(8)
+        .map(|(index, person)| {
+            div()
+                .id(("delegate-picker-row", index))
+                .px_4()
+                .py_1()
+                .text_sm()
+                .when(index == selected, |this| this.bg(theme.selected))
+                .child(person.name.clone())
+                .into_any_element()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .text_color(theme.muted)
+                .child("No matches.")
+                .into_any_element(),
+        );
+    }
+    Some(
+        div()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.panel)
+            .py_2()
+            .child(
+                div()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child(title),
+            )
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 fn list_panel(
     theme: Theme,
     view_model: &TaskListViewModel,
     search_focused: bool,
-    notice: Option<&str>,
     project_header: Option<&ProjectHeader>,
+    overlays: ListOverlays<'_>,
     scroll_handle: UniformListScrollHandle,
     entity: Entity<TaskListView>,
 ) -> gpui::Div {
+    let ListOverlays {
+        notice,
+        delegate_picker,
+    } = overlays;
     let rows = Rc::clone(&view_model.display_rows);
     let count = rows.len();
     let selected = view_model.selected;
@@ -1086,6 +1223,9 @@ fn list_panel(
             entity.clone(),
         ))
         .child(search_bar(theme, &query, search_focused));
+    if let Some(picker) = delegate_picker {
+        main = main.child(picker);
+    }
     if let Some(message) = notice {
         main = main.child(notice_banner(theme, message));
     }

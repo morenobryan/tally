@@ -323,7 +323,14 @@ fn apply_ops_in(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
 /// Applies one operation on a connection inside an `apply_ops` transaction.
 fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
     match op {
-        UndoOp::RestoreTask(task) => task_repo::upsert_task(conn, task),
+        UndoOp::RestoreTask(task) => {
+            // A journal entry written before v5 may still hold a waiting
+            // snapshot without delegation fields. Normalize it exactly as the
+            // migration does before the invariant check runs.
+            let mut task = task.as_ref().clone();
+            task.normalize_legacy_waiting();
+            task_repo::upsert_task(conn, &task)
+        }
         UndoOp::DeleteTask(id) => {
             conn.execute(
                 "DELETE FROM held_items WHERE task_id = ?1",

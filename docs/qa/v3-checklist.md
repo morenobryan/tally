@@ -71,6 +71,12 @@ Start with at least three inbox tasks and the three people above.
 - [ ] Delegating does not start the task, does not raise the WIP count, and does
       not send anything to the person; confirm no network activity and no mail
       or notification opens.
+- [ ] In the list, select a started **Active** task and press `d`. The person
+      picker opens with a title like `Person: · chase <date>`; typing filters,
+      arrows move, `Enter` delegates with the default chase, and the WIP meter
+      drops by one immediately.
+- [ ] `d` on a **waiting** task is refused with a notice and does not open the
+      picker. A finished task cannot be delegated either.
 
 ### 1.2 Capture `/to:`
 
@@ -82,9 +88,9 @@ Start with at least three inbox tasks and the three people above.
       and the exact text (including `/to:Nobody`) stays in the title. Nothing is
       invented or dropped.
 - [ ] Capture `Reply to Priya Sharma /to:Priya Sharma`. Because `/to:` is a
-      single token, only a first token could match; the task is filed unassigned
-      or stays in the title as documented. Delegate that person from triage
-      instead.
+      single token followed by a plain word, the token is rejected: the exact
+      line stays in the title and the task is filed unassigned. Delegate that
+      person from triage instead.
 - [ ] A capture that fails to save leaves the whole draft in the overlay,
       including the `/to:` token, and writes nothing.
 
@@ -107,6 +113,8 @@ future chases.
       count. `M` equals the number of chases due today or earlier.
 - [ ] The sidebar **Waiting** row shows the total and a second `due` badge only
       when at least one chase is due; it disappears at zero.
+- [ ] A legacy waiting row with no chase date is still listed with
+      **no chase date**, is not counted as due, and is not silently dropped.
 
 ### 2.2 Keys, resume, and push
 
@@ -157,6 +165,12 @@ future chases.
       is shown after an undo made elsewhere.
 - [ ] Capturing while Waiting is open adds any delegated task to the screen, and
       a delegated task from triage appears when Waiting is next opened.
+- [ ] Capture an urgent P1 while the held lane is visible, then delegate it from
+      the list or triage. The held row disappears in the same action and the
+      slot is free; no swap or defer remains for delegated work.
+- [ ] A v4 journal entry containing a legacy waiting `RestoreTask` (no assignee,
+      delegation instant, or chase) undoes and redoes without a corrupt-row
+      error; the restored task is active with delegation fields clear.
 - [ ] Crossing local midnight while Waiting is open refreshes the day counts, the
       `due` badges, and the days-waiting numbers without reopening the screen.
 - [ ] While the list search, a management name field, or a triage picker owns the
@@ -240,6 +254,7 @@ Core delegation and chase (`tally-core`):
 Storage and migration (`tally-store`):
 
 - `v4_fixture_migrates_to_v5_without_losing_rows`
+- `v4_legacy_waiting_restore_task_normalizes_on_undo_and_redo`
 - `round_trips_a_delegated_task_exactly`
 - `malformed_delegation_columns_are_corrupt`
 - `waiting_without_an_assignee_is_corrupt`
@@ -255,6 +270,10 @@ View models and app (`tally-app`):
 - `push_chase_updates_the_row_moves_the_group_and_keeps_the_selection`
 - `resume_of_the_last_waiting_task_clears_the_selection`
 - `waiting_keys_map_and_ignore_chords`
+- `list_delegation_moves_started_active_work_to_waiting_and_frees_wip`
+- `waiting_keeps_a_chase_less_row_and_counts_it`
+- `delegating_a_held_task_removes_the_held_row`
+- `a_person_token_followed_by_a_plain_word_is_rejected`
 - `cmd_6_opens_waiting_and_escape_returns_to_the_list`
 - `clicking_the_active_waiting_sidebar_row_leaves_waiting_mode`
 - `undo_of_a_resume_restores_the_waiting_row_and_selection`

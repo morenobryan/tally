@@ -177,7 +177,12 @@ pub fn parse_capture(
             Some('/') => {
                 let payload = token.get(1..).unwrap_or_default();
                 if let Some(name) = parse_person(payload) {
-                    if let Resolved::Unique(id) = resolver.person(name) {
+                    // `/to:name` is one token. If a plain word follows, the
+                    // token may be the first half of a multi-word name, so
+                    // reject it instead of silently eating "Priya" from
+                    // "/to:Priya Sharma" and leaving "Sharma" in the title.
+                    let next_is_plain = next_token_is_plain(&tokens, index);
+                    if !next_is_plain && let Resolved::Unique(id) = resolver.person(name) {
                         assignee_id = Some(id);
                         consumed.insert(index);
                     }
@@ -267,10 +272,17 @@ pub fn parse_capture(
     })
 }
 
-/// Returns the person name from a `/to:name` payload, case-insensitively.
+/// Returns person name from a `/to:name` payload, case-insensitively.
 fn parse_person(payload: &str) -> Option<&str> {
     let (marker, name) = payload.split_once(':')?;
     (marker.eq_ignore_ascii_case("to") && !name.is_empty()).then_some(name)
+}
+
+/// Returns whether the token after `index` is a plain word rather than a sigil.
+fn next_token_is_plain(tokens: &[&str], index: usize) -> bool {
+    tokens
+        .get(index + 1)
+        .is_some_and(|next| !is_marker_token(next))
 }
 
 /// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`) or
@@ -715,6 +727,26 @@ mod tests {
         assert_eq!(p.draft.title, "mail priya");
         assert_eq!(p.draft.assignee_id, Some(priya));
         assert_eq!(p.rejected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_person_token_followed_by_a_plain_word_is_rejected() {
+        let mut r = FakeResolver::empty();
+        r.add_person("Priya");
+        let p = parse_capture("mail /to:Priya Sharma", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "mail /to:Priya Sharma");
+        assert_eq!(p.draft.assignee_id, None);
+        assert_eq!(p.rejected, vec!["/to:Priya".to_string()]);
+    }
+
+    #[test]
+    fn a_person_token_before_another_token_still_resolves() {
+        let mut r = FakeResolver::empty();
+        let priya = r.add_person("Priya");
+        let p = parse_capture("mail /to:Priya ~tomorrow", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "mail");
+        assert_eq!(p.draft.assignee_id, Some(priya));
+        assert_eq!(p.draft.due_on, Some(date(2026, 12, 2)));
     }
 
     #[test]
