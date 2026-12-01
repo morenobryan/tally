@@ -19,6 +19,7 @@
 //! Tally's desktop shell: a thin GPUI layer over the core view model.
 
 mod app;
+mod details;
 mod startup;
 mod ui;
 mod view_model;

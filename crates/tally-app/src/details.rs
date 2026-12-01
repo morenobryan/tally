@@ -1,0 +1,369 @@
+//! The details modal's testable model: a draft of a task's editable fields and
+//! the `Command::EditTask` that saves it.
+
+#![allow(dead_code, reason = "first used by the details modal in Task 4")]
+
+use tally_core::{
+    Command, DomainError, LocalDate, MAX_NOTES_GRAPHEMES, MAX_TITLE_GRAPHEMES, Priority, ProjectId,
+    SectionId, Task, TaskId, parse_date_input,
+};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+/// A task's editable fields as the details modal holds them before Save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DetailsDraft {
+    id: TaskId,
+    pub(crate) title: String,
+    pub(crate) notes: String,
+    pub(crate) due: String,
+    pub(crate) deadline: String,
+    pub(crate) project: Option<ProjectId>,
+    pub(crate) section: Option<SectionId>,
+    pub(crate) priority: Priority,
+}
+
+impl DetailsDraft {
+    pub(crate) fn from_task(task: &Task) -> Self {
+        Self {
+            id: task.id,
+            title: task.title.clone(),
+            notes: task.notes.clone().unwrap_or_default(),
+            due: format_date(task.due_on),
+            deadline: format_date(task.deadline_on),
+            project: task.project_id,
+            section: task.section_id,
+            priority: task.priority,
+        }
+    }
+
+    pub(crate) fn command(&self, today: LocalDate) -> Result<Command, String> {
+        let (title, notes) = self.text()?;
+        let due_on = parse_optional_date(&self.due, today)?;
+        let deadline_on = parse_optional_date(&self.deadline, today)?;
+        if due_on
+            .zip(deadline_on)
+            .is_some_and(|(due, deadline)| due > deadline)
+        {
+            return Err("the due date is after the deadline".to_owned());
+        }
+        Ok(Command::EditTask {
+            id: self.id,
+            title,
+            notes,
+            project: self.project,
+            section: self.section,
+            priority: self.priority,
+            due_on,
+            deadline_on,
+        })
+    }
+
+    /// Dates compare as ISO strings because this takes no `today`, so a
+    /// relative word such as "tomorrow" counts as a change; the core's no-op
+    /// guard then keeps the save harmless.
+    pub(crate) fn is_unchanged(&self, task: &Task) -> bool {
+        let Ok((title, notes)) = self.text() else {
+            return false;
+        };
+        title == task.title
+            && notes == task.notes
+            && self.due.trim() == format_date(task.due_on)
+            && self.deadline.trim() == format_date(task.deadline_on)
+            && self.project == task.project_id
+            && self.section == task.section_id
+            && self.priority == task.priority
+    }
+
+    fn text(&self) -> Result<(String, Option<String>), String> {
+        let title = self.title.trim();
+        if title.is_empty() {
+            return Err(DomainError::EmptyTitle.to_string());
+        }
+        let graphemes = title.graphemes(true).count();
+        if graphemes > MAX_TITLE_GRAPHEMES {
+            return Err(DomainError::TitleTooLong {
+                graphemes,
+                max: MAX_TITLE_GRAPHEMES,
+            }
+            .to_string());
+        }
+
+        let notes = self.notes.trim();
+        let notes = if notes.is_empty() {
+            None
+        } else {
+            let graphemes = notes.graphemes(true).count();
+            if graphemes > MAX_NOTES_GRAPHEMES {
+                return Err(DomainError::NotesTooLong {
+                    graphemes,
+                    max: MAX_NOTES_GRAPHEMES,
+                }
+                .to_string());
+            }
+            Some(notes.to_owned())
+        };
+        Ok((title.to_owned(), notes))
+    }
+}
+
+fn parse_optional_date(input: &str, today: LocalDate) -> Result<Option<LocalDate>, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(None);
+    }
+    parse_date_input(input, today)
+        .map(Some)
+        .ok_or_else(|| format!("“{input}” is not a date"))
+}
+
+fn format_date(date: Option<LocalDate>) -> String {
+    date.map_or_else(String::new, |date| date.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tally_core::test_support::{date, ts};
+
+    const TODAY: LocalDate = date(2026, 12, 1);
+
+    fn task() -> Task {
+        let mut task = Task::new("Write report", ts(0)).expect("valid title");
+        task.notes = Some("First draft".to_owned());
+        task.project_id = Some(ProjectId::new());
+        task.section_id = Some(SectionId::new());
+        task.priority = Priority::P2;
+        task.due_on = Some(date(2026, 12, 3));
+        task.deadline_on = Some(date(2026, 12, 10));
+        task
+    }
+
+    fn save(draft: &DetailsDraft) -> Command {
+        draft.command(TODAY).expect("draft should validate")
+    }
+
+    #[test]
+    fn draft_from_task_round_trips_every_field() {
+        let task = task();
+        let draft = DetailsDraft::from_task(&task);
+
+        assert_eq!(draft.title, "Write report");
+        assert_eq!(draft.notes, "First draft");
+        assert_eq!(draft.due, "2026-12-03");
+        assert_eq!(draft.deadline, "2026-12-10");
+        assert_eq!(draft.project, task.project_id);
+        assert_eq!(draft.section, task.section_id);
+        assert_eq!(draft.priority, Priority::P2);
+
+        let Command::EditTask {
+            id,
+            title,
+            notes,
+            project,
+            section,
+            priority,
+            due_on,
+            deadline_on,
+        } = save(&draft)
+        else {
+            panic!("save should produce EditTask");
+        };
+        assert_eq!(id, task.id);
+        assert_eq!(title, "Write report");
+        assert_eq!(notes.as_deref(), Some("First draft"));
+        assert_eq!(project, task.project_id);
+        assert_eq!(section, task.section_id);
+        assert_eq!(priority, Priority::P2);
+        assert_eq!(due_on, Some(date(2026, 12, 3)));
+        assert_eq!(deadline_on, Some(date(2026, 12, 10)));
+    }
+
+    #[test]
+    fn save_trims_text_and_parses_dates_against_today() {
+        let task = task();
+        let draft = DetailsDraft {
+            title: "  Ship it  ".to_owned(),
+            notes: "  line one\n\nline two  ".to_owned(),
+            due: " tomorrow ".to_owned(),
+            deadline: "2026-12-31".to_owned(),
+            priority: Priority::P1,
+            project: None,
+            section: None,
+            ..DetailsDraft::from_task(&task)
+        };
+
+        let Command::EditTask {
+            title,
+            notes,
+            due_on,
+            deadline_on,
+            priority,
+            project,
+            ..
+        } = save(&draft)
+        else {
+            panic!("save should produce EditTask");
+        };
+        assert_eq!(title, "Ship it");
+        assert_eq!(notes.as_deref(), Some("line one\n\nline two"));
+        assert_eq!(due_on, Some(date(2026, 12, 2)));
+        assert_eq!(deadline_on, Some(date(2026, 12, 31)));
+        assert_eq!(priority, Priority::P1);
+        assert_eq!(project, None);
+    }
+
+    #[test]
+    fn save_refuses_empty_title_long_notes_and_bad_dates() {
+        let base = DetailsDraft::from_task(&task());
+
+        let blank_title = DetailsDraft {
+            title: "   ".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            blank_title.command(TODAY).unwrap_err(),
+            "a task title is required"
+        );
+
+        let long_title = DetailsDraft {
+            title: "x".repeat(501),
+            ..base.clone()
+        };
+        assert_eq!(
+            long_title.command(TODAY).unwrap_err(),
+            "title is 501 graphemes; the maximum is 500"
+        );
+
+        let long_notes = DetailsDraft {
+            notes: "n".repeat(10_001),
+            ..base.clone()
+        };
+        assert_eq!(
+            long_notes.command(TODAY).unwrap_err(),
+            "notes are 10001 graphemes; the maximum is 10000"
+        );
+
+        let bad_due = DetailsDraft {
+            due: "someday".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            bad_due.command(TODAY).unwrap_err(),
+            "“someday” is not a date"
+        );
+
+        let bad_deadline = DetailsDraft {
+            deadline: "2026-02-30".to_owned(),
+            ..base
+        };
+        assert_eq!(
+            bad_deadline.command(TODAY).unwrap_err(),
+            "“2026-02-30” is not a date"
+        );
+    }
+
+    #[test]
+    fn save_refuses_due_after_deadline_and_allows_equal_dates() {
+        let base = DetailsDraft::from_task(&task());
+
+        let after = DetailsDraft {
+            due: "2026-12-11".to_owned(),
+            deadline: "2026-12-10".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            after.command(TODAY).unwrap_err(),
+            "the due date is after the deadline"
+        );
+
+        let equal = DetailsDraft {
+            due: "2026-12-10".to_owned(),
+            deadline: "2026-12-10".to_owned(),
+            ..base
+        };
+        let Command::EditTask {
+            due_on,
+            deadline_on,
+            ..
+        } = save(&equal)
+        else {
+            panic!("save should produce EditTask");
+        };
+        assert_eq!(due_on, Some(date(2026, 12, 10)));
+        assert_eq!(deadline_on, Some(date(2026, 12, 10)));
+    }
+
+    #[test]
+    fn blank_notes_and_blank_dates_save_as_none() {
+        let draft = DetailsDraft {
+            notes: "   ".to_owned(),
+            due: "  ".to_owned(),
+            deadline: String::new(),
+            ..DetailsDraft::from_task(&task())
+        };
+
+        let Command::EditTask {
+            notes,
+            due_on,
+            deadline_on,
+            ..
+        } = save(&draft)
+        else {
+            panic!("save should produce EditTask");
+        };
+        assert_eq!(notes, None);
+        assert_eq!(due_on, None);
+        assert_eq!(deadline_on, None);
+    }
+
+    #[test]
+    fn draft_is_unchanged_only_after_normalizing() {
+        let task = task();
+        let base = DetailsDraft::from_task(&task);
+        assert!(base.is_unchanged(&task));
+
+        let padded = DetailsDraft {
+            title: "  Write report  ".to_owned(),
+            ..base.clone()
+        };
+        assert!(padded.is_unchanged(&task));
+
+        let mut no_notes = task.clone();
+        no_notes.notes = None;
+        let blank_notes = DetailsDraft {
+            notes: "   ".to_owned(),
+            ..DetailsDraft::from_task(&no_notes)
+        };
+        assert!(blank_notes.is_unchanged(&no_notes));
+
+        let retitled = DetailsDraft {
+            title: "Write the report".to_owned(),
+            ..base.clone()
+        };
+        assert!(!retitled.is_unchanged(&task));
+
+        let redated = DetailsDraft {
+            due: "2026-12-04".to_owned(),
+            ..base.clone()
+        };
+        assert!(!redated.is_unchanged(&task));
+
+        let garbled = DetailsDraft {
+            due: "garbage".to_owned(),
+            ..base.clone()
+        };
+        assert!(!garbled.is_unchanged(&task));
+
+        let blank_title = DetailsDraft {
+            title: " ".to_owned(),
+            ..base.clone()
+        };
+        assert!(!blank_title.is_unchanged(&task));
+
+        let over_limit = DetailsDraft {
+            title: "x".repeat(501),
+            ..base
+        };
+        assert!(!over_limit.is_unchanged(&task));
+    }
+}
