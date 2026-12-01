@@ -396,8 +396,8 @@ mod tests {
 
     use tally_core::test_support::{date, ts};
     use tally_core::{
-        Block, BlockId, BlockKind, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority,
-        Project, ProposedAction, Section, State, Task, TaskId,
+        Block, BlockId, BlockKind, EventKind, Flexibility, HeldId, HeldItem, Kind, Person,
+        Priority, Project, ProposedAction, Section, State, Task, TaskId,
     };
 
     use crate::TaskStore;
@@ -575,6 +575,37 @@ mod tests {
         store
             .apply_ops(&[UndoOp::RestoreTask(Box::new(task.clone()))])
             .unwrap();
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+    }
+
+    #[test]
+    fn restore_task_recreates_a_delegated_task_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
+        let mut task = Task::new("waiting on priya", ts(1)).unwrap();
+        task.delegate(person.id, date(2026, 12, 2), date(2026, 12, 1), ts(2))
+            .unwrap();
+        store.insert(&task).unwrap();
+
+        // A later command completes the task; undo restores the delegated
+        // snapshot, including all three new columns.
+        let mut completed = task.clone();
+        completed.complete(ts(3)).unwrap();
+        store.update(&completed).unwrap();
+
+        let mut entry = entry("delegate");
+        entry.undo_ops = vec![UndoOp::RestoreTask(Box::new(task.clone()))];
+        entry.redo_ops = vec![UndoOp::RestoreTask(Box::new(completed))];
+        let stored = store.push_undo(&entry).unwrap();
+        assert_eq!(
+            store.undo_entries(10).unwrap(),
+            vec![stored.clone()],
+            "the journal must encode the delegation fields exactly"
+        );
+
+        store.apply_ops(&stored.undo_ops).unwrap();
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
     }
 

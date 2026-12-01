@@ -39,6 +39,16 @@
 //! operations as JSON, ordered by `seq`; `undone` marks an entry that currently
 //! sits on the redo side. The store prunes entries beyond the newest 50 when a
 //! new one is pushed, so the journal cannot grow without bound.
+//!
+//! # Version 5
+//!
+//! Adds delegation: `assignee_id` references `persons(id)`, `delegated_at` is
+//! the RFC 3339 instant of the most recent delegation, and `chase_on` is the
+//! local civil chase date. Rows written before delegation existed start with
+//! all three `NULL`. Waiting now requires an assignee (R10), so a legacy
+//! `waiting` row without one becomes `active`; its `started_at` is kept and its
+//! delegation fields stay empty. `tasks_chase` indexes the chase date for the
+//! derived chase lane.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
@@ -98,5 +108,13 @@ CREATE TABLE undo_log (
   undo_json TEXT NOT NULL, redo_json TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX undo_seq ON undo_log(seq DESC);
+",
+    r"
+ALTER TABLE tasks ADD COLUMN assignee_id TEXT REFERENCES persons(id);
+ALTER TABLE tasks ADD COLUMN delegated_at TEXT;
+ALTER TABLE tasks ADD COLUMN chase_on TEXT;
+CREATE INDEX tasks_chase ON tasks(chase_on);
+UPDATE tasks SET state = 'active', assignee_id = NULL, delegated_at = NULL, chase_on = NULL
+  WHERE state = 'waiting' AND assignee_id IS NULL;
 ",
 ];

@@ -43,7 +43,7 @@ use crate::index::TaskIndex;
 use crate::planner::{self, DayProposal};
 use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
-use crate::task::{Priority, State, Task};
+use crate::task::{Priority, State, Task, default_chase_date};
 use crate::time::{Clock, LocalDate, Timestamp};
 use crate::undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 use crate::wip::{self, WipCap};
@@ -363,13 +363,14 @@ pub enum Change {
     },
 }
 
-/// Resolves `@` and `#` names from the controller's own entity lists.
+/// Resolves `@`, `#`, and `/to:` names from the controller's own entity lists.
 ///
 /// Names are folded with [`str::to_lowercase`], matching the store. Archived
 /// projects, and sections owned by them, resolve as absent.
 struct IndexResolver<'a> {
     projects: &'a [Project],
     sections: &'a [Section],
+    persons: &'a [Person],
 }
 
 impl IndexResolver<'_> {
@@ -411,6 +412,16 @@ impl NameResolver for IndexResolver<'_> {
             .find(|section| section.id == id)
             .map(|section| section.project_id)
             .filter(|project| self.active_project(*project).is_some())
+    }
+
+    fn person(&self, name: &str) -> Resolved<PersonId> {
+        let folded = name.to_lowercase();
+        unique(
+            self.persons
+                .iter()
+                .filter(|person| person.name.to_lowercase() == folded)
+                .map(|person| person.id),
+        )
     }
 }
 
@@ -866,11 +877,12 @@ impl<S: TaskSink> Controller<S> {
         (self.started_count(), self.cap)
     }
 
-    /// Replaces the entity lists the capture resolver reads from.
+    /// Replaces the project and section lists the capture resolver reads from.
     ///
     /// The controller is normally seeded through [`Controller::new`]; this
     /// exists so a reloaded vault can refresh the resolver without replaying
-    /// commands. Persons are unaffected because capture does not resolve them.
+    /// commands. Persons are tracked by [`Command::CreatePerson`] here, but a
+    /// whole-vault reload still needs a new controller.
     pub fn set_resolver_source(&mut self, projects: Vec<Project>, sections: Vec<Section>) {
         self.projects = projects;
         self.sections = sections;
@@ -1908,6 +1920,7 @@ impl<S: TaskSink> Controller<S> {
             let resolver = IndexResolver {
                 projects: &self.projects,
                 sections: &self.sections,
+                persons: &self.persons,
             };
             parse_capture(input, today, &resolver)?.draft
         };
@@ -1918,6 +1931,9 @@ impl<S: TaskSink> Controller<S> {
         task.assign_section(draft.section_id, draft.project_id, now)?;
         task.due_on = draft.due_on;
         task.deadline_on = draft.deadline_on;
+        if let Some(person) = draft.assignee_id {
+            task.delegate(person, default_chase_date(today), today, now)?;
+        }
 
         let event = audit_event(
             Some(task.id),
@@ -3043,6 +3059,25 @@ mod tests {
             test_clock().now,
         )
         .unwrap()
+    }
+
+    fn controller_with_people(persons: Vec<Person>, clock: FixedClock) -> Controller<MemSink> {
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons,
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(clock),
+        )
     }
 
     fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
@@ -4229,6 +4264,77 @@ mod tests {
         };
         assert_eq!(ambiguous.get(id).unwrap().title, "plan @work");
         assert_eq!(ambiguous.get(id).unwrap().project_id, None);
+    }
+
+    #[test]
+    fn capture_with_a_person_delegates_on_the_default_chase_date() {
+        let person = Person::new("Élodie", None, ts(1)).unwrap();
+        let clock = FixedClock::at(date(2026, 11, 27)); // Friday.
+        let now = clock.now;
+        let mut c = controller_with_people(vec![person.clone()], clock);
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("send the deck /to:ÉLODIE".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "send the deck");
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(person.id));
+        assert_eq!(task.delegated_at, Some(now));
+        assert_eq!(task.chase_on, Some(date(2026, 12, 1)));
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Captured);
+        assert_eq!(
+            events[0]
+                .after
+                .as_ref()
+                .and_then(|snapshot| snapshot.get("state")),
+            Some(&serde_json::json!("waiting"))
+        );
+    }
+
+    #[test]
+    fn capture_keeps_an_unknown_person_token_in_the_title() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("mail /to:ghost".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "mail /to:ghost");
+        assert_eq!(task.state, State::Inbox);
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn capture_rejects_a_person_name_shared_by_two_records() {
+        let mut persons = vec![
+            Person::new("Priya", None, ts(1)).unwrap(),
+            Person::new("PRIYA", None, ts(1)).unwrap(),
+        ];
+        // Distinct records with names that fold to the same key: the resolver
+        // must report ambiguity rather than pick one.
+        persons[1].name = "priya".into();
+        let mut c = controller_with_people(persons, test_clock());
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("mail /to:priya".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "mail /to:priya");
+        assert_eq!(task.state, State::Inbox);
+        assert_eq!(task.assignee_id, None);
     }
 
     #[test]

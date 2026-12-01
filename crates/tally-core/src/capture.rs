@@ -1,22 +1,23 @@
 //! Capture grammar: turns one line of typed text into a [`CaptureDraft`].
 //!
-//! The grammar is deliberately small and deterministic. Six sigils are
+//! The grammar is deliberately small and deterministic. Seven sigils are
 //! recognized:
 //!
 //! | Token | Meaning |
 //! | --- | --- |
 //! | `!p1`–`!p4` | priority |
 //! | `/deep`, `/reactive`, `/admin` | kind |
+//! | `/to:name` | assignee, resolved by person name |
 //! | `@work` | project, resolved by name |
 //! | `#ops` | section, resolved by name |
 //! | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 //! | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
 //!
 //! A token is applied only when the whole token parses; otherwise it stays in
-//! the title and is reported in [`CaptureParse::rejected`]. Project and section
-//! tokens are applied only when [`NameResolver`] finds exactly one active
-//! match; unknown and ambiguous names stay in the title. Text is never silently
-//! dropped.
+//! the title and is reported in [`CaptureParse::rejected`]. Project, section,
+//! and person tokens are applied only when [`NameResolver`] finds exactly one
+//! active match; unknown and ambiguous names stay in the title. Text is never
+//! silently dropped.
 
 use std::collections::HashSet;
 
@@ -24,7 +25,7 @@ use jiff::ToSpan;
 use jiff::civil::Weekday;
 
 use crate::calendar::parse_weekday;
-use crate::entities::{ProjectId, SectionId};
+use crate::entities::{PersonId, ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::task::{Kind, Priority};
 use crate::time::LocalDate;
@@ -40,7 +41,8 @@ pub enum Resolved<T> {
     Ambiguous,
 }
 
-/// Resolves `@project` and `#section` names while keeping capture pure.
+/// Resolves `@project`, `#section`, and `/to:person` names while keeping
+/// capture pure.
 ///
 /// Implementations compare names the same way the store does: by Unicode
 /// lowercase. Anything belonging to an archived project — the project itself or
@@ -60,12 +62,18 @@ pub trait NameResolver {
     /// [`Resolved::NotFound`].
     fn section(&self, name: &str, project: Option<ProjectId>) -> Resolved<SectionId>;
 
-    /// Returns the active project owning `id`.
+    /// Resolves the active project owning `id`.
     ///
     /// Returns `None` when `id` is unknown or its project is archived. Capture
     /// uses this when a `#section` token appears without `@project`: the task
     /// still needs its section's project.
     fn section_project(&self, id: SectionId) -> Option<ProjectId>;
+
+    /// Resolves a person name for `/to:name`.
+    ///
+    /// Unknown and ambiguous names resolve as [`Resolved::NotFound`] and
+    /// [`Resolved::Ambiguous`] respectively; capture never invents a person.
+    fn person(&self, name: &str) -> Resolved<PersonId>;
 }
 
 /// A task as typed, before it is validated and stored.
@@ -85,6 +93,8 @@ pub struct CaptureDraft {
     pub due_on: Option<LocalDate>,
     /// Parsed `^` deadline.
     pub deadline_on: Option<LocalDate>,
+    /// Parsed `/to:` assignee, when the person name resolves uniquely.
+    pub assignee_id: Option<PersonId>,
 }
 
 /// A parsed capture plus any sigil tokens the grammar did not understand.
@@ -105,6 +115,7 @@ impl core::fmt::Debug for CaptureDraft {
             .field("section_id", &self.section_id)
             .field("due_on", &self.due_on)
             .field("deadline_on", &self.deadline_on)
+            .field("assignee_id", &self.assignee_id)
             .finish_non_exhaustive()
     }
 }
@@ -127,9 +138,9 @@ impl core::fmt::Debug for CaptureParse {
 /// project. If both dates appear and the deadline is earlier than the due date,
 /// the due date is cleared so the two never contradict each other.
 ///
-/// A `@` or `#` token whose name is unknown or ambiguous stays in the title and
-/// is reported in [`CaptureParse::rejected`], like any other unrecognized
-/// marker.
+/// A `@`, `#`, or `/to:` token whose name is unknown or ambiguous stays in the
+/// title and is reported in [`CaptureParse::rejected`], like any other
+/// unrecognized marker.
 ///
 /// # Errors
 ///
@@ -148,11 +159,12 @@ pub fn parse_capture(
     let mut section_id = None;
     let mut due_on = None;
     let mut deadline_on = None;
+    let mut assignee_id = None;
     let mut sections = Vec::new();
 
-    // Priority, kind, dates, and projects are read in one pass. Sections are
-    // deferred until the pass ends so a `#section` sees an `@project` token
-    // wherever that token appears in the line.
+    // Priority, kind, dates, projects, and people are read in one pass.
+    // Sections are deferred until the pass ends so a `#section` sees an
+    // `@project` token wherever that token appears in the line.
     for (index, token) in tokens.iter().enumerate() {
         match token.chars().next() {
             Some('!') => {
@@ -162,7 +174,13 @@ pub fn parse_capture(
                 }
             }
             Some('/') => {
-                if let Some(parsed) = token.get(1..).and_then(parse_kind) {
+                let payload = token.get(1..).unwrap_or_default();
+                if let Some(name) = parse_person(payload) {
+                    if let Resolved::Unique(id) = resolver.person(name) {
+                        assignee_id = Some(id);
+                        consumed.insert(index);
+                    }
+                } else if let Some(parsed) = parse_kind(payload) {
                     kind = Some(parsed);
                     consumed.insert(index);
                 }
@@ -242,9 +260,16 @@ pub fn parse_capture(
             section_id,
             due_on,
             deadline_on,
+            assignee_id,
         },
         rejected,
     })
+}
+
+/// Returns the person name from a `/to:name` payload, case-insensitively.
+fn parse_person(payload: &str) -> Option<&str> {
+    let (marker, name) = payload.split_once(':')?;
+    (marker.eq_ignore_ascii_case("to") && !name.is_empty()).then_some(name)
 }
 
 /// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`) or
@@ -324,7 +349,7 @@ fn parse_iso_date(s: &str) -> Option<LocalDate> {
 #[cfg(test)]
 mod tests {
     use super::{CaptureParse, NameResolver, Resolved, parse_capture};
-    use crate::entities::{ProjectId, SectionId};
+    use crate::entities::{PersonId, ProjectId, SectionId};
     use crate::error::DomainError;
     use crate::task::{Kind, Priority};
     use crate::test_support::{FakeResolver, date};
@@ -349,6 +374,10 @@ mod tests {
 
         fn section_project(&self, _id: SectionId) -> Option<ProjectId> {
             self.owner
+        }
+
+        fn person(&self, _name: &str) -> Resolved<PersonId> {
+            Resolved::NotFound
         }
     }
 
@@ -675,6 +704,46 @@ mod tests {
         let p = parse_capture("plan Q1 @WORK #oPs", date(2026, 12, 1), &r).unwrap();
         assert_eq!(p.draft.project_id, Some(r.project_id));
         assert_eq!(p.draft.section_id, Some(r.section_id));
+    }
+
+    #[test]
+    fn resolves_a_person_token_and_sets_the_assignee() {
+        let mut r = FakeResolver::empty();
+        let priya = r.add_person("Priya");
+        let p = parse_capture("mail priya /to:PRIYA", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "mail priya");
+        assert_eq!(p.draft.assignee_id, Some(priya));
+        assert_eq!(p.rejected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unknown_person_stays_in_the_title() {
+        let r = FakeResolver::empty();
+        let p = parse_capture("mail /to:ghost", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "mail /to:ghost");
+        assert_eq!(p.draft.assignee_id, None);
+        assert_eq!(p.rejected, vec!["/to:ghost".to_string()]);
+    }
+
+    #[test]
+    fn an_ambiguous_person_stays_in_the_title() {
+        let mut r = FakeResolver::empty();
+        r.add_person("Priya");
+        r.add_person("PRIYA");
+        let p = parse_capture("mail /to:priya", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "mail /to:priya");
+        assert_eq!(p.draft.assignee_id, None);
+        assert_eq!(p.rejected, vec!["/to:priya".to_string()]);
+    }
+
+    #[test]
+    fn a_person_token_does_not_disturb_kind_tokens() {
+        let mut r = FakeResolver::empty();
+        let priya = r.add_person("Priya");
+        let p = parse_capture("plan /deep /to:priya", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.title, "plan");
+        assert_eq!(p.draft.kind, Kind::Deep);
+        assert_eq!(p.draft.assignee_id, Some(priya));
     }
 
     #[test]

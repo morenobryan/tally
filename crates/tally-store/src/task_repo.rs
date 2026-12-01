@@ -29,7 +29,8 @@ use crate::{day_repo, held_repo, undo_repo};
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-     project_id, section_id, activated_at, block_id, planned_order";
+     project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
+     chase_on";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -878,9 +879,10 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-         project_id, section_id, activated_at, block_id, planned_order) \
+         project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
+         chase_on) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20)",
+         ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             task.id.to_string(),
             task.title,
@@ -902,6 +904,9 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.activated_at.map(|at| at.to_string()),
             task.block_id.map(|id| id.to_string()),
             task.planned_order,
+            task.assignee_id.map(|id| id.to_string()),
+            task.delegated_at.map(|at| at.to_string()),
+            task.chase_on.map(|date| date.to_string()),
         ],
     )?;
     Ok(())
@@ -917,7 +922,8 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
          project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
-         planned_order = ?19 WHERE id = ?20",
+         planned_order = ?19, assignee_id = ?20, delegated_at = ?21, chase_on = ?22 \
+         WHERE id = ?23",
         params![
             task.title,
             task.notes,
@@ -938,6 +944,9 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.activated_at.map(|at| at.to_string()),
             task.block_id.map(|id| id.to_string()),
             task.planned_order,
+            task.assignee_id.map(|id| id.to_string()),
+            task.delegated_at.map(|at| at.to_string()),
+            task.chase_on.map(|date| date.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -979,6 +988,9 @@ struct RawTask {
     activated_at: Option<String>,
     block_id: Option<String>,
     planned_order: Option<i64>,
+    assignee_id: Option<String>,
+    delegated_at: Option<String>,
+    chase_on: Option<String>,
 }
 
 impl RawTask {
@@ -1004,6 +1016,9 @@ impl RawTask {
             activated_at: row.get(17)?,
             block_id: row.get(18)?,
             planned_order: row.get(19)?,
+            assignee_id: row.get(20)?,
+            delegated_at: row.get(21)?,
+            chase_on: row.get(22)?,
         })
     }
 }
@@ -1028,9 +1043,9 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
-        assignee_id: None,
-        delegated_at: None,
-        chase_on: None,
+        assignee_id: decode_id(raw.assignee_id.as_deref(), "assignee_id")?,
+        delegated_at: decode_timestamp(raw.delegated_at.as_deref(), "delegated_at")?,
+        chase_on: decode_date(raw.chase_on.as_deref(), "chase_on")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })
@@ -1165,8 +1180,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority, Project,
-        ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Person, Priority,
+        Project, ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -1224,6 +1239,61 @@ mod tests {
         t.notes = Some("line one\nline two".into());
         store.insert(&t).unwrap();
         assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+    }
+
+    #[test]
+    fn round_trips_a_delegated_task_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let person = Person::new("Priya", Some("@priya".into()), ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
+
+        let mut t = active_task("waiting on priya");
+        t.started_at = Some(ts(2));
+        t.delegate(person.id, date(2026, 12, 1), date(2026, 11, 27), ts(3))
+            .unwrap();
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+        let all = store.all().unwrap();
+        assert_eq!(all.first(), Some(&t));
+    }
+
+    #[test]
+    fn malformed_delegation_columns_are_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("damaged", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        // Simulate damage behind the validated write path. Foreign keys are
+        // off so an unknown assignee can reach the row at all.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+
+        let cases: [(&str, &str, &str); 3] = [
+            ("assignee_id", "'not-an-id'", "assignee_id"),
+            ("delegated_at", "'not-an-instant'", "delegated_at"),
+            ("chase_on", "'2026-13-40'", "chase_on"),
+        ];
+        for (column, value, expected) in cases {
+            store
+                .conn
+                .execute_batch(&format!(
+                    "UPDATE tasks SET assignee_id = NULL, delegated_at = NULL, chase_on = NULL, \
+                     {column} = {value} WHERE id = '{}'",
+                    t.id
+                ))
+                .unwrap();
+            assert!(
+                matches!(
+                    store.get(&t.id),
+                    Err(StoreError::Corrupt { column }) if column == expected
+                ),
+                "{column} should decode as corrupt"
+            );
+        }
     }
 
     #[test]
