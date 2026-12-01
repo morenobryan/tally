@@ -1637,6 +1637,7 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
             placeholder: "New task…".into(),
             theme,
             state: TaskListView::composer_state,
+            active: focused,
         })
 }
 
@@ -2255,10 +2256,6 @@ impl TextFieldHost for TaskListView {
 
     fn field_focus(&self) -> FocusHandle {
         self.focus.clone()
-    }
-
-    fn field_is_active(&self) -> bool {
-        self.composer_focused
     }
 }
 
