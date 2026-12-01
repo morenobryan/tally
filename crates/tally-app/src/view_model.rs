@@ -1472,6 +1472,11 @@ pub(crate) struct CalendarViewModel {
     /// Seven columns, Monday through Sunday, rebuilt by
     /// [`refresh`](Self::refresh).
     pub(crate) days: Vec<CalendarDay>,
+    /// Whether the displayed week should stay anchored to today's week.
+    ///
+    /// Starts true, is set again by [`follow_today`](Self::follow_today), and
+    /// is cleared by [`move_week`](Self::move_week).
+    pub(crate) following: bool,
     selected: LocalDate,
 }
 
@@ -1480,6 +1485,7 @@ impl Default for CalendarViewModel {
         Self {
             week_start: LocalDate::MIN,
             days: Vec::new(),
+            following: true,
             selected: LocalDate::MIN,
         }
     }
@@ -1492,17 +1498,27 @@ impl CalendarViewModel {
         Self {
             week_start: monday_of(today),
             days: Vec::new(),
+            following: true,
             selected: today,
         }
     }
 
+    /// Anchors the displayed week and selection to `today`'s week.
+    ///
+    /// Used whenever the calendar is opened or the person jumps back to today.
+    pub(crate) fn follow_today(&mut self, today: LocalDate) {
+        self.following = true;
+        self.week_start = monday_of(today);
+        self.selected = today;
+    }
+
     /// Rebuilds the week's counts, keeping a selection inside the week.
     ///
-    /// The first refresh positions an unopened calendar on `today`'s week and
-    /// selects today. Later refreshes keep the displayed week so a count change
-    /// does not move the person away from the week they are reading.
+    /// A following calendar re-anchors to `today`'s Monday on every refresh, so
+    /// it moves across a week boundary at midnight. A calendar moved with
+    /// [`move_week`](Self::move_week) keeps the week the person chose.
     pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
-        let first = if self.week_start == LocalDate::MIN {
+        let first = if self.following || self.week_start == LocalDate::MIN {
             monday_of(today)
         } else {
             self.week_start
@@ -1535,8 +1551,10 @@ impl CalendarViewModel {
     /// Moves the displayed week by `delta` weeks, keeping the selected weekday.
     ///
     /// The new week's counts are filled by the next
-    /// [`refresh`](Self::refresh). An unopened calendar ignores the move.
+    /// [`refresh`](Self::refresh). Moving stops the calendar from following
+    /// today's week; opening the calendar again anchors it back.
     pub(crate) fn move_week(&mut self, delta: i32) {
+        self.following = false;
         if self.week_start == LocalDate::MIN {
             return;
         }
@@ -1818,6 +1836,11 @@ pub(crate) struct HeldPreviewRow {
 pub(crate) struct DayViewModel {
     /// Day this plan covers.
     pub(crate) date: LocalDate,
+    /// Whether the view should move to the new today at midnight.
+    ///
+    /// Opening today sets this; opening any other date clears it, so a pinned
+    /// date survives any number of midnights.
+    pub(crate) follows_today: bool,
     /// Current planner proposal for [`DayViewModel::date`].
     pub(crate) proposal: DayProposal,
     /// Block the keyboard cursor is on, when the day has blocks.
@@ -1853,6 +1876,7 @@ impl DayViewModel {
     pub(crate) fn new() -> Self {
         Self {
             date: LocalDate::MAX,
+            follows_today: false,
             proposal: DayProposal {
                 date: LocalDate::MAX,
                 blocks: Vec::new(),
@@ -1874,11 +1898,13 @@ impl DayViewModel {
 
     /// Opens `date`, materialising its weekday template at most once.
     ///
-    /// This is the only path that changes [`DayViewModel::date`] from the app.
-    /// The controller's empty-day rule leaves a date that already has a block
-    /// alone; an empty weekend template is a successful application that
-    /// creates nothing. Materialisation is journal-suppressed, so opening a
-    /// date never enables undo or evicts history.
+    /// This is the app's path for changing the open date. Opening today makes
+    /// the view follow today across midnights; opening any other date pins it
+    /// there until the next open. The controller's empty-day rule leaves a
+    /// date that already has a block alone; an empty weekend template is a
+    /// successful application that creates nothing. Materialisation is
+    /// journal-suppressed, so opening a date never enables undo or evicts
+    /// history.
     ///
     /// Returns `Ok(true)` when an empty date received its template (including
     /// the empty weekend template), `Ok(false)` when it already had blocks, and
@@ -1889,6 +1915,7 @@ impl DayViewModel {
         controller: &mut Controller<S>,
     ) -> Result<bool, String> {
         self.date = date;
+        self.follows_today = date == controller.today();
         let outcome = if controller.blocks(date).is_empty() {
             controller.materialise_day(date).map(|_| true)
         } else {
@@ -1900,9 +1927,10 @@ impl DayViewModel {
 
     /// Rebuilds the proposal and cached timeline for the open date.
     ///
-    /// An unopened view (its date is still [`LocalDate::MAX`]) follows today,
-    /// which keeps the pre-calendar call sites behaving as before. Once
-    /// [`open`](Self::open) has set a date, every refresh stays on that date.
+    /// Once [`open`](Self::open) has set a date, every refresh stays on that
+    /// date. A brand-new view still has [`LocalDate::MAX`] as its sentinel and
+    /// adopts today's date on its first refresh, which keeps the pre-calendar
+    /// call sites and tests behaving as before.
     pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
         let day = if self.date == LocalDate::MAX {
             controller.today()
@@ -5151,6 +5179,12 @@ mod tests {
         calendar.move_week(1);
         assert_eq!(calendar.week_start, date(2026, 11, 30));
         assert_eq!(calendar.selected_date(), date(2026, 11, 30));
+        assert!(!calendar.following, "a moved week stops following today");
+
+        calendar.follow_today(today);
+        assert!(calendar.following);
+        assert_eq!(calendar.week_start, monday);
+        assert_eq!(calendar.selected_date(), today);
     }
 
     #[test]

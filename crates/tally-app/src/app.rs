@@ -170,8 +170,6 @@ pub(crate) struct TallyApp {
     pub(crate) mode: AppMode,
     /// The local date of the last wake, so a rollover runs exactly once per day.
     pub(crate) last_date: LocalDate,
-    /// The default templates for all seven weekdays, loaded and seeded once.
-    pub(crate) templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     /// A template materialisation failure to report when the Day view opens.
     pub(crate) template_notice: Option<String>,
     /// Undo/redo feedback, or the error from a refused undo/redo.
@@ -297,7 +295,6 @@ impl TallyApp {
             management: ManagementViewModel::new(),
             mode: AppMode::List,
             last_date,
-            templates,
             template_notice,
             notice: None,
             trace: Rc::new(RefCell::new(trace)),
@@ -319,6 +316,7 @@ impl TallyApp {
             self.mode,
             text,
         )?;
+        self.refresh_calendar();
         cx.notify();
         Ok(())
     }
@@ -415,9 +413,10 @@ impl TallyApp {
         self.redo()
     }
 
-    /// Rebuilds the list, sidebar, triage queue, and Day timeline after undo.
+    /// Rebuilds the list, sidebar, triage queue, Day timeline, and calendar
+    /// after undo.
     ///
-    /// All four are refreshed because the shortcut is available from every
+    /// All of them are refreshed because the shortcut is available from every
     /// screen, and an undo of a plan or held change can affect any of them.
     fn refresh_after_undo(&mut self) {
         let Some(controller) = &self.controller else {
@@ -426,6 +425,7 @@ impl TallyApp {
         self.view_model.refresh(controller, controller.now());
         self.triage.refresh(controller);
         self.day.refresh(controller);
+        self.calendar.refresh(controller, controller.today());
     }
 
     /// Shows the list, rebuilding its rows.
@@ -457,12 +457,17 @@ impl TallyApp {
         self.mode = AppMode::Day;
     }
 
-    /// Shows the read-only week calendar.
+    /// Shows the read-only week calendar, anchored to today's week.
     ///
     /// Task 2 fills the screen; this task routes to it and positions the
     /// calendar model on today's week.
     pub(crate) fn show_calendar(&mut self) {
         self.management.close();
+        let today = self
+            .controller
+            .as_ref()
+            .map_or(self.last_date, Controller::today);
+        self.calendar.follow_today(today);
         self.refresh_calendar();
         self.mode = AppMode::Calendar;
     }
@@ -541,8 +546,7 @@ impl TallyApp {
         };
         let now = controller.now();
         let today = controller.today();
-        let previous_today = self.last_date;
-        let date_changed = previous_today != today;
+        let date_changed = self.last_date != today;
         if date_changed {
             self.last_date = today;
             // Undo feedback from yesterday no longer describes anything the
@@ -554,13 +558,12 @@ impl TallyApp {
                 eprintln!("tally: could not clear the previous day's plan: {error}");
             }
         }
-        // A Day view that was following today moves to the new date. A view the
-        // person opened on another date stays there across midnight.
-        let follows_today = self.day.date == previous_today || self.day.date == LocalDate::MAX;
-        let day_stale = self.mode == AppMode::Day && date_changed && follows_today;
+        // Only a Day view opened on today follows the clock. A view pinned to
+        // any other date stays there across any number of midnights.
+        let day_stale = self.mode == AppMode::Day && date_changed && self.day.follows_today;
         let template_notice = if day_stale {
             let startup_notice = self.template_notice.take();
-            match materialise_day(controller, &self.templates) {
+            match self.day.open(today, controller) {
                 Ok(true) => None,
                 Ok(false) => startup_notice,
                 Err(error) => Some(error),
@@ -577,13 +580,14 @@ impl TallyApp {
             if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
             }
-            if self.mode == AppMode::Day {
-                if day_stale {
-                    let _ = self.day.open(today, controller);
-                    self.day.notice = template_notice;
-                } else {
-                    self.day.refresh(controller);
-                }
+            if self.mode == AppMode::Day && !day_stale {
+                self.day.refresh(controller);
+            }
+            if day_stale {
+                self.day.notice = template_notice;
+            }
+            if self.mode == AppMode::Calendar {
+                self.calendar.refresh(controller, today);
             }
             cx.notify();
         }
@@ -610,11 +614,12 @@ fn template_for(templates: &[(Weekday, Vec<TemplateBlock>)], weekday: Weekday) -
 
 /// Applies today's stored template when the date has no blocks.
 ///
-/// This is the one path both startup, opening Day, and a cross-midnight wake
-/// use. The guard is "the date is empty", not a once-per-date marker: a day
-/// with blocks is left alone, while an emptied day gets the template back the
-/// next time this runs. An empty weekend template is still a successful
-/// application that creates nothing.
+/// Startup uses this before the window opens. The Day view and midnight wake
+/// use the controller-owned equivalent through `DayViewModel::open`, so the
+/// empty-day rule lives in one place. The guard is "the date is empty", not a
+/// once-per-date marker: a day with blocks is left alone, while an emptied day
+/// gets the template back the next time this runs. An empty weekend template is
+/// still a successful application that creates nothing.
 ///
 /// Returns [`Ok(true)`](Ok) when the empty date was applied (including an empty
 /// template), `Ok(false)` when the date already had blocks, and the notice to
@@ -901,7 +906,7 @@ mod tests {
         let mut controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
-                templates: Vec::new(),
+                templates: templates.clone(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -924,13 +929,12 @@ mod tests {
             management: ManagementViewModel::new(),
             mode: AppMode::Day,
             last_date: day1,
-            templates,
             template_notice: None,
             notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         };
-        let controller = app.controller.as_ref().unwrap();
-        app.day.refresh(controller);
+        let controller = app.controller.as_mut().unwrap();
+        assert_eq!(app.day.open(day1, controller), Ok(false));
         app.notice = Some("undid: accept task".to_owned());
 
         let cx = TestAppContext::single();
@@ -971,13 +975,153 @@ mod tests {
     }
 
     #[test]
+    fn a_following_day_view_advances_across_two_midnights() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let day3 = date(2026, 11, 27);
+        let clock = MovableClock::at(day1);
+        let (mut app, _dir) = wake_app(clock.clone(), day1, AppMode::Day);
+        assert_eq!(
+            app.day.open(day1, app.controller.as_mut().unwrap()),
+            Ok(true)
+        );
+        assert!(app.day.follows_today);
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        for day in [day2, day3] {
+            cx.update(|cx| {
+                clock.advance(ts_within(day, 0, 1), day);
+                handle.update(cx, |app, cx| {
+                    app.check_wakes(cx);
+                });
+            });
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                assert_eq!(app.day.date, day, "a following view advances");
+                assert!(app.day.follows_today);
+                assert_eq!(
+                    app.controller.as_ref().unwrap().blocks(day).len(),
+                    4,
+                    "the new day's template exists"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_pinned_day_view_survives_two_midnights() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let day3 = date(2026, 11, 27);
+        let pinned = date(2026, 12, 4);
+        let clock = MovableClock::at(day1);
+        let (mut app, _dir) = wake_app(clock.clone(), day1, AppMode::Day);
+        assert_eq!(
+            app.day.open(pinned, app.controller.as_mut().unwrap()),
+            Ok(true)
+        );
+        assert!(!app.day.follows_today);
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        for day in [day2, day3] {
+            cx.update(|cx| {
+                clock.advance(ts_within(day, 0, 1), day);
+                handle.update(cx, |app, cx| {
+                    app.check_wakes(cx);
+                });
+            });
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                assert_eq!(app.day.date, pinned, "a pinned date never follows midnight");
+                assert!(!app.day.follows_today);
+            });
+        }
+    }
+
+    #[test]
+    fn calendar_follows_today_across_a_monday_boundary() {
+        let sunday = date(2026, 11, 29);
+        let monday = date(2026, 11, 30);
+        let clock = MovableClock::at(sunday);
+        let (mut app, _dir) = wake_app(clock.clone(), sunday, AppMode::Calendar);
+        app.show_calendar();
+        assert_eq!(app.calendar.week_start, date(2026, 11, 23));
+        assert!(app.calendar.following);
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(monday, 0, 1), monday);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let calendar = &handle.read(cx).calendar;
+            assert_eq!(calendar.week_start, monday);
+            assert_eq!(calendar.days[0].date, monday);
+            assert!(calendar.days[0].is_today);
+            assert!(calendar.following);
+        });
+    }
+
+    #[test]
+    fn calendar_wake_refreshes_stale_counts() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = MovableClock::at(day1);
+        let (mut app, _dir) = wake_app(clock.clone(), day1, AppMode::Calendar);
+        app.show_calendar();
+        let before = app
+            .calendar
+            .days
+            .iter()
+            .find(|day| day.date == day2)
+            .unwrap()
+            .block_count;
+        assert_eq!(before, 0);
+
+        app.controller
+            .as_mut()
+            .unwrap()
+            .dispatch(Command::CreateBlock {
+                date: day2,
+                start_min: 540,
+                end_min: 600,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap();
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let calendar = &handle.read(cx).calendar;
+            let day = calendar.days.iter().find(|day| day.date == day2).unwrap();
+            assert_eq!(day.block_count, 1, "the wake rebuilt the cached counts");
+            assert!(day.is_today);
+        });
+    }
+
+    #[test]
     fn a_list_mode_wake_clears_a_plan_from_the_previous_day() {
         let day1 = date(2026, 11, 25);
         let day2 = date(2026, 11, 26);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tally.db");
         let mut store = TaskStore::open(&path, &[6u8; 32]).unwrap();
-        let templates = store.day_templates().unwrap();
         let clock = MovableClock::at(day1);
         let block = Block::new(
             day1,
@@ -1022,7 +1166,6 @@ mod tests {
             management: ManagementViewModel::new(),
             mode: AppMode::List,
             last_date: day1,
-            templates,
             template_notice: None,
             notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -1076,7 +1219,7 @@ mod tests {
         let controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
-                templates: templates.clone(),
+                templates,
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1098,7 +1241,6 @@ mod tests {
             management: ManagementViewModel::new(),
             mode: AppMode::List,
             last_date: day,
-            templates,
             template_notice: Some("startup template failed".to_owned()),
             notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -1117,7 +1259,7 @@ mod tests {
         let mut controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
-                templates: templates.clone(),
+                templates,
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1150,7 +1292,6 @@ mod tests {
             management: ManagementViewModel::new(),
             mode: AppMode::List,
             last_date: day,
-            templates,
             template_notice: Some("startup template failed".to_owned()),
             notice: None,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -1301,7 +1442,6 @@ mod tests {
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
                 last_date: date(2026, 11, 25),
-                templates: Vec::new(),
                 template_notice: None,
                 notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
@@ -1347,6 +1487,49 @@ mod tests {
         )
     }
 
+    /// Builds an app over a fresh temporary store and the given movable clock.
+    ///
+    /// The returned directory keeps the database alive for the test.
+    fn wake_app(
+        clock: MovableClock,
+        today: LocalDate,
+        mode: AppMode,
+    ) -> (TallyApp, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(clock),
+        );
+        let app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            calendar: CalendarViewModel::new(today),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode,
+            last_date: today,
+            template_notice: None,
+            notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        (app, dir)
+    }
+
     fn list_shell_with(controller: Controller<TaskStore>) -> (TestAppContext, AnyWindowHandle) {
         let cx = TestAppContext::single();
         cx.update(|cx| {
@@ -1359,7 +1542,6 @@ mod tests {
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
                 last_date: date(2026, 11, 25),
-                templates: Vec::new(),
                 template_notice: None,
                 notice: None,
                 trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),

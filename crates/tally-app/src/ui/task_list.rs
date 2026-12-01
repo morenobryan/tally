@@ -433,9 +433,10 @@ impl TaskListView {
         let title = match app.mode {
             AppMode::Calendar => format!("Calendar {}", app.calendar.selected_date()),
             AppMode::Focus => "Focus".to_owned(),
-            AppMode::List | AppMode::Day | AppMode::Overview | AppMode::Triage => {
-                "Overview".to_owned()
-            }
+            AppMode::Overview => "Overview".to_owned(),
+            AppMode::List => "List".to_owned(),
+            AppMode::Day => "Day".to_owned(),
+            AppMode::Triage => "Triage".to_owned(),
         };
         let root = div()
             .id("tally-mode-stub-root")
