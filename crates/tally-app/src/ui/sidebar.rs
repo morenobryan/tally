@@ -45,17 +45,20 @@ pub(crate) fn sidebar(
         .pb(px(12.0))
         .overflow_y_scroll()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(TITLE_STRIP))
-                .pl(px(88.0))
-                .flex_shrink_0()
-                .font_family(super::theme::SERIF)
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child("Tally"),
+            div().relative().h(px(TITLE_STRIP)).flex_shrink_0().child(
+                div()
+                    .absolute()
+                    .top(px(14.0))
+                    .left(px(88.0))
+                    .h(px(12.0))
+                    .flex()
+                    .items_center()
+                    .font_family(super::theme::SERIF)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child("Tally"),
+            ),
         )
         .child(day_row(theme, mode, entity))
         .children(tree)
@@ -98,6 +101,17 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
                         .rounded_full()
                         .when(active, |this| this.bg(theme.accent)),
                 )
+                .when_some(Some("tabler:calendar".to_owned()), |this, stored| {
+                    this.child(icon(
+                        &stored,
+                        14.0,
+                        if active {
+                            theme.selected_text
+                        } else {
+                            theme.muted
+                        },
+                    ))
+                })
                 .child(
                     div()
                         .text_size(px(12.5))

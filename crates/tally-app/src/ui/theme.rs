@@ -9,8 +9,8 @@ use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px
 
 /// The serif used for titles: a warm old-style face bundled with macOS.
 pub(crate) const SERIF: &str = "Iowan Old Style";
-/// The humanist sans used for every piece of content.
-pub(crate) const SANS: &str = "Avenir Next";
+/// The bundled sans used for every piece of content.
+pub(crate) const SANS: &str = "Inter";
 
 /// Height of a task row, in points.
 pub(crate) const ROW_HEIGHT: f32 = 44.0;

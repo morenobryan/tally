@@ -3731,6 +3731,7 @@ pub(crate) fn run(app: TallyApp) {
     let gpui_init = init_started.elapsed();
     let run_started = Instant::now();
     application.run(move |cx| {
+        install_fonts(cx);
         let gpui_ready = run_started.elapsed();
         let app = cx.new(|_| app);
         cx.set_global(ShellState {
@@ -3795,6 +3796,35 @@ fn activate_existing_list(cx: &mut App) -> bool {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     })
+}
+
+/// Registers the bundled Inter faces before any window shapes text.
+///
+/// GPUI resolves families through the platform text system; adding the faces at
+/// launch makes "Inter" available exactly like a system family.
+fn install_fonts(cx: &App) {
+    use std::borrow::Cow;
+    let fonts = vec![
+        Cow::Borrowed(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-Regular.ttf"
+        )) as &'static [u8]),
+        Cow::Borrowed(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-Medium.ttf"
+        )) as &'static [u8]),
+        Cow::Borrowed(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-SemiBold.ttf"
+        )) as &'static [u8]),
+        Cow::Borrowed(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-Bold.ttf"
+        )) as &'static [u8]),
+    ];
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        eprintln!("tally: could not load the bundled Inter faces: {error}");
+    }
 }
 
 /// Applies an appearance choice from the menu and repaints the list window.
