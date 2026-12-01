@@ -4,21 +4,25 @@
 //! Every label and row comes from [`FocusViewModel`]'s refresh cache. The
 //! screen never scans the controller.
 
-use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*, px};
+use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::{BlockKind, Flexibility};
 
 use crate::ui::theme::Theme;
 use crate::view_model::{FOCUS_FOOTER_HINTS, FocusBlock, FocusItem, FocusSection, FocusViewModel};
 
 /// Renders the focus screen.
-pub(crate) fn focus_screen(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
+pub(crate) fn focus_screen(
+    theme: Theme,
+    focus: &FocusViewModel,
+    picker_scroll: &ScrollHandle,
+) -> impl IntoElement {
     let mut screen = div()
         .flex()
         .flex_col()
         .size_full()
         .child(header(theme, focus));
     if focus.picker.is_some() {
-        screen = screen.child(picker_panel(theme, focus));
+        screen = screen.child(picker_panel(theme, focus, picker_scroll));
     }
     let body = if focus.project.is_none() {
         prompt(theme).into_any_element()
@@ -74,7 +78,11 @@ fn prompt(theme: Theme) -> impl IntoElement {
         )
 }
 
-fn picker_panel(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
+fn picker_panel(
+    theme: Theme,
+    focus: &FocusViewModel,
+    scroll_handle: &ScrollHandle,
+) -> impl IntoElement {
     let picker = focus.picker.as_ref();
     let query = picker.map_or("", |picker| picker.query.as_str());
     let selected = picker.map_or(0, |picker| picker.selected);
@@ -87,6 +95,7 @@ fn picker_panel(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         .py_3()
         .max_h(px(240.0))
         .overflow_y_scroll()
+        .track_scroll(scroll_handle)
         .bg(theme.panel)
         .border_b_1()
         .border_color(theme.border)

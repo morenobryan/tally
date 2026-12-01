@@ -45,6 +45,7 @@ pub(crate) struct TaskListView {
     focus: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     overview_scroll: ScrollHandle,
+    focus_scroll: ScrollHandle,
     search_focused: bool,
     notice: Option<String>,
 }
@@ -80,6 +81,7 @@ impl TaskListView {
             focus,
             scroll_handle: UniformListScrollHandle::default(),
             overview_scroll: ScrollHandle::default(),
+            focus_scroll: ScrollHandle::default(),
             search_focused: false,
             notice: None,
         };
@@ -411,6 +413,16 @@ impl TaskListView {
                 return;
             }
             self.app.update(cx, |app, _| app.handle_focus(key));
+            if matches!(key, FocusKey::PickerDown | FocusKey::PickerUp) {
+                let app = self.app.read(cx);
+                if let Some(picker) = app.focus.picker.as_ref()
+                    && !app.focus.picker_rows.is_empty()
+                {
+                    // The filter box is item 0, so the row follows it.
+                    self.focus_scroll
+                        .scroll_to_item(picker.selected.saturating_add(1));
+                }
+            }
         } else if picker_open
             && !keystroke.modifiers.platform
             && !keystroke.modifiers.control
@@ -498,7 +510,7 @@ impl TaskListView {
             ),
             AppMode::Focus => (
                 "tally-focus-root",
-                focus_screen(theme, &app.focus).into_any_element(),
+                focus_screen(theme, &app.focus, &self.focus_scroll).into_any_element(),
             ),
             AppMode::Overview => (
                 "tally-overview-root",

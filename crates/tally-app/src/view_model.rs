@@ -1852,9 +1852,15 @@ impl FocusViewModel {
             controller
                 .projects()
                 .into_iter()
-                .find(|project| project.id == id)
+                .find(|project| project.id == id && !project.is_archived())
                 .map(|project| project.name.clone())
         });
+        // A retained picker project can be archived (or vanish) between
+        // refreshes. Focus must not keep showing its work behind a stale id;
+        // clearing it puts the screen back on the choose-a-project prompt.
+        if self.project.is_some() && self.project_name.is_none() {
+            self.project = None;
+        }
         if self.picker.is_some() {
             self.rebuild_picker_rows(controller);
         } else {
@@ -7303,6 +7309,37 @@ mod tests {
     }
 
     #[test]
+    fn focus_clears_a_retained_project_when_it_is_archived_or_missing() {
+        let day = date(2026, 11, 25);
+        let (mut controller, alpha, _) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(alpha));
+        focus.refresh(&controller, day);
+        assert_eq!(focus.project, Some(alpha));
+        assert_ne!(focus.next, [] as [FocusItem; 0]);
+
+        controller.dispatch(Command::ArchiveProject(alpha)).unwrap();
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.project, None,
+            "an archived project must not stay focused"
+        );
+        assert!(focus.project_name.is_none());
+        assert_eq!(focus.next, [] as [FocusItem; 0]);
+        assert_eq!(focus.sections, [] as [FocusSection; 0]);
+        assert!(focus.current_block.is_none());
+
+        let missing: ProjectId = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+        focus.show(Some(missing));
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.project, None,
+            "a project missing from the vault must not stay focused"
+        );
+        assert!(focus.project_name.is_none());
+    }
+
+    #[test]
     fn focus_picker_filters_moves_and_confirms_a_project() {
         let day = date(2026, 11, 25);
         let (controller, alpha, beta) = focus_controller();
@@ -7691,6 +7728,43 @@ mod tests {
         overview.refresh(&controller, today);
         assert_eq!(overview.week, before, "past-date opening adds no blocks");
         assert_eq!(overview.week.block_count, 0);
+    }
+
+    #[test]
+    fn past_dates_refuse_accept_and_new_block_without_writing() {
+        let past = date(2026, 11, 24);
+        let task = active_day_task(FIRST, "past work", Kind::Deep, 30);
+        let task_id = task.id;
+        let block = day_block(past, 540, 660, BlockKind::Deep);
+        let block_id = block.id;
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        assert_eq!(day_view.open(past, &mut controller), Ok(false));
+        assert_eq!(day_view.selected_block, Some(block_id));
+        let blocks_before = controller.blocks(past).len();
+
+        for key in [DayKey::AcceptAll, DayKey::AcceptBlock, DayKey::NewBlock] {
+            assert_eq!(day_view.handle(key, &mut controller), None, "{key:?}");
+            assert_eq!(
+                day_view.notice.as_deref(),
+                Some("past dates are read-only; nothing was planned"),
+                "{key:?}"
+            );
+            assert_eq!(
+                controller.get(task_id).unwrap().block_id,
+                None,
+                "{key:?} must not plan a past task"
+            );
+            assert_eq!(
+                controller.blocks(past).len(),
+                blocks_before,
+                "{key:?} must not add a past block"
+            );
+            assert!(
+                !controller.can_undo(),
+                "{key:?} must not write a journal entry"
+            );
+        }
     }
 
     #[test]
