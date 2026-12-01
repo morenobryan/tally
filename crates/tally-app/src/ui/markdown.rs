@@ -19,6 +19,8 @@ pub(crate) struct TextLook {
     pub(crate) code_background: Hsla,
     /// Colour of links.
     pub(crate) link: Hsla,
+    /// Font family of non-code runs.
+    pub(crate) family: &'static str,
     /// Strike every run (done/dropped rows keep their existing look).
     pub(crate) struck: bool,
 }
@@ -30,12 +32,13 @@ impl TextLook {
             color: color.into(),
             code_background: theme.hover.into(),
             link: theme.accent.into(),
+            family: SANS,
             struck: false,
         }
     }
 }
 
-/// Builds one [`TextRun`] per span: SANS family (MONO for code), bold weight
+/// Builds one [`TextRun`] per span: look family (MONO for code), bold weight
 /// for bold, italic style for italic, a strikethrough when the span or the
 /// look is struck, the code background for code, and the link colour plus an
 /// underline for links. An empty span list yields `("", vec![])`.
@@ -44,7 +47,7 @@ pub(crate) fn inline_runs(spans: &[InlineSpan], look: TextLook) -> (SharedString
     let mut runs = Vec::with_capacity(spans.len());
     for span in spans {
         text.push_str(&span.text);
-        let mut run_font = font(if span.style.code { MONO } else { SANS });
+        let mut run_font = font(if span.style.code { MONO } else { look.family });
         if span.style.bold {
             run_font.weight = FontWeight::BOLD;
         }
@@ -86,13 +89,17 @@ mod tests {
     use gpui::{FontWeight, hsla};
 
     use super::{TextLook, inline_runs};
-    use crate::{markdown::parse_title, ui::theme::MONO};
+    use crate::{
+        markdown::parse_title,
+        ui::theme::{MONO, SANS, SERIF},
+    };
 
     fn look(struck: bool) -> TextLook {
         TextLook {
             color: hsla(0.0, 0.0, 0.1, 1.0),
             code_background: hsla(0.5, 0.2, 0.9, 1.0),
             link: hsla(0.6, 0.8, 0.5, 1.0),
+            family: SANS,
             struck,
         }
     }
@@ -130,6 +137,20 @@ mod tests {
         assert_eq!(code.background_color, Some(look.code_background));
         assert!(run_for("c").strikethrough.is_some());
         assert!(run_for("a").strikethrough.is_none());
+    }
+
+    #[test]
+    fn inline_runs_use_the_look_family() {
+        let spans = parse_title("plain `code`");
+        let (_, runs) = inline_runs(
+            &spans,
+            TextLook {
+                family: SERIF,
+                ..look(false)
+            },
+        );
+        assert_eq!(runs[0].font.family.as_ref(), SERIF);
+        assert_eq!(runs[1].font.family.as_ref(), MONO);
     }
 
     #[test]

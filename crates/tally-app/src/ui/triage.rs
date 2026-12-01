@@ -93,7 +93,10 @@ fn task_card<S: TaskSink>(
                 .max_w(px(680.0))
                 .child(styled_inline(
                     &crate::markdown::parse_title(&task.title),
-                    TextLook::title(theme, theme.text),
+                    TextLook {
+                        family: SERIF,
+                        ..TextLook::title(theme, theme.text)
+                    },
                 )),
         )
         .child(
