@@ -1073,7 +1073,8 @@ pub(crate) enum TriageAction {
     Snooze(TaskId),
 }
 
-/// A keyboard-driven picker over projects or the current task's sections.
+/// A keyboard-driven picker over projects, the current task's sections, or
+/// people to delegate to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Picker {
     /// Choose one non-archived project.

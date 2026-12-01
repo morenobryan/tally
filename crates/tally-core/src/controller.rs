@@ -222,10 +222,10 @@ impl fmt::Debug for Command {
                 .field("id", id)
                 .field("section", section)
                 .finish(),
-            Self::Delegate { id, person, .. } => f
+            Self::Delegate { id, chase_on, .. } => f
                 .debug_struct("Delegate")
                 .field("id", id)
-                .field("person", person)
+                .field("chase_on", chase_on)
                 .finish(),
             Self::ResumeWaiting(id) => f.debug_tuple("ResumeWaiting").field(id).finish(),
             Self::PushChase { id, chase_on } => f
@@ -608,7 +608,13 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
     /// [`DomainError::SnoozeSchedule`] when the local wake time is unavailable,
     /// [`DomainError::NotFound`] when the task is not in the index,
-    /// [`DomainError::WipLimit`] when starting would reach the cap,
+    /// [`DomainError::PersonNotFound`] when a delegation names an unknown
+    /// person, [`DomainError::AlreadyWaiting`] when a waiting task is delegated
+    /// again, [`DomainError::NotWaiting`] when resume or chase targets a task
+    /// that is not waiting, [`DomainError::ChaseInPast`] when a chase date is
+    /// before today,
+    /// [`DomainError::WipLimit`] when starting or resuming started work would
+    /// reach the cap,
     /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
     /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
     /// [`DomainError::DuplicateName`] when it is already used,
@@ -2148,6 +2154,17 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn resume_waiting(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        // R14: returning started work to the active list consumes a WIP slot.
+        // Waiting work is excluded from the count, so this check sees the other
+        // started tasks at their real cap usage. An unstarted waiting task does
+        // not consume a slot and resumes without the check.
+        let needs_slot = self
+            .index
+            .get(id)
+            .is_some_and(|task| task.state == State::Waiting && task.started_at.is_some());
+        if needs_slot {
+            wip::can_start(self.index.query(&all_tasks_query(now)), self.cap)?;
+        }
         self.transition(
             id,
             now,
@@ -7457,6 +7474,62 @@ mod tests {
         assert_eq!(resumed.started_at, started_at);
         assert_eq!(resumed.assignee_id, None);
         assert_eq!(c.wip().0, 1, "resuming restores WIP counting");
+    }
+
+    #[test]
+    fn resuming_started_work_at_the_wip_cap_is_refused_until_a_slot_frees() {
+        let person = person("Priya");
+        let person_id = person.id;
+        let first = started_task();
+        let first_id = first.id;
+        let started_at = first.started_at;
+        let mut second = Task::new("second", ts(10)).unwrap();
+        second.state = State::Active;
+        second.activated_at = Some(ts(10));
+        let second_id = second.id;
+        let mut c = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![first, second],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(1).unwrap(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        c.dispatch(Command::Delegate {
+            id: first_id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        c.dispatch(Command::Start(second_id)).unwrap();
+        assert_eq!(c.wip().0, 1);
+        let waiting = c.get(first_id).unwrap();
+        let events_before = c.sink().events().len();
+
+        assert_eq!(
+            c.dispatch(Command::ResumeWaiting(first_id)),
+            Err(DomainError::WipLimit { cap: 1, started: 1 })
+        );
+        assert_eq!(c.get(first_id).unwrap(), waiting);
+        assert_eq!(c.get(first_id).unwrap().state, State::Waiting);
+        assert_eq!(c.sink().stored(first_id).unwrap(), &waiting);
+        assert_eq!(c.sink().events().len(), events_before, "no write happened");
+
+        c.dispatch(Command::Complete(second_id)).unwrap();
+        assert_eq!(c.wip().0, 0);
+        c.dispatch(Command::ResumeWaiting(first_id)).unwrap();
+        let resumed = c.get(first_id).unwrap();
+        assert_eq!(resumed.state, State::Active);
+        assert_eq!(resumed.started_at, started_at);
+        assert_eq!(c.wip().0, 1);
     }
 
     #[test]

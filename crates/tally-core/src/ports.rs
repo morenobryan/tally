@@ -54,10 +54,9 @@ pub enum EventKind {
     Assigned,
     /// A task was delegated to a person and moved to waiting.
     Delegated,
-    /// A waiting task was resumed by the person who owns it.
+    /// A waiting task was resumed by the manager.
     Resumed,
-    /// A waiting task's chase date was pushed forward.
-    #[serde(rename = "chasepushed")]
+    /// A waiting task was moved to a new chase date.
     ChasePushed,
     /// A task's priority changed.
     PriorityChanged,
