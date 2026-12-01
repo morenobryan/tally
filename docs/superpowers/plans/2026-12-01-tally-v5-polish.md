@@ -18,7 +18,7 @@
 
 ## Decisions
 
-1. **Menu-driven backup, no file dialog.** `Tally → Back Up Vault…` writes `~/Library/Application Support/Tally/Backups/tally-YYYYMMDD-HHMMSS.db`, creating the folder with `0700`. A notice shows the path or the error.
+1. **Menu-driven backup, no file dialog.** `Tally → Back Up Vault` writes `~/Library/Application Support/Tally/Backups/tally-YYYYMMDD-HHMMSS.db`, creating the folder with `0700`. A notice shows the path or the error.
 2. **Atomic file write.** Copy to `<dest>.tmp`, fsync, rename to the final name; never leave a partial backup under the real name.
 3. **Integrity check first.** Run `PRAGMA integrity_check` and refuse the backup unless it returns `ok`.
 4. **Restore is manual and documented:** quit Tally, remove `tally.db-wal`/`-shm`, replace `tally.db` with the backup, relaunch; the Keychain key is unchanged. A backup without the key is unrecoverable and the docs say so.

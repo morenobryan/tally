@@ -6,9 +6,10 @@ documentation, and the final release QA.
 
 ## Status
 
-**v5 release candidate.** The automated gate (`./scripts/check.sh`) is green
-for this release. The v5 manual checklist has not been run for this build; it
-is the pending acceptance pass in
+**v5 release candidate.** Last recorded local run:
+`./scripts/check.sh` on 2026-12-01 — exit 0, **846 tests passed, 0 skipped**;
+not independently reproduced. The v5 manual checklist has not been run for this
+build; it is the pending acceptance pass in
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms
 launch-to-interactive measurement also remains unrun (see
 [Startup target](#startup-target)).
@@ -30,7 +31,7 @@ launch-to-interactive measurement also remains unrun (see
   grouped Waiting screen; derived chase dates; resume/push; schema v5.
 - **v4 — Diagnostics.** A local, read-only MCP server with eight tools, a
   metadata-only audit log, and a read-only vault open.
-- **v5 — Backups and polish.** **Tally → Back Up Vault…** (**⇧⌘B**, Cmd+Shift+B)
+- **v5 — Backups and polish.** **Tally → Back Up Vault** (**⇧⌘B**, Cmd+Shift+B)
   writes an atomic, encrypted, timestamped copy while the vault is open; restore
   and key-loss behavior are documented; a v5 QA checklist and these notes close
   the release. No schema change.
@@ -53,9 +54,9 @@ is not the startup acceptance build.
 
 - **Backup is local and manual.** One timestamped file per action, no schedule,
   retention, rotation, or in-app restore; the backup never includes the
-  Keychain key, and Tally has no key export. A concurrent reader can make the
-  truncating checkpoint busy, in which case Tally refuses the backup and you
-  retry after the reader exits.
+  Keychain key, and Tally has no key export. A concurrent reader or writer can
+  make the truncating checkpoint busy, in which case Tally refuses the backup
+  and you retry once it has finished.
 - **The <200 ms launch target is not externally measured for this build.** See
   [Startup target](#startup-target).
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
@@ -110,7 +111,7 @@ Useful focused commands:
 
 ```sh
 cargo nextest run --locked --workspace
-cargo nextest run --locked -p tally-store -E 'test(backup)'
+cargo nextest run --locked --workspace -E 'test(/backup|back_up|unresolvable_destination/)'
 cargo bench -p tally-core index_build
 TALLY_TRACE=1 ./target/release/tally-app
 ```
@@ -181,6 +182,7 @@ preview, or the held lane is open.
 | Preview the swap; press again to confirm | `s` |
 | Defer to the next fitting block | `f` |
 | Dismiss without changing the plan | `x` |
+| Close the held lane | `h` |
 | Cancel the preview, close the lane, or leave | `Esc` |
 
 ### Triage

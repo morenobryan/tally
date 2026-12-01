@@ -1,7 +1,7 @@
 # Tally v5 — manual QA checklist
 
 This is the acceptance pass for **v5 encrypted backups and release polish**: the
-**Tally → Back Up Vault…** action, its **⇧⌘B** shortcut, the backup folder and
+**Tally → Back Up Vault** action, its **⇧⌘B** shortcut, the backup folder and
 file permissions, the atomic encrypted copy, restore on a disposable vault, and
 key-loss behavior. It is a document, not a test suite: every item is done once,
 by a person, on a real Mac, against a release build. In-process tests cover the
@@ -52,10 +52,11 @@ Record the machine and build first:
 - [ ] Confirm the list contains only throwaway tasks and that the `dev.tally` /
       `db-key` item belongs to the disposable account/VM.
 - [ ] **Reset between numbered items.** Each numbered item starts from a fresh
-      disposable vault unless it says otherwise. To reset, quit Tally, move the
-      whole `~/Library/Application Support/Tally` directory aside, delete the
-      disposable `dev.tally` / `db-key` item, then relaunch Tally to create a
-      new vault. Never do this outside the disposable account.
+      disposable vault unless it says otherwise. To reset, quit Tally, quit any
+      MCP client, confirm `pgrep -fl 'target/release/tally-mcp'` prints nothing,
+      move the whole `~/Library/Application Support/Tally` directory aside,
+      delete the disposable `dev.tally` / `db-key` item, then relaunch Tally to
+      create a new vault. Never do this outside the disposable account.
 - [ ] Keep a `seed-notes.md` outside the vault with the expected counts. You
       will compare a restored vault against it.
 
@@ -76,8 +77,8 @@ Create this baseline through the app, then record the exact counts and states:
 - [ ] Change the WIP cap once so a non-default setting is stored.
 - [ ] Run one command that can be undone, then leave it applied, so the undo
       journal is nonempty.
-- [ ] Record the list totals, task states, plan rows, WIP cap, and whether a
-      `-wal` exists while Tally is running:
+- [ ] Record the list totals, task states, plan rows, WIP cap, and whether the
+      `tally.db-wal` and `tally.db-shm` sidecars exist while Tally is running:
 
       ```sh
       SUPPORT="$HOME/Library/Application Support/Tally"
@@ -91,10 +92,16 @@ Create this baseline through the app, then record the exact counts and states:
 
 ## 1. Back up while the vault is open
 
+- [ ] Quit any MCP client and confirm `pgrep -fl 'target/release/tally-mcp'`
+      prints nothing before any manual copy or replacement of the vault or its
+      sidecars. The in-app backup can still run with a reader present; a busy
+      checkpoint is refused, not forced.
 - [ ] With Tally running and the seeded vault open, choose
-      **Tally → Back Up Vault…** (or press **⇧⌘B**).
+      **Tally → Back Up Vault** (or press **⇧⌘B**).
 - [ ] The notice reads `backed up to <path>` and names exactly one file under
-      `~/Library/Application Support/Tally/Backups/`. No file dialog opens.
+      `~/Library/Application Support/Tally/Backups/`. No file dialog opens. The
+      latest notice wins: it replaces an earlier undo/redo notice rather than
+      stacking.
 - [ ] The file name matches `tally-YYYYMMDD-HHMMSS.db` using local wall-clock
       time, not UTC. Compare the timestamp with the clock.
 - [ ] The backup folder exists and is mode `0700`; the backup file is mode
@@ -105,6 +112,9 @@ Create this baseline through the app, then record the exact counts and states:
       stat -f '%Lp %N' "$BACKUPS" "$BACKUPS"/tally-*.db
       ```
 
+- [ ] If a reader or writer keeps the checkpoint busy, Tally posts
+      `could not back up: <error>` and leaves no final or temp file. Retry after
+      it finishes; a refusal is not a partial backup.
 - [ ] Tally stays responsive and no list row, selection, plan, or WIP value
       changes because of the backup.
 - [ ] Press **⇧⌘B** again. A second file is written; an existing backup is
@@ -135,7 +145,10 @@ The app always opens the standard vault path, so a direct reopen is a swap in
 the disposable account. Section 7 repeats this as a full restore rehearsal with
 post-backup changes.
 
-- [ ] Note the current rows and hashes, then quit Tally.
+- [ ] Note the current rows and hashes.
+- [ ] Quit Tally, quit any MCP client, and confirm
+      `pgrep -fl 'target/release/tally-mcp'` prints nothing before touching the
+      vault or its sidecars.
 - [ ] Move the live database and any sidecars aside, without deleting them:
 
       ```sh
@@ -186,9 +199,11 @@ post-backup changes.
       ```
 
       It prints nothing.
-- [ ] Confirm the backup was never written under the live vault name and that
-      the live `tally.db`, `-wal`, `-shm`, and `.lock` are untouched by the
-      backup action. The backup is a new timestamped file in `Backups/`.
+- [ ] Confirm the backup never appears under the live vault name. The checkpoint
+      may fold committed WAL frames into `tally.db` and truncate
+      `tally.db-wal`; that is expected and is not a plaintext export. The
+      backup action writes only the new timestamped file in `Backups/` and does
+      not rename or delete the live database, its sidecars, or the lock.
 
 ## 4. Read-only refusal
 
@@ -239,7 +254,7 @@ covered by named tests; run them and inspect the expected refusals.
 
       A directory target, an empty path, and any destination that cannot be
       resolved fail closed with `BackupInvalidTarget`; nothing is copied.
-- [ ] Inspect the fixed destination: **Back Up Vault…** always writes under
+- [ ] Inspect the fixed destination: **Back Up Vault** always writes under
       `~/Library/Application Support/Tally/Backups/`, never into the support
       folder's live names and never to a user-entered path.
 - [ ] With a backup present, confirm the UI does not offer to choose a
@@ -283,6 +298,9 @@ fault-injection evidence rather than filling the disk.
 This is the destructive test. Use only the disposable account/VM and a copy of
 the backup.
 
+- [ ] Quit any MCP client and confirm
+      `pgrep -fl 'target/release/tally-mcp'` prints nothing before touching the
+      vault or its sidecars.
 - [ ] Take backup **B1** while Tally is open, then record the exact state
       (tasks, counts, plan rows, WIP cap, undo journal side).
 - [ ] Make visible changes **after** B1:
@@ -295,10 +313,11 @@ the backup.
 - [ ] Quit Tally and confirm the post-backup changes are present. Note that
       `tally.db-wal` and `tally.db-shm` exist.
 - [ ] Restore B1 exactly as documented:
-      1. quit Tally;
-      2. delete `tally.db-wal` and `tally.db-shm`;
-      3. copy B1 over `tally.db`;
-      4. relaunch.
+      1. quit Tally and any MCP client;
+      2. confirm `pgrep -fl 'target/release/tally-mcp'` prints nothing;
+      3. delete `tally.db-wal` and `tally.db-shm`;
+      4. copy B1 over `tally.db`;
+      5. relaunch.
 - [ ] The app opens without a key or migration error. `[AFTER-B1]` is absent;
       the completed task is open again; the project/section move, delegation,
       plan change, and WIP change are back to the B1 state.
@@ -350,12 +369,13 @@ Never delete or alter a real key.
 - [ ] Restore the saved key item with Keychain Access or the disposable
       Keychain backup, relaunch, and confirm the restored data opens. This
       shows the backup and key are a pair.
-- [ ] **Another Mac/account:** copy only the backup into a second disposable
-      account, create no key, and launch. It reports the missing key; the
-      backup is not usable alone. Then import the matching `dev.tally` /
-      `db-key` item and launch again: the same data opens. If the second
-      account is unavailable, mark this item **blocked**; do not copy a real
-      Keychain item.
+- [ ] **Another Mac/account:** copy only the backup to
+      `~/Library/Application Support/Tally/tally.db` in a second disposable
+      account (create the folder if needed), create no key, and launch. It
+      reports the missing key; the backup is not usable alone. Then import the
+      matching `dev.tally` / `db-key` item and launch again: the same data
+      opens. If the second account is unavailable, mark this item **blocked**;
+      do not copy a real Keychain item.
 - [ ] Record the exact messages and whether any prompt appeared. A backup
       without its key is unrecoverable; Tally has no key export or re-entry
       screen.
@@ -376,8 +396,10 @@ the task, planning, delegation, MCP, or schema behavior.
 - [ ] Schema version is still 5; v5 adds no migration and no table. A v4 vault
       opens in v5 without an upgrade step and a v5 backup reports schema 5.
 - [ ] Re-run the earlier checks v5 can disturb: the menu action is present,
-      `⇧⌘B` works from every main screen, backup notices do not displace an
-      undo/redo notice, and capture/triage/list keyboard routing is unchanged.
+      `⇧⌘B` works from every main screen, holding or auto-repeating the shortcut
+      writes only one file, the latest notice wins (a backup notice replaces an
+      earlier undo/redo notice and vice versa), and capture/triage/list keyboard
+      routing is unchanged.
 - [ ] Tally startup, capture, the list, Day, Calendar, Focus, Overview, triage,
       and Waiting screens behave as before while backups exist. A backup file
       in `Backups/` is not loaded as the live vault.
@@ -388,7 +410,7 @@ Run the full gate or the focused tests:
 
 ```sh
 ./scripts/check.sh
-cargo nextest run --locked -p tally-store -E 'test(backup)'
+cargo nextest run --locked --workspace -E 'test(/backup|back_up|unresolvable_destination/)'
 ```
 
 The v5 evidence includes:
@@ -408,6 +430,7 @@ App and platform (`tally-app`, `tally-platform`):
 - `backup_writes_a_private_timestamped_copy_and_suffixes_collisions`
 - `backup_sweeps_only_its_own_stale_temps`
 - `back_up_vault_action_posts_the_path_then_a_single_failure_prefix`
+- `repeated_backup_key_writes_one_file`
 - `backups_live_beside_the_vault`
 
 These names are the current evidence; if a test is renamed, update this list and

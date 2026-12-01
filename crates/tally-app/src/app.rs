@@ -176,8 +176,8 @@ impl StartupError {
             ),
             StoreError::BackupBusy => Self::new(
                 "The database was busy, so Tally did not copy it.",
-                "Try the backup again once any reader, such as the MCP server, has \
-                 finished its query.",
+                "Try the backup again once any reader, such as the MCP server, or writer \
+                 has finished.",
             ),
             StoreError::BackupUnhealthy { .. } => Self::new(
                 format!("Tally refused to back up the vault: {error}."),
@@ -186,7 +186,7 @@ impl StartupError {
             ),
             other => Self::new(
                 format!("Tally could not run a backup: {other}."),
-                "Try Tally → Back Up Vault… again.",
+                "Try Tally → Back Up Vault again.",
             ),
         }
     }
@@ -1025,8 +1025,19 @@ fn backup_notice(result: Result<PathBuf, String>) -> String {
     }
 }
 
-/// Handles Tally → Back Up Vault…, synchronously on the UI thread.
+/// Handles Tally → Back Up Vault, synchronously on the UI thread.
+///
+/// Auto-repeated or held key presses are ignored, like undo and redo, so one
+/// physical press writes at most one backup.
 fn back_up_vault(cx: &mut App) {
+    back_up_vault_with_repeat(cx, tally_platform::native_key_is_repeat());
+}
+
+/// Shared action body so tests can exercise the repeat guard directly.
+fn back_up_vault_with_repeat(cx: &mut App, repeat: bool) {
+    if repeat {
+        return;
+    }
     let app = cx.global::<ShellState>().app.clone();
     let directory = cx
         .global::<ShellState>()
@@ -2272,6 +2283,37 @@ mod tests {
                 1,
                 "the notice must not repeat its prefix: {notice}"
             );
+        });
+    }
+
+    #[test]
+    fn repeated_backup_key_writes_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = stored_controller(&dir);
+        let backups = dir.path().join("Backups");
+        let (cx, _list) = list_shell_with_backup_directory(controller, Some(backups.clone()));
+
+        // The app action uses this same body with the native repeat flag.
+        cx.update(|cx| back_up_vault_with_repeat(cx, false));
+        cx.update(|cx| {
+            for _ in 0..3 {
+                back_up_vault_with_repeat(cx, true);
+            }
+        });
+
+        let files = std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".db"))
+            .count();
+        assert_eq!(files, 1, "held or repeated presses must write one file");
+        cx.update(|cx| {
+            let app = cx.global::<ShellState>().app.read(cx);
+            let notice = app
+                .notice
+                .as_deref()
+                .expect("the first press posts a notice");
+            assert!(notice.starts_with("backed up to "), "{notice}");
         });
     }
 
@@ -3931,7 +3973,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::action("Show Overview", ShowOverview),
             MenuItem::action("Show Waiting", ShowWaiting),
             MenuItem::action("Capture…", Capture),
-            MenuItem::action("Back Up Vault…", BackUpVault),
+            MenuItem::action("Back Up Vault", BackUpVault),
             MenuItem::separator(),
         ]);
     }

@@ -123,7 +123,7 @@ Verify recovery on an isolated copy.
 
 ### Back up the vault
 
-Choose **Tally → Back Up Vault…** or press **⇧⌘B** (Cmd+Shift+B). Tally writes
+Choose **Tally → Back Up Vault** or press **⇧⌘B** (Cmd+Shift+B). Tally writes
 one backup to:
 
 ```text
@@ -141,6 +141,21 @@ export. It is protected by the same 256-bit key from the login Keychain
 (service `dev.tally`, account `db-key`), so it contains no readable task text.
 It contains the vault database only — not the Keychain key or the plain-text MCP
 audit log. Tally never writes the key into the backup, and it has no key export.
+The v5 decision supersedes the design document's earlier plaintext-export and
+key-display language; see the
+[v5 backup decision](docs/superpowers/specs/2026-11-25-tally-design.md#v5-backup-decision-2026-12-01).
+
+Before a manual copy, restore, or any other operation that replaces the vault or
+its sidecars, quit Tally **and any MCP client**, then confirm no reader process
+remains:
+
+```sh
+pgrep -fl 'target/release/tally-mcp'
+```
+
+The command must print nothing. The in-app backup can run while Tally is open,
+but a concurrent reader or writer can still make the checkpoint busy; Tally
+then refuses and you retry once it has finished.
 
 Before copying, Tally checkpoints the write-ahead log
 (`PRAGMA wal_checkpoint(TRUNCATE)`) and requires `PRAGMA integrity_check` to
@@ -152,9 +167,9 @@ before the next one; unrelated files in the folder are left alone.
 
 Tally is the only writer, and the backup runs synchronously on the UI thread
 between commands, so no command can commit between the checkpoint and the copy.
-A concurrent reader such as `tally-mcp` can prevent the truncating checkpoint.
-Tally then refuses the backup rather than copy an inconsistent vault; quit the
-reader or try again later. A read-only session cannot back up at all.
+A concurrent reader or writer can prevent the truncating checkpoint. Tally then
+refuses the backup rather than copy an inconsistent vault; wait for it to
+finish or try again later. A read-only session cannot back up at all.
 
 ### Restore from a backup
 
@@ -167,13 +182,15 @@ present.
 
 To restore on the same Mac:
 
-1. Quit Tally with **⌘Q** and wait for it to exit.
+1. Quit Tally with **⌘Q**. Quit any MCP client and confirm no `tally-mcp`
+   process remains (`pgrep -fl 'target/release/tally-mcp'` prints nothing), then
+   wait for Tally to exit.
 2. In `~/Library/Application Support/Tally/`, delete `tally.db-wal` and
    `tally.db-shm` if they exist. Do not restore old sidecars next to the backup;
    they belong to the database being replaced.
 3. Replace `tally.db` with the chosen backup. Copy it to `tally.db` (or move it
-   and keep another copy elsewhere); do not leave the backup as a second
-   database in the support folder.
+   and keep another copy elsewhere); do not leave the backup file in the
+   support folder under another name.
 4. Relaunch Tally. The restored vault opens with the existing Keychain key.
 
 The backup is a point-in-time snapshot: work done after it was written is not
@@ -181,12 +198,14 @@ in it. A v5 backup is schema 5 and needs no migration; an older Tally still
 refuses a newer schema rather than damaging it.
 
 To restore on another Mac, you need **both** the backup and the `dev.tally` /
-`db-key` Keychain item that belongs to it. Copy the item with Keychain Access or
-restore the login keychain from a Keychain backup; Tally does not export or
-re-enter the key. A backup copied to another Mac without that item is useless
-ciphertext, and a key from a different vault does not unlock it. Keep the
-database and its key together as one backup unit, and rehearse a restore on a
-disposable account or VM before relying on it.
+`db-key` Keychain item that belongs to it. Create
+`~/Library/Application Support/Tally/` if needed, copy the backup to
+`~/Library/Application Support/Tally/tally.db`, and import the Keychain item
+with Keychain Access or restore the login keychain from a Keychain backup. Tally
+does not export or re-enter the key. A backup copied to another Mac without that
+item is useless ciphertext, and a key from a different vault does not unlock it.
+Keep the database and its key together as one backup unit, and rehearse a
+restore on a disposable account or VM before relying on it.
 
 ## Upgrading older vaults
 
@@ -234,7 +253,7 @@ what is missing, its startup window (and stderr) says one of:
 | Keychain item exists, database does not | "A database key exists, but the database file is missing." | Restore `~/Library/Application Support/Tally/tally.db` from a backup with the matching key. |
 | Keychain item does not unlock the file | "The database key does not unlock the task database." | Restore the matching key. Without it the encrypted data cannot be recovered. |
 
-There is no in-app key export or re-entry screen in v2a. Recovering the
+There is no in-app key export or re-entry screen in Tally. Recovering the
 keychain item requires a matching restorable Keychain backup. If the very
 first launch was interrupted before a database file was created, the leftover
 key looks identical to a missing database. Only if you are certain no tasks
@@ -521,7 +540,7 @@ chase order; `⌘6` opens the grouped Waiting screen instead.
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
-| `⇧⌘B` | back up the vault (also **Tally → Back Up Vault…**) |
+| `⇧⌘B` | back up the vault (also **Tally → Back Up Vault**) |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
 
@@ -936,11 +955,11 @@ the row cache on refresh, not scanned from the controller every frame.
   target but not acceptance evidence. See
   [startup cost](#startup-cost-and-acceptance); the external checklist
   procedure remains the release acceptance method.
-- **Backup is local and manual.** Each **Back Up Vault…** writes one timestamped
+- **Backup is local and manual.** Each **Back Up Vault** writes one timestamped
   file under Application Support; there is no schedule, retention policy,
   rotation, or in-app restore, and the backup never includes the Keychain key.
-  A concurrent reader can make the truncating checkpoint busy, in which case
-  Tally refuses the backup and you retry after the reader exits. See
+  A concurrent reader or writer can make the truncating checkpoint busy, in
+  which case Tally refuses the backup and you retry once it has finished. See
   [Backing up and restoring](#backing-up-and-restoring).
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   are available as described above; the held lane is not an undo stack, and
@@ -1084,7 +1103,7 @@ the historical v0 procedures that carry forward.
 
 ## Scope and release status
 
-v5 adds the encrypted **Back Up Vault…** action and the restore documentation.
+v5 adds the encrypted **Back Up Vault** action and the restore documentation.
 It needs no schema change and does not alter task, planning, delegation, or MCP
 behavior. The broader v5 ideas in the design document — a command palette,
 user-editable keybindings, launch at login, and OS notifications — are not in
@@ -1110,7 +1129,9 @@ Deliberately **not** in Tally:
   v4 MCP server is read-only and cannot change tasks.
 
 **Release status.** The automated gate is `./scripts/check.sh` (format, clippy,
-nextest, deny); it must exit 0 before a release. The **v5 manual QA checklist
+nextest, deny); it must exit 0 before a release. The last recorded local run was
+on 2026-12-01: exit 0, **846 tests passed, 0 skipped**, and it has not been
+independently reproduced. The **v5 manual QA checklist
 has not been run for this build**. The v5 checklist is the current acceptance
 pass; the v0–v4 checklists remain the records for their slices, and the external
 <200 ms launch acceptance remains unrun (see
