@@ -20,7 +20,7 @@ use crate::entities::ProjectId;
 use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::planner::{next_fit, score_task, task_fits};
-use crate::task::{Priority, Task};
+use crate::task::{Priority, State, Task};
 use crate::time::{LocalDate, Timestamp};
 
 /// Most interruptions the held lane keeps at once.
@@ -65,11 +65,14 @@ pub struct ExpireHeldError {
 
 /// Returns whether `task` belongs in the held lane on `today`.
 ///
-/// A task is held when it is not terminal, has no block, and is urgent: its
-/// priority is [`Priority::P1`] or its deadline is today or tomorrow.
+/// A task is held when it is not terminal, not waiting on someone else, has no
+/// block, and is urgent: its priority is [`Priority::P1`] or its deadline is
+/// today or tomorrow. Waiting work belongs to the chase lane, never the held
+/// lane, so delegation cannot make a task look like an interruption.
 #[must_use]
 pub fn should_hold(task: &Task, today: LocalDate) -> bool {
     !task.is_terminal()
+        && task.state != State::Waiting
         && task.block_id.is_none()
         && (task.priority == Priority::P1
             || task
@@ -315,7 +318,7 @@ mod tests {
     use crate::time::{FixedClock, LocalDate, Timestamp};
     use crate::{
         Change, Command, Controller, ControllerSeed, DomainError, EventKind, HELD_MAX,
-        HeldResolution, Kind, Priority, State, Task, WipCap,
+        HeldResolution, Kind, Person, PersonId, Priority, State, Task, WipCap,
     };
 
     const DAY: LocalDate = date(2026, 11, 25);
@@ -876,6 +879,10 @@ mod tests {
         done.complete(ts(2)).unwrap();
         assert!(!should_hold(&done, DAY));
 
+        let mut waiting = p1.clone();
+        waiting.delegate(PersonId::new(), DAY, DAY, ts(2)).unwrap();
+        assert!(!should_hold(&waiting, DAY));
+
         p1.block_id = Some(BlockId::new());
         p1.planned_order = Some(0);
         assert!(!should_hold(&p1, DAY));
@@ -1217,6 +1224,76 @@ mod tests {
         let events = c.sink().events();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::Captured);
+    }
+
+    #[test]
+    fn a_delegated_capture_is_never_held() {
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        let today_block = block(DAY, 540, 660);
+        let mut c = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: vec![today_block.clone()],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::seeded(Vec::new(), vec![today_block]),
+            Box::new(FixedClock::at(DAY)),
+        );
+
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("later /to:priya !p1".into()))
+            .unwrap()
+        else {
+            panic!("expected a capture");
+        };
+
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "later");
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.block_id, None);
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        assert_eq!(c.sink().held(), [] as [HeldItem; 0]);
+        let events = c.sink().events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Captured);
+
+        // The defensive guard refuses a direct hold as well.
+        assert_eq!(c.dispatch(Command::Hold(id)), Err(DomainError::NotUrgent));
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+    }
+
+    #[test]
+    fn resolving_a_stale_held_waiting_task_leaves_it_unplanned() {
+        let mut waiting = Task::new("waiting", ts(1)).unwrap();
+        waiting.delegate(PersonId::new(), DAY, DAY, ts(1)).unwrap();
+        let item = held_for(&waiting, ts_within(DAY, 23, 59));
+        let mut c = controller(
+            vec![waiting.clone()],
+            vec![block(DAY, 540, 660)],
+            vec![item.clone()],
+        );
+
+        let Change::HeldResolved { notice, .. } = c
+            .dispatch(Command::ResolveHeld {
+                id: item.id,
+                action: HeldResolution::Swap,
+            })
+            .unwrap()
+        else {
+            panic!("expected a held resolution");
+        };
+        assert!(notice.is_some());
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+        let task = c.get(waiting.id).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.block_id, None);
     }
 
     #[test]

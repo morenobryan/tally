@@ -1889,7 +1889,7 @@ fn v2_event_kinds_and_entity_events_round_trip() {
         &event(EventKind::Started, 2, Some(task.id)),
     )
     .unwrap();
-    task.state = State::Waiting;
+    task.state = State::Active;
     TaskSink::commit_update(
         &mut store,
         &task,

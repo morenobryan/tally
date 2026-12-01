@@ -47,8 +47,9 @@
 //! local civil chase date. Rows written before delegation existed start with
 //! all three `NULL`. Waiting now requires an assignee (R10), so a legacy
 //! `waiting` row without one becomes `active`; its `started_at` is kept and its
-//! delegation fields stay empty. `tasks_chase` indexes the chase date for the
-//! derived chase lane.
+//! delegation fields stay empty. This normalization is a schema repair: it
+//! writes no audit event and preserves every stored event unchanged.
+//! `tasks_chase` indexes the chase date for the derived chase lane.
 
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is

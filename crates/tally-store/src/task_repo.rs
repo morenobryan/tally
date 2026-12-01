@@ -876,6 +876,7 @@ pub(crate) fn upsert_task(conn: &Connection, task: &Task) -> Result<(), StoreErr
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
+    validate_waiting_assignee(task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
@@ -917,6 +918,7 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
+    validate_waiting_assignee(task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
@@ -962,6 +964,14 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 const fn validate_task_plan(task: &Task) -> Result<(), StoreError> {
     if task.block_id.is_none() && task.planned_order.is_some() {
         return Err(StoreError::BlockOrderRequiresBlock);
+    }
+    Ok(())
+}
+
+/// Refuses to write a waiting task with no assignee (R10).
+const fn validate_waiting_assignee(task: &Task) -> Result<(), StoreError> {
+    if matches!(task.state, State::Waiting) && task.assignee_id.is_none() {
+        return Err(corrupt("assignee_id"));
     }
     Ok(())
 }
@@ -1024,11 +1034,18 @@ impl RawTask {
 }
 
 fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
+    let state = decode_state(&raw.state)?;
+    let assignee_id = decode_id(raw.assignee_id.as_deref(), "assignee_id")?;
+    // R10: waiting requires someone to wait on. A row that escaped the v5
+    // migration normalization is damage, not a task to reinterpret silently.
+    if state == State::Waiting && assignee_id.is_none() {
+        return Err(corrupt("assignee_id"));
+    }
     Ok(Task {
         id: raw.id.parse().map_err(|_| corrupt("id"))?,
         title: raw.title,
         notes: raw.notes,
-        state: decode_state(&raw.state)?,
+        state,
         priority: decode_priority(raw.priority)?,
         kind: decode_kind(raw.kind)?,
         project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
@@ -1043,7 +1060,7 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
-        assignee_id: decode_id(raw.assignee_id.as_deref(), "assignee_id")?,
+        assignee_id,
         delegated_at: decode_timestamp(raw.delegated_at.as_deref(), "delegated_at")?,
         chase_on: decode_date(raw.chase_on.as_deref(), "chase_on")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
@@ -1294,6 +1311,36 @@ mod tests {
                 "{column} should decode as corrupt"
             );
         }
+    }
+
+    #[test]
+    fn waiting_without_an_assignee_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("orphaned waiting", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        // Simulate a row that escaped the v5 migration or was written behind
+        // the repository: waiting no longer has a meaning without an assignee.
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET state = 'waiting', assignee_id = NULL WHERE id = ?1",
+                [t.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "assignee_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
+            Err(StoreError::Corrupt {
+                column: "assignee_id"
+            })
+        ));
     }
 
     #[test]
@@ -2103,6 +2150,8 @@ mod tests {
         store.insert_project(&project).unwrap();
         let section = Section::new(project.id, "Now", 0).unwrap();
         store.insert_section(&section).unwrap();
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
         let mut t = Task::new("before", ts(1)).unwrap();
         t.notes = Some("note".into());
         t.state = State::Active;
@@ -2124,6 +2173,9 @@ mod tests {
         changed.title = "after".into();
         changed.notes = None;
         changed.state = State::Waiting;
+        changed.assignee_id = Some(person.id);
+        changed.delegated_at = Some(ts(6));
+        changed.chase_on = Some(date(2026, 1, 3));
         changed.priority = Priority::P4;
         changed.kind = Kind::Admin;
         changed.project_id = None;

@@ -7,7 +7,7 @@
 //! | --- | --- |
 //! | `!p1`–`!p4` | priority |
 //! | `/deep`, `/reactive`, `/admin` | kind |
-//! | `/to:name` | assignee, resolved by person name |
+//! | `/to:name` | assignee, resolved by person name; the name must be one token |
 //! | `@work` | project, resolved by name |
 //! | `#ops` | section, resolved by name |
 //! | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
@@ -17,7 +17,8 @@
 //! the title and is reported in [`CaptureParse::rejected`]. Project, section,
 //! and person tokens are applied only when [`NameResolver`] finds exactly one
 //! active match; unknown and ambiguous names stay in the title. Text is never
-//! silently dropped.
+//! silently dropped. A person name is a single token, so a name containing
+//! whitespace cannot be addressed from capture and must be delegated in triage.
 
 use std::collections::HashSet;
 

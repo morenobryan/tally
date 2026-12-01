@@ -9,7 +9,7 @@ accept-or-refuse proposals, handle urgent interruptions in a held lane, browse
 the week read-only, focus one project, and see every project at a glance — while
 still completing, snoozing and searching the fast list from v0. There are no
 accounts, no sync, and no network calls. Vaults created by v0 or v1 are upgraded
-automatically to schema v4 (see [Upgrading older vaults](#upgrading-older-vaults)).
+automatically to schema v5 (see [Upgrading older vaults](#upgrading-older-vaults)).
 
 ## Requirements
 
@@ -88,9 +88,10 @@ does not supply an online backup tool. Verify recovery on an isolated copy.
 ## Upgrading older vaults
 
 v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
-version 3**, and v2b uses **schema version 4**. A v0 vault takes all upgrades
-on first launch; a v1 (v2) vault takes the last two, and a v2a (v3) vault takes
-the last one. The v3→v4 step adds the `undo_log` journal table and its `seq`
+version 3**, v2b used **schema version 4**, and v3 uses **schema version 5**. A
+v0 vault takes all upgrades on first launch; a v1 (v2) vault takes the last
+three, a v2a (v3) vault takes the last two, and a v2b (v4) vault takes the last
+one. The v3→v4 step adds the `undo_log` journal table and its `seq`
 index; it rewrites no existing table. The v2→v3 step added the `blocks`,
 `day_templates`, and `held_items` tables and the nullable `block_id`,
 `planned_order`, and `activated_at` columns on tasks. The v0→v2 step added
@@ -103,12 +104,14 @@ schema intact. Every existing task, event, project, section, person, setting,
 block, template, and held row is preserved. A v3 vault upgrades with an empty
 journal, so nothing from before v2b can be undone. Migrated tasks keep their
 project and section and start with no block: the day plan is empty until you
-accept a proposal. Today's weekday template materialises on the first v4
+accept a proposal. Today's weekday template materialises on the first v5
 startup, so the Day view opens with its stored blocks and nothing scheduled.
-Reopening a v4 vault does nothing.
+Reopening a v5 vault does nothing.
 
-The migrations only add storage. They do not rewrite task rows or events, and
-they cannot be reversed by an older Tally: an older binary refuses a newer schema
+The migrations add storage without rewriting events. The v5 step alone
+normalizes a legacy `waiting` row with no assignee to `active`, keeping its
+start instant; it writes no event and preserves every stored event. Migrations
+cannot be reversed by an older Tally: an older binary refuses a newer schema
 instead of damaging it. Back up the closed vault and its matching Keychain item
 before the first v2a launch if the data matters. The
 [v2a checklist](docs/qa/v2a-checklist.md#1-migrate-a-copy-of-a-v2-vault) covers a
@@ -160,6 +163,7 @@ are removed from the title; anything else stays in the title, word for word.
 | --- | --- |
 | `!p1` … `!p4` | priority |
 | `/deep`, `/reactive`, `/admin` | kind of work |
+| `/to:priya` | assignee, matched by person name in one token |
 | `@work` | project, matched by name |
 | `#ops` | section, matched by name |
 | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
@@ -177,8 +181,10 @@ Project and section names match case-insensitively using Unicode
 `to_lowercase` (not full Unicode case folding), and a `#section` is resolved
 within the `@project` token when one is present. Project and section names may
 not contain internal whitespace, so `@deep-work` is addressable while
-`@deep work` is not a name; person names may contain spaces. The last token of
-each kind wins. Tally never creates a project or section from capture. A name
+`@deep work` is not a name. Person records may contain spaces, but `/to:` is a
+single token, so only a name without spaces can be addressed from capture; use
+triage to delegate a person whose name has spaces. The last token of each kind
+wins. Tally never creates a project, section, or person from capture. A name
 that matches nothing, matches more than one entity, or belongs to an archived
 project stays in the title word for word, so the task is still filed with its
 text intact and no entity is guessed. A `#section` with no project works only

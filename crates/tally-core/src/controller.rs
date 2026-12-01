@@ -2130,6 +2130,11 @@ impl<S: TaskSink> Controller<S> {
         if task.is_terminal() {
             return Err(DomainError::NotUrgent);
         }
+        // Waiting work belongs to the chase lane. This is also the defensive
+        // guard for a stale held row: no new item is created for it.
+        if task.state == State::Waiting {
+            return Err(DomainError::NotUrgent);
+        }
         // R5: one item per task. A repeated hold keeps the original entry.
         if let Some(existing) = self.held_for_task(id) {
             return Ok(Change::Held(existing));
@@ -2223,12 +2228,21 @@ impl<S: TaskSink> Controller<S> {
         let mut unplan: Vec<TaskId> = Vec::new();
         let mut assignments: Vec<(TaskId, BlockId, u16)> = Vec::new();
         let mut notice = None;
+        let mut skip_reflow = false;
 
         if let Some(task) = task.as_ref() {
             if task.is_terminal() {
                 if action != HeldResolution::Dismiss {
                     notice = Some("the task is already finished; nothing was planned");
                 }
+            } else if task.state == State::Waiting {
+                // A waiting task belongs to the chase lane, so a stale held
+                // row must never plan it or re-flow the day. Dismiss still
+                // removes the row.
+                if action != HeldResolution::Dismiss {
+                    notice = Some("the task is waiting on its assignee; nothing was planned");
+                }
+                skip_reflow = true;
             } else {
                 match action {
                     HeldResolution::Swap => {
@@ -2299,7 +2313,7 @@ impl<S: TaskSink> Controller<S> {
         // return to their earliest free slots. This runs inside the command's
         // before/after snapshot, so one journal entry covers it. A re-flow
         // failure does not undo the resolution that already committed.
-        if matches!(action, HeldResolution::Defer | HeldResolution::Swap) {
+        if !skip_reflow && matches!(action, HeldResolution::Defer | HeldResolution::Swap) {
             match self.reflow_day_report(today) {
                 Ok((_, true)) if notice.is_none() => notice = Some(REFLOW_NOTICE),
                 Ok(_) => {}
