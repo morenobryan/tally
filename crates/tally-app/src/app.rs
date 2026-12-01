@@ -308,6 +308,15 @@ impl TallyApp {
             .map_err(|error| StartupError::from_store(&error))?;
         let cap_persisted = stored_cap.is_some();
         let cap = parse_stored_cap(stored_cap.as_deref());
+        let folders = store
+            .all_folders()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let project_meta = store
+            .project_meta()
+            .map_err(|error| StartupError::from_store(&error))?;
+        let section_icons = store
+            .section_icons()
+            .map_err(|error| StartupError::from_store(&error))?;
         let mut controller = Controller::new(
             ControllerSeed {
                 undo_entries,
@@ -324,6 +333,7 @@ impl TallyApp {
             store,
             Box::new(SystemClock),
         );
+        controller.load_entity_meta(folders, project_meta, section_icons);
         // Index construction ends before the template's fsyncs: those are a
         // separate startup phase, not part of reading tasks.
         trace.index_ms = index_started.elapsed().as_millis();
@@ -3706,7 +3716,7 @@ impl Global for ShellState {}
 pub(crate) fn run(app: TallyApp) {
     let trace = Rc::clone(&app.trace);
     let init_started = Instant::now();
-    let application = Application::new();
+    let application = Application::new().with_assets(crate::ui::icons::TallyAssets);
     application.on_reopen(|cx| {
         if cx.has_global::<ShellState>() {
             show_list(cx);
@@ -4148,24 +4158,26 @@ fn capture_window_options(cx: &App) -> WindowOptions {
 ///
 /// Exits non-zero if even the error window cannot be created.
 pub(crate) fn run_startup_error(error: StartupError) {
-    Application::new().run(move |cx| {
-        install_menu(cx, false);
-        let bounds = Bounds::centered(None, size(px(640.0), px(280.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Tally — startup problem".into()),
+    Application::new()
+        .with_assets(crate::ui::icons::TallyAssets)
+        .run(move |cx| {
+            install_menu(cx, false);
+            let bounds = Bounds::centered(None, size(px(640.0), px(280.0)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Tally — startup problem".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, |_, cx| cx.new(|_| StartupErrorView { error }));
-        if let Err(open_error) = opened {
-            eprintln!("tally: could not open the error window: {open_error}");
-            std::process::exit(1);
-        }
-        cx.activate(true);
-    });
+            };
+            let opened = cx.open_window(options, |_, cx| cx.new(|_| StartupErrorView { error }));
+            if let Err(open_error) = opened {
+                eprintln!("tally: could not open the error window: {open_error}");
+                std::process::exit(1);
+            }
+            cx.activate(true);
+        });
 }
 
 /// A minimal window that reports why Tally could not start.

@@ -8,9 +8,9 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use jiff::ToSpan as _;
 use tally_core::{
     Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
-    HeldId, HeldResolution, LocalDate, Person, PersonId, Priority, Project, ProjectId,
-    ProposedAction, Query, Section, SectionId, State, SwapPreview, Task, TaskId, TaskSink,
-    Timestamp, find_slot, week_days, week_start as monday_of,
+    FolderId, HeldId, HeldResolution, LocalDate, Person, PersonId, Priority, Project, ProjectId,
+    ProjectMeta, ProposedAction, Query, Section, SectionId, State, SwapPreview, Task, TaskId,
+    TaskSink, Timestamp, find_slot, week_days, week_start as monday_of,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -159,19 +159,45 @@ pub(crate) enum SidebarKind {
     All,
     /// One non-archived project.
     Project(ProjectId),
+    /// One folder; choosing it toggles its projects.
+    Folder(FolderId),
+    /// A non-clickable heading above unfiled projects.
+    Heading,
 }
 
 impl SidebarKind {
-    /// Returns the list filter this row chooses.
+    /// Returns the list filter this row chooses, if it chooses one.
     #[must_use]
-    pub(crate) const fn filter(self) -> ViewFilter {
+    pub(crate) const fn filter(self) -> Option<ViewFilter> {
         match self {
-            Self::Inbox => ViewFilter::Inbox,
-            Self::Today => ViewFilter::Today,
-            Self::Waiting => ViewFilter::Waiting,
-            Self::All => ViewFilter::All,
-            Self::Project(id) => ViewFilter::Project(id),
+            Self::Inbox => Some(ViewFilter::Inbox),
+            Self::Today => Some(ViewFilter::Today),
+            Self::Waiting => Some(ViewFilter::Waiting),
+            Self::All => Some(ViewFilter::All),
+            Self::Project(id) => Some(ViewFilter::Project(id)),
+            Self::Folder(_) | Self::Heading => None,
         }
+    }
+}
+
+/// Resolves a project's icon from the controller's metadata map.
+fn theme_icon(meta: &HashMap<ProjectId, ProjectMeta>, project: ProjectId) -> Option<String> {
+    meta.get(&project).and_then(|meta| meta.icon.clone())
+}
+
+/// Builds one project row, nested under a folder or the unfiled heading.
+fn project_item(
+    icon: Option<String>,
+    project: &Project,
+    counts: &HashMap<ProjectId, u32>,
+) -> SidebarItem {
+    SidebarItem {
+        kind: SidebarKind::Project(project.id),
+        label: project.name.clone(),
+        count: counts.get(&project.id).copied().unwrap_or(0),
+        due: 0,
+        icon,
+        depth: 1,
     }
 }
 
@@ -186,6 +212,10 @@ pub(crate) struct SidebarItem {
     pub(crate) count: u32,
     /// Chases due today or earlier; only the Waiting row uses it.
     pub(crate) due: u32,
+    /// Icon reference, or `None` for no glyph.
+    pub(crate) icon: Option<String>,
+    /// Indentation depth: 0 for fixed rows and folders, 1 for projects.
+    pub(crate) depth: u8,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -208,6 +238,8 @@ pub(crate) struct TaskListViewModel {
     pub(crate) sidebar: Rc<Vec<SidebarItem>>,
     /// Open person picker for delegating the selected list task.
     pub(crate) delegate_picker: Option<Picker>,
+    /// Folders whose projects are hidden in the sidebar.
+    collapsed: Vec<FolderId>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
     /// Local date the rows and badges were last built for.
@@ -236,6 +268,7 @@ impl TaskListViewModel {
             inbox_count: 0,
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
+            collapsed: Vec::new(),
             delegate_picker: None,
             error: None,
             refreshed_at: None,
@@ -400,40 +433,90 @@ impl TaskListViewModel {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let mut sidebar: Vec<SidebarItem> = Vec::with_capacity(4 + projects.len());
-        sidebar.push(SidebarItem {
-            kind: SidebarKind::Inbox,
-            label: "Inbox".to_owned(),
-            count: self.inbox_count,
-            due: 0,
-        });
-        sidebar.push(SidebarItem {
-            kind: SidebarKind::Today,
-            label: "Today".to_owned(),
-            count: today_count,
-            due: 0,
-        });
-        sidebar.push(SidebarItem {
-            kind: SidebarKind::Waiting,
-            label: "Waiting".to_owned(),
-            count: waiting_count,
-            due: waiting_due,
-        });
-        sidebar.push(SidebarItem {
-            kind: SidebarKind::All,
-            label: "All".to_owned(),
-            count: all_count,
-            due: 0,
-        });
-        for project in projects {
-            sidebar.push(SidebarItem {
-                kind: SidebarKind::Project(project.id),
-                label: project.name.clone(),
-                count: project_counts.get(&project.id).copied().unwrap_or(0),
-                due: 0,
+        let meta = controller.project_meta();
+        let mut by_folder: HashMap<Option<FolderId>, Vec<&Project>> = HashMap::new();
+        for project in &projects {
+            let folder = meta.get(&project.id).and_then(|meta| meta.folder);
+            by_folder.entry(folder).or_default().push(project);
+        }
+        let mut sidebar: Vec<SidebarItem> =
+            Vec::with_capacity(4 + projects.len() + controller.folders().len() + 1);
+        let fixed = |kind, label: &str, count, due, icon: Option<String>| SidebarItem {
+            kind,
+            label: label.to_owned(),
+            count,
+            due,
+            icon,
+            depth: 0,
+        };
+        sidebar.push(fixed(
+            SidebarKind::Inbox,
+            "Inbox",
+            self.inbox_count,
+            0,
+            None,
+        ));
+        sidebar.push(fixed(SidebarKind::Today, "Today", today_count, 0, None));
+        sidebar.push(fixed(
+            SidebarKind::Waiting,
+            "Waiting",
+            waiting_count,
+            waiting_due,
+            None,
+        ));
+        sidebar.push(fixed(SidebarKind::All, "All", all_count, 0, None));
+        for folder in controller.folders() {
+            let folder_projects = by_folder.remove(&Some(folder.id)).unwrap_or_default();
+            let total = folder_projects.iter().fold(0_u32, |sum, project| {
+                sum.saturating_add(project_counts.get(&project.id).copied().unwrap_or(0))
             });
+            sidebar.push(SidebarItem {
+                kind: SidebarKind::Folder(folder.id),
+                label: folder.name.clone(),
+                count: total,
+                due: 0,
+                icon: folder.icon.clone(),
+                depth: 0,
+            });
+            if self.collapsed.contains(&folder.id) {
+                continue;
+            }
+            for project in folder_projects {
+                sidebar.push(project_item(
+                    theme_icon(meta, project.id),
+                    project,
+                    &project_counts,
+                ));
+            }
+        }
+        if let Some(unfiled) = by_folder.remove(&None)
+            && !unfiled.is_empty()
+        {
+            sidebar.push(fixed(SidebarKind::Heading, "Projects", 0, 0, None));
+            for project in unfiled {
+                sidebar.push(project_item(
+                    theme_icon(meta, project.id),
+                    project,
+                    &project_counts,
+                ));
+            }
         }
         self.sidebar = Rc::new(sidebar);
+    }
+
+    /// Expands or collapses a folder in the sidebar.
+    pub(crate) fn toggle_folder(&mut self, id: FolderId) {
+        if let Some(index) = self.collapsed.iter().position(|folder| *folder == id) {
+            self.collapsed.remove(index);
+        } else {
+            self.collapsed.push(id);
+        }
+    }
+
+    /// Returns whether a folder's projects are hidden.
+    #[must_use]
+    pub(crate) fn folder_collapsed(&self, id: FolderId) -> bool {
+        self.collapsed.contains(&id)
     }
 
     /// Checks time without rebuilding rows unless a boundary was crossed.
@@ -688,7 +771,12 @@ impl TaskListViewModel {
         kind: SidebarKind,
         controller: &Controller<S>,
     ) -> Option<ViewAction> {
-        let filter = kind.filter();
+        if let SidebarKind::Folder(id) = kind {
+            self.toggle_folder(id);
+            self.refresh(controller, controller.now());
+            return None;
+        }
+        let filter = kind.filter()?;
         if self.view_filter == filter {
             return None;
         }
@@ -4213,7 +4301,7 @@ mod tests {
         let controller = controller_with(vec![waking, selected], FixedClock::at(day));
         let mut vm = TaskListViewModel::new();
         vm.query = "matching".into();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let initial = Rc::clone(&vm.display_rows);
 
         assert!(!vm.refresh_for_time(&controller, ts_within(day, 9, 59)));
@@ -4233,7 +4321,7 @@ mod tests {
         waking.snooze_until = Some(ts_within(day, 10, 0));
         let controller = controller_with(vec![waking], FixedClock::at(day));
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows, [] as [TaskId; 0]);
         assert!(vm.refresh_for_time(&controller, ts_within(day, 18, 0)));
         assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
@@ -4257,7 +4345,7 @@ mod tests {
     fn vm_with_two_tasks() -> TaskListViewModel {
         let controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         vm
     }
 
@@ -4266,7 +4354,7 @@ mod tests {
         task.state = State::Active;
         let controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         vm
     }
 
@@ -4374,7 +4462,7 @@ mod tests {
         task.chase_on = Some(date(2026, 11, 27));
         let mut controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let id = vm.rows.first().copied().unwrap();
         vm.selected = Some(id);
 
@@ -4418,7 +4506,7 @@ mod tests {
         let controller = controller_with_started(3, 8);
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.wip, (3, 8));
     }
@@ -4427,7 +4515,7 @@ mod tests {
     fn the_wip_meter_buttons_change_the_cap_within_bounds() {
         let mut controller = controller_with_started(0, 8);
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert!(vm.adjust_wip_cap(1, &mut controller));
         assert_eq!(vm.wip, (0, 9));
@@ -4445,7 +4533,7 @@ mod tests {
     fn adjusting_the_cap_at_a_bound_changes_nothing() {
         let mut controller = controller_with_started(0, 32);
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert!(!vm.adjust_wip_cap(1, &mut controller));
         assert_eq!(vm.wip, (0, 32));
@@ -4457,7 +4545,7 @@ mod tests {
         let (controller, alpha, beta, archived) = controller_with_projects();
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let labels: Vec<&str> = vm.sidebar.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
@@ -4488,7 +4576,7 @@ mod tests {
         let (controller, _, _, _) = controller_with_projects();
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let inbox = vm
             .sidebar
@@ -4504,7 +4592,7 @@ mod tests {
         let controller = controller_with_due_dates();
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let row = vm
             .sidebar
@@ -4546,7 +4634,7 @@ mod tests {
         );
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let all = badge(&vm, SidebarKind::All);
         let today = badge(&vm, SidebarKind::Today);
@@ -4625,7 +4713,7 @@ mod tests {
     fn inbox_row_shows_only_tasks_waiting_to_be_triaged() {
         let (controller, _, _, _) = controller_with_projects();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let loose: TaskId = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
         let count = vm
             .sidebar
@@ -4646,7 +4734,7 @@ mod tests {
     fn today_row_shows_overdue_and_due_today_but_not_later_or_undated() {
         let controller = controller_with_due_dates();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let today_count = vm
             .sidebar
             .iter()
@@ -4676,7 +4764,7 @@ mod tests {
     fn choosing_a_project_filters_the_rows_and_choosing_all_clears_it() {
         let (controller, alpha, _, _) = controller_with_projects();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows.len(), 4);
 
         let action = vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
@@ -4701,7 +4789,7 @@ mod tests {
     fn switching_filters_clears_the_selection() {
         let (mut controller, alpha, beta, _) = controller_with_projects();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
         assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
 
@@ -4746,7 +4834,7 @@ mod tests {
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
 
         vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
@@ -4800,7 +4888,7 @@ mod tests {
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(id));
         assert_eq!(vm.wip, (1, 8));
 
@@ -4849,7 +4937,7 @@ mod tests {
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         vm.handle_sidebar(SidebarKind::Project(project_id), &controller);
 
@@ -5064,7 +5152,7 @@ mod tests {
     fn enter_persists_the_completion_and_selects_the_next_row() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
         assert_eq!(vm.selected, Some(first));
@@ -5097,7 +5185,7 @@ mod tests {
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.selected.unwrap();
 
         let action = vm.handle_key(ViewKey::Enter, &mut controller);
@@ -5118,7 +5206,7 @@ mod tests {
         let mut vm = TaskListViewModel::new();
         assert_eq!(vm.display_rows.len(), 0);
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let rows = vm.display_rows.as_slice();
         assert_eq!(rows.len(), 2);
@@ -5132,7 +5220,7 @@ mod tests {
     fn only_refresh_rebuilds_the_cached_display_rows() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let cached = Rc::clone(&vm.display_rows);
 
         for key in [
@@ -5160,7 +5248,7 @@ mod tests {
             "search-mode Enter rebuilt the display rows"
         );
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert!(
             !Rc::ptr_eq(&vm.display_rows, &cached),
             "refresh must replace the cache"
@@ -5212,7 +5300,7 @@ mod tests {
     fn a_snoozed_task_leaves_the_list_after_refresh() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.selected.unwrap();
         let second = vm.rows.get(1).copied().unwrap();
         let until = ts_within(date(2026, 11, 26), 9, 0);
@@ -5220,7 +5308,7 @@ mod tests {
             .dispatch(Command::Snooze { id: first, until })
             .unwrap();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert!(!vm.rows.contains(&first));
         assert_eq!(vm.selected, Some(second));
@@ -5247,11 +5335,11 @@ mod tests {
     fn refresh_keeps_the_selected_task_when_it_is_still_visible() {
         let controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let second = vm.rows.get(1).copied().unwrap();
         vm.selected = Some(second);
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.selected, Some(second));
     }
@@ -5260,14 +5348,14 @@ mod tests {
     fn refresh_selects_the_row_that_took_the_removed_row_s_place() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
         controller
             .dispatch(tally_core::Command::Complete(first))
             .unwrap();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.rows, vec![second]);
         assert_eq!(vm.selected, Some(second));
@@ -5277,7 +5365,7 @@ mod tests {
     fn refresh_clamps_the_selection_when_the_last_row_disappears() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
         vm.selected = Some(second);
@@ -5285,7 +5373,7 @@ mod tests {
             .dispatch(tally_core::Command::Complete(second))
             .unwrap();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.rows, vec![first]);
         assert_eq!(vm.selected, Some(first));
@@ -5309,7 +5397,7 @@ mod tests {
         let mut vm = TaskListViewModel::new();
         vm.query = "second".into();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.rows, vec![SECOND.parse().unwrap()]);
     }
@@ -5318,13 +5406,13 @@ mod tests {
     fn refresh_hides_completed_tasks() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         controller
             .dispatch(tally_core::Command::Complete(first))
             .unwrap();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert!(!vm.rows.contains(&first));
     }
@@ -5341,7 +5429,7 @@ mod tests {
         );
         let mut vm = TaskListViewModel::new();
 
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.rows, vec![FIRST.parse().unwrap()]);
     }
@@ -5385,11 +5473,11 @@ mod tests {
         let mut controller = controller();
         let mut vm = TaskListViewModel::new();
         vm.query = "second".into();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows.len(), 1);
 
         vm.handle_key(ViewKey::Escape, &mut controller);
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.rows.len(), 2);
     }
@@ -9085,7 +9173,7 @@ mod tests {
         let (controller, ids) = waiting_controller(day);
         let mut vm = TaskListViewModel::new();
         vm.view_filter = ViewFilter::Waiting;
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         assert_eq!(
             vm.rows,
@@ -9112,7 +9200,7 @@ mod tests {
         let day = date(2026, 11, 25);
         let (controller, _) = waiting_controller(day);
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
 
         let waiting = vm
             .sidebar
@@ -9150,7 +9238,7 @@ mod tests {
             unreachable!()
         };
         let mut vm = TaskListViewModel::new();
-        vm.refresh(&controller, now());
+        vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(id));
         assert_eq!(vm.wip.0, 1, "the started task counts before delegation");
 
@@ -9230,5 +9318,151 @@ mod tests {
         assert!(!WaitingKey::Resume.accepts_repeat());
         assert!(!WaitingKey::Push.accepts_repeat());
         assert!(!WaitingKey::Escape.accepts_repeat());
+    }
+}
+
+#[cfg(test)]
+mod folder_view_tests {
+    use super::*;
+    use tally_core::test_support::*;
+    use tally_core::{Controller, ControllerSeed, IconTarget, Project};
+
+    fn controller() -> (Controller<MemSink>, ProjectId, ProjectId) {
+        let website = Project::new("Website", ts(1)).unwrap();
+        let reading = Project::new("Reading", ts(2)).unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![website.clone(), reading.clone()],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, website.id, reading.id)
+    }
+
+    fn kinds(vm: &TaskListViewModel) -> Vec<SidebarKind> {
+        vm.sidebar.iter().map(|item| item.kind).collect()
+    }
+
+    #[test]
+    fn folders_group_projects_and_unfiled_projects_come_last() {
+        let (mut controller, website, reading) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(
+            kinds(&vm),
+            [
+                SidebarKind::Inbox,
+                SidebarKind::Today,
+                SidebarKind::Waiting,
+                SidebarKind::All,
+                SidebarKind::Folder(work),
+                SidebarKind::Project(website),
+                SidebarKind::Heading,
+                SidebarKind::Project(reading),
+            ]
+        );
+        let depths: Vec<u8> = vm.sidebar.iter().map(|item| item.depth).collect();
+        assert_eq!(depths, [0, 0, 0, 0, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn collapsing_a_folder_hides_its_projects_but_keeps_its_count() {
+        let (mut controller, website, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        vm.toggle_folder(work);
+        vm.refresh(&controller, ts(100));
+        assert!(vm.folder_collapsed(work));
+        assert!(!kinds(&vm).contains(&SidebarKind::Project(website)));
+        let folder = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Folder(work))
+            .unwrap();
+        assert_eq!(folder.count, 0);
+
+        vm.handle_sidebar(SidebarKind::Folder(work), &controller);
+        assert!(!vm.folder_collapsed(work));
+        assert!(kinds(&vm).contains(&SidebarKind::Project(website)));
+    }
+
+    #[test]
+    fn folder_and_project_icons_reach_the_sidebar() {
+        let (mut controller, website, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetIcon {
+                target: IconTarget::Folder(work),
+                icon: Some("tabler:briefcase".into()),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetIcon {
+                target: IconTarget::Project(website),
+                icon: Some("tabler:world".into()),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        let folder = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Folder(work))
+            .unwrap();
+        assert_eq!(folder.icon.as_deref(), Some("tabler:briefcase"));
+        let project = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Project(website))
+            .unwrap();
+        assert_eq!(project.icon.as_deref(), Some("tabler:world"));
     }
 }

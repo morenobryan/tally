@@ -4,6 +4,7 @@ mod calendar;
 mod capture_overlay;
 mod day;
 mod focus;
+pub(crate) mod icons;
 mod management;
 mod overview;
 mod sidebar;

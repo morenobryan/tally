@@ -31,7 +31,7 @@ pub(crate) fn sidebar(
     let mut fixed_rows = Vec::new();
     let mut project_rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let active = (mode == AppMode::List && item.kind.filter() == filter)
+        let active = (mode == AppMode::List && item.kind.filter() == Some(filter))
             || (mode == AppMode::Waiting && item.kind == SidebarKind::Waiting);
         let row = sidebar_row(theme, item, index, active, entity);
         if matches!(item.kind, SidebarKind::Project(_)) {
