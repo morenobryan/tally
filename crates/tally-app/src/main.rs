@@ -20,6 +20,7 @@
 
 mod app;
 mod details;
+mod markdown;
 mod startup;
 mod ui;
 mod view_model;
