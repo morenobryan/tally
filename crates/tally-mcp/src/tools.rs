@@ -396,7 +396,7 @@ impl<'a> ToolService<'a> {
             })
             .count();
 
-        let carryover = carryover_count(&events, context, from, to);
+        let carryover = carryover_count(&events, &tasks, context, from, to);
         let wip_peak = wip_peak(&events, &tasks, context, from, to);
 
         let filters = json!({ "from": from.to_string(), "to": to.to_string() });
@@ -1658,8 +1658,14 @@ fn planned_totals(blocks: &[Block], from: LocalDate, to: LocalDate) -> PlannedTo
 /// event by `to`: a task waiting at `to` is excluded, while a task delegated
 /// and then resumed before `to` is active again and counts. This is history as
 /// of `to`; today's task rows do not change a past report.
+///
+/// Current rows then reconcile the two undo blind spots: a deleted row (an
+/// undone capture) is excluded, while a non-terminal, non-waiting row (an
+/// undone completion or drop) is included again. A terminal row is included
+/// only when its terminal date is after `to`.
 fn carryover_count(
     events: &[Event],
+    tasks: &[Task],
     context: &ToolContext,
     from: LocalDate,
     to: LocalDate,
@@ -1706,10 +1712,40 @@ fn carryover_count(
             _ => {}
         }
     }
-    planned
+    let mut carried: BTreeSet<TaskId> = planned
         .difference(&terminal)
         .filter(|task| !waiting.contains(task))
-        .count()
+        .copied()
+        .collect();
+
+    // Reconcile against current rows so undo is visible: a deleted capture row
+    // disappears, an undone completion/drop becomes open again, and a terminal
+    // row only counts when it actually closed after `to`.
+    let current: HashMap<TaskId, &Task> = tasks.iter().map(|task| (task.id, task)).collect();
+    for task_id in &planned {
+        let Some(task) = current.get(task_id) else {
+            carried.remove(task_id);
+            continue;
+        };
+        match task.state {
+            State::Waiting => {
+                carried.remove(task_id);
+            }
+            State::Inbox | State::Active => {
+                carried.insert(*task_id);
+            }
+            State::Done | State::Dropped => {
+                let closed = task.completed_at.or(task.dropped_at);
+                let after_to = closed.is_some_and(|at| context.date_of(at) > to);
+                if after_to {
+                    carried.insert(*task_id);
+                } else {
+                    carried.remove(task_id);
+                }
+            }
+        }
+    }
+    carried.len()
 }
 
 /// Adds the task ids named by an event's `after.assignments` array.
@@ -3029,6 +3065,105 @@ mod tests {
             "an out-of-range block id cannot lower survival"
         );
         assert_eq!(report["plan_survival"]["survival"], 1.0);
+    }
+
+    #[test]
+    fn carryover_revives_an_undone_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[7_u8; 32]).unwrap();
+        let task = active("Completed then undone", at(d(2026, 12, 1), 8, 0));
+        store.insert(&task).unwrap();
+        store
+            .append(&task_planned(
+                task.id,
+                at(d(2026, 12, 1), 8, 0),
+                Some(BlockId::new()),
+            ))
+            .unwrap();
+        for event in [
+            event(
+                EventKind::Completed,
+                at(d(2026, 12, 2), 10, 0),
+                Some(task.id),
+                None,
+            ),
+            event(
+                EventKind::Undone,
+                at(d(2026, 12, 2), 10, 30),
+                Some(task.id),
+                None,
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-03", "to": "2026-12-07" }),
+        );
+        assert_eq!(
+            report["carryover"], 1,
+            "the current non-terminal row revives an undone completion"
+        );
+    }
+
+    #[test]
+    fn carryover_drops_a_deleted_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("tally.db"), &[6_u8; 32]).unwrap();
+        let ghost = TaskId::new();
+        store
+            .append(&task_planned(
+                ghost,
+                at(d(2026, 12, 1), 8, 0),
+                Some(BlockId::new()),
+            ))
+            .unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-03", "to": "2026-12-07" }),
+        );
+        assert_eq!(
+            report["carryover"], 0,
+            "an undone capture deleted the row, so the event alone does not carry over"
+        );
+    }
+
+    #[test]
+    fn carryover_excludes_a_completion_before_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5_u8; 32]).unwrap();
+        let mut task = active("Completed before to", at(d(2026, 12, 1), 8, 0));
+        task.complete(at(d(2026, 12, 2), 10, 0)).unwrap();
+        store.insert(&task).unwrap();
+        store
+            .append(&task_planned(
+                task.id,
+                at(d(2026, 12, 1), 8, 0),
+                Some(BlockId::new()),
+            ))
+            .unwrap();
+        store
+            .append(&event(
+                EventKind::Completed,
+                at(d(2026, 12, 2), 10, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-03", "to": "2026-12-07" }),
+        );
+        assert_eq!(
+            report["carryover"], 0,
+            "a terminal row closed before `to` is not carryover"
+        );
     }
 
     #[test]

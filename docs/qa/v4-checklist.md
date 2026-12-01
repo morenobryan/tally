@@ -265,7 +265,8 @@ range that covers it; otherwise query today.
       unfinished: carryover includes it. Complete or drop it by `to`: excluded.
       Complete it after `to`: the earlier report still counts it. Delegate it by
       `to`: waiting work is excluded. Delegate then resume it by `to`: it counts
-      again. A held-lane accepted plan also carries over.
+      again. A held-lane accepted plan also carries over. Undo a completion: the
+      earlier range counts it again. Undo a capture (row deleted): it does not.
 - [ ] An empty range (for example a future week with no data) returns zeroed
       planned minutes, zeroed counts, `wip_peak` 0, and `carryover` 0, not an
       error.
@@ -592,6 +593,9 @@ MCP tools and reports (`tally-mcp`):
 - `carryover_includes_held_resolved_assignments`
 - `carryover_excludes_delegated_work`
 - `carryover_counts_a_resumed_task_again`
+- `carryover_revives_an_undone_completion`
+- `carryover_drops_a_deleted_capture`
+- `carryover_excludes_a_completion_before_to`
 - `wip_peak_uses_events_and_ends_at_delegation`
 - `wip_peak_does_not_count_the_waiting_gap_after_resume`
 - `wip_peak_keeps_an_undone_task_open`
