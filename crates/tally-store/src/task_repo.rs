@@ -1028,6 +1028,9 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
+        assignee_id: None,
+        delegated_at: None,
+        chase_on: None,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })

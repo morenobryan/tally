@@ -1060,7 +1060,7 @@ impl<S: TaskSink> Controller<S> {
         }
         for op in ops {
             if let UndoOp::RestoreTask(task) = op {
-                self.index.upsert(task.clone());
+                self.index.upsert(task.as_ref().clone());
             }
         }
         for op in ops {
@@ -2579,16 +2579,16 @@ fn journal_ops(before: &JournalSnapshot, after: &JournalSnapshot) -> (Vec<UndoOp
     for id in task_ids {
         match (before.tasks.get(&id), after.tasks.get(&id)) {
             (Some(old), Some(new)) if old != new => {
-                undo_ops.push(UndoOp::RestoreTask(old.clone()));
-                redo_ops.push(UndoOp::RestoreTask(new.clone()));
+                undo_ops.push(UndoOp::RestoreTask(Box::new(old.clone())));
+                redo_ops.push(UndoOp::RestoreTask(Box::new(new.clone())));
             }
             (Some(old), None) => {
-                undo_ops.push(UndoOp::RestoreTask(old.clone()));
+                undo_ops.push(UndoOp::RestoreTask(Box::new(old.clone())));
                 redo_ops.push(UndoOp::DeleteTask(id));
             }
             (None, Some(new)) => {
                 undo_ops.push(UndoOp::DeleteTask(id));
-                redo_ops.push(UndoOp::RestoreTask(new.clone()));
+                redo_ops.push(UndoOp::RestoreTask(Box::new(new.clone())));
             }
             _ => {}
         }

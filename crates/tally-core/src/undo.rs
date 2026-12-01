@@ -115,7 +115,9 @@ pub struct UndoEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UndoOp {
     /// Writes `task`, creating the row when it does not exist.
-    RestoreTask(Task),
+    ///
+    /// Boxed so a journal entry does not carry the whole task inline.
+    RestoreTask(Box<Task>),
     /// Hard-deletes the task row, leaving its audit events in place.
     ///
     /// Any held-lane row for the task is deleted in the same operation, so a
@@ -169,6 +171,9 @@ mod tests {
             activated_at: Some(ts(10)),
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: ts(1),
             updated_at: ts(20),
         }
@@ -202,7 +207,7 @@ mod tests {
     #[test]
     fn every_op_variant_round_trips_through_json() {
         let ops = vec![
-            UndoOp::RestoreTask(task()),
+            UndoOp::RestoreTask(Box::new(task())),
             UndoOp::DeleteTask(TaskId::new()),
             UndoOp::RestoreBlock(block()),
             UndoOp::DeleteBlock(BlockId::new()),
@@ -231,7 +236,7 @@ mod tests {
             seq: 7,
             at: ts(30),
             label: "complete task".into(),
-            undo_ops: vec![UndoOp::RestoreTask(task())],
+            undo_ops: vec![UndoOp::RestoreTask(Box::new(task()))],
             redo_ops: vec![UndoOp::DeleteTask(TaskId::new())],
             undone: false,
         };

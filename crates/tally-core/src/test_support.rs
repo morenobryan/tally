@@ -538,7 +538,7 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     }
     for op in ops {
         if let UndoOp::RestoreTask(task) = op {
-            sink.updated.push(task.clone());
+            sink.updated.push(task.as_ref().clone());
         }
     }
     for op in ops {

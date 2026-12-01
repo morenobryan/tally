@@ -461,6 +461,9 @@ mod tests {
             activated_at: Some(ts(10)),
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: ts(1),
             updated_at: ts(20),
         }
@@ -473,7 +476,7 @@ mod tests {
         let task = Task::new("journal", ts(1)).unwrap();
         let item = held(TaskId::new());
         let ops = vec![
-            UndoOp::RestoreTask(task.clone()),
+            UndoOp::RestoreTask(Box::new(task.clone())),
             UndoOp::DeleteTask(TaskId::new()),
             UndoOp::RestoreBlock(block()),
             UndoOp::DeleteBlock(BlockId::new()),
@@ -558,7 +561,7 @@ mod tests {
         assert_eq!(store.get(&task.id).unwrap(), None);
 
         store
-            .apply_ops(&[UndoOp::RestoreTask(task.clone())])
+            .apply_ops(&[UndoOp::RestoreTask(Box::new(task.clone()))])
             .unwrap();
         assert_eq!(store.get(&task.id).unwrap(), Some(task.clone()));
 
@@ -570,7 +573,7 @@ mod tests {
         changed.updated_at = ts(99);
         store.update(&changed).unwrap();
         store
-            .apply_ops(&[UndoOp::RestoreTask(task.clone())])
+            .apply_ops(&[UndoOp::RestoreTask(Box::new(task.clone()))])
             .unwrap();
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
     }
@@ -640,7 +643,7 @@ mod tests {
         // The redo side is RestoreHeld plus RestoreTask.
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreTask(Box::new(task.clone())),
                 UndoOp::RestoreHeld(item.clone()),
             ])
             .unwrap();
@@ -662,7 +665,7 @@ mod tests {
         // task's block reference.
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreTask(Box::new(task.clone())),
                 UndoOp::RestoreBlock(b.clone()),
             ])
             .unwrap();
@@ -693,7 +696,7 @@ mod tests {
         store
             .apply_ops(&[
                 UndoOp::DeleteBlock(b.id),
-                UndoOp::RestoreTask(unplanned.clone()),
+                UndoOp::RestoreTask(Box::new(unplanned.clone())),
             ])
             .unwrap();
 
@@ -713,7 +716,7 @@ mod tests {
 
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(planned.clone()),
+                UndoOp::RestoreTask(Box::new(planned.clone())),
                 UndoOp::RestoreBlock(b.clone()),
             ])
             .unwrap();
@@ -959,7 +962,7 @@ mod tests {
                 value: Some("9".into()),
             },
             UndoOp::DeleteTask(task.id),
-            UndoOp::RestoreTask(invalid),
+            UndoOp::RestoreTask(Box::new(invalid)),
         ]);
 
         assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));
@@ -997,7 +1000,10 @@ mod tests {
         let result = store.apply_ops_and_mark(
             pushed.id,
             true,
-            &[UndoOp::DeleteTask(task.id), UndoOp::RestoreTask(invalid)],
+            &[
+                UndoOp::DeleteTask(task.id),
+                UndoOp::RestoreTask(Box::new(invalid)),
+            ],
         );
 
         assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));

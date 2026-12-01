@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::ids::TaskId;
 use crate::ports::SinkError;
 use crate::task::State;
-use crate::time::Timestamp;
+use crate::time::{LocalDate, Timestamp};
 
 /// Something the domain rules refused to do.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -47,6 +47,21 @@ pub enum DomainError {
         action: &'static str,
         /// State the task was in when the action was refused.
         state: State,
+    },
+
+    /// A task that is already waiting was asked to wait again.
+    #[error("that task is already waiting on someone")]
+    AlreadyWaiting,
+
+    /// A resume or chase was asked for a task that is not waiting.
+    #[error("that task is not waiting")]
+    NotWaiting,
+
+    /// A chase date earlier than the local today was rejected.
+    #[error("chase date {chase_on} is before today")]
+    ChaseInPast {
+        /// Rejected chase date.
+        chase_on: LocalDate,
     },
 
     /// A started task was asked to snooze; it must be finished first.
