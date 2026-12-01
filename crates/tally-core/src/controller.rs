@@ -2602,11 +2602,20 @@ impl<S: TaskSink> Controller<S> {
         }
 
         // Build the candidate first so a no-op edit writes nothing and the
-        // stored `updated_at` is left alone.
+        // stored `updated_at` is left alone. The candidate has already been
+        // stamped with `now`, so compare only the editable fields, never the
+        // audit timestamps.
         let mut candidate = current.clone();
         candidate.edit(&title, notes.as_deref(), priority, due_on, deadline_on, now)?;
         candidate.assign_section(section, project, now)?;
-        if candidate == *current {
+        if candidate.title == current.title
+            && candidate.notes == current.notes
+            && candidate.priority == current.priority
+            && candidate.due_on == current.due_on
+            && candidate.deadline_on == current.deadline_on
+            && candidate.project_id == current.project_id
+            && candidate.section_id == current.section_id
+        {
             return Ok(Change::Updated(id));
         }
 
@@ -5172,6 +5181,41 @@ mod tests {
         let task = active_candidate("draft", Priority::P4, Kind::Admin);
         let id = task.id;
         let mut c = controller_with(vec![task], test_clock());
+        let events_before = c.sink().events().len();
+        let journal_before = c.sink().journal().len();
+        let updated_before = c.get(id).unwrap().updated_at;
+
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            })
+            .unwrap(),
+            Change::Updated(id)
+        );
+        assert_eq!(c.sink().events().len(), events_before);
+        assert_eq!(c.sink().journal().len(), journal_before);
+        assert_eq!(c.get(id).unwrap().updated_at, updated_before);
+    }
+
+    #[test]
+    fn saving_an_unchanged_edit_after_the_clock_moves_writes_nothing() {
+        let task = active_candidate("draft", Priority::P4, Kind::Admin);
+        let id = task.id;
+        // The task's `updated_at` is 09:00 (from `active_candidate`); make the
+        // controller's now later so a timestamp-blind comparison would wrongly
+        // report a change and write a spurious event and undo entry.
+        let clock = FixedClock {
+            now: ts_within(date(2026, 11, 25), 11, 0),
+            date: date(2026, 11, 25),
+        };
+        let mut c = controller_with(vec![task], clock);
         let events_before = c.sink().events().len();
         let journal_before = c.sink().journal().len();
         let updated_before = c.get(id).unwrap().updated_at;
