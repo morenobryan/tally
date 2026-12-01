@@ -373,8 +373,23 @@ fn projects_body<S: TaskSink>(
     projects.sort_by_key(|project| project.name.to_lowercase());
     let mut body = div().flex().flex_col().gap(px(12.0));
     body = body
-        .child(section_title(theme, "Projects"))
-        .child(input_row(theme, management, "New project name"));
+        .child(section_title(
+            theme,
+            if management.renaming_project.is_some() {
+                "Rename project"
+            } else {
+                "Projects"
+            },
+        ))
+        .child(input_row(
+            theme,
+            management,
+            if management.renaming_project.is_some() {
+                "Project name"
+            } else {
+                "New project name"
+            },
+        ));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -416,6 +431,8 @@ fn project_row(
         .map_or_else(|| "No folder".to_owned(), |folder| folder.name.clone());
     let picker = entity.clone();
     let section = entity.clone();
+    let rename_entity = entity.clone();
+    let project_name = project.name.clone();
     let selected = management.folder_picker == Some(id);
     div()
         .id(("management-project", index))
@@ -437,10 +454,19 @@ fn project_row(
         ))
         .child(
             div()
+                .id(("project-name", index))
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .cursor_pointer()
                 .text_size(px(12.5))
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    rename_entity.update(cx, |this, cx| {
+                        this.edit_management(cx, |panel| {
+                            panel.open_project_rename(id, &project_name.clone());
+                        });
+                    });
+                })
                 .child(project.name.clone()),
         )
         .child(icon_row_action(
@@ -695,7 +721,7 @@ fn actions(
 ) -> impl IntoElement {
     let submit = entity.clone();
     let cancel = entity.clone();
-    let renaming = management.renaming.is_some();
+    let renaming = management.renaming.is_some() || management.renaming_project.is_some();
     div()
         .flex()
         .items_center()

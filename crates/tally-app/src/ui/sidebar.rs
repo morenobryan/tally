@@ -5,8 +5,8 @@
 //! the folder tree runs beneath it.
 
 use gpui::{
-    App, ClickEvent, Entity, FontWeight, ParentElement, Stateful, Styled, Window, div, prelude::*,
-    px,
+    App, ClickEvent, Entity, FontWeight, MouseButton, ParentElement, Stateful, Styled, Window, div,
+    prelude::*, px,
 };
 
 use super::icons::icon;
@@ -219,6 +219,16 @@ fn sidebar_row(
     } else {
         theme.muted
     };
+    let tint = item
+        .color
+        .as_deref()
+        .and_then(super::theme::parse_hex)
+        .unwrap_or(glyph_color);
+    let dot = item
+        .color
+        .as_deref()
+        .and_then(super::theme::parse_hex)
+        .filter(|_| item.icon.is_none());
 
     div()
         .id(("sidebar-row", index))
@@ -237,8 +247,24 @@ fn sidebar_row(
             this.hover(move |this| this.bg(theme.hover))
                 .active(move |this| this.bg(theme.pressed))
         })
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            entity.update(cx, |this, cx| this.select_sidebar(kind, cx));
+        .on_click({
+            let click_entity = entity.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                click_entity.update(cx, |this, cx| this.select_sidebar(kind, cx));
+            }
+        })
+        .when(matches!(kind, SidebarKind::Project(_)), |this| {
+            let menu_entity = entity.clone();
+            this.on_mouse_down(
+                MouseButton::Right,
+                move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    if let SidebarKind::Project(project) = kind {
+                        menu_entity.update(cx, |this, cx| {
+                            this.open_project_menu(project, event.position, cx);
+                        });
+                    }
+                },
+            )
         })
         .child(
             div()
@@ -265,7 +291,10 @@ fn sidebar_row(
                     )
                 })
                 .when_some(icon_ref, |this, stored| {
-                    this.child(icon(&stored, 14.0, glyph_color))
+                    this.child(icon(&stored, 14.0, tint))
+                })
+                .when_some(dot, |this, color| {
+                    this.child(div().size(px(6.0)).rounded_full().bg(color))
                 })
                 .child(
                     div()

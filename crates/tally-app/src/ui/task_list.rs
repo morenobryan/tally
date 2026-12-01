@@ -61,6 +61,7 @@ pub(crate) struct TaskListView {
     composer: TextFieldState,
     composer_focused: bool,
     shortcuts_open: bool,
+    project_menu: Option<ProjectMenu>,
     notice: Option<String>,
 }
 
@@ -102,6 +103,7 @@ impl TaskListView {
             composer: TextFieldState::default(),
             composer_focused: false,
             shortcuts_open: false,
+            project_menu: None,
             notice: None,
         };
         view.reveal_selection(cx);
@@ -152,6 +154,12 @@ impl TaskListView {
         // stop dispatch before this handler runs, so their notice survives.
         self.clear_app_notice(cx);
         let keystroke = &event.keystroke;
+        if self.project_menu.is_some() && keystroke.key == "escape" {
+            cx.stop_propagation();
+            self.project_menu = None;
+            cx.notify();
+            return;
+        }
         if self.shortcuts_open {
             if keystroke.key == "escape" || keystroke.key_char.as_deref() == Some("?") {
                 cx.stop_propagation();
@@ -377,6 +385,36 @@ impl TaskListView {
         }
     }
 
+    /// Opens the project context menu at `at`.
+    pub(crate) fn open_project_menu(
+        &mut self,
+        project: ProjectId,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let app = self.app.read(cx);
+        let (name, color) = app.controller.as_ref().map_or_else(
+            || (String::new(), None),
+            |controller| {
+                controller
+                    .projects()
+                    .into_iter()
+                    .find(|known| known.id == project)
+                    .map_or_else(
+                        || (String::new(), None),
+                        |known| (known.name.clone(), known.color.clone()),
+                    )
+            },
+        );
+        self.project_menu = Some(ProjectMenu {
+            project,
+            name,
+            color,
+            at,
+        });
+        cx.notify();
+    }
+
     /// Opens or closes the keyboard reference.
     pub(crate) fn toggle_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
         self.shortcuts_open = !self.shortcuts_open;
@@ -390,16 +428,20 @@ impl TaskListView {
         theme: Theme,
         cx: &Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        if !self.shortcuts_open {
-            return root;
+        let mut root = root;
+        if self.shortcuts_open {
+            let entity = cx.entity();
+            root = root.child(crate::ui::shortcuts::sheet(theme, move |cx| {
+                entity.update(cx, |this, cx| {
+                    this.shortcuts_open = false;
+                    cx.notify();
+                });
+            }));
         }
-        let entity = cx.entity();
-        root.child(crate::ui::shortcuts::sheet(theme, move |cx| {
-            entity.update(cx, |this, cx| {
-                this.shortcuts_open = false;
-                cx.notify();
-            });
-        }))
+        if let Some(menu) = &self.project_menu {
+            root = root.child(project_menu(theme, menu, cx.entity()));
+        }
+        root
     }
 
     /// Borrows the composer's state for the shared field element.
@@ -1174,6 +1216,9 @@ impl TaskListView {
                 ManagementEdit::SetIcon { target, icon } => Command::SetIcon { target, icon },
                 ManagementEdit::FileProject { project, folder } => {
                     Command::SetProjectFolder { project, folder }
+                }
+                ManagementEdit::SetProjectColor { project, color } => {
+                    Command::SetProjectColor { id: project, color }
                 }
                 ManagementEdit::MoveFolder { id, position } => Command::MoveFolder { id, position },
                 ManagementEdit::DeleteFolder(id) => Command::DeleteFolder(id),
@@ -2129,6 +2174,13 @@ pub(crate) enum ManagementEdit {
         /// Destination folder, or [`None`].
         folder: Option<tally_core::FolderId>,
     },
+    /// Set or clear a project's colour.
+    SetProjectColor {
+        /// Project being edited.
+        project: tally_core::ProjectId,
+        /// `#RRGGBB`, or [`None`] to clear.
+        color: Option<String>,
+    },
     /// Move a folder to a zero-based position.
     MoveFolder {
         /// Folder being moved.
@@ -2238,4 +2290,191 @@ impl EntityInputHandler for TaskListView {
     ) -> Option<usize> {
         None
     }
+}
+
+/// A project's right-click menu and where it opened.
+#[derive(Debug)]
+pub(crate) struct ProjectMenu {
+    project: ProjectId,
+    name: String,
+    color: Option<String>,
+    at: gpui::Point<gpui::Pixels>,
+}
+
+/// The colours offered for a project.
+const PROJECT_COLOURS: [&str; 7] = [
+    "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
+];
+
+/// Renders the project menu over the window, with a click-away backdrop.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the entity is cloned into several callbacks; taking it by value reads naturally"
+)]
+fn project_menu(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) -> AnyElement {
+    let project = menu.project;
+    let name = menu.name.clone();
+    let close = entity.clone();
+    let panel = div()
+        .absolute()
+        .left(menu.at.x)
+        .top(menu.at.y)
+        .w(px(228.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .p(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .id("project-menu-panel")
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+        })
+        .child(menu_item(
+            theme,
+            "Rename…",
+            entity.clone(),
+            move |this, cx| {
+                this.project_menu = None;
+                this.edit_management(cx, |panel| {
+                    panel.open_project_rename(project, &name);
+                });
+            },
+        ))
+        .child(menu_item(
+            theme,
+            "Change icon…",
+            entity.clone(),
+            move |this, cx| {
+                this.project_menu = None;
+                this.edit_management(cx, |panel| {
+                    panel.open_icon_picker(tally_core::IconTarget::Project(project));
+                });
+            },
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .child(label(theme, "Colour")),
+        )
+        .child(colour_row(theme, menu, entity.clone()))
+        .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
+        .child(menu_item(
+            theme,
+            "Add section…",
+            entity.clone(),
+            move |this, cx| {
+                this.project_menu = None;
+                this.open_section(project, cx);
+            },
+        ))
+        .child(menu_item(theme, "Archive…", entity, move |this, cx| {
+            this.project_menu = None;
+            this.request_archive(project, cx);
+        }));
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .id("project-menu-backdrop")
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            close.update(cx, |this, cx| {
+                this.project_menu = None;
+                cx.notify();
+            });
+        })
+        .child(panel)
+        .into_any_element()
+}
+
+fn colour_row(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) -> impl IntoElement {
+    let project = menu.project;
+    let current = menu.color.clone();
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(8.0))
+        .py(px(4.0));
+    for hex in PROJECT_COLOURS {
+        let entity = entity.clone();
+        let selected = current.as_deref() == Some(hex);
+        row = row.child(
+            div()
+                .id(hex)
+                .size(px(16.0))
+                .rounded_full()
+                .bg(crate::ui::theme::parse_hex(hex).unwrap_or(theme.accent))
+                .border_1()
+                .border_color(if selected { theme.text } else { theme.surface })
+                .cursor_pointer()
+                .hover(move |this| this.opacity(0.85))
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    entity.update(cx, |this, cx| {
+                        this.project_menu = None;
+                        this.manage_edit(
+                            ManagementEdit::SetProjectColor {
+                                project,
+                                color: Some(hex.to_owned()),
+                            },
+                            cx,
+                        );
+                    });
+                }),
+        );
+    }
+    let clear = entity;
+    row.child(
+        div()
+            .id("colour-none")
+            .px(px(4.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .text_size(px(9.5))
+            .text_color(theme.faint)
+            .cursor_pointer()
+            .hover(move |this| this.bg(theme.hover))
+            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                clear.update(cx, |this, cx| {
+                    this.project_menu = None;
+                    this.manage_edit(
+                        ManagementEdit::SetProjectColor {
+                            project,
+                            color: None,
+                        },
+                        cx,
+                    );
+                });
+            })
+            .child("none"),
+    )
+}
+
+fn menu_item(
+    theme: Theme,
+    label: &'static str,
+    entity: Entity<TaskListView>,
+    action: impl Fn(&mut TaskListView, &mut Context<'_, TaskListView>) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(label)
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .active(move |this| this.bg(theme.pressed))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| action(this, cx));
+        })
+        .child(label)
 }

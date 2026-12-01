@@ -222,6 +222,15 @@ pub(crate) fn short_date(date: tally_core::LocalDate) -> String {
     date.strftime("%-d %b").to_string()
 }
 
+/// Parses a stored `#RRGGBB` colour.
+pub(crate) fn parse_hex(value: &str) -> Option<Rgba> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(rgb)
+}
+
 /// Formats a date the way the interface speaks it: `Monday, 1 December`.
 pub(crate) fn long_date(date: tally_core::LocalDate) -> String {
     date.strftime("%A, %-d %B").to_string()

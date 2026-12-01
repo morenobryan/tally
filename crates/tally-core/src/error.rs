@@ -40,6 +40,13 @@ pub enum DomainError {
     #[error("project and section names cannot contain spaces")]
     NameContainsWhitespace,
 
+    /// A project colour was not `#RRGGBB`.
+    #[error("\"{color}\" is not a #RRGGBB colour")]
+    InvalidColor {
+        /// The rejected value.
+        color: String,
+    },
+
     /// An icon reference was not `tabler:<slug>`.
     #[error("\"{icon}\" is not a tabler:<slug> icon")]
     InvalidIcon {
