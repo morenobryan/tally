@@ -40,6 +40,16 @@
 //! sits on the redo side. The store prunes entries beyond the newest 50 when a
 //! new one is pushed, so the journal cannot grow without bound.
 //!
+//! # Version 6
+//!
+//! Adds folders, one display level above projects, plus an optional `icon`
+//! column on folders, projects, and sections. A folder name is a display name:
+//! spaces are allowed, and `name_folded` keeps names unique ignoring case.
+//! `projects.folder_id` is nullable and a project belongs to at most one
+//! folder; deleting a folder unfiles its projects rather than deleting them.
+//! Icons store `NULL` or `tabler:<slug>`; the app resolves unknown slugs to no
+//! glyph.
+//!
 //! # Version 5
 //!
 //! Adds delegation: `assignee_id` references `persons(id)`, `delegated_at` is
@@ -117,5 +127,16 @@ ALTER TABLE tasks ADD COLUMN chase_on TEXT;
 CREATE INDEX tasks_chase ON tasks(chase_on);
 UPDATE tasks SET state = 'active', assignee_id = NULL, delegated_at = NULL, chase_on = NULL
   WHERE state = 'waiting' AND assignee_id IS NULL;
+",
+    r"
+CREATE TABLE folders (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL,
+  icon TEXT, position INTEGER NOT NULL, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX folders_name_unique ON folders(name_folded);
+ALTER TABLE projects ADD COLUMN folder_id TEXT REFERENCES folders(id);
+ALTER TABLE projects ADD COLUMN icon TEXT;
+ALTER TABLE sections ADD COLUMN icon TEXT;
+CREATE INDEX projects_folder_id ON projects(folder_id);
 ",
 ];

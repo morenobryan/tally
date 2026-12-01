@@ -35,7 +35,10 @@ use crate::capture::{NameResolver, Resolved, parse_capture};
 use crate::day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
 };
-use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
+use crate::entities::{
+    Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, ProjectMeta, Section,
+    SectionId, validate_icon,
+};
 use crate::error::DomainError;
 use crate::held::{self, ExpireHeldError, HeldResolution, SwapPreview, should_hold};
 use crate::ids::TaskId;
@@ -173,6 +176,41 @@ pub enum Command {
     DeleteBlock(BlockId),
     /// Move every flexible block on `date` into its earliest free slot.
     ReflowDay(LocalDate),
+    /// Create a folder.
+    CreateFolder {
+        /// Display name; spaces are allowed.
+        name: String,
+    },
+    /// Rename a folder.
+    RenameFolder {
+        /// Folder to rename.
+        id: FolderId,
+        /// New display name.
+        name: String,
+    },
+    /// Delete a folder, unfiling its projects.
+    DeleteFolder(FolderId),
+    /// Move a folder to a new zero-based position.
+    MoveFolder {
+        /// Folder to move.
+        id: FolderId,
+        /// Destination index among folders.
+        position: u32,
+    },
+    /// File a project into a folder, or unfile it.
+    SetProjectFolder {
+        /// Project to file.
+        project: ProjectId,
+        /// Destination folder, or [`None`] to unfile.
+        folder: Option<FolderId>,
+    },
+    /// Set or clear an icon on a folder, project, or section.
+    SetIcon {
+        /// Entity whose icon changes.
+        target: IconTarget,
+        /// `tabler:<slug>`, or [`None`] to clear.
+        icon: Option<String>,
+    },
     /// Create a project.
     CreateProject {
         /// Name, trimmed by the domain; internal whitespace is refused.
@@ -199,6 +237,10 @@ pub enum Command {
 }
 
 impl fmt::Debug for Command {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per command is the clearest form for a redacted debug view"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capture(_) => f.write_str("Capture(<redacted>)"),
@@ -288,6 +330,26 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::DeleteBlock(block) => f.debug_tuple("DeleteBlock").field(block).finish(),
             Self::ReflowDay(date) => f.debug_struct("ReflowDay").field("date", date).finish(),
+            Self::CreateFolder { .. } => f.write_str("CreateFolder(<redacted>)"),
+            Self::RenameFolder { id, .. } => f
+                .debug_struct("RenameFolder")
+                .field("id", id)
+                .finish_non_exhaustive(),
+            Self::DeleteFolder(id) => f.debug_tuple("DeleteFolder").field(id).finish(),
+            Self::MoveFolder { id, position } => f
+                .debug_struct("MoveFolder")
+                .field("id", id)
+                .field("position", position)
+                .finish(),
+            Self::SetProjectFolder { project, folder } => f
+                .debug_struct("SetProjectFolder")
+                .field("project", project)
+                .field("folder", folder)
+                .finish(),
+            Self::SetIcon { target, .. } => f
+                .debug_struct("SetIcon")
+                .field("target", target)
+                .finish_non_exhaustive(),
             Self::CreateProject { .. } => f.write_str("CreateProject(<redacted>)"),
             Self::ArchiveProject(id) => f.debug_tuple("ArchiveProject").field(id).finish(),
             Self::CreateSection { project, .. } => f
@@ -328,6 +390,12 @@ impl Command {
             Self::SetBlockFlexibility { .. } => "set block flexibility",
             Self::DeleteBlock(_) => "delete block",
             Self::ReflowDay(_) => "reflow day",
+            Self::CreateFolder { .. } => "create folder",
+            Self::RenameFolder { .. } => "rename folder",
+            Self::DeleteFolder(_) => "delete folder",
+            Self::MoveFolder { .. } => "move folder",
+            Self::SetProjectFolder { .. } => "file project",
+            Self::SetIcon { .. } => "change icon",
             Self::CreateProject { .. } => "create project",
             Self::ArchiveProject(_) => "archive project",
             Self::CreateSection { .. } => "create section",
@@ -354,6 +422,16 @@ pub enum Change {
     Started(TaskId),
     /// A task's fields were changed.
     Updated(TaskId),
+    /// A new folder exists.
+    FolderCreated(FolderId),
+    /// A folder was renamed or moved.
+    FolderChanged(FolderId),
+    /// A folder was deleted and its projects unfiled.
+    FolderDeleted(FolderId),
+    /// A project was filed into a folder or unfiled.
+    ProjectFiled(ProjectId),
+    /// An icon was set or cleared.
+    IconChanged(IconTarget),
     /// A new project exists.
     ProjectCreated(ProjectId),
     /// A project was archived.
@@ -510,6 +588,9 @@ pub struct UndoOutcome {
 pub struct Controller<S: TaskSink> {
     index: TaskIndex,
     projects: Vec<Project>,
+    folders: Vec<Folder>,
+    project_meta: HashMap<ProjectId, ProjectMeta>,
+    section_icons: HashMap<SectionId, String>,
     sections: Vec<Section>,
     persons: Vec<Person>,
     blocks: Vec<Block>,
@@ -566,6 +647,9 @@ impl<S: TaskSink> Controller<S> {
         Self {
             index: TaskIndex::new(tasks),
             projects,
+            folders: Vec::new(),
+            project_meta: HashMap::new(),
+            section_icons: HashMap::new(),
             sections,
             persons,
             blocks,
@@ -577,6 +661,55 @@ impl<S: TaskSink> Controller<S> {
             sink,
             clock,
         }
+    }
+
+    /// Loads folders and icon metadata that lived in the store at startup.
+    ///
+    /// Kept out of [`ControllerSeed`] so the seed stays the task graph's
+    /// description; only the app and the folder tests need this metadata.
+    pub fn load_entity_meta(
+        &mut self,
+        folders: Vec<Folder>,
+        project_meta: HashMap<ProjectId, ProjectMeta>,
+        section_icons: HashMap<SectionId, String>,
+    ) {
+        self.folders = folders;
+        self.folders
+            .sort_by_key(|folder| (folder.position, folder.id));
+        self.project_meta = project_meta;
+        self.section_icons = section_icons;
+    }
+
+    /// Returns every folder in sidebar order.
+    #[must_use]
+    pub fn folders(&self) -> &[Folder] {
+        &self.folders
+    }
+
+    /// Returns folder and icon metadata for every known project.
+    #[must_use]
+    pub const fn project_meta(&self) -> &HashMap<ProjectId, ProjectMeta> {
+        &self.project_meta
+    }
+
+    /// Returns the folder a project is filed under, if any.
+    #[must_use]
+    pub fn project_folder(&self, project: ProjectId) -> Option<FolderId> {
+        self.project_meta.get(&project).and_then(|meta| meta.folder)
+    }
+
+    /// Returns a project's icon reference, if any.
+    #[must_use]
+    pub fn project_icon(&self, project: ProjectId) -> Option<&str> {
+        self.project_meta
+            .get(&project)
+            .and_then(|meta| meta.icon.as_deref())
+    }
+
+    /// Returns a section's icon reference, if any.
+    #[must_use]
+    pub fn section_icon(&self, section: SectionId) -> Option<&str> {
+        self.section_icons.get(&section).map(String::as_str)
     }
 
     /// Consumes the controller and returns the persistence backend for shutdown.
@@ -652,6 +785,10 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Applies `cmd` at the already-sampled `now`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the match is the command table; splitting it would hide the surface"
+    )]
     fn dispatch_inner(&mut self, cmd: Command, now: Timestamp) -> Result<Change, DomainError> {
         match cmd {
             Command::Capture(input) => self.capture(&input, now),
@@ -744,6 +881,14 @@ impl<S: TaskSink> Controller<S> {
                     notice: stranded.then_some(REFLOW_NOTICE),
                 })
             }
+            Command::CreateFolder { name } => self.create_folder(&name, now),
+            Command::RenameFolder { id, name } => self.rename_folder(id, &name, now),
+            Command::DeleteFolder(id) => self.delete_folder(id, now),
+            Command::MoveFolder { id, position } => self.move_folder(id, position, now),
+            Command::SetProjectFolder { project, folder } => {
+                self.set_project_folder(project, folder, now)
+            }
+            Command::SetIcon { target, icon } => self.set_icon(target, icon.as_deref(), now),
             Command::CreateProject { name } => self.create_project(&name, now),
             Command::ArchiveProject(id) => self.archive_project(id, now),
             Command::CreateSection { project, name } => self.create_section(project, &name, now),
@@ -1154,6 +1299,55 @@ impl<S: TaskSink> Controller<S> {
                 self.held.retain(|item| item.id != *id);
             }
         }
+        for op in ops {
+            if let UndoOp::RestoreFolder(folder) = op {
+                if let Some(slot) = self.folders.iter_mut().find(|other| other.id == folder.id) {
+                    *slot = folder.as_ref().clone();
+                } else {
+                    self.folders.push(folder.as_ref().clone());
+                }
+            }
+        }
+        self.folders
+            .sort_by_key(|folder| (folder.position, folder.id));
+        for op in ops {
+            if let UndoOp::SetProjectFolder { project, folder } = op {
+                self.project_meta.entry(*project).or_default().folder = *folder;
+            }
+            if let UndoOp::SetIcon { target, icon } = op {
+                match target {
+                    IconTarget::Folder(id) => {
+                        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == *id) {
+                            folder.icon.clone_from(icon);
+                        }
+                    }
+                    IconTarget::Project(id) => {
+                        self.project_meta
+                            .entry(*id)
+                            .or_default()
+                            .icon
+                            .clone_from(icon);
+                    }
+                    IconTarget::Section(id) => {
+                        if let Some(icon) = icon {
+                            self.section_icons.insert(*id, icon.clone());
+                        } else {
+                            self.section_icons.remove(id);
+                        }
+                    }
+                }
+            }
+        }
+        for op in ops {
+            if let UndoOp::DeleteFolder(id) = op {
+                self.folders.retain(|folder| folder.id != *id);
+                for meta in self.project_meta.values_mut() {
+                    if meta.folder == Some(*id) {
+                        meta.folder = None;
+                    }
+                }
+            }
+        }
         self.held.sort_by_key(|item| (item.arrived_at, item.id));
         for op in ops {
             if let UndoOp::RestoreSetting { key, value } = op
@@ -1237,6 +1431,42 @@ impl<S: TaskSink> Controller<S> {
             }
         };
         // A successful push clears the store's redo side; memory must match.
+        self.undo.retain(|candidate| !candidate.undone);
+        self.undo.insert(0, stored);
+        self.undo.truncate(UNDO_LIMIT);
+    }
+
+    /// Records a targeted journal entry for a non-task command.
+    ///
+    /// Folder and icon commands do not appear in [`JournalSnapshot`], so they
+    /// build their inverse operations directly. Recording is best-effort in the
+    /// same way as task entries: the command is already durable.
+    fn record_entity_undo(
+        &mut self,
+        label: &'static str,
+        undo_ops: Vec<UndoOp>,
+        redo_ops: Vec<UndoOp>,
+    ) {
+        let now = self.now();
+        let entry = UndoEntry {
+            id: UndoId::new(),
+            seq: 0,
+            at: now,
+            label: label.to_owned(),
+            undo_ops,
+            redo_ops,
+            undone: false,
+        };
+        let stored = match self.sink.push_undo(&entry) {
+            Ok(stored) => stored,
+            Err(error) => {
+                eprintln!(
+                    "tally: command \"{label}\" committed but its undo entry could not be recorded: {error}"
+                );
+                self.clear_redo_side(label);
+                return;
+            }
+        };
         self.undo.retain(|candidate| !candidate.undone);
         self.undo.insert(0, stored);
         self.undo.truncate(UNDO_LIMIT);
@@ -2641,6 +2871,276 @@ impl<S: TaskSink> Controller<S> {
         Ok(Change::PersonCreated(id))
     }
 
+    fn create_folder(&mut self, name: &str, now: Timestamp) -> Result<Change, DomainError> {
+        let position = self
+            .folders
+            .iter()
+            .map(|known| known.position)
+            .max()
+            .map_or(0, |highest| highest.saturating_add(1));
+        let folder = Folder::new(name, position, now)?;
+        let name_folded = folder.name.to_lowercase();
+        if self
+            .folders
+            .iter()
+            .any(|other| other.name.to_lowercase() == name_folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "folder" });
+        }
+        let event = entity_event(
+            EventKind::FolderCreated,
+            now,
+            None,
+            Some(entity_snapshot(&folder)),
+        );
+        self.sink
+            .commit_folders(std::slice::from_ref(&folder), &event)?;
+        let id = folder.id;
+        self.folders.push(folder.clone());
+        self.record_entity_undo(
+            "create folder",
+            vec![UndoOp::DeleteFolder(id)],
+            vec![UndoOp::RestoreFolder(Box::new(folder))],
+        );
+        Ok(Change::FolderCreated(id))
+    }
+
+    fn rename_folder(
+        &mut self,
+        id: FolderId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.folders.iter().find(|folder| folder.id == id).cloned() else {
+            return Err(DomainError::FolderNotFound(id));
+        };
+        let mut renamed = current.clone();
+        renamed.rename(name)?;
+        let folded = renamed.name.to_lowercase();
+        if self
+            .folders
+            .iter()
+            .any(|other| other.id != id && other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "folder" });
+        }
+        if renamed.name == current.name {
+            return Ok(Change::FolderChanged(id));
+        }
+        let event = entity_event(
+            EventKind::FolderRenamed,
+            now,
+            Some(entity_snapshot(&current)),
+            Some(entity_snapshot(&renamed)),
+        );
+        self.sink
+            .commit_folders(std::slice::from_ref(&renamed), &event)?;
+        if let Some(slot) = self.folders.iter_mut().find(|folder| folder.id == id) {
+            *slot = renamed.clone();
+        }
+        self.record_entity_undo(
+            "rename folder",
+            vec![UndoOp::RestoreFolder(Box::new(current))],
+            vec![UndoOp::RestoreFolder(Box::new(renamed))],
+        );
+        Ok(Change::FolderChanged(id))
+    }
+
+    fn delete_folder(&mut self, id: FolderId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(folder) = self.folders.iter().find(|folder| folder.id == id).cloned() else {
+            return Err(DomainError::FolderNotFound(id));
+        };
+        let affected: Vec<ProjectId> = self
+            .project_meta
+            .iter()
+            .filter(|(_, meta)| meta.folder == Some(id))
+            .map(|(project, _)| *project)
+            .collect();
+        let event = entity_event(
+            EventKind::FolderDeleted,
+            now,
+            Some(entity_snapshot(&folder)),
+            Some(serde_json::json!({
+                "unfiled": affected.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            })),
+        );
+        self.sink.delete_folder(id, &event)?;
+        self.folders.retain(|folder| folder.id != id);
+        for project in &affected {
+            if let Some(meta) = self.project_meta.get_mut(project) {
+                meta.folder = None;
+            }
+        }
+        let mut undo = vec![UndoOp::RestoreFolder(Box::new(folder))];
+        undo.extend(
+            affected
+                .into_iter()
+                .map(|project| UndoOp::SetProjectFolder {
+                    project,
+                    folder: Some(id),
+                }),
+        );
+        self.record_entity_undo("delete folder", undo, vec![UndoOp::DeleteFolder(id)]);
+        Ok(Change::FolderDeleted(id))
+    }
+
+    fn move_folder(
+        &mut self,
+        id: FolderId,
+        position: u32,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(index) = self.folders.iter().position(|folder| folder.id == id) else {
+            return Err(DomainError::FolderNotFound(id));
+        };
+        let mut reordered = self.folders.clone();
+        let folder = reordered.remove(index);
+        let target = usize::try_from(position)
+            .unwrap_or(usize::MAX)
+            .min(reordered.len());
+        reordered.insert(target, folder);
+        if reordered
+            .iter()
+            .enumerate()
+            .all(|(index, folder)| u32::try_from(index).unwrap_or(u32::MAX) == folder.position)
+        {
+            return Ok(Change::FolderChanged(id));
+        }
+        let mut changed = Vec::new();
+        let mut undo_ops = Vec::new();
+        let mut redo_ops = Vec::new();
+        for (index, folder) in reordered.iter_mut().enumerate() {
+            let next = u32::try_from(index).unwrap_or(u32::MAX);
+            if folder.position == next {
+                continue;
+            }
+            let Some(previous) = self.folders.iter().find(|other| other.id == folder.id) else {
+                continue;
+            };
+            folder.position = next;
+            undo_ops.push(UndoOp::RestoreFolder(Box::new(previous.clone())));
+            redo_ops.push(UndoOp::RestoreFolder(Box::new(folder.clone())));
+            changed.push(folder.clone());
+        }
+        if changed.is_empty() {
+            return Ok(Change::FolderChanged(id));
+        }
+        let event = entity_event(
+            EventKind::FolderMoved,
+            now,
+            Some(entity_snapshot(&self.folders)),
+            Some(entity_snapshot(&reordered)),
+        );
+        self.sink.commit_folders(&changed, &event)?;
+        self.folders = reordered;
+        self.record_entity_undo("move folder", undo_ops, redo_ops);
+        Ok(Change::FolderChanged(id))
+    }
+
+    fn set_project_folder(
+        &mut self,
+        project: ProjectId,
+        folder: Option<FolderId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        if !self.projects.iter().any(|known| known.id == project) {
+            return Err(DomainError::ProjectNotFound(project));
+        }
+        if let Some(folder) = folder
+            && !self.folders.iter().any(|known| known.id == folder)
+        {
+            return Err(DomainError::FolderNotFound(folder));
+        }
+        let previous = self.project_folder(project);
+        if previous == folder {
+            return Ok(Change::ProjectFiled(project));
+        }
+        let event = entity_event(
+            EventKind::ProjectFiled,
+            now,
+            Some(serde_json::json!({ "project": project, "folder": previous })),
+            Some(serde_json::json!({ "project": project, "folder": folder })),
+        );
+        self.sink.set_project_folder(project, folder, &event)?;
+        self.project_meta.entry(project).or_default().folder = folder;
+        self.record_entity_undo(
+            "file project",
+            vec![UndoOp::SetProjectFolder {
+                project,
+                folder: previous,
+            }],
+            vec![UndoOp::SetProjectFolder { project, folder }],
+        );
+        Ok(Change::ProjectFiled(project))
+    }
+
+    fn set_icon(
+        &mut self,
+        target: IconTarget,
+        icon: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let icon = validate_icon(icon)?;
+        let previous = match target {
+            IconTarget::Folder(id) => self
+                .folders
+                .iter()
+                .find(|folder| folder.id == id)
+                .ok_or(DomainError::FolderNotFound(id))?
+                .icon
+                .clone(),
+            IconTarget::Project(id) => {
+                if !self.projects.iter().any(|project| project.id == id) {
+                    return Err(DomainError::ProjectNotFound(id));
+                }
+                self.project_meta
+                    .get(&id)
+                    .and_then(|meta| meta.icon.clone())
+            }
+            IconTarget::Section(id) => self.section_icons.get(&id).cloned(),
+        };
+        if previous == icon {
+            return Ok(Change::IconChanged(target));
+        }
+        let event = entity_event(
+            EventKind::IconChanged,
+            now,
+            Some(serde_json::json!({ "target": target, "icon": previous })),
+            Some(serde_json::json!({ "target": target, "icon": icon })),
+        );
+        self.sink.set_icon(target, icon.as_deref(), &event)?;
+        match target {
+            IconTarget::Folder(id) => {
+                if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
+                    folder.icon.clone_from(&icon);
+                }
+            }
+            IconTarget::Project(id) => {
+                self.project_meta
+                    .entry(id)
+                    .or_default()
+                    .icon
+                    .clone_from(&icon);
+            }
+            IconTarget::Section(id) => {
+                if let Some(icon) = &icon {
+                    self.section_icons.insert(id, icon.clone());
+                } else {
+                    self.section_icons.remove(&id);
+                }
+            }
+        }
+        self.record_entity_undo(
+            "change icon",
+            vec![UndoOp::SetIcon {
+                target,
+                icon: previous,
+            }],
+            vec![UndoOp::SetIcon { target, icon }],
+        );
+        Ok(Change::IconChanged(target))
+    }
+
     fn set_wip_cap(&mut self, value: u8, now: Timestamp) -> Result<Change, DomainError> {
         let cap = WipCap::new(value)?;
         let key = wip::settings_key();
@@ -2994,6 +3494,40 @@ mod tests {
 
         fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
             self.inner.commit_person(person, event)
+        }
+
+        fn commit_folders(
+            &mut self,
+            folders: &[crate::entities::Folder],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_folders(folders, event)
+        }
+
+        fn delete_folder(
+            &mut self,
+            id: crate::entities::FolderId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_folder(id, event)
+        }
+
+        fn set_project_folder(
+            &mut self,
+            project: ProjectId,
+            folder: Option<crate::entities::FolderId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_project_folder(project, folder, event)
+        }
+
+        fn set_icon(
+            &mut self,
+            target: crate::entities::IconTarget,
+            icon: Option<&str>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_icon(target, icon, event)
         }
 
         fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
@@ -7847,5 +8381,261 @@ mod tests {
         assert_eq!(c.get(id).unwrap(), before);
         assert_eq!(c.sink().inner().stored(id).unwrap(), &before);
         assert_eq!(c.sink().inner().events().len(), events_before);
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use crate::entities::{Project, Section};
+    use crate::test_support::*;
+
+    fn controller() -> (Controller<MemSink>, ProjectId, SectionId) {
+        let project = Project::new("Website", ts(1)).unwrap();
+        let project_id = project.id;
+        let section = Section::new(project_id, "Copy", 0).unwrap();
+        let section_id = section.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: vec![section],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, project_id, section_id)
+    }
+
+    fn names(controller: &Controller<MemSink>) -> Vec<String> {
+        controller
+            .folders()
+            .iter()
+            .map(|folder| folder.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn folders_are_created_in_order_and_reject_duplicate_names() {
+        let (mut controller, _, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Side Projects".into(),
+            })
+            .unwrap();
+        assert_eq!(names(&controller), ["Work", "Side Projects"]);
+        assert_eq!(controller.folders()[1].position, 1);
+
+        assert!(matches!(
+            controller.dispatch(Command::CreateFolder {
+                name: "work".into()
+            }),
+            Err(DomainError::DuplicateName { entity: "folder" })
+        ));
+        assert!(matches!(
+            controller.dispatch(Command::CreateFolder { name: "  ".into() }),
+            Err(DomainError::EmptyName)
+        ));
+    }
+
+    #[test]
+    fn create_folder_undoes_and_redoes() {
+        let (mut controller, _, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let id = controller.folders()[0].id;
+        assert_eq!(controller.undo().unwrap().label, "create folder");
+        assert_eq!(controller.folders(), [] as [Folder; 0]);
+        controller.redo().unwrap();
+        assert_eq!(controller.folders()[0].id, id);
+    }
+
+    #[test]
+    fn move_folder_reorders_densely_and_undo_restores_the_old_order() {
+        let (mut controller, _, _) = controller();
+        for name in ["Work", "Personal", "Later"] {
+            controller
+                .dispatch(Command::CreateFolder { name: name.into() })
+                .unwrap();
+        }
+        let later = controller.folders()[2].id;
+        controller
+            .dispatch(Command::MoveFolder {
+                id: later,
+                position: 0,
+            })
+            .unwrap();
+        assert_eq!(names(&controller), ["Later", "Work", "Personal"]);
+        assert_eq!(
+            controller
+                .folders()
+                .iter()
+                .map(|folder| folder.position)
+                .collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+
+        controller.undo().unwrap();
+        assert_eq!(names(&controller), ["Work", "Personal", "Later"]);
+    }
+
+    #[test]
+    fn rename_folder_rejects_duplicates_and_undoes() {
+        let (mut controller, _, _) = controller();
+        for name in ["Work", "Personal"] {
+            controller
+                .dispatch(Command::CreateFolder { name: name.into() })
+                .unwrap();
+        }
+        let work = controller.folders()[0].id;
+        assert!(matches!(
+            controller.dispatch(Command::RenameFolder {
+                id: work,
+                name: "personal".into()
+            }),
+            Err(DomainError::DuplicateName { entity: "folder" })
+        ));
+        controller
+            .dispatch(Command::RenameFolder {
+                id: work,
+                name: "Clients".into(),
+            })
+            .unwrap();
+        assert_eq!(names(&controller), ["Clients", "Personal"]);
+        controller.undo().unwrap();
+        assert_eq!(names(&controller), ["Work", "Personal"]);
+    }
+
+    #[test]
+    fn deleting_a_folder_unfiles_projects_and_undo_restores_them() {
+        let (mut controller, project, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project,
+                folder: Some(folder),
+            })
+            .unwrap();
+        assert_eq!(controller.project_folder(project), Some(folder));
+
+        controller.dispatch(Command::DeleteFolder(folder)).unwrap();
+        assert_eq!(controller.folders(), [] as [Folder; 0]);
+        assert_eq!(controller.project_folder(project), None);
+        assert_eq!(controller.projects.len(), 1, "the project survives");
+
+        controller.undo().unwrap();
+        assert_eq!(controller.folders().len(), 1);
+        assert_eq!(controller.project_folder(project), Some(folder));
+    }
+
+    #[test]
+    fn projects_file_and_unfile_with_undo() {
+        let (mut controller, project, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project,
+                folder: Some(folder),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project,
+                folder: None,
+            })
+            .unwrap();
+        assert_eq!(controller.project_folder(project), None);
+        controller.undo().unwrap();
+        assert_eq!(controller.project_folder(project), Some(folder));
+        assert!(matches!(
+            controller.dispatch(Command::SetProjectFolder {
+                project,
+                folder: Some(FolderId::new())
+            }),
+            Err(DomainError::FolderNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn icons_set_and_clear_on_every_target_with_undo() {
+        let (mut controller, project, section) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        let targets = [
+            IconTarget::Folder(folder),
+            IconTarget::Project(project),
+            IconTarget::Section(section),
+        ];
+        for target in targets {
+            controller
+                .dispatch(Command::SetIcon {
+                    target,
+                    icon: Some("tabler:book".into()),
+                })
+                .unwrap();
+            let stored = match target {
+                IconTarget::Folder(id) => controller
+                    .folders()
+                    .iter()
+                    .find(|folder| folder.id == id)
+                    .and_then(|folder| folder.icon.clone()),
+                IconTarget::Project(id) => controller.project_icon(id).map(str::to_owned),
+                IconTarget::Section(id) => controller.section_icon(id).map(str::to_owned),
+            };
+            assert_eq!(stored.as_deref(), Some("tabler:book"));
+        }
+
+        controller.undo().unwrap();
+        assert_eq!(controller.section_icon(section), None);
+        controller.redo().unwrap();
+        assert_eq!(controller.section_icon(section), Some("tabler:book"));
+
+        assert!(matches!(
+            controller.dispatch(Command::SetIcon {
+                target: IconTarget::Project(project),
+                icon: Some("home".into())
+            }),
+            Err(DomainError::InvalidIcon { .. })
+        ));
+    }
+
+    #[test]
+    fn existing_entity_commands_still_record_no_undo_entry() {
+        let (mut controller, _, _) = controller();
+        controller
+            .dispatch(Command::CreateProject {
+                name: "Second".into(),
+            })
+            .unwrap();
+        assert!(matches!(controller.undo(), Err(DomainError::NothingToUndo)));
     }
 }

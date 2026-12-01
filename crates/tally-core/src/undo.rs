@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use ulid::{DecodeError, Ulid};
 
 use crate::day::{Block, BlockId, HeldId, HeldItem};
+use crate::entities::{Folder, FolderId, IconTarget, ProjectId};
 use crate::ids::{TaskId, next_ulid};
 use crate::task::Task;
 use crate::time::Timestamp;
@@ -139,6 +140,24 @@ pub enum UndoOp {
         key: String,
         /// Prior value, or [`None`] to forget the key.
         value: Option<String>,
+    },
+    /// Writes the folder, creating it when it does not exist.
+    RestoreFolder(Box<Folder>),
+    /// Deletes the folder row; its projects are unfiled by the same write.
+    DeleteFolder(FolderId),
+    /// Files `project` into `folder`, or unfiles it when `folder` is [`None`].
+    SetProjectFolder {
+        /// Project being filed.
+        project: ProjectId,
+        /// Destination folder, or [`None`] to unfile.
+        folder: Option<FolderId>,
+    },
+    /// Sets or clears the icon on one entity.
+    SetIcon {
+        /// Entity whose icon changes.
+        target: IconTarget,
+        /// Icon value, or [`None`] to clear it.
+        icon: Option<String>,
     },
 }
 

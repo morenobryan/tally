@@ -7,9 +7,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
-    UniformListScrollHandle, Window, WindowControlArea, div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
+    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy,
+    Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea, div, prelude::*,
+    px, uniform_list,
 };
 use tally_core::{
     Command, DomainError, LocalDate, ProjectId, TaskId, TaskSink, default_chase_date,
@@ -20,17 +21,18 @@ use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::ui::day::day_screen;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
+use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
 use crate::ui::theme::{
     GUTTER, ROW_HEIGHT, TITLE_STRIP, Theme, label, long_date, meta, screen_title,
 };
 use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
-    DayAction, DayKey, DelegatePickerKey, FocusKey, ManagementAction, ManagementCreated,
-    ManagementKey, ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel,
-    TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for,
-    day_key_for, focus_key_for, management_text, overview_key_for, route_triage_key,
-    waiting_key_for,
+    DayAction, DayKey, DelegatePickerKey, FocusKey, HeadingRow, ManagementAction,
+    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey,
+    SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
+    ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for, management_text,
+    overview_key_for, route_triage_key, waiting_key_for,
 };
 
 /// The project whose view is showing, named in the header.
@@ -56,6 +58,9 @@ pub(crate) struct TaskListView {
     focus_scroll: ScrollHandle,
     waiting_scroll: ScrollHandle,
     search_focused: bool,
+    composer: TextFieldState,
+    composer_focused: bool,
+    shortcuts_open: bool,
     notice: Option<String>,
 }
 
@@ -74,6 +79,7 @@ impl TaskListView {
             // keep undo gated as if a text field still had focus.
             if app.read(cx).mode != AppMode::List {
                 view.search_focused = false;
+                view.composer_focused = false;
             }
             view.reveal_selection(cx);
             cx.notify();
@@ -93,6 +99,9 @@ impl TaskListView {
             focus_scroll: ScrollHandle::default(),
             waiting_scroll: ScrollHandle::default(),
             search_focused: false,
+            composer: TextFieldState::default(),
+            composer_focused: false,
+            shortcuts_open: false,
             notice: None,
         };
         view.reveal_selection(cx);
@@ -108,7 +117,8 @@ impl TaskListView {
         let app = self.app.read(cx);
         // The search field is only rendered by the list screen, so its focus
         // flag must not gate undo from Day or triage.
-        (self.search_focused && app.mode == AppMode::List) || app.app_text_editor_open()
+        ((self.search_focused || self.composer_focused) && app.mode == AppMode::List)
+            || app.app_text_editor_open()
     }
 
     /// Returns which undo/redo actions this window should expose right now.
@@ -128,6 +138,10 @@ impl TaskListView {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the key table is one readable routing decision"
+    )]
     fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -138,12 +152,24 @@ impl TaskListView {
         // stop dispatch before this handler runs, so their notice survives.
         self.clear_app_notice(cx);
         let keystroke = &event.keystroke;
+        if self.shortcuts_open {
+            if keystroke.key == "escape" || keystroke.key_char.as_deref() == Some("?") {
+                cx.stop_propagation();
+                self.shortcuts_open = false;
+                cx.notify();
+            }
+            return;
+        }
         if self.app.read(cx).management.is_open() {
             cx.stop_propagation();
             self.on_management_key(event, cx);
             return;
         }
         let mode = self.app.read(cx).mode;
+        if self.composer_focused && mode == AppMode::List {
+            self.on_composer_key(event, window, cx);
+            return;
+        }
         if keystroke.modifiers.platform {
             if mode == AppMode::List && keystroke.key.eq_ignore_ascii_case("k") {
                 self.apply(ViewKey::CmdK, window, cx);
@@ -194,6 +220,17 @@ impl TaskListView {
             return;
         }
 
+        if keystroke.key_char.as_deref() == Some("?") && !self.search_focused {
+            cx.stop_propagation();
+            self.shortcuts_open = true;
+            cx.notify();
+            return;
+        }
+        if keystroke.key == "n" && !self.search_focused {
+            cx.stop_propagation();
+            self.focus_composer(window, cx);
+            return;
+        }
         let key = match keystroke.key.as_str() {
             "up" => Some(ViewKey::Up),
             "down" => Some(ViewKey::Down),
@@ -220,6 +257,10 @@ impl TaskListView {
 
     /// Sends one key to the management panel, or edits its name input.
     fn on_management_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        if self.app.read(cx).management.icon_picker.is_some() {
+            self.on_icon_picker_key(event, cx);
+            return;
+        }
         let keystroke = &event.keystroke;
         // Modified keystrokes belong to the system or the app menu, not to the
         // name field. Without this, Cmd+V appended "v" instead of pasting.
@@ -265,6 +306,200 @@ impl TaskListView {
         }
     }
 
+    /// Drives the icon picker: type, arrows, Enter, Escape.
+    fn on_icon_picker_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let (query, category, target, selected) = {
+            let app = self.app.read(cx);
+            let Some(picker) = app.management.icon_picker.as_ref() else {
+                return;
+            };
+            (
+                picker.query.clone(),
+                picker.category.clone(),
+                picker.target,
+                picker.selected,
+            )
+        };
+        let results =
+            crate::ui::icons::search(&query, category.as_deref(), crate::ui::icons::PICKER_LIMIT);
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.edit_management(cx, ManagementViewModel::close_icon_picker);
+            }
+            "enter" => {
+                if let Some(icon) = results.get(selected.min(results.len().saturating_sub(1))) {
+                    let slug = format!("tabler:{}", icon.name);
+                    self.edit_management(cx, |panel| panel.remember_icon(&slug));
+                    self.edit_management(cx, ManagementViewModel::close_icon_picker);
+                    self.manage_edit(
+                        ManagementEdit::SetIcon {
+                            target,
+                            icon: Some(slug),
+                        },
+                        cx,
+                    );
+                }
+            }
+            "up" => {
+                self.edit_management(cx, |panel| {
+                    panel.icon_move(0, -1, 8, results.len());
+                });
+            }
+            "down" => {
+                self.edit_management(cx, |panel| {
+                    panel.icon_move(0, 1, 8, results.len());
+                });
+            }
+            "left" => {
+                self.edit_management(cx, |panel| {
+                    panel.icon_move(-1, 0, 8, results.len());
+                });
+            }
+            "right" => {
+                self.edit_management(cx, |panel| {
+                    panel.icon_move(1, 0, 8, results.len());
+                });
+            }
+            "backspace" => {
+                self.edit_management(cx, ManagementViewModel::icon_query_backspace);
+            }
+            _ => {
+                if let Some(text) = keystroke.key_char.as_deref()
+                    && !keystroke.modifiers.platform
+                    && !keystroke.modifiers.control
+                {
+                    for ch in text.chars().filter(|ch| !ch.is_control()) {
+                        self.edit_management(cx, |panel| panel.icon_query_char(ch));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens or closes the keyboard reference.
+    pub(crate) fn toggle_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
+        self.shortcuts_open = !self.shortcuts_open;
+        cx.notify();
+    }
+
+    /// Appends the reference over a screen when it is open.
+    fn with_shortcuts(
+        &self,
+        root: gpui::Stateful<gpui::Div>,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if !self.shortcuts_open {
+            return root;
+        }
+        let entity = cx.entity();
+        root.child(crate::ui::shortcuts::sheet(theme, move |cx| {
+            entity.update(cx, |this, cx| {
+                this.shortcuts_open = false;
+                cx.notify();
+            });
+        }))
+    }
+
+    /// Borrows the composer's state for the shared field element.
+    pub(crate) const fn composer_state(&self) -> &TextFieldState {
+        &self.composer
+    }
+
+    /// Focuses the inline composer and keeps the list's focus handle.
+    pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.composer_focused = true;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    /// Files the composer's text through the capture grammar and stays ready.
+    pub(crate) fn submit_composer(&mut self, cx: &mut Context<'_, Self>) {
+        if self.composer.is_idle() {
+            return;
+        }
+        let text = self.composer.text.clone();
+        let result = self.app.update(cx, |app, cx| app.capture(&text, cx));
+        self.composer.clear();
+        self.notice = result.err();
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Handles editing keys while the composer owns the keyboard.
+    fn on_composer_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        let extend = keystroke.modifiers.shift;
+        if keystroke.modifiers.platform {
+            match keystroke.key.as_str() {
+                "a" => {
+                    cx.stop_propagation();
+                    self.composer.select_all();
+                    cx.notify();
+                }
+                "v" => {
+                    cx.stop_propagation();
+                    if !event.is_held
+                        && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    {
+                        self.composer.replace_committed(None, &text);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        match keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                self.composer.clear();
+                self.composer_focused = false;
+                cx.notify();
+            }
+            "enter" => {
+                cx.stop_propagation();
+                if !event.is_held && !native_key_is_repeat() {
+                    self.submit_composer(cx);
+                }
+            }
+            "backspace" => {
+                cx.stop_propagation();
+                if self.composer.marked.is_none() {
+                    self.composer.backspace();
+                    cx.notify();
+                }
+            }
+            "left" => {
+                cx.stop_propagation();
+                self.composer.move_left(extend);
+                cx.notify();
+            }
+            "right" => {
+                cx.stop_propagation();
+                self.composer.move_right(extend);
+                cx.notify();
+            }
+            "home" => {
+                cx.stop_propagation();
+                self.composer.selection = 0..0;
+                cx.notify();
+            }
+            "end" => {
+                cx.stop_propagation();
+                self.composer.move_to_end();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     fn apply_management(&mut self, key: ManagementKey, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
         let action = self.app.update(cx, |app, _| {
@@ -297,7 +532,8 @@ impl TaskListView {
                 }
                 ManagementAction::Created(_)
                 | ManagementAction::Closed
-                | ManagementAction::Cancelled => {
+                | ManagementAction::Cancelled
+                | ManagementAction::Changed => {
                     app.view_model.refresh(controller, controller.now());
                 }
             }
@@ -894,6 +1130,71 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Returns the icon picker's current target, if one is open.
+    pub(crate) fn icon_target(&self, cx: &Context<'_, Self>) -> Option<tally_core::IconTarget> {
+        self.app
+            .read(cx)
+            .management
+            .icon_picker
+            .as_ref()
+            .map(|picker| picker.target)
+    }
+
+    /// Applies one change to the management panel's own state.
+    #[allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "the context is forwarded to Entity::update, which needs the mutable app"
+    )]
+    pub(crate) fn edit_management(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        edit: impl FnOnce(&mut crate::view_model::ManagementViewModel),
+    ) {
+        self.app.update(cx, |app, _| edit(&mut app.management));
+        cx.notify();
+    }
+
+    /// Opens the management panel on the folder tab.
+    pub(crate) fn open_folders(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_app_notice(cx);
+        self.app.update(cx, |app, _| app.management.open_folders());
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Dispatches a management mutation and rebuilds the cached screens.
+    pub(crate) fn manage_edit(&mut self, edit: ManagementEdit, cx: &mut Context<'_, Self>) {
+        let result = self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_mut() else {
+                return Err("Tally is quitting".to_owned());
+            };
+            let command = match edit {
+                ManagementEdit::SetIcon { target, icon } => Command::SetIcon { target, icon },
+                ManagementEdit::FileProject { project, folder } => {
+                    Command::SetProjectFolder { project, folder }
+                }
+                ManagementEdit::MoveFolder { id, position } => Command::MoveFolder { id, position },
+                ManagementEdit::DeleteFolder(id) => Command::DeleteFolder(id),
+            };
+            match controller.dispatch(command) {
+                Ok(_) => {
+                    app.refresh_rows();
+                    app.management.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    app.management.error = Some(message.clone());
+                    Err(message)
+                }
+            }
+        });
+        if result.is_err() {
+            self.notice = None;
+        }
+        cx.notify();
+    }
+
     /// Opens the management panel on the people tab.
     pub(crate) fn open_people(&mut self, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
@@ -965,8 +1266,9 @@ impl TaskListView {
             .selected
             .and_then(|id| view_model.rows.iter().position(|row| *row == id))
         {
+            let visual = view_model.visual_index(index);
             self.scroll_handle
-                .scroll_to_item(index, ScrollStrategy::Center);
+                .scroll_to_item(visual, ScrollStrategy::Center);
         }
     }
 }
@@ -990,10 +1292,11 @@ impl Render for TaskListView {
         let theme = app.theme_mode.resolve(window.appearance());
         let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
-            return self.render_triage(app, theme, cx, can_undo, can_redo);
+            let root = self.render_triage(app, theme, cx, can_undo, can_redo);
+            return self.with_shortcuts(root, theme, cx);
         }
         if let Some(screen) = self.render_mode_screen(theme, cx, can_undo, can_redo) {
-            return screen;
+            return self.with_shortcuts(screen, theme, cx);
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
@@ -1032,7 +1335,8 @@ impl Render for TaskListView {
                         .child(content),
                 )
                 .child(drag_strip());
-            return undo_actions(root, can_undo, can_redo, cx);
+            let root = undo_actions(root, can_undo, can_redo, cx);
+            return self.with_shortcuts(root, theme, cx);
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
@@ -1046,6 +1350,7 @@ impl Render for TaskListView {
             today: app.last_date,
             view_model: &app.view_model,
             search_focused: self.search_focused,
+            composer_focused: self.composer_focused,
             project_header: project_header.as_ref(),
             overlays: ListOverlays {
                 notice,
@@ -1077,7 +1382,7 @@ impl Render for TaskListView {
         if let Some(modal) = management {
             root = root.child(modal);
         }
-        root
+        self.with_shortcuts(root, theme, cx)
     }
 }
 
@@ -1212,6 +1517,52 @@ fn delegate_picker_element<S: TaskSink>(
     )
 }
 
+/// The inline "New task…" row: a real field with caret, selection, and IME.
+fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> impl IntoElement {
+    let click_entity = entity.clone();
+    div()
+        .id("task-composer")
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .mx(px(GUTTER))
+        .mb(px(6.0))
+        .pb(px(8.0))
+        .border_b_1()
+        .border_color(if focused { theme.accent } else { theme.border })
+        .cursor_text()
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            click_entity.update(cx, |this, cx| this.focus_composer(window, cx));
+        })
+        .child(div().text_size(px(15.0)).text_color(theme.faint).child("+"))
+        .child(TextField {
+            view: entity,
+            placeholder: "New task…".into(),
+            theme,
+            state: TaskListView::composer_state,
+        })
+}
+
+/// The header's visible create action; focuses the composer.
+fn new_task_button(theme: Theme, entity: Entity<TaskListView>) -> impl IntoElement {
+    div()
+        .id("new-task")
+        .px(px(9.0))
+        .py(px(3.0))
+        .rounded(px(999.0))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(11.5))
+        .text_color(theme.text)
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .active(move |this| this.bg(theme.pressed))
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.focus_composer(window, cx));
+        })
+        .child("+ New task")
+}
+
 /// A transparent strip over the top of the window that drags it, like a title
 /// bar without the bar.
 fn drag_strip() -> impl IntoElement {
@@ -1230,6 +1581,7 @@ struct ListPanel<'a> {
     today: LocalDate,
     view_model: &'a TaskListViewModel,
     search_focused: bool,
+    composer_focused: bool,
     project_header: Option<&'a ProjectHeader>,
     overlays: ListOverlays<'a>,
     scroll_handle: UniformListScrollHandle,
@@ -1242,6 +1594,7 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
         today,
         view_model,
         search_focused,
+        composer_focused,
         project_header,
         overlays,
         scroll_handle,
@@ -1252,8 +1605,19 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
         delegate_picker,
     } = overlays;
     let rows = Rc::clone(&view_model.display_rows);
-    let count = rows.len();
     let selected = view_model.selected;
+    let slots: Rc<Vec<Slot>> = {
+        let mut slots = Vec::with_capacity(rows.len() + view_model.headings.len());
+        let mut headings = view_model.headings.iter().peekable();
+        for (index, _) in rows.iter().enumerate() {
+            while let Some(heading) = headings.next_if(|heading| heading.at == index) {
+                slots.push(Slot::Heading(heading.clone()));
+            }
+            slots.push(Slot::Task(index));
+        }
+        Rc::new(slots)
+    };
+    let count = slots.len();
     let query = view_model.query.clone();
     let mut main = div()
         .flex()
@@ -1270,7 +1634,8 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
             project_header,
             entity.clone(),
         ))
-        .child(search_bar(theme, &query, search_focused));
+        .child(search_bar(theme, &query, search_focused))
+        .child(composer_row(theme, entity.clone(), composer_focused));
     if let Some(picker) = delegate_picker {
         main = main.child(picker);
     }
@@ -1282,19 +1647,27 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
     } else {
         main = main.child(
             uniform_list("task-rows", count, move |range, _, _| {
-                let start = range.start;
-                rows.get(range)
+                slots
+                    .get(range)
                     .unwrap_or_default()
                     .iter()
-                    .enumerate()
-                    .map(|(offset, row)| {
-                        row_element(
-                            row,
-                            start + offset,
-                            selected == Some(row.id),
-                            theme,
-                            entity.clone(),
-                        )
+                    .map(|slot| match slot {
+                        Slot::Heading(heading) => {
+                            heading_element(theme, heading, &entity).into_any_element()
+                        }
+                        Slot::Task(index) => rows.get(*index).map_or_else(
+                            || div().into_any_element(),
+                            |row| {
+                                row_element(
+                                    row,
+                                    *index,
+                                    selected == Some(row.id),
+                                    theme,
+                                    entity.clone(),
+                                )
+                                .into_any_element()
+                            },
+                        ),
                     })
                     .collect::<Vec<_>>()
             })
@@ -1303,6 +1676,57 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
         );
     }
     main.child(footer(theme))
+}
+
+/// One visual row of the list: a task or a section heading.
+enum Slot {
+    Heading(HeadingRow),
+    Task(usize),
+}
+
+/// A section heading: icon, name, and a hairline baseline.
+///
+/// Clicking the heading opens the icon picker for that section.
+fn heading_element(
+    theme: Theme,
+    heading: &HeadingRow,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let section = heading.section;
+    let entity = entity.clone();
+    div()
+        .id(gpui::SharedString::from(format!(
+            "section-heading-{section}"
+        )))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(ROW_HEIGHT))
+        .pl(px(14.0))
+        .pr(px(GUTTER))
+        .border_b_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .active(move |this| this.bg(theme.pressed))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| {
+                this.edit_management(cx, |panel| {
+                    panel.open_icon_picker(tally_core::IconTarget::Section(section));
+                });
+            });
+        })
+        .child(heading.icon.as_deref().map_or_else(
+            || div().w(px(14.0)).into_any_element(),
+            |stored| crate::ui::icons::icon(stored, 14.0, theme.muted),
+        ))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted)
+                .child(heading.name.to_uppercase()),
+        )
 }
 
 /// Renders one task row. Clicking it selects it; keys still do the work.
@@ -1467,6 +1891,7 @@ fn header(
                 .gap(px(18.0))
                 .flex_shrink_0()
                 .child(meta(theme, summary))
+                .child(new_task_button(theme, entity.clone()))
                 .child(wip_meter(theme, wip, entity)),
         )
 }
@@ -1615,7 +2040,10 @@ fn empty_state(theme: Theme, searching: bool) -> impl IntoElement {
             "Try a shorter search, or clear it with esc.",
         )
     } else {
-        ("Nothing open", "Capture something and it will appear here.")
+        (
+            "Nothing open",
+            "Press ⌥Space anywhere, or type a task below.",
+        )
     };
     div()
         .flex_1()
@@ -1670,5 +2098,133 @@ mod tests {
         assert!(tab_should_toggle(false, false));
         assert!(!tab_should_toggle(true, false));
         assert!(!tab_should_toggle(false, true));
+    }
+}
+
+/// A mutation requested by the management panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ManagementEdit {
+    /// Set or clear an icon.
+    SetIcon {
+        /// Entity receiving the icon.
+        target: tally_core::IconTarget,
+        /// Icon value, or [`None`] to clear.
+        icon: Option<String>,
+    },
+    /// File a project into a folder, or unfile it.
+    FileProject {
+        /// Project being filed.
+        project: tally_core::ProjectId,
+        /// Destination folder, or [`None`].
+        folder: Option<tally_core::FolderId>,
+    },
+    /// Move a folder to a zero-based position.
+    MoveFolder {
+        /// Folder being moved.
+        id: tally_core::FolderId,
+        /// Destination index.
+        position: u32,
+    },
+    /// Delete a folder; its projects become unfiled.
+    DeleteFolder(tally_core::FolderId),
+}
+
+impl TextFieldHost for TaskListView {
+    fn text_field_state(&self) -> &TextFieldState {
+        &self.composer
+    }
+
+    fn text_field_state_mut(&mut self) -> &mut TextFieldState {
+        &mut self.composer
+    }
+
+    fn field_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn field_is_active(&self) -> bool {
+        self.composer_focused
+    }
+}
+
+impl EntityInputHandler for TaskListView {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<String> {
+        let state = self.text_field_state();
+        *adjusted_range = Some(text_field::selected_range(state).range);
+        Some(text_field::text_in_range(state, range_utf16))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<UTF16Selection> {
+        Some(text_field::selected_range(self.text_field_state()))
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        text_field::marked_range(self.text_field_state())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.text_field_state_mut().marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
+        self.text_field_state_mut()
+            .replace_committed(range, new_text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
+        self.text_field_state_mut()
+            .replace_marked(range, new_text, new_selected_range_utf16);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        _element_bounds: gpui::Bounds<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+    ) -> Option<usize> {
+        None
     }
 }

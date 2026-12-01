@@ -5887,6 +5887,7 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "jiff",
+ "serde_json",
  "tally-core",
  "tally-platform",
  "tally-store",

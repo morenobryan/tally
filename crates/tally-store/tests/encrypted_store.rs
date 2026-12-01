@@ -1331,24 +1331,24 @@ fn unwritable_location_is_a_clean_error() {
 }
 
 #[test]
-fn fresh_database_gets_schema_version_five() {
+fn fresh_database_gets_schema_version_six() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[4u8; 32]).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
              AND name IN ('tasks', 'events', 'projects', 'sections', 'persons', 'settings', \
-             'blocks', 'day_templates', 'held_items', 'undo_log')",
+             'blocks', 'day_templates', 'held_items', 'undo_log', 'folders')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 10);
+    assert_eq!(tables, 11);
     let undo_columns: i64 = conn
         .query_row(
             "SELECT count(*) FROM pragma_table_info('undo_log') \
@@ -1411,7 +1411,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -1427,7 +1427,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 5
+            supported: 6
         })
     ));
 }
@@ -1602,7 +1602,7 @@ fn debug_output_never_contains_the_database_key() {
 }
 
 #[test]
-fn v0_database_migrates_to_v5_without_losing_rows() {
+fn v0_database_migrates_to_v6_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v0_fixture(&path);
@@ -1634,14 +1634,14 @@ fn v0_database_migrates_to_v5_without_losing_rows() {
     };
     assert_eq!(store.all().unwrap(), vec![expected]);
     assert_eq!(store.events().unwrap().len(), 1);
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     drop(store);
     assert_eq!(
         TaskStore::open(&path, &[4u8; 32])
             .unwrap()
             .schema_version()
             .unwrap(),
-        5
+        6
     );
 }
 
@@ -1825,7 +1825,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     for task in store.all().unwrap() {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
@@ -1850,7 +1850,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     // Reopening must not migrate again, duplicate anything, or lose rows.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.schema_version().unwrap(), 6);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_projects().unwrap(), vec![project]);
@@ -2046,7 +2046,7 @@ fn person_and_project_updates_are_visible_immediately() {
 }
 
 #[test]
-fn v2_fixture_migrates_to_v5_without_losing_rows() {
+fn v2_fixture_migrates_to_v6_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v2_fixture(&path);
@@ -2381,7 +2381,7 @@ fn v2_fixture_migrates_to_v5_without_losing_rows() {
         updated_at: "2026-01-06T12:05:00Z".parse().unwrap(),
     };
 
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
     assert_eq!(store.all_blocks().unwrap(), Vec::new());
@@ -2465,7 +2465,7 @@ fn v2_fixture_migrates_to_v5_without_losing_rows() {
 
     // Reopening must not migrate again or change any row.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.schema_version().unwrap(), 6);
     assert_eq!(reopened.all().unwrap(), expected_after);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap(), vec![block.clone()]);
@@ -2647,13 +2647,15 @@ fn event_of(id: &str, task_id: Option<&str>, kind: EventKind, at: &str) -> Event
 }
 
 #[test]
-fn v4_fixture_migrates_to_v5_without_losing_rows() {
+fn v4_fixture_migrates_to_v6_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v4_fixture(&path);
 
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
+    assert_eq!(store.all_folders().unwrap(), [] as [tally_core::Folder; 0]);
+    store.project_meta().unwrap();
 
     let expected_tasks = vec![
         Task {
@@ -2756,7 +2758,7 @@ fn v4_fixture_migrates_to_v5_without_losing_rows() {
 
     // Reopening is a no-op: the version is already current and no row changes.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.schema_version().unwrap(), 6);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_persons().unwrap(), vec![expected_person]);
@@ -2829,13 +2831,15 @@ fn v4_legacy_waiting_restore_task_normalizes_on_undo_and_redo() {
 }
 
 #[test]
-fn v3_fixture_migrates_to_v5_without_losing_rows() {
+fn v3_fixture_migrates_to_v6_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v3_fixture(&path);
 
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
+    assert_eq!(store.all_folders().unwrap(), [] as [tally_core::Folder; 0]);
+    store.project_meta().unwrap();
 
     let expected_tasks = vec![
         Task {
@@ -3508,7 +3512,7 @@ fn v3_fixture_migrates_to_v5_without_losing_rows() {
 
     // Reopening must not migrate again, rewrite rows, or disturb the journal.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.schema_version().unwrap(), 6);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(
@@ -3548,7 +3552,7 @@ fn v3_fixture_migrates_to_v5_without_losing_rows() {
 
     // A second reopen is still a no-op migration.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.schema_version().unwrap(), 6);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap().len(), 2);
@@ -4162,7 +4166,7 @@ fn read_only_open_refuses_a_newer_schema_without_migrating() {
         TaskStore::open_readonly(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 999,
-            supported: 5
+            supported: 6
         })
     ));
     // The refused open must not have migrated or downgraded the file.
@@ -4209,7 +4213,7 @@ fn read_only_open_refuses_an_older_schema_without_migrating() {
         TaskStore::open_readonly(&path, &key),
         Err(StoreError::SchemaTooOld {
             found: 4,
-            supported: 5
+            supported: 6
         })
     ));
     let conn = rusqlite::Connection::open(&path).unwrap();

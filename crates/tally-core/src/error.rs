@@ -40,6 +40,13 @@ pub enum DomainError {
     #[error("project and section names cannot contain spaces")]
     NameContainsWhitespace,
 
+    /// An icon reference was not `tabler:<slug>`.
+    #[error("\"{icon}\" is not a tabler:<slug> icon")]
+    InvalidIcon {
+        /// The rejected value.
+        icon: String,
+    },
+
     /// An action was attempted in a state that does not allow it.
     #[error("cannot {action} a task in the {state:?} state")]
     InvalidTransition {
@@ -109,6 +116,10 @@ pub enum DomainError {
     /// A command named a project the controller does not know.
     #[error("no project with id {0}")]
     ProjectNotFound(crate::entities::ProjectId),
+
+    /// A command named a folder the controller does not know.
+    #[error("no folder with id {0}")]
+    FolderNotFound(crate::entities::FolderId),
 
     /// A command named a section the controller does not know.
     #[error("no section with id {0}")]

@@ -271,7 +271,11 @@ fn section_name_taken(
 /// constraint violation that slips past that check. SQLite reports the indexed
 /// columns (`projects.name_folded`, `sections.project_id,
 /// sections.name_folded`), not the index name.
-fn write_error(error: rusqlite::Error, entity: &'static str, columns: &str) -> StoreError {
+pub(crate) fn write_error(
+    error: rusqlite::Error,
+    entity: &'static str,
+    columns: &str,
+) -> StoreError {
     if let rusqlite::Error::SqliteFailure(failure, Some(message)) = &error
         && failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
         && message.contains(columns)
@@ -340,7 +344,7 @@ fn decode_section(raw: RawSection) -> Result<Section, StoreError> {
     })
 }
 
-fn decode_timestamp(
+pub(crate) fn decode_timestamp(
     value: Option<&str>,
     column: &'static str,
 ) -> Result<Option<Timestamp>, StoreError> {
@@ -349,11 +353,14 @@ fn decode_timestamp(
         .transpose()
 }
 
-fn decode_required_timestamp(value: &str, column: &'static str) -> Result<Timestamp, StoreError> {
+pub(crate) fn decode_required_timestamp(
+    value: &str,
+    column: &'static str,
+) -> Result<Timestamp, StoreError> {
     value.parse().map_err(|_| corrupt(column))
 }
 
-const fn corrupt(column: &'static str) -> StoreError {
+pub(crate) const fn corrupt(column: &'static str) -> StoreError {
     StoreError::Corrupt { column }
 }
 

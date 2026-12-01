@@ -5,7 +5,9 @@ use jiff::tz::TimeZone;
 use crate::capture::{NameResolver, Resolved};
 use crate::controller::{Controller, ControllerSeed};
 use crate::day::{Block, BlockId, HeldId, HeldItem, blocks_overlap};
-use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
+use crate::entities::{
+    Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, Section, SectionId,
+};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
@@ -90,6 +92,9 @@ pub struct MemSink {
     updated: Vec<Task>,
     projects: Vec<Project>,
     sections: Vec<Section>,
+    folders: Vec<Folder>,
+    project_folders: Vec<(ProjectId, Option<FolderId>)>,
+    icons: Vec<(IconTarget, Option<String>)>,
     persons: Vec<Person>,
     blocks: Vec<Block>,
     held: Vec<HeldItem>,
@@ -326,6 +331,76 @@ impl TaskSink for MemSink {
         Ok(())
     }
 
+    fn commit_folders(&mut self, folders: &[Folder], event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        for folder in folders {
+            if let Some(existing) = self.folders.iter_mut().find(|f| f.id == folder.id) {
+                *existing = folder.clone();
+            } else {
+                self.folders.push(folder.clone());
+            }
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn delete_folder(&mut self, id: FolderId, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.folders.retain(|folder| folder.id != id);
+        for (_, folder) in &mut self.project_folders {
+            if *folder == Some(id) {
+                *folder = None;
+            }
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn set_project_folder(
+        &mut self,
+        project: ProjectId,
+        folder: Option<FolderId>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        if let Some(existing) = self
+            .project_folders
+            .iter_mut()
+            .find(|(id, _)| *id == project)
+        {
+            existing.1 = folder;
+        } else {
+            self.project_folders.push((project, folder));
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn set_icon(
+        &mut self,
+        target: IconTarget,
+        icon: Option<&str>,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        let value = icon.map(str::to_owned);
+        if let Some(existing) = self.icons.iter_mut().find(|(id, _)| *id == target) {
+            existing.1 = value;
+        } else {
+            self.icons.push((target, value));
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
         if let Some(error) = self.take_entity_failure() {
             return Err(error);
@@ -526,6 +601,10 @@ impl TaskSink for MemSink {
 /// Block restores skip the per-row overlap check, like the store, but the final
 /// layout must not overlap; `DeleteBlock` refuses a populated block exactly as
 /// the store does.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the store applies phases in one place; the memory double mirrors that shape"
+)]
 fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     for op in ops {
         if let UndoOp::RestoreBlock(block) = op {
@@ -562,6 +641,45 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
                 *slot = item.clone();
             } else {
                 sink.held.push(item.clone());
+            }
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreFolder(folder) = op {
+            if let Some(slot) = sink.folders.iter_mut().find(|other| other.id == folder.id) {
+                *slot = folder.as_ref().clone();
+            } else {
+                sink.folders.push(folder.as_ref().clone());
+            }
+        }
+    }
+    for op in ops {
+        if let UndoOp::SetProjectFolder { project, folder } = op {
+            if let Some(existing) = sink
+                .project_folders
+                .iter_mut()
+                .find(|(id, _)| id == project)
+            {
+                existing.1 = *folder;
+            } else {
+                sink.project_folders.push((*project, *folder));
+            }
+        }
+        if let UndoOp::SetIcon { target, icon } = op {
+            if let Some(existing) = sink.icons.iter_mut().find(|(id, _)| id == target) {
+                existing.1.clone_from(icon);
+            } else {
+                sink.icons.push((*target, icon.clone()));
+            }
+        }
+    }
+    for op in ops {
+        if let UndoOp::DeleteFolder(id) = op {
+            sink.folders.retain(|folder| folder.id != *id);
+            for (_, folder) in &mut sink.project_folders {
+                if *folder == Some(*id) {
+                    *folder = None;
+                }
             }
         }
     }
