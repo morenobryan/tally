@@ -5,10 +5,12 @@
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
+use jiff::ToSpan as _;
 use tally_core::{
     Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
     HeldId, HeldResolution, LocalDate, PersonId, Priority, Project, ProjectId, ProposedAction,
     Query, Section, SectionId, State, SwapPreview, Task, TaskId, TaskSink, Timestamp, find_slot,
+    week_days, week_start as monday_of,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -1445,6 +1447,123 @@ impl Default for TriageViewModel {
     }
 }
 
+/// One day in the calendar week, with its cached counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CalendarDay {
+    /// The civil date this column shows.
+    pub(crate) date: LocalDate,
+    /// Blocks on the date.
+    pub(crate) block_count: u32,
+    /// Non-terminal tasks due on the date.
+    pub(crate) open_count: u32,
+    /// Whether this column is today.
+    pub(crate) is_today: bool,
+}
+
+/// The read-only calendar week and its selected day, without GUI types.
+///
+/// [`refresh`](Self::refresh) rebuilds the seven columns from controller
+/// queries once; rendering only reads the cached days. Weeks start on Monday
+/// and the selection is clamped inside the displayed week.
+#[derive(Debug)]
+pub(crate) struct CalendarViewModel {
+    /// Monday that starts the displayed week.
+    pub(crate) week_start: LocalDate,
+    /// Seven columns, Monday through Sunday, rebuilt by
+    /// [`refresh`](Self::refresh).
+    pub(crate) days: Vec<CalendarDay>,
+    selected: LocalDate,
+}
+
+impl Default for CalendarViewModel {
+    fn default() -> Self {
+        Self {
+            week_start: LocalDate::MIN,
+            days: Vec::new(),
+            selected: LocalDate::MIN,
+        }
+    }
+}
+
+impl CalendarViewModel {
+    /// Builds a calendar positioned on `today`'s week.
+    #[must_use]
+    pub(crate) fn new(today: LocalDate) -> Self {
+        Self {
+            week_start: monday_of(today),
+            days: Vec::new(),
+            selected: today,
+        }
+    }
+
+    /// Rebuilds the week's counts, keeping a selection inside the week.
+    ///
+    /// The first refresh positions an unopened calendar on `today`'s week and
+    /// selects today. Later refreshes keep the displayed week so a count change
+    /// does not move the person away from the week they are reading.
+    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+        let first = if self.week_start == LocalDate::MIN {
+            monday_of(today)
+        } else {
+            self.week_start
+        };
+        let last = first.saturating_add(6.days());
+        if self.selected < first || self.selected > last {
+            self.selected = if today >= first && today <= last {
+                today
+            } else {
+                first
+            };
+        }
+        self.week_start = first;
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: false,
+            ..Query::new(controller.now())
+        });
+        self.days = week_days(first)
+            .into_iter()
+            .map(|date| CalendarDay {
+                date,
+                block_count: count(controller.blocks(date).len()),
+                open_count: count(open.iter().filter(|task| task.due_on == Some(date)).count()),
+                is_today: date == today,
+            })
+            .collect();
+    }
+
+    /// Moves the displayed week by `delta` weeks, keeping the selected weekday.
+    ///
+    /// The new week's counts are filled by the next
+    /// [`refresh`](Self::refresh). An unopened calendar ignores the move.
+    pub(crate) fn move_week(&mut self, delta: i32) {
+        if self.week_start == LocalDate::MIN {
+            return;
+        }
+        let shift = i64::from(delta).saturating_mul(7);
+        self.week_start = self.week_start.saturating_add(shift.days());
+        self.selected = self.selected.saturating_add(shift.days());
+    }
+
+    /// Moves the selected day by `delta`, clamped to the displayed week.
+    pub(crate) fn move_day(&mut self, delta: i32) {
+        if self.week_start == LocalDate::MIN {
+            return;
+        }
+        let last = self.week_start.saturating_add(6.days());
+        self.selected = self
+            .selected
+            .saturating_add(i64::from(delta).days())
+            .clamp(self.week_start, last);
+    }
+
+    /// Returns the day the calendar cursor is on.
+    #[must_use]
+    pub(crate) const fn selected_date(&self) -> LocalDate {
+        self.selected
+    }
+}
+
 /// One keystroke the day view understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DayKey {
@@ -1753,9 +1872,43 @@ impl DayViewModel {
         }
     }
 
-    /// Rebuilds the proposal and cached timeline, preserving the selection.
+    /// Opens `date`, materialising its weekday template at most once.
+    ///
+    /// This is the only path that changes [`DayViewModel::date`] from the app.
+    /// The controller's empty-day rule leaves a date that already has a block
+    /// alone; an empty weekend template is a successful application that
+    /// creates nothing. Materialisation is journal-suppressed, so opening a
+    /// date never enables undo or evicts history.
+    ///
+    /// Returns `Ok(true)` when an empty date received its template (including
+    /// the empty weekend template), `Ok(false)` when it already had blocks, and
+    /// the notice to show when a block write failed partway.
+    pub(crate) fn open<S: TaskSink>(
+        &mut self,
+        date: LocalDate,
+        controller: &mut Controller<S>,
+    ) -> Result<bool, String> {
+        self.date = date;
+        let outcome = if controller.blocks(date).is_empty() {
+            controller.materialise_day(date).map(|_| true)
+        } else {
+            Ok(false)
+        };
+        self.refresh(controller);
+        outcome.map_err(|error| format!("could not create {date}'s template blocks: {error}"))
+    }
+
+    /// Rebuilds the proposal and cached timeline for the open date.
+    ///
+    /// An unopened view (its date is still [`LocalDate::MAX`]) follows today,
+    /// which keeps the pre-calendar call sites behaving as before. Once
+    /// [`open`](Self::open) has set a date, every refresh stays on that date.
     pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
-        let day = controller.today();
+        let day = if self.date == LocalDate::MAX {
+            controller.today()
+        } else {
+            self.date
+        };
         let proposal = controller.proposal(day);
         let blocks = controller.blocks(day);
         let previous = self.selected_block;
@@ -2453,7 +2606,7 @@ mod tests {
     use tally_core::{
         Block, BlockKind, Change, Clock, ControllerSeed, Event, Flexibility, HeldId, HeldItem,
         HeldResolution, Kind, LocalDate, Project, ProposedAction, Section, SinkError, State, Task,
-        TaskSink, WipCap,
+        TaskSink, WipCap, default_template,
     };
 
     /// A stable ULID for the first fixture task.
@@ -4831,6 +4984,173 @@ mod tests {
         task.kind = kind;
         task.estimate_min = Some(minutes);
         task
+    }
+
+    #[test]
+    fn opening_another_date_materialises_only_that_date_and_keeps_today() {
+        let today = date(2026, 11, 25);
+        let tomorrow = date(2026, 11, 26);
+        let saturday = date(2026, 11, 28);
+        let templates = vec![
+            (
+                jiff::civil::Weekday::Wednesday,
+                default_template(jiff::civil::Weekday::Wednesday),
+            ),
+            (
+                jiff::civil::Weekday::Thursday,
+                default_template(jiff::civil::Weekday::Thursday),
+            ),
+        ];
+        let task = active_day_task(FIRST, "future work", Kind::Deep, 30);
+        let task_id = task.id;
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: vec![task.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::seeded(vec![task], Vec::new()),
+            Box::new(FixedClock::at(today)),
+        );
+        let mut day_view = DayViewModel::new();
+
+        assert_eq!(day_view.open(today, &mut controller), Ok(true));
+        let today_blocks: Vec<_> = controller
+            .blocks(today)
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(today_blocks.len(), 4);
+
+        assert_eq!(day_view.open(tomorrow, &mut controller), Ok(true));
+        assert_eq!(controller.blocks(tomorrow).len(), 4);
+        assert_eq!(
+            controller
+                .blocks(today)
+                .iter()
+                .map(|block| block.id)
+                .collect::<Vec<_>>(),
+            today_blocks,
+            "opening another date must not touch today's blocks"
+        );
+        assert_eq!(day_view.date, tomorrow);
+
+        assert_eq!(
+            day_view.open(tomorrow, &mut controller),
+            Ok(false),
+            "a date with blocks is not materialised again"
+        );
+        assert_eq!(controller.blocks(tomorrow).len(), 4);
+        assert_eq!(
+            day_view.open(saturday, &mut controller),
+            Ok(true),
+            "an empty weekend template is still a successful empty-day open"
+        );
+        assert_eq!(controller.blocks(saturday).len(), 0);
+
+        // A future date accepts its plan, and a rollover for today leaves it
+        // alone: rollover and expiry act on today only.
+        assert_eq!(day_view.open(tomorrow, &mut controller), Ok(false));
+        assert_eq!(
+            day_view.handle(DayKey::AcceptAll, &mut controller),
+            Some(DayAction::Changed)
+        );
+        let planned = controller.get(task_id).unwrap().block_id.unwrap();
+        assert!(
+            controller
+                .blocks(tomorrow)
+                .iter()
+                .any(|block| block.id == planned)
+        );
+        controller.rollover(today).unwrap();
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(planned));
+    }
+
+    #[test]
+    fn calendar_counts_match_the_blocks_and_open_tasks_due_that_day() {
+        let today = date(2026, 11, 25);
+        let monday = date(2026, 11, 23);
+        let saturday = date(2026, 11, 28);
+        let blocks = vec![
+            day_block(monday, 540, 600, BlockKind::Deep),
+            day_block(today, 540, 600, BlockKind::Deep),
+            day_block(today, 660, 720, BlockKind::Admin),
+            day_block(saturday, 540, 600, BlockKind::Admin),
+        ];
+        let mut due_monday = fixture_task(FIRST, "monday one");
+        due_monday.due_on = Some(monday);
+        let mut due_monday_later = fixture_task(SECOND, "monday two");
+        due_monday_later.due_on = Some(monday);
+        let mut due_today = fixture_task(THIRD, "today");
+        due_today.due_on = Some(today);
+        let mut due_today_done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
+        due_today_done.due_on = Some(today);
+        due_today_done.complete(ts(20)).unwrap();
+        let mut overdue = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "old");
+        overdue.due_on = Some(date(2026, 11, 20));
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![
+                    due_monday,
+                    due_monday_later,
+                    due_today,
+                    due_today_done,
+                    overdue,
+                ],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(today)),
+        );
+        let mut calendar = CalendarViewModel::new(today);
+
+        calendar.refresh(&controller, today);
+
+        assert_eq!(calendar.week_start, monday);
+        assert_eq!(calendar.days.len(), 7);
+        assert_eq!(calendar.days[0].date, monday);
+        assert_eq!(calendar.days[6].date, date(2026, 11, 29));
+        assert_eq!(calendar.selected_date(), today);
+        let counts: Vec<(u32, u32, bool)> = calendar
+            .days
+            .iter()
+            .map(|day| (day.block_count, day.open_count, day.is_today))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                (1, 2, false),
+                (0, 0, false),
+                (2, 1, true),
+                (0, 0, false),
+                (0, 0, false),
+                (1, 0, false),
+                (0, 0, false),
+            ]
+        );
+
+        calendar.move_day(100);
+        assert_eq!(calendar.selected_date(), date(2026, 11, 29));
+        calendar.move_day(-100);
+        assert_eq!(calendar.selected_date(), monday);
+        calendar.move_week(1);
+        assert_eq!(calendar.week_start, date(2026, 11, 30));
+        assert_eq!(calendar.selected_date(), date(2026, 11, 30));
     }
 
     #[test]

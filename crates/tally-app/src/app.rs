@@ -31,7 +31,9 @@ use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
-use crate::view_model::{DayViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel};
+use crate::view_model::{
+    CalendarViewModel, DayViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
+};
 
 /// Width of the capture overlay, in points.
 const CAPTURE_WIDTH: f32 = 560.0;
@@ -146,6 +148,12 @@ pub(crate) enum AppMode {
     List,
     /// The day plan.
     Day,
+    /// The read-only week calendar.
+    Calendar,
+    /// One project's current focus.
+    Focus,
+    /// The big-picture project overview.
+    Overview,
     /// The one-task-at-a-time triage queue.
     Triage,
 }
@@ -156,6 +164,7 @@ pub(crate) struct TallyApp {
     pub(crate) controller: Option<Controller<TaskStore>>,
     pub(crate) view_model: TaskListViewModel,
     pub(crate) day: DayViewModel,
+    pub(crate) calendar: CalendarViewModel,
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
     pub(crate) mode: AppMode,
@@ -283,6 +292,7 @@ impl TallyApp {
             controller: Some(controller),
             view_model,
             day: DayViewModel::new(),
+            calendar: CalendarViewModel::new(last_date),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -424,7 +434,7 @@ impl TallyApp {
         self.refresh_rows();
     }
 
-    /// Shows the day plan, rebuilding its timeline from the controller.
+    /// Shows the day plan for today, rebuilding its timeline from the controller.
     ///
     /// Opening the day applies the stored weekday template when the date has
     /// no blocks yet. The guard is "empty date", so a day with blocks is never
@@ -435,34 +445,55 @@ impl TallyApp {
     pub(crate) fn show_day(&mut self) {
         self.management.close();
         let startup_notice = self.template_notice.take();
-        let notice = match self.materialise_today() {
-            Ok(true) => None,
-            Ok(false) => startup_notice,
-            Err(error) => Some(error),
+        let notice = match self.controller.as_mut() {
+            Some(controller) => match self.day.open(controller.today(), controller) {
+                Ok(true) => None,
+                Ok(false) => startup_notice,
+                Err(error) => Some(error),
+            },
+            None => startup_notice,
         };
-        if let Some(controller) = &self.controller {
-            self.day.refresh(controller);
-        }
         self.day.notice = notice;
         self.mode = AppMode::Day;
     }
 
-    /// Creates today's template blocks when the date still has none.
+    /// Shows the read-only week calendar.
     ///
-    /// Returns [`Ok(true)`](Ok) when the empty date received its template,
-    /// `Ok(false)` when it already had blocks, and the notice to show when a
-    /// block write failed partway. Blocks already created before a failure stay
-    /// in place; the next open sees a day with blocks and does not retry.
-    fn materialise_today(&mut self) -> Result<bool, String> {
-        let Self {
-            controller: Some(controller),
-            templates,
-            ..
-        } = self
-        else {
-            return Ok(false);
-        };
-        materialise_day(controller, templates)
+    /// Task 2 fills the screen; this task routes to it and positions the
+    /// calendar model on today's week.
+    pub(crate) fn show_calendar(&mut self) {
+        self.management.close();
+        self.refresh_calendar();
+        self.mode = AppMode::Calendar;
+    }
+
+    /// Moves the calendar by weeks and/or days, then reloads its cached week.
+    pub(crate) fn move_calendar(&mut self, weeks: i32, days: i32) {
+        if weeks != 0 {
+            self.calendar.move_week(weeks);
+        }
+        if days != 0 {
+            self.calendar.move_day(days);
+        }
+        self.refresh_calendar();
+    }
+
+    fn refresh_calendar(&mut self) {
+        if let Some(controller) = &self.controller {
+            self.calendar.refresh(controller, controller.today());
+        }
+    }
+
+    /// Shows one project's focus view. Task 3 fills the screen.
+    pub(crate) fn show_focus(&mut self) {
+        self.management.close();
+        self.mode = AppMode::Focus;
+    }
+
+    /// Shows the big-picture overview. Task 4 fills the screen.
+    pub(crate) fn show_overview(&mut self) {
+        self.management.close();
+        self.mode = AppMode::Overview;
     }
 
     /// Switches between the keyboard triage screen and the previous list.
@@ -510,7 +541,8 @@ impl TallyApp {
         };
         let now = controller.now();
         let today = controller.today();
-        let date_changed = self.last_date != today;
+        let previous_today = self.last_date;
+        let date_changed = previous_today != today;
         if date_changed {
             self.last_date = today;
             // Undo feedback from yesterday no longer describes anything the
@@ -522,7 +554,10 @@ impl TallyApp {
                 eprintln!("tally: could not clear the previous day's plan: {error}");
             }
         }
-        let day_stale = self.mode == AppMode::Day && self.day.date != today;
+        // A Day view that was following today moves to the new date. A view the
+        // person opened on another date stays there across midnight.
+        let follows_today = self.day.date == previous_today || self.day.date == LocalDate::MAX;
+        let day_stale = self.mode == AppMode::Day && date_changed && follows_today;
         let template_notice = if day_stale {
             let startup_notice = self.template_notice.take();
             match materialise_day(controller, &self.templates) {
@@ -543,9 +578,11 @@ impl TallyApp {
                 self.triage.refresh(controller);
             }
             if self.mode == AppMode::Day {
-                self.day.refresh(controller);
                 if day_stale {
+                    let _ = self.day.open(today, controller);
                     self.day.notice = template_notice;
+                } else {
+                    self.day.refresh(controller);
                 }
             }
             cx.notify();
@@ -615,7 +652,7 @@ fn capture_into<S: TaskSink>(
     match mode {
         AppMode::Day => day.refresh(controller),
         AppMode::Triage => triage.refresh(controller),
-        AppMode::List => {}
+        AppMode::List | AppMode::Calendar | AppMode::Focus | AppMode::Overview => {}
     }
     Ok(())
 }
@@ -882,6 +919,7 @@ mod tests {
             controller: Some(controller),
             view_model: TaskListViewModel::new(),
             day: DayViewModel::new(),
+            calendar: CalendarViewModel::default(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Day,
@@ -979,6 +1017,7 @@ mod tests {
             controller: Some(controller),
             view_model: TaskListViewModel::new(),
             day: DayViewModel::new(),
+            calendar: CalendarViewModel::default(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1037,7 +1076,7 @@ mod tests {
         let controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
-                templates: Vec::new(),
+                templates: templates.clone(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1054,6 +1093,7 @@ mod tests {
             controller: Some(controller),
             view_model: TaskListViewModel::new(),
             day: DayViewModel::new(),
+            calendar: CalendarViewModel::default(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1077,7 +1117,7 @@ mod tests {
         let mut controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
-                templates: Vec::new(),
+                templates: templates.clone(),
                 tasks: Vec::new(),
                 projects: Vec::new(),
                 sections: Vec::new(),
@@ -1105,6 +1145,7 @@ mod tests {
             controller: Some(controller),
             view_model: TaskListViewModel::new(),
             day: DayViewModel::new(),
+            calendar: CalendarViewModel::default(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1255,6 +1296,7 @@ mod tests {
                 controller: None,
                 view_model: TaskListViewModel::new(),
                 day: DayViewModel::new(),
+                calendar: CalendarViewModel::default(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
@@ -1312,6 +1354,7 @@ mod tests {
                 controller: Some(controller),
                 view_model: TaskListViewModel::new(),
                 day: DayViewModel::new(),
+                calendar: CalendarViewModel::default(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
@@ -1794,6 +1837,35 @@ mod tests {
     }
 
     #[test]
+    fn cmd_3_cmd_4_and_cmd_5_route_to_calendar_focus_and_overview() {
+        let (mut cx, list) = list_shell();
+
+        cx.simulate_keystrokes(list, "cmd-3");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Calendar
+        );
+        cx.simulate_keystrokes(list, "cmd-4");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Focus
+        );
+        cx.simulate_keystrokes(list, "cmd-5");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Overview
+        );
+
+        cx.simulate_keystrokes(list, "escape");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::List,
+            "escape returns a stub screen to the list"
+        );
+        assert_eq!(window_ids(&cx), [list.window_id()]);
+    }
+
+    #[test]
     fn opening_day_from_search_focus_leaves_undo_available() {
         let dir = tempfile::tempdir().unwrap();
         let task = Task::new("inbox task", ts(1)).unwrap();
@@ -1955,6 +2027,12 @@ actions!(
         #[derive(Eq)]
         ShowDay,
         #[derive(Eq)]
+        ShowCalendar,
+        #[derive(Eq)]
+        ShowFocus,
+        #[derive(Eq)]
+        ShowOverview,
+        #[derive(Eq)]
         Capture,
         #[derive(Eq)]
         Undo,
@@ -2069,6 +2147,36 @@ fn show_day(cx: &mut App) {
         // feedback mask it before materialisation runs.
         app.clear_notice();
         app.show_day();
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn show_calendar(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.clear_notice();
+        app.show_calendar();
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn show_focus(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.clear_notice();
+        app.show_focus();
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn show_overview(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.clear_notice();
+        app.show_overview();
         cx.notify();
     });
     open_list(cx, app);
@@ -2227,10 +2335,16 @@ fn install_menu(cx: &mut App, live: bool) {
         // out of its slot. Check the list handle after GPUI puts it back.
         cx.on_action(|_: &ShowList, cx| cx.defer(show_list));
         cx.on_action(|_: &ShowDay, cx| cx.defer(show_day));
+        cx.on_action(|_: &ShowCalendar, cx| cx.defer(show_calendar));
+        cx.on_action(|_: &ShowFocus, cx| cx.defer(show_focus));
+        cx.on_action(|_: &ShowOverview, cx| cx.defer(show_overview));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
             KeyBinding::new("cmd-2", ShowDay, None),
+            KeyBinding::new("cmd-3", ShowCalendar, None),
+            KeyBinding::new("cmd-4", ShowFocus, None),
+            KeyBinding::new("cmd-5", ShowOverview, None),
             KeyBinding::new("cmd-z", Undo, None),
             KeyBinding::new("cmd-shift-z", Redo, None),
         ]);
@@ -2240,6 +2354,9 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::separator(),
             MenuItem::action("Show List", ShowList),
             MenuItem::action("Show Day", ShowDay),
+            MenuItem::action("Show Calendar", ShowCalendar),
+            MenuItem::action("Show Focus", ShowFocus),
+            MenuItem::action("Show Overview", ShowOverview),
             MenuItem::action("Capture…", Capture),
             MenuItem::separator(),
         ]);

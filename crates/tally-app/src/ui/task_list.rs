@@ -152,6 +152,32 @@ impl TaskListView {
             self.on_day_key(event, cx);
             return;
         }
+        if matches!(mode, AppMode::Calendar | AppMode::Focus | AppMode::Overview) {
+            cx.stop_propagation();
+            if keystroke.key == "escape" {
+                self.app.update(cx, |app, _| app.show_list());
+                self.search_focused = false;
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+                return;
+            }
+            if mode == AppMode::Calendar {
+                let move_by = match keystroke.key.as_str() {
+                    "h" | "left" => Some((-1, 0)),
+                    "l" | "right" => Some((1, 0)),
+                    "j" | "down" => Some((0, 1)),
+                    "k" | "up" => Some((0, -1)),
+                    _ => None,
+                };
+                if let Some((weeks, days)) = move_by {
+                    self.app.update(cx, |app, _| app.move_calendar(weeks, days));
+                    self.notice = None;
+                    cx.notify();
+                }
+            }
+            return;
+        }
 
         let key = match keystroke.key.as_str() {
             "up" => Some(ViewKey::Up),
@@ -361,6 +387,65 @@ impl TaskListView {
             return;
         }
         self.apply_day(key, cx);
+    }
+
+    /// Renders the one-task-at-a-time triage root.
+    fn render_triage(
+        &self,
+        app: &TallyApp,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let notice = app.notice.clone().or_else(|| self.notice.clone());
+        let content = app.controller.as_ref().map_or_else(
+            || {
+                div()
+                    .text_sm()
+                    .child("Tally is quitting")
+                    .into_any_element()
+            },
+            |controller| {
+                triage_screen(theme, &app.triage, controller, notice.as_deref()).into_any_element()
+            },
+        );
+        let root = div()
+            .id("tally-triage-root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(content);
+        undo_actions(root, can_undo, can_redo, cx)
+    }
+
+    /// Renders the placeholder root for a mode whose screen lands later.
+    fn render_mode_stub(
+        &self,
+        app: &TallyApp,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let title = match app.mode {
+            AppMode::Calendar => format!("Calendar {}", app.calendar.selected_date()),
+            AppMode::Focus => "Focus".to_owned(),
+            AppMode::List | AppMode::Day | AppMode::Overview | AppMode::Triage => {
+                "Overview".to_owned()
+            }
+        };
+        let root = div()
+            .id("tally-mode-stub-root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(mode_stub(theme, title));
+        undo_actions(root, can_undo, can_redo, cx)
     }
 
     /// Handles the Undo action from the menu or `⌘Z`.
@@ -635,6 +720,21 @@ const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
     !is_held && !native_repeat
 }
 
+/// A placeholder screen for a mode whose full view lands in a later task.
+///
+/// Escape returns to the list; the hint names that one working key.
+fn mode_stub(theme: Theme, title: String) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(div().text_xl().child(title))
+        .child(div().text_sm().text_color(theme.muted).child("esc list"))
+}
+
 impl Render for TaskListView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
@@ -648,28 +748,13 @@ impl Render for TaskListView {
         let theme = Theme::dark();
         let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
-            let notice = app.notice.clone().or_else(|| self.notice.clone());
-            let content = app.controller.as_ref().map_or_else(
-                || {
-                    div()
-                        .text_sm()
-                        .child("Tally is quitting")
-                        .into_any_element()
-                },
-                |controller| {
-                    triage_screen(theme, &app.triage, controller, notice.as_deref())
-                        .into_any_element()
-                },
-            );
-            let root = div()
-                .id("tally-triage-root")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::on_key_down))
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.text)
-                .child(content);
-            return undo_actions(root, can_undo, can_redo, cx);
+            return self.render_triage(app, theme, cx, can_undo, can_redo);
+        }
+        if matches!(
+            app.mode,
+            AppMode::Calendar | AppMode::Focus | AppMode::Overview
+        ) {
+            return self.render_mode_stub(app, theme, cx, can_undo, can_redo);
         }
         let view_filter = app.view_model.view_filter;
         let entity = cx.entity();
