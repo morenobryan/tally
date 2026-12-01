@@ -11,6 +11,8 @@ use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px
 pub(crate) const SERIF: &str = "Iowan Old Style";
 /// The bundled sans used for every piece of content.
 pub(crate) const SANS: &str = "Inter";
+/// The display serif used only for the wordmark: high-contrast and elegant.
+pub(crate) const WORDMARK: &str = "Baskerville";
 
 /// Height of a task row, in points.
 pub(crate) const ROW_HEIGHT: f32 = 44.0;

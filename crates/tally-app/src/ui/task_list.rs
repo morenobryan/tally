@@ -1853,13 +1853,13 @@ fn header(
             let section_entity = entity.clone();
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(16.0))
+                .items_center()
+                .gap(px(10.0))
                 .child(screen_title(theme, project.name.clone()))
                 .child(header_action(
                     theme,
                     "project-add-section",
-                    "Add section",
+                    "tabler:plus",
                     move |cx| {
                         section_entity.update(cx, |this, cx| this.open_section(id, cx));
                     },
@@ -1867,7 +1867,7 @@ fn header(
                 .child(header_action(
                     theme,
                     "project-archive",
-                    "Archive",
+                    "tabler:archive",
                     move |cx| {
                         archive_entity.update(cx, |this, cx| this.request_archive(id, cx));
                     },
@@ -1916,24 +1916,26 @@ const fn filter_title(filter: ViewFilter) -> &'static str {
     }
 }
 
-/// A quiet text action in the header: no box, a wash on hover.
+/// A quiet icon action in the header, vertically centred with the title.
 fn header_action(
     theme: Theme,
     id: &'static str,
-    label: &'static str,
+    icon_name: &'static str,
     action: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
-        .text_size(px(11.0))
-        .text_color(theme.muted)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(5.0))
         .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
+        .hover(move |this| this.bg(theme.hover))
+        .active(move |this| this.bg(theme.pressed))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
-        .child(label)
+        .child(crate::ui::icons::icon(icon_name, 15.0, theme.muted))
 }
 
 /// The header's `started / cap` meter with single-step adjustments.

@@ -53,8 +53,8 @@ pub(crate) fn sidebar(
                     .h(px(12.0))
                     .flex()
                     .items_center()
-                    .font_family(super::theme::SERIF)
-                    .text_size(px(13.0))
+                    .font_family(super::theme::WORDMARK)
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child("Tally"),
