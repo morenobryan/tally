@@ -1,6 +1,6 @@
 # Tally markdown titles and notes — design
 
-Status: approved in conversation, 2026-12-01.
+Status: implemented on feature/markdown.
 Queue position: item 3 of the post-v6 queue (after task details, PR #17).
 
 ## Intent

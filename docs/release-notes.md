@@ -45,6 +45,17 @@ launch-to-interactive measurement also remains unrun (see
   `tomorrow`, a weekday, or `YYYY-MM-DD`. Editing to P1 or a near deadline can
   enter the held lane. No schema change. See the
   [QA checklist](qa/v7-checklist.md).
+- **v8 — Markdown titles and notes.** Task titles render inline markdown
+  (bold, italic, strikethrough, inline code) on every screen: list, triage (which
+  keeps its serif title), Day, Focus, Waiting, and the context menu. Links in
+  titles show as plain labels. In the details modal, Title and Notes show
+  rendered when unfocused and raw when focused (**Tab** or a click swaps them).
+  Notes render headings, lists, task lists, quotes, code blocks, tables, and
+  rules; nesting is capped at 64 levels and deeper content flattens. Only
+  `http`, `https`, and `mailto` links in notes are clickable; clicking one opens
+  the browser and leaves the modal rendered. Stored text is unchanged, and
+  capture treats `~~` as strikethrough, not a due date. No schema change. See
+  the [QA checklist](qa/v8-checklist.md).
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
@@ -73,8 +84,9 @@ is not the startup acceptance build.
 
 ## Known limitations
 
-- **Task details notes have no mouse drag-selection** and no markdown
-  rendering yet; notes are plain text.
+- **Task details notes have no mouse drag-selection.**
+- **Markdown is display-only.** Task-list checkboxes in notes are read-only,
+  code is not syntax-highlighted, and notes render only in the details modal.
 - **Backup is local and manual.** One timestamped file per action, no schedule,
   retention, rotation, or in-app restore; the backup never includes the
   Keychain key, and Tally has no key export. A concurrent reader or writer can

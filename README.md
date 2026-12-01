@@ -656,6 +656,25 @@ Save is one undoable edit. Saving without changes writes nothing. As with a
 priority change, setting P1 or a deadline within a day can place the task in the
 held lane, still as a single undo step.
 
+### Markdown in titles and notes
+
+Titles and notes are stored as typed and rendered as markdown for display.
+Titles show **bold**, *italic*, ~~strikethrough~~, and `inline code` on every
+screen (list, triage, Day, Focus, Waiting, and the context menu); triage keeps
+its serif title. Links in titles appear as plain labels, and a title that looks
+like a block (a heading, list item, or rule) is shown literally.
+
+In the details modal, an unfocused Title or Notes field is shown rendered and a
+focused one is raw text; **Tab** or a click swaps between them. Notes support
+headings, lists, task lists, block quotes, code blocks, tables, and rules. Task
+list checkboxes are read-only, and code is not syntax-highlighted. Nesting is
+capped at 64 levels; anything deeper flattens. Only `http`, `https`, and
+`mailto` links in notes are clickable: clicking one opens it and leaves the
+modal rendered, and other links are shown as plain text.
+
+In capture, a token starting with `~~` is strikethrough, never a due date, so
+`~~buy milk~~ ~tomorrow` files the title `~~buy milk~~` due tomorrow.
+
 ### Undo and redo
 
 **⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
