@@ -1,16 +1,18 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains **v4 diagnostics** — a read-only Model Context
-Protocol (MCP) server for local AI clients — on top of **v3 delegation and
-chase**, the v2c calendar, focus, and overview, the v2a day planner, and v2b
-undo: capture a task from anywhere with a global hotkey, drain the inbox one
-task at a time, organise work into projects and sections, keep a visible WIP
-limit, delegate work to people and chase it, plan today into time blocks with
-accept-or-refuse proposals, handle urgent interruptions in a held lane, browse
-the week read-only, focus one project, and see every project at a glance —
-while still completing, snoozing and searching the fast list from v0. There are
-no accounts, no sync, and no network calls. Vaults created by v0 or v1 are
+slices; this repository contains **v5 backups and release polish** — one-action
+encrypted vault backups with documented restore — on top of **v4 diagnostics**,
+a read-only Model Context Protocol (MCP) server for local AI clients, **v3
+delegation and chase**, the v2c calendar, focus, and overview, the v2a day
+planner, and v2b undo: capture a task from anywhere with a global hotkey, drain
+the inbox one task at a time, organise work into projects and sections, keep a
+visible WIP limit, delegate work to people and chase it, plan today into time
+blocks with accept-or-refuse proposals, handle urgent interruptions in a held
+lane, browse the week read-only, focus one project, see every project at a
+glance, and back up the vault without quitting — while still completing,
+snoozing and searching the fast list from v0. There are no accounts, no sync,
+and no network calls. Vaults created by v0 or v1 are
 upgraded automatically to schema v5 (see
 [Upgrading older vaults](#upgrading-older-vaults)). The MCP server is a
 separate, read-only process; see
@@ -93,6 +95,10 @@ single task-list window and registers the capture hotkey.
   vault. The file may remain after quitting; that does not mean Tally is
   running. Do not delete or replace it to get past an already-running error.
   The MCP reader does not take this lock.
+- **Backups:** `~/Library/Application Support/Tally/Backups/`, created private
+  to this user (`0700`). Each backup is one encrypted copy named
+  `tally-YYYYMMDD-HHMMSS.db` (`0600`), readable only with the same Keychain
+  key. See [Backing up and restoring](#backing-up-and-restoring).
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a
   plain-text JSONL file written by `tally-mcp`. It records tool metadata only —
   never task text, titles, notes, or person names. It is created owner-only
@@ -104,22 +110,91 @@ The app is the only writer. `tally-mcp` is a reader: it opens the same database
 read-only, with the same key, and never migrates, locks, or writes it.
 Concurrent use is expected; the app stays usable while an MCP client queries.
 
-For a file backup, quit Tally with **⌘Q** and wait for all instances using the
-vault to exit. Back up the closed encrypted database and its **matching,
-restorable Keychain item** as a pair. Keep the database and any SQLite
-sidecars that remain together: a nonempty `-wal` can contain committed tasks
-not yet in `tally.db`. Never copy `tally.db` alone while Tally is running or
-mix sidecars from different copies. For an online backup, use a consistent
-encrypted snapshot of the SQLite files and preserve its matching key; Tally
-does not supply an online backup tool. Verify recovery on an isolated copy.
+Tally can write a consistent encrypted backup while the vault is open; see
+[Backing up and restoring](#backing-up-and-restoring). For a manual file copy,
+quit Tally with **⌘Q** and wait for all instances using the vault to exit. Back
+up the closed encrypted database and its **matching, restorable Keychain item**
+as a pair. Keep the database and any SQLite sidecars that remain together: a
+nonempty `-wal` can contain committed tasks not yet in `tally.db`. Never copy
+`tally.db` alone while Tally is running or mix sidecars from different copies.
+Verify recovery on an isolated copy.
+
+## Backing up and restoring
+
+### Back up the vault
+
+Choose **Tally → Back Up Vault…** or press **⇧⌘B** (Cmd+Shift+B). Tally writes
+one backup to:
+
+```text
+~/Library/Application Support/Tally/Backups/tally-YYYYMMDD-HHMMSS.db
+```
+
+The name uses local wall-clock time. A second backup in the same second gets
+`-1`, `-2`, and so on; an existing backup is never overwritten. The folder is
+created private to this user (`0700`), and each backup file is owner-only
+(`0600`). Tally shows `backed up to <path>` or
+`could not back up: <error>` in the notice banner; there is no file dialog.
+
+A backup is a byte copy of the encrypted SQLCipher database, not a plaintext
+export. It is protected by the same 256-bit key from the login Keychain
+(service `dev.tally`, account `db-key`), so it contains no readable task text.
+It contains the vault database only — not the Keychain key or the plain-text MCP
+audit log. Tally never writes the key into the backup, and it has no key export.
+
+Before copying, Tally checkpoints the write-ahead log
+(`PRAGMA wal_checkpoint(TRUNCATE)`) and requires `PRAGMA integrity_check` to
+return exactly `ok`. The copy is written to `<backup>.db.tmp`, flushed to disk,
+then renamed into place; the parent folder is flushed after the rename. A
+failed copy or rename removes the temporary file and leaves no partial file
+under the final name. An interrupted backup's stale `tally-*.db.tmp` is removed
+before the next one; unrelated files in the folder are left alone.
+
+Tally is the only writer, and the backup runs synchronously on the UI thread
+between commands, so no command can commit between the checkpoint and the copy.
+A concurrent reader such as `tally-mcp` can prevent the truncating checkpoint.
+Tally then refuses the backup rather than copy an inconsistent vault; quit the
+reader or try again later. A read-only session cannot back up at all.
+
+### Restore from a backup
+
+A backup is only a copy of the encrypted database. **The matching Keychain key
+is required to read it.** Without that key the backup is unrecoverable: there is
+no recovery screen, no key export, and no plaintext fallback. Restoring the
+database without its key leaves Tally unable to open it — it reports that the
+key is missing, or that the key does not unlock the database when a wrong key is
+present.
+
+To restore on the same Mac:
+
+1. Quit Tally with **⌘Q** and wait for it to exit.
+2. In `~/Library/Application Support/Tally/`, delete `tally.db-wal` and
+   `tally.db-shm` if they exist. Do not restore old sidecars next to the backup;
+   they belong to the database being replaced.
+3. Replace `tally.db` with the chosen backup. Copy it to `tally.db` (or move it
+   and keep another copy elsewhere); do not leave the backup as a second
+   database in the support folder.
+4. Relaunch Tally. The restored vault opens with the existing Keychain key.
+
+The backup is a point-in-time snapshot: work done after it was written is not
+in it. A v5 backup is schema 5 and needs no migration; an older Tally still
+refuses a newer schema rather than damaging it.
+
+To restore on another Mac, you need **both** the backup and the `dev.tally` /
+`db-key` Keychain item that belongs to it. Copy the item with Keychain Access or
+restore the login keychain from a Keychain backup; Tally does not export or
+re-enter the key. A backup copied to another Mac without that item is useless
+ciphertext, and a key from a different vault does not unlock it. Keep the
+database and its key together as one backup unit, and rehearse a restore on a
+disposable account or VM before relying on it.
 
 ## Upgrading older vaults
 
 v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
-version 3**, v2b used **schema version 4**, and v3 and v4 use **schema version
-5**. A v0 vault takes all upgrades on first launch; a v1 vault (schema 2) takes
-the last three, a v2a vault (schema 3) takes the last two, and a v2b vault
-(schema 4) takes the last one. The schema 3→4 step adds the `undo_log` journal
+version 3**, v2b used **schema version 4**, and v3, v4, and v5 use **schema
+version 5**. A v0 vault takes all upgrades on first launch; a v1 vault (schema
+2) takes the last three, a v2a vault (schema 3) takes the last two, and a v2b
+vault (schema 4) takes the last one. The schema 3→4 step adds the `undo_log` journal
 table and its `seq` index; it rewrites no existing table. The schema 2→3 step
 added the `blocks`, `day_templates`, and `held_items` tables and the nullable
 `block_id`, `planned_order`, and `activated_at` columns on tasks. The schema
@@ -446,6 +521,7 @@ chase order; `⌘6` opens the grouped Waiting screen instead.
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
+| `⇧⌘B` | back up the vault (also **Tally → Back Up Vault…**) |
 | `⌘K` | focus the search field |
 | `Esc` | clear the search and return focus to the list |
 
@@ -860,6 +936,12 @@ the row cache on refresh, not scanned from the controller every frame.
   target but not acceptance evidence. See
   [startup cost](#startup-cost-and-acceptance); the external checklist
   procedure remains the release acceptance method.
+- **Backup is local and manual.** Each **Back Up Vault…** writes one timestamped
+  file under Application Support; there is no schedule, retention policy,
+  rotation, or in-app restore, and the backup never includes the Keychain key.
+  A concurrent reader can make the truncating checkpoint busy, in which case
+  Tally refuses the backup and you retry after the reader exits. See
+  [Backing up and restoring](#backing-up-and-restoring).
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   are available as described above; the held lane is not an undo stack, and
   there is still no skip command.
@@ -987,6 +1069,8 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release starts with
+[`docs/qa/v5-checklist.md`](docs/qa/v5-checklist.md) for encrypted backups,
+restore rehearsal, and the final release gate, then
 [`docs/qa/v4-checklist.md`](docs/qa/v4-checklist.md) for the read-only MCP
 server, then
 [`docs/qa/v3-checklist.md`](docs/qa/v3-checklist.md) for delegation, chase, and
@@ -998,25 +1082,41 @@ day-planning checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-che
 for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
 the historical v0 procedures that carry forward.
 
-## Scope boundaries
+## Scope and release status
 
-v3 adds delegation to people, the derived chase lane, the Waiting screen, and
-list/triage/capture delegation on top of the v2c views. It needs the schema-v5
-migration and no new tables. v4 adds the read-only MCP server documented above;
-it does not change the app or the schema. Deliberately **not** here yet:
+v5 adds the encrypted **Back Up Vault…** action and the restore documentation.
+It needs no schema change and does not alter task, planning, delegation, or MCP
+behavior. The broader v5 ideas in the design document — a command palette,
+user-editable keybindings, launch at login, and OS notifications — are not in
+this release.
 
-- Per-person workload reports, arbitrary chase dates from the UI, and any
-  notification to the delegate. Chase dates use the default +2 working days.
-- Recurring tasks, OS reminders, and launch at login.
+Deliberately **not** in Tally:
+
+- Cloud sync or any hosted service; mobile or web clients.
+- Accounts, teams, sharing, or per-person collaboration. A person is a local
+  record, not a user.
+- Any notification to a delegate — no email, push, OS reminder, or network
+  message. Chase dates exist only inside Tally.
+- Recurring tasks, automatic re-creation, or a recurrence rule.
+- Planner undo of entity creation or archive. Creating projects, sections, or
+  people and archiving a project write no undo entry; task, plan, held, and
+  delegation commands do.
 - Drag-and-drop on the calendar or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
 - Post-capture editing outside triage (title, notes, priority, due date), plus
-  drag reordering or drag scheduling. Project, section, and person assignment
-  exist in triage, and list delegation reuses the same person picker.
+  drag reordering or drag scheduling.
 - Write tools, an app-hosted Unix socket, and in-app diagnostics screens; the
   v4 MCP server is read-only and cannot change tasks.
-- Sync, accounts, sharing, and any network I/O.
+
+**Release status.** The automated gate is `./scripts/check.sh` (format, clippy,
+nextest, deny); it must exit 0 before a release. The **v5 manual QA checklist
+has not been run for this build**. The v5 checklist is the current acceptance
+pass; the v0–v4 checklists remain the records for their slices, and the external
+<200 ms launch acceptance remains unrun (see
+[Startup cost and acceptance](#startup-cost-and-acceptance)). See the
+[release notes](docs/release-notes.md) for the slice summary, known limitations,
+and the full keymap.
 
 Capture resolves `@project`, `#section`, and a single-token `/to:person`. A
 `/to:` token followed by a plain word is left in the title so a multi-word name

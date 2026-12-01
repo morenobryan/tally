@@ -1,0 +1,238 @@
+# Tally release notes
+
+Tally is a local, encrypted, keyboard-first to-do app for macOS. This document
+describes the v5 release: one-action encrypted vault backups, restore
+documentation, and the final release QA.
+
+## Status
+
+**v5 release candidate.** The automated gate (`./scripts/check.sh`) is green
+for this release. The v5 manual checklist has not been run for this build; it
+is the pending acceptance pass in
+[`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms
+launch-to-interactive measurement also remains unrun (see
+[Startup target](#startup-target)).
+
+## Features by slice
+
+- **v0 — Fast list.** Global `⌥Space` capture, an encrypted local vault, a
+  keyboard-driven task list, snooze, and search.
+- **v1 — Triage and organisation.** Capture tokens, one-task-at-a-time triage,
+  projects, sections, people, the WIP cap, archive instead of delete, and status
+  badges.
+- **v2a — Day plan.** Weekday block templates, deterministic proposals,
+  accept-or-refuse planning, re-flow, and the urgent held lane.
+- **v2b — Undo and day fixes.** Undo/redo over the command journal, per-task
+  unplan, next-day defer, rollover, and the schema v3 → v4 migration.
+- **v2c — Views.** Read-only week calendar, single-project Focus, and the
+  all-projects Overview.
+- **v3 — Delegation and chase.** Delegate from list, triage, or capture; a
+  grouped Waiting screen; derived chase dates; resume/push; schema v5.
+- **v4 — Diagnostics.** A local, read-only MCP server with eight tools, a
+  metadata-only audit log, and a read-only vault open.
+- **v5 — Backups and polish.** **Tally → Back Up Vault…** (**⇧⌘B**, Cmd+Shift+B)
+  writes an atomic, encrypted, timestamped copy while the vault is open; restore
+  and key-loss behavior are documented; a v5 QA checklist and these notes close
+  the release. No schema change.
+
+## Startup target
+
+The release target is **<200 ms from external launch to a visible task list that
+has visibly responded to input**, revised from 100 ms on 2026-11-30.
+
+**Evidence status: not externally measured for this build.** A warm in-process
+proxy reaches entry into the first task-list render at 134–136 ms (Mac14,2,
+macOS 27.2.1), which is within the target but excludes pre-main launch,
+presentation, and input, so it is not acceptance evidence. The v0 checklist
+records an owner acceptance by direct observation on 2026-11-30 for that build;
+the filmed external protocol remains unrun. Precompiled Metal shaders are the
+release default; `--features runtime-shaders` is the development fallback and
+is not the startup acceptance build.
+
+## Known limitations
+
+- **Backup is local and manual.** One timestamped file per action, no schedule,
+  retention, rotation, or in-app restore; the backup never includes the
+  Keychain key, and Tally has no key export. A concurrent reader can make the
+  truncating checkpoint busy, in which case Tally refuses the backup and you
+  retry after the reader exits.
+- **The <200 ms launch target is not externally measured for this build.** See
+  [Startup target](#startup-target).
+- **No skip.** Triage and day decisions are immediate and durable. Undo and redo
+  exist, but the held lane is not an undo stack.
+- **The calendar is read-only.** There is no drag-and-drop or week planner;
+  blocks are changed in the Day view or by re-flow.
+- **Past dates cannot be planned or edited.** They show only existing blocks.
+- **Block editing is limited to kind, flexibility, and delete.** There is no
+  start/end form, project/section assignment, note, or drag scheduling.
+- **Held work is automatic.** Ordinary tasks enter the lane only through urgent
+  capture, triage accept, or a priority change.
+- **Focus has no per-kind filter**, and the management panel creates and
+  archives but does not edit projects, sections, or people.
+- **Chase uses the default +2 working days** in the UI, and `/to:` is a single
+  token; multi-word person names must be delegated from triage.
+- **Snooze has one target:** tomorrow at 09:00 local.
+- **The MCP surface is read-only and metadata-first.** Notes require
+  `include_notes: true`; ranges are capped at 366 dates and waiting/project
+  collections at 500 rows.
+- **Out of scope:** cloud sync, mobile/web clients, accounts/teams, any
+  notification to a delegate, recurrence, and planner undo of entity creation
+  or archive.
+
+## How to run and test
+
+Build and run the app:
+
+```sh
+cargo run --locked -p tally-app --release
+```
+
+Build the separate read-only MCP binary:
+
+```sh
+cargo build --locked --release -p tally-mcp
+./target/release/tally-mcp
+```
+
+Run the single verification gate before release:
+
+```sh
+./scripts/check.sh
+```
+
+It runs, in order, `cargo fmt --all --check`,
+`cargo clippy --locked --workspace --all-targets -- -D warnings`,
+`cargo nextest run --locked --workspace --no-tests=fail`, and
+`cargo deny --locked check`. The workspace includes `tally-mcp`; its transport,
+tool, report, audit, and snapshot tests run in the same gate.
+
+Useful focused commands:
+
+```sh
+cargo nextest run --locked --workspace
+cargo nextest run --locked -p tally-store -E 'test(backup)'
+cargo bench -p tally-core index_build
+TALLY_TRACE=1 ./target/release/tally-app
+```
+
+`index_build` is a measurement, not a correctness gate. `TALLY_TRACE=1` prints
+one startup-phase line to stderr; the trace is diagnostic, not launch
+acceptance. The full manual pass is
+[`docs/qa/v5-checklist.md`](qa/v5-checklist.md), with the earlier checklists as
+records.
+
+## Keymap
+
+`⌘1`–`⌘6` switch between the list, Day, Calendar, Focus, Overview, and Waiting
+screens from anywhere in the app. `Esc` returns to the list unless a picker,
+preview, or the held lane is open.
+
+### Global, undo, and backup
+
+| Action | Keys |
+| --- | --- |
+| Capture from any app | `⌥Space` |
+| Capture from Tally | `⌘⇧N` |
+| Show the task list | `⌘1` |
+| Show the Day plan | `⌘2` |
+| Show the week Calendar | `⌘3` |
+| Show Focus | `⌘4` |
+| Show the Overview | `⌘5` |
+| Show the Waiting screen | `⌘6` |
+| Undo | `⌘Z` |
+| Redo | `⇧⌘Z` |
+| Back up the vault | `⇧⌘B` (Cmd+Shift+B) |
+
+### List
+
+| Action | Keys |
+| --- | --- |
+| Move the selection | `j` / `↓`, `k` / `↑` |
+| Complete the selected task | `Enter` |
+| Start the selected task | `Space` |
+| Snooze until tomorrow 09:00 | `s` |
+| Drop the selected task | `x` |
+| Delegate to a person | `d` |
+| Open triage | `Tab` |
+| Focus search | `⌘K` |
+| Clear search and return focus | `Esc` |
+
+### Day
+
+| Action | Keys |
+| --- | --- |
+| Accept the whole day's proposal | `a` |
+| Accept the selected block's proposal | `Enter` |
+| Select the previous/next block | `[` / `]`, `↑` / `↓` |
+| Move the task cursor | `j` / `k` |
+| Unplan the highlighted task | `u` |
+| Cycle block kind (Deep → Reactive → Admin) | `t` |
+| Toggle Committed/Flexible | `c` |
+| Add a 60-minute Admin/Flexible block | `n` |
+| Delete the selected empty block | `d` |
+| Open or close the held lane | `h` |
+| Cancel, close, or return to the list | `Esc` |
+
+### Held lane (while open on the Day screen)
+
+| Action | Keys |
+| --- | --- |
+| Move the held selection | `j` / `↓`, `k` / `↑` |
+| Preview the swap; press again to confirm | `s` |
+| Defer to the next fitting block | `f` |
+| Dismiss without changing the plan | `x` |
+| Cancel the preview, close the lane, or leave | `Esc` |
+
+### Triage
+
+| Action | Keys |
+| --- | --- |
+| Open triage from the list / leave triage | `Tab` |
+| Accept into active work | `Enter` |
+| Set priority P1–P4 | `1` … `4` |
+| Set the due date to today | `t` |
+| Open the project picker | `p` |
+| Open the section picker | `s` |
+| Delegate to a person | `d` |
+| Snooze until tomorrow 09:00 | `n` |
+| Drop the task | `x` |
+| Move the picker highlight | `↑` / `↓` |
+| Filter the open picker | typing, `Backspace` |
+| Close a picker or leave triage | `Esc` |
+
+### Waiting
+
+| Action | Keys |
+| --- | --- |
+| Move the selection | `j` / `↓`, `k` / `↑` |
+| Resume as active work | `r` |
+| Push the chase two working days | `p` |
+| Return to the list | `Esc` |
+
+### Calendar
+
+| Action | Keys |
+| --- | --- |
+| Previous/next week | `h` / `←`, `l` / `→` |
+| Select the previous/next day | `j` / `↓`, `k` / `↑` |
+| Open the selected date in the Day view | `Enter` |
+| Return to today's week and select today | `t` |
+| Return to the list | `Esc` |
+
+### Focus
+
+| Action | Keys |
+| --- | --- |
+| Open the project picker | `p` |
+| Open today's Day view, or confirm the picker | `Enter` |
+| Move the picker highlight | `↑` / `↓` |
+| Filter the project picker | typing, `Backspace` |
+| Close the picker or return to the list | `Esc` |
+
+### Overview
+
+| Action | Keys |
+| --- | --- |
+| Select a project row | `j` / `↓`, `k` / `↑` |
+| Open Focus for the selected project | `Enter` |
+| Return to the list | `Esc` |
