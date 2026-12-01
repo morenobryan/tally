@@ -584,6 +584,10 @@ impl TallyApp {
                 self.day.refresh(controller);
             }
             if day_stale {
+                // `open` ran before the expiry sweep so an overnight held item
+                // could defer into the new morning. Rebuild once more now that
+                // expiry has changed the plan and the held lane.
+                self.day.refresh(controller);
                 self.day.notice = template_notice;
             }
             if self.mode == AppMode::Calendar {
@@ -713,7 +717,7 @@ mod tests {
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
-        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem,
+        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem, Kind,
         LocalDate, Priority, ProposedAction, State, Task, TemplateBlock, Timestamp, WipCap,
         default_template,
     };
@@ -1014,7 +1018,7 @@ mod tests {
         let day1 = date(2026, 11, 25);
         let day2 = date(2026, 11, 26);
         let day3 = date(2026, 11, 27);
-        let pinned = date(2026, 12, 4);
+        let pinned = day2;
         let clock = MovableClock::at(day1);
         let (mut app, _dir) = wake_app(clock.clone(), day1, AppMode::Day);
         assert_eq!(
@@ -1038,6 +1042,82 @@ mod tests {
                 assert!(!app.day.follows_today);
             });
         }
+    }
+
+    #[test]
+    fn a_midnight_wake_refreshes_day_after_an_expired_item_defers() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let mut task = Task::new("expired interruption", ts_within(day1, 8, 0)).unwrap();
+        task.state = State::Active;
+        task.priority = Priority::P1;
+        task.kind = Kind::Deep;
+        task.estimate_min = Some(30);
+        let task_id = task.id;
+        let held = HeldItem {
+            id: HeldId::new(),
+            task_id,
+            arrived_at: ts_within(day1, 8, 0),
+            expires_at: ts_within(day1, 23, 0),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts_within(day1, 8, 0),
+        };
+        let clock = MovableClock::at(day1);
+        let (mut app, _dir) =
+            wake_app_with(clock.clone(), day1, AppMode::Day, vec![task], vec![held]);
+        assert_eq!(
+            app.day.open(day1, app.controller.as_mut().unwrap()),
+            Ok(true)
+        );
+        assert_eq!(app.day.held.len(), 1);
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let app = handle.read(cx);
+            let controller = app.controller.as_ref().unwrap();
+            assert_eq!(app.day.date, day2);
+            assert!(app.day.follows_today);
+            assert_eq!(controller.held().len(), 0, "expiry resolved the held item");
+            assert_eq!(
+                app.day.held.len(),
+                controller.held().len(),
+                "the cached held lane matches the controller"
+            );
+            assert_eq!(app.day.held_count, 0);
+
+            let planned = controller.get(task_id).unwrap();
+            let block = planned.block_id.expect("the expired item deferred");
+            let day2_blocks = controller.blocks(day2);
+            let morning = day2_blocks
+                .iter()
+                .find(|candidate| candidate.id == block)
+                .expect("the deferred task is planned on the new day");
+            assert_eq!((morning.start_min, morning.end_min), (540, 660));
+
+            let cached: Vec<_> = app.day.timeline.blocks.iter().map(|row| row.id).collect();
+            let expected: Vec<_> = day2_blocks.iter().map(|candidate| candidate.id).collect();
+            assert_eq!(
+                cached, expected,
+                "the cached timeline matches the controller"
+            );
+            assert!(
+                app.day
+                    .timeline
+                    .blocks
+                    .iter()
+                    .flat_map(|row| row.items.iter())
+                    .any(|item| item.task_id == task_id && !item.proposed),
+                "the refreshed timeline shows the deferred task"
+            );
+        });
     }
 
     #[test]
@@ -1495,19 +1575,36 @@ mod tests {
         today: LocalDate,
         mode: AppMode,
     ) -> (TallyApp, tempfile::TempDir) {
+        wake_app_with(clock, today, mode, Vec::new(), Vec::new())
+    }
+
+    /// Builds a wake-test app with seeded tasks and held rows.
+    fn wake_app_with(
+        clock: MovableClock,
+        today: LocalDate,
+        mode: AppMode,
+        tasks: Vec<Task>,
+        held: Vec<HeldItem>,
+    ) -> (TallyApp, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[5u8; 32]).unwrap();
+        for task in &tasks {
+            store.insert(task).unwrap();
+        }
+        for item in &held {
+            store.insert_held(item).unwrap();
+        }
         let templates = store.day_templates().unwrap();
         let controller = Controller::new(
             ControllerSeed {
                 undo_entries: Vec::new(),
                 templates,
-                tasks: Vec::new(),
+                tasks,
                 projects: Vec::new(),
                 sections: Vec::new(),
                 persons: Vec::new(),
                 blocks: Vec::new(),
-                held: Vec::new(),
+                held,
                 cap: WipCap::default(),
                 cap_persisted: false,
             },

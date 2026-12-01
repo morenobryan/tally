@@ -1929,14 +1929,20 @@ impl DayViewModel {
     ///
     /// Once [`open`](Self::open) has set a date, every refresh stays on that
     /// date. A brand-new view still has [`LocalDate::MAX`] as its sentinel and
-    /// adopts today's date on its first refresh, which keeps the pre-calendar
-    /// call sites and tests behaving as before.
+    /// adopts today's date on its first refresh, setting
+    /// [`follows_today`](Self::follows_today) so the adopted view behaves like
+    /// one opened today. This keeps the pre-calendar call sites and tests
+    /// behaving as before.
     pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
-        let day = if self.date == LocalDate::MAX {
+        let unopened = self.date == LocalDate::MAX;
+        let day = if unopened {
             controller.today()
         } else {
             self.date
         };
+        if unopened {
+            self.follows_today = true;
+        }
         let proposal = controller.proposal(day);
         let blocks = controller.blocks(day);
         let previous = self.selected_block;
@@ -5181,6 +5187,14 @@ mod tests {
         assert_eq!(calendar.selected_date(), date(2026, 11, 30));
         assert!(!calendar.following, "a moved week stops following today");
 
+        calendar.refresh(&controller, date(2026, 12, 9));
+        assert_eq!(
+            calendar.week_start,
+            date(2026, 11, 30),
+            "a moved week stays put across refreshes"
+        );
+        assert!(!calendar.following);
+
         calendar.follow_today(today);
         assert!(calendar.following);
         assert_eq!(calendar.week_start, monday);
@@ -5277,6 +5291,10 @@ mod tests {
         day_view.refresh(&controller);
 
         assert_eq!(day_view.date, day);
+        assert!(
+            day_view.follows_today,
+            "a sentinel refresh that adopts today follows it"
+        );
         assert_eq!(day_view.timeline.blocks.len(), 1);
         let row = &day_view.timeline.blocks[0];
         assert_eq!((row.start_min, row.end_min), (540, 600));
