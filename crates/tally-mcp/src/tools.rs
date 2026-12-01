@@ -32,17 +32,12 @@ pub const REPORT_ROW_CAP: usize = 500;
 /// Active, unstarted tasks older than this many days are stale.
 pub const STALE_ACTIVE_DAYS: i64 = 14;
 
-/// The tools this server implements, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 8] = [
-    "list_tasks",
-    "get_task",
-    "search_tasks",
-    "day_report",
-    "waiting_report",
-    "project_health",
-    "completion_history",
-    "diagnostics",
-];
+/// Returns whether `name` is one of the advertised tools.
+fn is_known_tool(name: &str) -> bool {
+    definitions()
+        .iter()
+        .any(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+}
 
 /// A malformed tool argument or a failed read, rendered as an MCP tool error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +195,7 @@ impl<'a> ToolService<'a> {
             |_| (audit_filters(name, arguments), 0),
             |outcome| (outcome.audit_filters.clone(), outcome.rows),
         );
-        let audit_tool = if TOOL_NAMES.contains(&name) {
+        let audit_tool = if is_known_tool(name) {
             name
         } else {
             "unknown_tool"
@@ -639,7 +634,7 @@ impl<'a> ToolService<'a> {
         let mut dropped_total = 0_usize;
         // `reopened` is deliberately absent: the domain has no reopen command
         // or event yet, so inventing a count would be a lie. See the v4 ledger
-        // ruling R9 for the deferral.
+        // ruling R10 for the deferral.
         let rows: Vec<Value> = days
             .iter()
             .map(|(date, counts)| {
@@ -1419,9 +1414,11 @@ fn validate_range(from: LocalDate, to: LocalDate) -> Result<(), ToolError> {
         return Err(ToolError::new("from must not be after to"));
     }
     let days = to.since(from).map_or(0, |span| i64::from(span.get_days()));
-    if days > MAX_RANGE_DAYS {
+    // `from` and `to` are inclusive: 365 days between endpoints is a 366-date
+    // range, and 366 between endpoints is one date too many.
+    if days.saturating_add(1) > MAX_RANGE_DAYS {
         return Err(ToolError::new(format!(
-            "date range must be {MAX_RANGE_DAYS} days or less"
+            "date range must be at most {MAX_RANGE_DAYS} days, inclusive"
         )));
     }
     Ok(())
@@ -1547,15 +1544,18 @@ fn planned_totals(blocks: &[Block], from: LocalDate, to: LocalDate) -> PlannedTo
     totals
 }
 
-/// Counts tasks planned before `from` that no terminal event has closed by `to`.
+/// Counts active tasks planned before `from` that no exit event has closed by
+/// `to`.
 ///
-/// The plan is reconstructed from `TaskPlanned` and `PlanAccepted` events
-/// because `Task::block_id` is live placement only: completing, dropping,
-/// delegating, or rolling a task forward clears it. Any plan event before
-/// `from` marks the task; a later unplan or rollover does not erase the fact
-/// that it was planned, because that unfinished work is exactly what carries
-/// over. A task is still open when no `Completed` or `Dropped` event exists on
-/// or before `to`, even if it closed later.
+/// The plan is reconstructed from `TaskPlanned`, `PlanAccepted`, and
+/// `HeldResolved.after.assignments` events because `Task::block_id` is live
+/// placement only: completing, dropping, delegating, or rolling a task forward
+/// clears it. Any plan event before `from` marks the task; a later unplan or
+/// rollover does not erase the fact that it was planned, because that
+/// unfinished work is exactly what carries over. A task is still open when no
+/// `Completed`, `Dropped`, or `Delegated` event exists on or before `to`, even
+/// if it left later. Delegated work is excluded because it is waiting on
+/// someone else, not active work.
 fn carryover_count(
     events: &[Event],
     context: &ToolContext,
@@ -1563,7 +1563,7 @@ fn carryover_count(
     to: LocalDate,
 ) -> usize {
     let mut planned: BTreeSet<TaskId> = BTreeSet::new();
-    let mut terminal: BTreeSet<TaskId> = BTreeSet::new();
+    let mut exited: BTreeSet<TaskId> = BTreeSet::new();
     for event in events {
         let date = context.date_of(event.at);
         match event.kind {
@@ -1572,42 +1572,49 @@ fn carryover_count(
                     planned.insert(task);
                 }
             }
-            EventKind::PlanAccepted if date < from => {
-                let Some(assignments) = event
-                    .after
-                    .as_ref()
-                    .and_then(|value| value.get("assignments"))
-                    .and_then(Value::as_array)
-                else {
-                    continue;
-                };
-                for assignment in assignments {
-                    let task = assignment
-                        .get("task_id")
-                        .and_then(Value::as_str)
-                        .and_then(|text| text.parse::<TaskId>().ok());
-                    if let Some(task) = task {
-                        planned.insert(task);
-                    }
-                }
+            EventKind::PlanAccepted | EventKind::HeldResolved if date < from => {
+                insert_assignment_ids(event, &mut planned);
             }
-            EventKind::Completed | EventKind::Dropped if date <= to => {
+            EventKind::Completed | EventKind::Dropped | EventKind::Delegated if date <= to => {
                 if let Some(task) = event.task_id {
-                    terminal.insert(task);
+                    exited.insert(task);
                 }
             }
             _ => {}
         }
     }
-    planned.difference(&terminal).count()
+    planned.difference(&exited).count()
 }
 
-/// Returns the peak number of tasks in flight between `from` and `to`.
+/// Adds the task ids named by an event's `after.assignments` array.
+fn insert_assignment_ids(event: &Event, planned: &mut BTreeSet<TaskId>) {
+    let Some(assignments) = event
+        .after
+        .as_ref()
+        .and_then(|value| value.get("assignments"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for assignment in assignments {
+        let task = assignment
+            .get("task_id")
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<TaskId>().ok());
+        if let Some(task) = task {
+            planned.insert(task);
+        }
+    }
+}
+
+/// Returns the peak number of active tasks in flight between `from` and `to`.
 ///
-/// A task is in flight from `started_at` until `completed_at` or
-/// `dropped_at`; an unfinished task stays in flight through the range end.
-/// Intervals are clipped to the range and swept with end-before-start ties so
-/// touching intervals never overlap.
+/// A started task is in flight until `completed_at` or `dropped_at`, or until
+/// `delegated_at` when it is waiting, whichever comes first. Delegated work is
+/// waiting on someone else and must not read as work in progress. An
+/// unfinished active task stays in flight through the range end. Intervals are
+/// clipped to the range and swept with end-before-start ties so touching
+/// intervals never overlap.
 fn wip_peak(tasks: &[Task], context: &ToolContext, from: LocalDate, to: LocalDate) -> usize {
     let range_start = context.start_of_day(from);
     let range_end = context.start_of_day(to.saturating_add(1.days()));
@@ -1616,7 +1623,20 @@ fn wip_peak(tasks: &[Task], context: &ToolContext, from: LocalDate, to: LocalDat
         let Some(started) = task.started_at else {
             continue;
         };
-        let ended = task.completed_at.or(task.dropped_at).unwrap_or(range_end);
+        let paused = if task.state == State::Waiting {
+            let Some(delegated) = task.delegated_at else {
+                continue;
+            };
+            Some(delegated)
+        } else {
+            None
+        };
+        let ended = match (task.completed_at.or(task.dropped_at), paused) {
+            (Some(finished), Some(paused)) => finished.min(paused),
+            (Some(finished), None) => finished,
+            (None, Some(paused)) => paused,
+            (None, None) => range_end,
+        };
         let start = started.max(range_start);
         let end = ended.min(range_end);
         if end <= start {
@@ -2323,6 +2343,143 @@ mod tests {
     }
 
     #[test]
+    fn wip_peak_ignores_delegated_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[8_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 8, 0);
+        let person = Person::new("Priya", None, now).unwrap();
+        store.insert_person(&person).unwrap();
+
+        let mut delegated = active("Started then delegated", now);
+        delegated.started_at = Some(at(d(2026, 12, 1), 9, 0));
+        delegated
+            .delegate(
+                person.id,
+                d(2026, 12, 2),
+                d(2026, 12, 1),
+                at(d(2026, 12, 1), 10, 0),
+            )
+            .unwrap();
+        store.insert(&delegated).unwrap();
+        let mut later = active("Started later", now);
+        later.started_at = Some(at(d(2026, 12, 1), 10, 30));
+        store.insert(&later).unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-12-01", "to": "2026-12-01" }),
+        );
+        assert_eq!(
+            report["wip_peak"], 1,
+            "the delegated interval ends at delegated_at, so only the active task overlaps"
+        );
+    }
+
+    #[test]
+    fn carryover_includes_held_resolved_assignments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[7_u8; 32]).unwrap();
+        let now = at(d(2026, 11, 1), 8, 0);
+        let task = active("Deferred from the held lane", now);
+        store.insert(&task).unwrap();
+
+        let mut held = event(
+            EventKind::HeldResolved,
+            at(d(2026, 11, 1), 10, 0),
+            Some(task.id),
+            Some("defer"),
+        );
+        held.after = Some(json!({
+            "action": "defer",
+            "assignments": [{
+                "task_id": task.id.to_string(),
+                "block_id": BlockId::new().to_string(),
+                "planned_order": 0,
+            }],
+        }));
+        store.append(&held).unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-02", "to": "2026-11-02" }),
+        );
+        assert_eq!(
+            report["carryover"], 1,
+            "a held defer is a plan even without TaskPlanned or PlanAccepted"
+        );
+    }
+
+    #[test]
+    fn carryover_excludes_delegated_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[6_u8; 32]).unwrap();
+        let now = at(d(2026, 11, 1), 8, 0);
+        let person = Person::new("Priya", None, now).unwrap();
+        store.insert_person(&person).unwrap();
+        let mut task = active("Delegated carryover", now);
+        task.delegate(
+            person.id,
+            d(2026, 11, 3),
+            d(2026, 11, 2),
+            at(d(2026, 11, 2), 9, 0),
+        )
+        .unwrap();
+        store.insert(&task).unwrap();
+        store
+            .append(&task_planned(
+                task.id,
+                at(d(2026, 11, 1), 8, 0),
+                Some(BlockId::new()),
+            ))
+            .unwrap();
+        store
+            .append(&event(
+                EventKind::Delegated,
+                at(d(2026, 11, 2), 9, 0),
+                Some(task.id),
+                None,
+            ))
+            .unwrap();
+
+        let report = invoke(
+            &store,
+            "day_report",
+            json!({ "from": "2026-11-03", "to": "2026-11-03" }),
+        );
+        assert_eq!(
+            report["carryover"], 0,
+            "delegation is an exit; waiting work is not active carryover"
+        );
+    }
+
+    #[test]
+    fn range_cap_counts_inclusive_dates() {
+        let (_dir, store, _fixture) = fixture();
+        let service = ToolService::new(&store, "unused-mcp-audit.log");
+        let context = context();
+        let longest = service.invoke(
+            "day_report",
+            &json!({ "from": "2026-01-01", "to": "2027-01-01" }),
+            &context,
+        );
+        assert!(longest.is_ok(), "366 inclusive dates are allowed");
+
+        let error = service
+            .invoke(
+                "day_report",
+                &json!({ "from": "2026-01-01", "to": "2027-01-02" }),
+                &context,
+            )
+            .unwrap_err();
+        assert!(
+            error.message().contains("366") && error.message().contains("inclusive"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn list_tasks_filters_and_paginates_without_notes() {
         let (_dir, store, fixture) = fixture();
         let all = invoke(&store, "list_tasks", json!({}));
@@ -2779,10 +2936,15 @@ mod tests {
         let (_dir, store, _fixture) = fixture();
         let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(13));
         let context = ToolContext {
-            now: at(d(2026, 12, 3), 12, 0),
+            now: at(d(2026, 12, 2), 12, 0),
             today: d(2026, 12, 3),
             zone,
         };
+        assert_eq!(
+            context.date_of(context.now),
+            context.today,
+            "the sampled instant and today use the same +13 zone"
+        );
         let service = ToolService::new(&store, "unused-mcp-audit.log");
         let dropped = at(d(2026, 12, 2), 11, 0);
         assert_eq!(
