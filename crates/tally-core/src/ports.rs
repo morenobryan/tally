@@ -62,6 +62,9 @@ pub enum EventKind {
     PriorityChanged,
     /// A task's due date changed.
     DueChanged,
+    /// A task's editable fields were rewritten.
+    #[serde(rename = "task_edited")]
+    TaskEdited,
     /// A project was created.
     ProjectCreated,
     /// A project was archived.
@@ -477,6 +480,7 @@ mod tests {
             (EventKind::BlockDeleted, "block_deleted"),
             (EventKind::HeldArrived, "held_arrived"),
             (EventKind::HeldResolved, "held_resolved"),
+            (EventKind::TaskEdited, "task_edited"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
             assert_eq!(

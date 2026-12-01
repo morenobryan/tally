@@ -330,6 +330,17 @@ fn parse_date(payload: &str, today: LocalDate) -> Option<LocalDate> {
     parse_iso_date(payload)
 }
 
+/// Parses user-supplied date text against `today`, trimming surrounding
+/// whitespace first.
+///
+/// Accepts `today`, `tomorrow`, a weekday word, or a strict `YYYY-MM-DD` date.
+/// Returns [`None`] for anything else, so callers can report an unparseable
+/// value rather than guessing.
+#[must_use]
+pub fn parse_date_input(input: &str, today: LocalDate) -> Option<LocalDate> {
+    parse_date(input.trim(), today)
+}
+
 /// Resolves `target` to `today` or the first matching weekday after it.
 fn next_weekday_inclusive(today: LocalDate, target: Weekday) -> LocalDate {
     let offset =
@@ -361,7 +372,7 @@ fn parse_iso_date(s: &str) -> Option<LocalDate> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureParse, NameResolver, Resolved, parse_capture};
+    use super::{CaptureParse, NameResolver, Resolved, parse_capture, parse_date_input};
     use crate::entities::{PersonId, ProjectId, SectionId};
     use crate::error::DomainError;
     use crate::task::{Kind, Priority};
@@ -397,6 +408,24 @@ mod tests {
     fn parsed(input: &str) -> CaptureParse {
         let resolver = FakeResolver::empty();
         parse_capture(input, date(2026, 11, 25), &resolver).unwrap()
+    }
+
+    #[test]
+    fn date_input_accepts_words_and_rejects_garbage() {
+        let today = date(2026, 11, 25);
+        assert_eq!(parse_date_input("today", today), Some(today));
+        assert_eq!(
+            parse_date_input("  tomorrow  ", today),
+            Some(date(2026, 11, 26))
+        );
+        assert_eq!(parse_date_input("fri", today), Some(date(2026, 11, 27)));
+        assert_eq!(
+            parse_date_input("2026-12-01", today),
+            Some(date(2026, 12, 1))
+        );
+        assert_eq!(parse_date_input("notaday", today), None);
+        assert_eq!(parse_date_input("2026-02-30", today), None);
+        assert_eq!(parse_date_input("", today), None);
     }
 
     #[test]

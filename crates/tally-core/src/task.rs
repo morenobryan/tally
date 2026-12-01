@@ -13,6 +13,9 @@ use crate::time::{LocalDate, Timestamp};
 /// Maximum number of Unicode grapheme clusters allowed in a task title.
 pub const MAX_TITLE_GRAPHEMES: usize = 500;
 
+/// Maximum number of Unicode grapheme clusters allowed in task notes.
+pub const MAX_NOTES_GRAPHEMES: usize = 10_000;
+
 /// Returns the default chase date: two working days after `today`.
 ///
 /// A task delegated on a Friday is chased on the following Tuesday. There is no
@@ -25,6 +28,27 @@ pub fn default_chase_date(today: LocalDate) -> LocalDate {
 /// Counts the Unicode grapheme clusters in `text`.
 pub(crate) fn grapheme_count(text: &str) -> usize {
     text.graphemes(true).count()
+}
+
+/// Trims a title and checks it is non-empty and within [`MAX_TITLE_GRAPHEMES`].
+///
+/// # Errors
+///
+/// Returns [`DomainError::EmptyTitle`] when the trimmed title is empty and
+/// [`DomainError::TitleTooLong`] when it exceeds [`MAX_TITLE_GRAPHEMES`].
+fn validated_title(title: &str) -> Result<String, DomainError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(DomainError::EmptyTitle);
+    }
+    let graphemes = grapheme_count(title);
+    if graphemes > MAX_TITLE_GRAPHEMES {
+        return Err(DomainError::TitleTooLong {
+            graphemes,
+            max: MAX_TITLE_GRAPHEMES,
+        });
+    }
+    Ok(title.to_owned())
 }
 
 /// Where a task sits in its lifecycle.
@@ -223,20 +247,10 @@ impl Task {
     /// Returns [`DomainError::EmptyTitle`] when the trimmed title is empty and
     /// [`DomainError::TitleTooLong`] when it exceeds [`MAX_TITLE_GRAPHEMES`].
     pub fn new(title: &str, now: Timestamp) -> Result<Self, DomainError> {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(DomainError::EmptyTitle);
-        }
-        let graphemes = grapheme_count(title);
-        if graphemes > MAX_TITLE_GRAPHEMES {
-            return Err(DomainError::TitleTooLong {
-                graphemes,
-                max: MAX_TITLE_GRAPHEMES,
-            });
-        }
+        let title = validated_title(title)?;
         Ok(Self {
             id: TaskId::new(),
-            title: title.to_owned(),
+            title,
             notes: None,
             state: State::Inbox,
             priority: Priority::P4,
@@ -259,6 +273,55 @@ impl Task {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    /// Rewrites the task's editable fields at `now`, validating before assigning.
+    ///
+    /// The title is trimmed and checked against [`MAX_TITLE_GRAPHEMES`]; notes
+    /// are trimmed, an empty string becomes [`None`], and grapheme count is
+    /// checked against [`MAX_NOTES_GRAPHEMES`]. Priority, due date, and deadline
+    /// are set as supplied, and [`Task::updated_at`] records `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyTitle`], [`DomainError::TitleTooLong`], or
+    /// [`DomainError::NotesTooLong`] when a field is invalid; the task is left
+    /// unchanged on any rejection.
+    pub fn edit(
+        &mut self,
+        title: &str,
+        notes: Option<&str>,
+        priority: Priority,
+        due_on: Option<LocalDate>,
+        deadline_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        let title = validated_title(title)?;
+        let notes = match notes {
+            Some(notes) => {
+                let trimmed = notes.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    let graphemes = grapheme_count(trimmed);
+                    if graphemes > MAX_NOTES_GRAPHEMES {
+                        return Err(DomainError::NotesTooLong {
+                            graphemes,
+                            max: MAX_NOTES_GRAPHEMES,
+                        });
+                    }
+                    Some(trimmed.to_owned())
+                }
+            }
+            None => None,
+        };
+        self.title = title;
+        self.notes = notes;
+        self.priority = priority;
+        self.due_on = due_on;
+        self.deadline_on = deadline_on;
+        self.updated_at = now;
+        Ok(())
     }
 
     /// Moves the task to `project`, clearing its section when the project
@@ -544,6 +607,30 @@ mod tests {
         assert_eq!(t.priority, Priority::P4);
         assert_eq!(t.kind, Kind::Admin);
         assert_eq!(t.title, "reply to priya");
+    }
+
+    #[test]
+    fn editing_notes_keeps_paragraphs_and_clears_whitespace() {
+        let mut task = Task::new("draft", ts(1)).unwrap();
+        task.edit(
+            "  rewrite  ",
+            Some("  two paragraphs\n\nwith detail  "),
+            Priority::P1,
+            Some(date(2026, 12, 2)),
+            Some(date(2026, 12, 4)),
+            ts(2),
+        )
+        .unwrap();
+        assert_eq!(task.title, "rewrite");
+        assert_eq!(task.notes.as_deref(), Some("two paragraphs\n\nwith detail"));
+        assert_eq!(task.priority, Priority::P1);
+        assert_eq!(task.due_on, Some(date(2026, 12, 2)));
+        assert_eq!(task.deadline_on, Some(date(2026, 12, 4)));
+        assert_eq!(task.updated_at, ts(2));
+
+        task.edit("rewrite", Some("   "), Priority::P1, None, None, ts(3))
+            .unwrap();
+        assert_eq!(task.notes, None);
     }
 
     #[test]
