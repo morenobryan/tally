@@ -1625,11 +1625,11 @@ impl CalendarViewModel {
             }
             CalendarKey::PrevDay => {
                 self.move_day(-1);
-                CalendarAction::Changed
+                CalendarAction::SelectionChanged
             }
             CalendarKey::NextDay => {
                 self.move_day(1);
-                CalendarAction::Changed
+                CalendarAction::SelectionChanged
             }
             CalendarKey::Today => {
                 self.follow_today(today);
@@ -1672,8 +1672,10 @@ impl CalendarKey {
 /// What the app should do after the calendar handled a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CalendarAction {
-    /// The week or selection changed; repaint the cached grid.
+    /// The week changed; rebuild the cached grid.
     Changed,
+    /// Only the selected day moved; the cached week is still current.
+    SelectionChanged,
     /// Open the Day view at this date.
     OpenDay(LocalDate),
     /// Return to the list.
@@ -1681,7 +1683,12 @@ pub(crate) enum CalendarAction {
 }
 
 /// Maps a keystroke to a calendar action.
-pub(crate) fn calendar_key_for(key: &str) -> Option<CalendarKey> {
+///
+/// Control and Alt chords belong to the system, not to the calendar.
+pub(crate) fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<CalendarKey> {
+    if control || alt {
+        return None;
+    }
     match key {
         "h" | "left" => Some(CalendarKey::PrevWeek),
         "l" | "right" => Some(CalendarKey::NextWeek),
@@ -2170,8 +2177,8 @@ pub(crate) fn focus_key_for(
         match key {
             "enter" => Some(FocusKey::Confirm),
             "escape" => Some(FocusKey::Escape),
-            "down" | "j" => Some(FocusKey::PickerDown),
-            "up" | "k" => Some(FocusKey::PickerUp),
+            "down" => Some(FocusKey::PickerDown),
+            "up" => Some(FocusKey::PickerUp),
             "backspace" => Some(FocusKey::Backspace),
             _ => None,
         }
@@ -2367,7 +2374,10 @@ impl OverviewKey {
 }
 
 /// Maps a keystroke to an overview action.
-pub(crate) fn overview_key_for(key: &str) -> Option<OverviewKey> {
+pub(crate) fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<OverviewKey> {
+    if control || alt {
+        return None;
+    }
     match key {
         "j" | "down" => Some(OverviewKey::Next),
         "k" | "up" => Some(OverviewKey::Prev),
@@ -2857,10 +2867,19 @@ impl DayViewModel {
         if self.date < controller.today()
             && matches!(
                 key,
-                DayKey::AcceptAll | DayKey::AcceptBlock | DayKey::NewBlock
+                DayKey::AcceptAll
+                    | DayKey::AcceptBlock
+                    | DayKey::NewBlock
+                    | DayKey::UnplanTask
+                    | DayKey::CycleKind
+                    | DayKey::ToggleFlexibility
+                    | DayKey::DeleteBlock
+                    | DayKey::ResolveSwap
+                    | DayKey::ResolveDefer
+                    | DayKey::ResolveDismiss
             )
         {
-            self.notice = Some("past dates are read-only; nothing was planned".to_owned());
+            self.notice = Some("past dates are read-only; nothing was changed".to_owned());
             return None;
         }
         match key {
@@ -7404,8 +7423,22 @@ mod tests {
         assert_eq!(focus_key_for(false, "enter", false, true), None);
         assert_eq!(focus_key_for(true, "j", true, false), None);
         assert_eq!(
-            focus_key_for(true, "j", false, false),
+            focus_key_for(true, "down", false, false),
             Some(FocusKey::PickerDown)
+        );
+        assert_eq!(
+            focus_key_for(true, "up", false, false),
+            Some(FocusKey::PickerUp)
+        );
+        assert_eq!(
+            focus_key_for(true, "j", false, false),
+            None,
+            "j types into the picker filter instead of moving the highlight"
+        );
+        assert_eq!(
+            focus_key_for(true, "k", false, false),
+            None,
+            "k types into the picker filter instead of moving the highlight"
         );
         assert_eq!(focus_key_for(false, "j", false, false), None);
 
@@ -7731,7 +7764,7 @@ mod tests {
     }
 
     #[test]
-    fn past_dates_refuse_accept_and_new_block_without_writing() {
+    fn past_dates_refuse_every_mutating_key_without_writing() {
         let past = date(2026, 11, 24);
         let task = active_day_task(FIRST, "past work", Kind::Deep, 30);
         let task_id = task.id;
@@ -7743,11 +7776,22 @@ mod tests {
         assert_eq!(day_view.selected_block, Some(block_id));
         let blocks_before = controller.blocks(past).len();
 
-        for key in [DayKey::AcceptAll, DayKey::AcceptBlock, DayKey::NewBlock] {
+        for key in [
+            DayKey::AcceptAll,
+            DayKey::AcceptBlock,
+            DayKey::NewBlock,
+            DayKey::UnplanTask,
+            DayKey::CycleKind,
+            DayKey::ToggleFlexibility,
+            DayKey::DeleteBlock,
+            DayKey::ResolveSwap,
+            DayKey::ResolveDefer,
+            DayKey::ResolveDismiss,
+        ] {
             assert_eq!(day_view.handle(key, &mut controller), None, "{key:?}");
             assert_eq!(
                 day_view.notice.as_deref(),
-                Some("past dates are read-only; nothing was planned"),
+                Some("past dates are read-only; nothing was changed"),
                 "{key:?}"
             );
             assert_eq!(
@@ -7758,7 +7802,12 @@ mod tests {
             assert_eq!(
                 controller.blocks(past).len(),
                 blocks_before,
-                "{key:?} must not add a past block"
+                "{key:?} must not add or delete a past block"
+            );
+            assert_eq!(
+                controller.blocks(past)[0].kind,
+                BlockKind::Deep,
+                "{key:?} must not change a past block"
             );
             assert!(
                 !controller.can_undo(),
@@ -7788,12 +7837,12 @@ mod tests {
 
         assert_eq!(
             calendar.handle(CalendarKey::NextDay, today),
-            CalendarAction::Changed
+            CalendarAction::SelectionChanged
         );
         assert_eq!(calendar.selected_date(), date(2027, 1, 2));
         assert_eq!(
             calendar.handle(CalendarKey::PrevDay, today),
-            CalendarAction::Changed
+            CalendarAction::SelectionChanged
         );
         assert_eq!(calendar.selected_date(), today);
         assert_eq!(
@@ -7813,13 +7862,51 @@ mod tests {
             CalendarAction::Leave
         );
 
-        assert_eq!(calendar_key_for("h"), Some(CalendarKey::PrevWeek));
-        assert_eq!(calendar_key_for("right"), Some(CalendarKey::NextWeek));
-        assert_eq!(calendar_key_for("j"), Some(CalendarKey::NextDay));
-        assert_eq!(calendar_key_for("up"), Some(CalendarKey::PrevDay));
-        assert_eq!(calendar_key_for("t"), Some(CalendarKey::Today));
-        assert_eq!(calendar_key_for("enter"), Some(CalendarKey::Open));
-        assert_eq!(calendar_key_for("escape"), Some(CalendarKey::Escape));
+        assert_eq!(
+            calendar_key_for("h", false, false),
+            Some(CalendarKey::PrevWeek)
+        );
+        assert_eq!(
+            calendar_key_for("right", false, false),
+            Some(CalendarKey::NextWeek)
+        );
+        assert_eq!(
+            calendar_key_for("j", false, false),
+            Some(CalendarKey::NextDay)
+        );
+        assert_eq!(
+            calendar_key_for("up", false, false),
+            Some(CalendarKey::PrevDay)
+        );
+        assert_eq!(
+            calendar_key_for("t", false, false),
+            Some(CalendarKey::Today)
+        );
+        assert_eq!(
+            calendar_key_for("enter", false, false),
+            Some(CalendarKey::Open)
+        );
+        assert_eq!(
+            calendar_key_for("escape", false, false),
+            Some(CalendarKey::Escape)
+        );
+        assert_eq!(calendar_key_for("j", true, false), None);
+        assert_eq!(calendar_key_for("j", false, true), None);
+        assert_eq!(overview_key_for("j", false, false), Some(OverviewKey::Next));
+        assert_eq!(
+            overview_key_for("up", false, false),
+            Some(OverviewKey::Prev)
+        );
+        assert_eq!(
+            overview_key_for("enter", false, false),
+            Some(OverviewKey::Open)
+        );
+        assert_eq!(
+            overview_key_for("escape", false, false),
+            Some(OverviewKey::Escape)
+        );
+        assert_eq!(overview_key_for("j", true, false), None);
+        assert_eq!(overview_key_for("j", false, true), None);
     }
 
     #[test]

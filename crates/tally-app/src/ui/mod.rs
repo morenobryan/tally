@@ -16,3 +16,5 @@ pub(crate) use capture_overlay::{CaptureEvent, CaptureOverlayView};
 pub(crate) use focus::focus_screen;
 pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;
+#[cfg(test)]
+pub(crate) use task_list::named_screen_notice;

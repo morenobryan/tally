@@ -76,7 +76,9 @@ tasks due on different days, and a few accepted blocks.
       a year, keeping the selected weekday. The highlight stays on a real column
       and the header range moves with it.
 - [ ] `j` / `↓` and `k` / `↑` move the selected day within the week and stop
-      at Monday and Sunday rather than wrapping into another week.
+      at Monday and Sunday rather than wrapping into another week. Moving the
+      cursor only repaints the highlight; it does not rebuild the week's counts.
+- [ ] Ctrl/Alt chords do not change the week or day selection.
 - [ ] `t` returns to today's week and selects today from any other month or
       year.
 
@@ -107,19 +109,20 @@ tasks due on different days, and a few accepted blocks.
 Start with today's template present and at least one task that the planner
 proposes for a Deep block.
 
-### 2.1 Past dates never materialise or accept
+### 2.1 Past dates cannot be planned or edited
 
 - [ ] Select a past weekday that has **no** blocks and press `Enter`. The Day
       view opens on that date, shows no timeline blocks, and creates no
       template. Reopening the date still shows none. (Automated:
       `past_dates_do_not_materialise_a_template_or_change_week_totals`.)
-- [ ] On that past date, press `a`, `Enter`, and `n`. Each is refused with the
-      notice **past dates are read-only; nothing was planned**. The task list,
-      blocks, and **Undo** state do not change. (Automated:
-      `past_dates_refuse_accept_and_new_block_without_writing`.)
+- [ ] On that past date, press `a`, `Enter`, `n`, `u`, `t`, `c`, `d`, and the
+      held keys `s`, `f`, `x`. Each mutating key is refused with the notice
+      **past dates are read-only; nothing was changed**. The task list, blocks,
+      and **Undo** state do not change. (Automated:
+      `past_dates_refuse_every_mutating_key_without_writing`.)
 - [ ] Open a past date that already has stored blocks. The blocks are visible
-      and selectable, but accepting a plan, accepting a block, or creating a
-      block is still refused with the same notice and writes nothing.
+      and selectable, but every mutating key above is still refused with the
+      same notice and writes nothing; navigation and the held panel still open.
 - [ ] Opening a past date does not change the overview's week totals (committed
       minutes, flexible minutes, block count). (Automated:
       `past_dates_do_not_materialise_a_template_or_change_week_totals`.)
@@ -146,6 +149,11 @@ proposes for a Deep block.
 
 ### 2.3 Rollover interaction
 
+- [ ] From **Focus** or **Calendar** with only yesterday's blocks present, cross
+      local midnight. Today's four weekday template blocks exist even though
+      the Day screen was not open; Focus shows a current/next block, and the
+      calendar and overview counts include today. (Automated:
+      `a_midnight_wake_materialises_today_from_calendar_and_focus`.)
 - [ ] Accept a task into tomorrow's block. Cross local midnight naturally (or
       use the fixed-clock automated fixture and mark the manual item blocked).
       When tomorrow becomes today, the task stays planned in that block; the
@@ -211,17 +219,20 @@ enough names to fill the capped picker (more than about eight active projects).
 - [ ] Typing filters case-insensitively and resets the highlight to the first
       match. `Backspace` shortens the filter by one grapheme and also resets the
       highlight. A query with no match shows **No active project matches.**
-- [ ] `j` / `↓` and `k` / `↑` move the highlight and clamp at the first and last
-      row; repeated presses do not run past the ends.
-- [ ] With more projects than fit in the capped 240 px panel, moving down past
-      the visible rows scrolls the highlighted row into view; moving back up
-      scrolls it back. The filter box stays visible.
+- [ ] `↑` / `↓` move the highlight and clamp at the first and last row;
+      repeated presses do not run past the ends. `j` and `k` are ordinary filter
+      text: pressing either adds it to the query, filters the rows, and resets
+      the highlight instead of moving it.
+- [ ] The filter box is a fixed header and does not scroll. Only the rows scroll
+      inside the capped 240 px panel. With more projects than fit, moving down
+      past the visible rows scrolls the highlighted row into view; moving back
+      up scrolls it back.
+- [ ] Changing the query or pressing `Backspace` resets the row scroll to the
+      top, so the first match is visible again.
 - [ ] `Enter` confirms the highlighted project and closes the picker. `Esc`
       closes it without changing the focused project.
 - [ ] Control/Alt chords do not open the picker or move its highlight; plain
       `j`/`k` outside the picker do nothing on the Focus screen.
-- [ ] A project archived while the picker is open disappears on the next
-      refresh and cannot be confirmed.
 
 ## 4. Overview
 
@@ -251,6 +262,7 @@ tasks, and accepted blocks across the week.
       same project selected by id, even if its row index moves or it
       disappears (then the first row is selected).
       (Automated: `overview_selection_is_by_project_id_and_survives_refresh`.)
+- [ ] Ctrl/Alt chords do not move the selection or open a project.
 - [ ] `Enter` on a row opens Focus for exactly that project; `Esc` returns to
       the list. `⌘1` also returns to the list.
 - [ ] Archiving a project and reopening Overview removes its row; undo/redo and
@@ -262,21 +274,26 @@ tasks, and accepted blocks across the week.
       triage route to the right screen from each other screen. `Esc` leaves
       calendar, focus, and overview for the list; Day and triage keep their
       existing Escape order.
-- [ ] `⌘Z` and `⇧⌘Z` work from every v2c screen, show `undid: …` / `redid: …` on
-      that screen, and refresh calendar counts, Focus rows, and Overview counts.
-      (Automated: `undo_shortcut_restores_rows_and_triage_and_names_the_entry`,
-      `redo_shortcut_reapplies_the_entry_and_refreshes_the_models`.)
+- [ ] `⌘Z` and `⇧⌘Z` work from every v2c screen, show `undid: …` / `redid: …` as
+      a banner above the content on that screen, and refresh calendar counts,
+      Focus rows, and Overview counts. (Automated:
+      `undo_shortcut_restores_rows_and_triage_and_names_the_entry`,
+      `redo_shortcut_reapplies_the_entry_and_refreshes_the_models`,
+      `named_screens_receive_the_app_undo_notice`.)
 - [ ] While the list search field is focused, the management name field is
-      open, or a triage picker is filtering, `⌘Z`/`⇧⌘Z` do nothing and the menu
-      items are greyed. Moving to a v2c screen clears stale search focus so Undo
-      becomes available again. (Automated:
+      open, a triage picker is filtering, or the Focus project picker is open,
+      `⌘Z`/`⇧⌘Z` do nothing and the menu items are greyed. Moving to a v2c
+      screen clears stale search focus so Undo becomes available again.
+      (Automated:
       `undo_is_ignored_while_search_management_or_a_triage_picker_has_text_focus`,
+      `undo_is_ignored_while_the_focus_picker_filters`,
       `opening_day_from_search_focus_leaves_undo_available`.)
-- [ ] While the Focus picker is open, printable characters edit its filter
-      instead of triggering screen shortcuts; `Enter`, `Esc`, `Backspace`, and
-      the arrows remain picker controls. Control/Alt chords are left to the
-      system. (Automated: `focus_key_mapping_ignores_control_and_alt_chords`.)
-- [ ] Holding `j`/`k` repeats picker or overview movement; holding `Enter` or
+- [ ] While the Focus picker is open, printable characters — including `j` and
+      `k` — edit its filter instead of triggering screen shortcuts; `Enter`,
+      `Esc`, `Backspace`, and the up/down arrows remain picker controls.
+      Control/Alt chords are left to the system. (Automated:
+      `focus_key_mapping_ignores_control_and_alt_chords`.)
+- [ ] Holding `↑`/`↓` repeats picker or overview movement; holding `Enter` or
       another action key issues one command, not a stream.
 - [ ] A successful undo/redo notice is replaced by the next mutation or notice;
       a newer inline refusal is not masked by the older success message.
@@ -298,9 +315,9 @@ the cache-first structure.
 - [ ] Switching `⌘3`, `⌘4`, `⌘5`, `⌘2`, and `⌘1` twenty times each feels
       immediate; there is no visible scan, spinner, or multi-frame pause, and
       each screen shows the current counts after entry.
-- [ ] Holding `h`/`l` through many weeks and `j`/`k` through many overview rows
-      or picker matches stays smooth; the capped lists scroll without jumping
-      to the top or dropping the highlight.
+- [ ] Holding `h`/`l` through many weeks, `j`/`k` through many overview rows,
+      and `↑`/`↓` through many picker matches stays smooth; the capped lists
+      scroll without jumping to the top or dropping the highlight.
 - [ ] Typing a long filter in the Focus picker repaints the matches each
       keystroke without lag, and clearing it returns the full list.
 - [ ] Resize the window while each screen is open. Rows reflow or scroll and
@@ -362,8 +379,9 @@ Calendar and date-parametric Day (`tally-app`):
 - `calendar_follows_today_across_a_monday_boundary`
 - `calendar_wake_refreshes_stale_counts`
 - `past_dates_do_not_materialise_a_template_or_change_week_totals`
-- `past_dates_refuse_accept_and_new_block_without_writing`
+- `past_dates_refuse_every_mutating_key_without_writing`
 - `a_midnight_wake_materialises_the_new_day_once`
+- `a_midnight_wake_materialises_today_from_calendar_and_focus`
 - `a_following_day_view_advances_across_two_midnights`
 - `a_pinned_day_view_survives_two_midnights`
 - `a_midnight_wake_refreshes_day_after_an_expired_item_defers`
@@ -390,6 +408,8 @@ Overview and navigation:
 - `overview_enter_opens_focus_for_the_selected_project`
 - `calendar_enter_opens_the_selected_date_and_t_returns_to_today`
 - `cmd_3_cmd_4_and_cmd_5_route_to_calendar_focus_and_overview`
+- `named_screens_receive_the_app_undo_notice`
+- `undo_is_ignored_while_the_focus_picker_filters`
 
 These names are the current evidence; if a test is renamed, update this list and
 the item that cites it rather than dropping the check.

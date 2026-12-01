@@ -386,7 +386,11 @@ impl TaskListView {
 
     /// Sends one calendar key to the app and repaints the cached grid.
     fn on_calendar_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
-        let Some(key) = calendar_key_for(event.keystroke.key.as_str()) else {
+        let Some(key) = calendar_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
             return;
         };
         if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
@@ -418,10 +422,10 @@ impl TaskListView {
                 if let Some(picker) = app.focus.picker.as_ref()
                     && !app.focus.picker_rows.is_empty()
                 {
-                    // The filter box is item 0, so the row follows it.
-                    self.focus_scroll
-                        .scroll_to_item(picker.selected.saturating_add(1));
+                    self.focus_scroll.scroll_to_item(picker.selected);
                 }
+            } else if key == FocusKey::Backspace {
+                self.focus_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             }
         } else if picker_open
             && !keystroke.modifiers.platform
@@ -429,9 +433,14 @@ impl TaskListView {
             && !keystroke.modifiers.alt
             && let Some(text) = keystroke.key_char.as_deref()
         {
+            let mut typed = false;
             for ch in text.chars().filter(|ch| !ch.is_control()) {
+                typed = true;
                 self.app
                     .update(cx, |app, _| app.handle_focus(FocusKey::Char(ch)));
+            }
+            if typed {
+                self.focus_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             }
         }
         self.search_focused = false;
@@ -441,7 +450,11 @@ impl TaskListView {
 
     /// Sends one overview key to the app.
     fn on_overview_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
-        let Some(key) = overview_key_for(event.keystroke.key.as_str()) else {
+        let Some(key) = overview_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
             return;
         };
         if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
@@ -474,6 +487,11 @@ impl TaskListView {
         let app = self.app.read(cx);
         let entity = cx.entity();
         let view_filter = app.view_model.view_filter;
+        let mut main = div().flex().flex_col().flex_1().min_w_0();
+        if let Some(message) = named_screen_notice(app) {
+            main = main.child(notice_banner(theme, message));
+        }
+        main = main.child(div().flex().flex_1().min_h_0().min_w_0().child(content));
         let root = div()
             .id(id)
             .track_focus(&self.focus)
@@ -490,7 +508,7 @@ impl TaskListView {
                 app.mode,
                 &entity,
             ))
-            .child(div().flex().flex_1().min_w_0().child(content));
+            .child(main);
         undo_actions(root, can_undo, can_redo, cx)
     }
 
@@ -910,6 +928,14 @@ impl Render for TaskListView {
         }
         root
     }
+}
+
+/// Returns the app-wide banner a named screen paints above its content.
+///
+/// Calendar, Focus, and Overview share the undo/redo notice with the list, Day,
+/// and triage screens; it is app state, not per-screen state.
+pub(crate) fn named_screen_notice(app: &TallyApp) -> Option<&str> {
+    app.notice.as_deref()
 }
 
 /// Adds Undo/Redo action listeners only while each command is available.

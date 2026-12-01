@@ -268,8 +268,9 @@ The Carbon hotkey does not require Accessibility permission.
 **⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
 carries the same **Undo** and **Redo** items; each is greyed out when its side
 of the journal is empty. A successful command shows `undid: <label>` or
-`redid: <label>`, for example `undid: complete task`, on whichever screen is
-open. Held or repeated presses do not repeat the command.
+`redid: <label>`, for example `undid: complete task`, as a banner above the
+content on every screen, including the calendar, focus, and overview. Held or
+repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
 triage accept; capture; plan and block accept; block create, move, kind,
@@ -315,10 +316,11 @@ The Day view is date-parametric. Opening a date from the calendar sets the
 screen to that date and materialises that weekday's template once when the date
 has no blocks. Opening today follows the clock across midnight; opening another
 date pins the view there until the next open. Plans for a future date are real
-stored blocks and can be accepted normally. Past dates never materialise a
-template: they show only blocks that already exist, and accepting a plan or
-creating a block is refused. Rollover and held expiry still act on **today
-only**, so opening tomorrow never changes today's plan.
+stored blocks and can be accepted normally. Past dates cannot be planned or
+edited: they never materialise a template, show only blocks that already exist,
+and refuse every mutating key with a notice and no write. Rollover and held
+expiry still act on **today only**, so opening tomorrow never changes today's
+plan.
 
 A block has a half-open time range, a kind (Deep, Reactive, or Admin), and a
 flexibility. A **Committed** block accepts only tasks of its own kind; a
@@ -486,29 +488,28 @@ today's plan, or enables undo.
 ### Focus
 
 `⌘4` shows one project's focus. Focus starts from the list's current project
-filter; when the list has no project filter it keeps the project last chosen in
-Focus, and only a brand-new Focus view with no choice prompts for one instead of
-guessing. The screen shows the block containing now (or the next block today),
-the next three proposal items for that project with the planner's explanation,
-and today's already-planned work grouped by section position. Only the focused
-project's tasks appear; other projects never leak into the list or section
-groups.
+filter. With no filter it remembers the project last chosen in Focus, so leaving
+and reopening does not drop it; only a view with no remembered choice shows the
+choose-a-project prompt instead of guessing. The screen shows the block
+containing now (or the next block today), the next three proposal items for that
+project with the planner's explanation, and today's already-planned work grouped
+by section position. Only the focused project's tasks appear; other projects
+never leak into the list or section groups.
 
 | Key | Action |
 | --- | --- |
 | `p` | open the project picker (type to filter) |
 | `Enter` | open today's Day view without changing the list filter; or confirm the picker |
-| `j` / `↓`, `k` / `↑` | move the picker highlight while it is open |
+| `↑` / `↓` | move the picker highlight while it is open |
 | `Esc` | close the picker, or return to the list when it is closed |
-| typing, `Backspace` | filter the project picker |
+| typing, `Backspace` | filter the project picker; `j` and `k` are ordinary filter text |
 
-The picker lists every non-archived project by name. `⌘4` after selecting a
-project in the sidebar starts on that project. A project chosen in Focus is kept
-across `Esc` and `⌘4`, and by reopening Focus when the list has no project
-filter, until the sidebar selects another project or that project is archived or
-removed. Focus then drops the stale choice and returns to the prompt. Focus
-refreshes at block start and end boundaries as well as on entry, date changes,
-expiries, capture, and undo/redo, so the current/next block does not go stale.
+The picker lists every non-archived project by name. A Focus choice survives
+`Esc` and `⌘4` while the list has no project filter; selecting a sidebar project
+replaces it. Archiving or removing that project clears the choice on the next
+refresh and shows the prompt again. Focus refreshes at block start and end
+boundaries as well as on entry, date changes, expiries, capture, and undo/redo,
+so the current/next block does not go stale.
 
 ### Overview
 
@@ -571,9 +572,10 @@ removes the task from the queue and shows the next one.
 - **The calendar is read-only.** It shows the week and opens a date, but v2c has
   no drag-and-drop and no week planner. Blocks are created, retimed, or deleted
   in the Day view, or moved by flexible re-flow.
-- **No past-date planning.** Opening a past date shows only blocks that already
-  exist. Accepting its proposal or creating a block there is refused with a
-  notice and writes nothing; only today and future dates can be planned.
+- **Past dates cannot be planned or edited.** Opening a past date shows only
+  blocks that already exist. Accepting, unplanning, creating, changing, or
+  deleting there is refused with a notice and writes nothing; only today and
+  future dates accept planning and block edits.
 - **Block editing covers kind, flexibility, and delete.** `n` always creates a
   60-minute Admin/Flexible block at the first free hour, `t` cycles its kind,
   `c` toggles Committed/Flexible, and `d` deletes an empty block. `[`/`]` select

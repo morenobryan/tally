@@ -350,10 +350,13 @@ impl TallyApp {
     /// Returns whether an app-level text editor currently owns the keyboard.
     ///
     /// Search focus is tracked by the list view, so it is added there; this
-    /// covers the two editors that live in shared app state.
+    /// covers the editors that live in shared app state: the management panel,
+    /// the triage picker, and the Focus project picker.
     #[must_use]
-    pub(crate) const fn app_text_editor_open(&self) -> bool {
-        self.management.is_open() || self.triage.picker.is_some()
+    pub(crate) fn app_text_editor_open(&self) -> bool {
+        self.management.is_open()
+            || self.triage.picker.is_some()
+            || (self.mode == AppMode::Focus && self.focus.picker.is_some())
     }
 
     /// Drops undo/redo feedback before a new, unrelated message can be shown.
@@ -499,6 +502,8 @@ impl TallyApp {
             .map_or(self.last_date, Controller::today);
         match self.calendar.handle(key, today) {
             CalendarAction::Changed => self.refresh_calendar(),
+            // The week's data is unchanged when only the cursor moves.
+            CalendarAction::SelectionChanged => {}
             CalendarAction::OpenDay(date) => self.show_day_at(date),
             CalendarAction::Leave => self.show_list(),
         }
@@ -639,6 +644,14 @@ impl TallyApp {
             // yesterday would otherwise keep the list's proposals stale.
             if let Err(error) = controller.rollover(today) {
                 eprintln!("tally: could not clear the previous day's plan: {error}");
+            }
+            // The new day's template exists before expiry and any screen
+            // refresh, whichever screen is open. This is the same
+            // journal-suppressed empty-day path the Day view uses; a pinned
+            // Day view still does not move to today.
+            if let Err(error) = controller.materialise_day(today) {
+                self.template_notice =
+                    Some(format!("could not create today's template blocks: {error}"));
             }
         }
         // Only a Day view opened on today follows the clock. A view pinned to
@@ -808,8 +821,8 @@ mod tests {
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
         Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem, Kind,
-        LocalDate, Priority, Project, ProposedAction, State, Task, TemplateBlock, Timestamp,
-        WipCap, default_template,
+        LocalDate, Priority, Project, ProjectId, ProposedAction, State, Task, TemplateBlock,
+        Timestamp, WipCap, default_template,
     };
 
     /// A clock a test can move while the controller holds a shared handle.
@@ -1156,6 +1169,84 @@ mod tests {
                 4
             );
         });
+    }
+
+    #[test]
+    fn a_midnight_wake_materialises_today_from_calendar_and_focus() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        for mode in [AppMode::Calendar, AppMode::Focus] {
+            let (app, _dir, clock, project) = midnight_screen_app(mode, day1);
+            let before_week = app.overview.week.block_count;
+            assert_eq!(before_week, 4);
+            assert_eq!(
+                app.controller.as_ref().unwrap().blocks(day2).len(),
+                0,
+                "only yesterday's blocks exist before the wake"
+            );
+
+            let cx = TestAppContext::single();
+            let handle = cx.update(|cx| cx.new(|_| app));
+            cx.update(|cx| {
+                clock.advance(ts_within(day2, 0, 1), day2);
+                handle.update(cx, |app, cx| {
+                    app.check_wakes(cx);
+                });
+            });
+
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                assert_eq!(
+                    app.controller.as_ref().unwrap().blocks(day2).len(),
+                    4,
+                    "{mode:?} wake must materialise today's template"
+                );
+                assert!(app.notice.is_none());
+            });
+
+            // Every screen, when reopened, sees today's blocks and counts.
+            cx.update(|cx| {
+                handle.update(cx, |app, _| app.show_focus_for(Some(project)));
+            });
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                assert_eq!(
+                    app.focus
+                        .current_block
+                        .as_ref()
+                        .map(|block| block.start_min),
+                    Some(540),
+                    "{mode:?} wake must give Focus a current block"
+                );
+            });
+            cx.update(|cx| {
+                handle.update(cx, |app, _| app.show_calendar());
+            });
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                let today = app
+                    .calendar
+                    .days
+                    .iter()
+                    .find(|day| day.date == day2)
+                    .expect("today is in the calendar week");
+                assert_eq!(
+                    today.block_count, 4,
+                    "{mode:?} calendar counts today's blocks"
+                );
+            });
+            cx.update(|cx| {
+                handle.update(cx, |app, _| app.show_overview());
+            });
+            cx.update(|cx| {
+                let app = handle.read(cx);
+                assert_eq!(
+                    app.overview.week.block_count,
+                    before_week + 4,
+                    "{mode:?} overview totals include today's blocks"
+                );
+            });
+        }
     }
 
     #[test]
@@ -1817,6 +1908,62 @@ mod tests {
         (app, dir)
     }
 
+    /// Builds an app on a screen with only `day`'s blocks materialised.
+    fn midnight_screen_app(
+        mode: AppMode,
+        day: LocalDate,
+    ) -> (TallyApp, tempfile::TempDir, MovableClock, ProjectId) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[9u8; 32]).unwrap();
+        let templates = store.day_templates().unwrap();
+        let project = Project::new("Alpha", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut task = Task::new("focus task", ts_within(day, 8, 0)).unwrap();
+        task.state = State::Active;
+        task.project_id = Some(project_id);
+        store.insert_project(&project).unwrap();
+        store.insert(&task).unwrap();
+        let clock = MovableClock::at(day);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: vec![task],
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(clock.clone()),
+        );
+        assert_eq!(controller.materialise_day(day).unwrap().len(), 4);
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            calendar: CalendarViewModel::new(day),
+            focus: FocusViewModel::new(),
+            overview: OverviewViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode,
+            last_date: day,
+            template_notice: None,
+            notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.focus.show(Some(project_id));
+        let controller = app.controller.as_ref().unwrap();
+        app.focus.refresh(controller, day);
+        app.calendar.refresh(controller, day);
+        app.overview.refresh(controller, day);
+        (app, dir, clock, project_id)
+    }
+
     fn list_shell_with(controller: Controller<TaskStore>) -> (TestAppContext, AnyWindowHandle) {
         let cx = TestAppContext::single();
         cx.update(|cx| {
@@ -2114,6 +2261,65 @@ mod tests {
     }
 
     #[test]
+    fn undo_is_ignored_while_the_focus_picker_filters() {
+        let day = date(2026, 11, 25);
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let beta = Project::new("Beta", ts(2)).unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: vec![alpha, beta],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            TaskStore::open(&dir.path().join("tally.db"), &[6u8; 32]).unwrap(),
+            Box::new(FixedClock::at(day)),
+        );
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        let view = list.downcast::<TaskListView>().expect("list window");
+
+        // Give the journal something an unguarded ⌘Z would undo.
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.controller
+                    .as_mut()
+                    .unwrap()
+                    .dispatch(Command::Capture("undoable task".to_owned()))
+                    .unwrap();
+            });
+        });
+
+        cx.simulate_keystrokes(list, "cmd-4");
+        cx.simulate_keystrokes(list, "p");
+        cx.simulate_keystrokes(list, "j");
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let picker = app.focus.picker.as_ref().expect("picker stays open");
+            assert_eq!(picker.query, "j", "j filters instead of moving");
+            assert_eq!(picker.selected, 0);
+            assert!(
+                app.controller.as_ref().unwrap().can_undo(),
+                "⌘Z must not undo behind the picker filter"
+            );
+            assert!(app.notice.is_none());
+        });
+    }
+
+    #[test]
     fn capture_overlay_exposes_undo_and_redo_and_forwards_them() {
         let dir = tempfile::tempdir().unwrap();
         let task = Task::new("inbox task", ts(1)).unwrap();
@@ -2334,6 +2540,19 @@ mod tests {
             "escape returns a stub screen to the list"
         );
         assert_eq!(window_ids(&cx), [list.window_id()]);
+    }
+
+    #[test]
+    fn named_screens_receive_the_app_undo_notice() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir) = wake_app(MovableClock::at(day), day, AppMode::Calendar);
+        app.notice = Some("undid: accept plan".to_owned());
+
+        assert_eq!(
+            crate::ui::named_screen_notice(&app),
+            Some("undid: accept plan"),
+            "calendar, focus, and overview share the app-wide banner"
+        );
     }
 
     #[test]

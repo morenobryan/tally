@@ -86,16 +86,14 @@ fn picker_panel(
     let picker = focus.picker.as_ref();
     let query = picker.map_or("", |picker| picker.query.as_str());
     let selected = picker.map_or(0, |picker| picker.selected);
-    let mut panel = div()
+    let panel = div()
         .id("focus-picker")
         .flex()
         .flex_col()
-        .gap_1()
+        .gap_2()
         .px_4()
         .py_3()
         .max_h(px(240.0))
-        .overflow_y_scroll()
-        .track_scroll(scroll_handle)
         .bg(theme.panel)
         .border_b_1()
         .border_color(theme.border)
@@ -121,8 +119,16 @@ fn picker_panel(
                         }),
                 ),
         );
+    let mut rows = div()
+        .id("focus-picker-rows")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .max_h(px(180.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle);
     if focus.picker_rows.is_empty() {
-        panel = panel.child(
+        rows = rows.child(
             div()
                 .text_sm()
                 .text_color(theme.muted)
@@ -131,7 +137,7 @@ fn picker_panel(
     } else {
         for (index, row) in focus.picker_rows.iter().enumerate() {
             let highlighted = index == selected;
-            panel = panel.child(
+            rows = rows.child(
                 div()
                     .id(("focus-picker-row", index))
                     .px_2()
@@ -143,7 +149,7 @@ fn picker_panel(
             );
         }
     }
-    panel
+    panel.child(rows)
 }
 
 fn project_body(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
@@ -347,7 +353,7 @@ fn footer(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         .children(hints.iter().map(|hint| (*hint).to_owned()))
 }
 
-const FOCUS_PICKER_HINTS: [&str; 4] = ["type filter", "j k move", "↵ select", "esc close"];
+const FOCUS_PICKER_HINTS: [&str; 4] = ["type filter", "↑↓ move", "↵ select", "esc close"];
 
 fn minutes(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
