@@ -479,17 +479,29 @@ impl TaskListViewModel {
             "Inbox",
             self.inbox_count,
             0,
-            None,
+            Some("tabler:inbox".to_owned()),
         ));
-        sidebar.push(fixed(SidebarKind::Today, "Today", today_count, 0, None));
+        sidebar.push(fixed(
+            SidebarKind::Today,
+            "Today",
+            today_count,
+            0,
+            Some("tabler:sun".to_owned()),
+        ));
         sidebar.push(fixed(
             SidebarKind::Waiting,
             "Waiting",
             waiting_count,
             waiting_due,
-            None,
+            Some("tabler:hourglass".to_owned()),
         ));
-        sidebar.push(fixed(SidebarKind::All, "All", all_count, 0, None));
+        sidebar.push(fixed(
+            SidebarKind::All,
+            "All",
+            all_count,
+            0,
+            Some("tabler:list-check".to_owned()),
+        ));
         for folder in controller.folders() {
             let folder_projects = by_folder.remove(&Some(folder.id)).unwrap_or_default();
             let total = folder_projects.iter().fold(0_u32, |sum, project| {

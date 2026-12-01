@@ -443,10 +443,10 @@ fn project_row(
                 .text_size(px(12.5))
                 .child(project.name.clone()),
         )
-        .child(row_action(
+        .child(icon_row_action(
             theme,
             ("project-folder", index),
-            "Folder",
+            "tabler:folder",
             move |cx| {
                 picker.update(cx, |this, cx| {
                     this.edit_management(cx, |panel| panel.open_folder_picker(id));
@@ -454,10 +454,10 @@ fn project_row(
             },
         ))
         .child(meta(theme, folder_name))
-        .child(row_action(
+        .child(icon_row_action(
             theme,
             ("project-section", index),
-            "+ Section",
+            "tabler:plus",
             move |cx| {
                 section.update(cx, |this, cx| this.open_section(id, cx));
             },
@@ -984,6 +984,27 @@ fn icon_button(
             },
             |stored| icons::icon(stored, 14.0, theme.muted),
         ))
+}
+
+fn icon_row_action(
+    theme: Theme,
+    id: (&'static str, usize),
+    icon_name: &'static str,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(22.0))
+        .h(px(22.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .active(move |this| this.bg(theme.pressed))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
+        .child(icons::icon(icon_name, 14.0, theme.muted))
 }
 
 fn row_action(
