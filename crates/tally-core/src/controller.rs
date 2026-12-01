@@ -114,6 +114,25 @@ pub enum Command {
     },
     /// Set the task's due date to today in the local calendar.
     SetDueToday(TaskId),
+    /// Rewrite a task's editable fields in one atomic edit.
+    EditTask {
+        /// Task to edit.
+        id: TaskId,
+        /// New title, trimmed by the domain.
+        title: String,
+        /// New notes, trimmed by the domain; empty becomes [`None`].
+        notes: Option<String>,
+        /// Destination project, or [`None`] to clear it.
+        project: Option<ProjectId>,
+        /// Destination section within `project`, or [`None`] to clear it.
+        section: Option<SectionId>,
+        /// New priority.
+        priority: Priority,
+        /// New soft due date, or [`None`] to clear it.
+        due_on: Option<LocalDate>,
+        /// New hard deadline, or [`None`] to clear it.
+        deadline_on: Option<LocalDate>,
+    },
     /// Put the task in the held lane explicitly.
     Hold(TaskId),
     /// Resolve a held item by swapping, deferring, or dismissing it.
@@ -295,6 +314,10 @@ impl fmt::Debug for Command {
                 .field("priority", priority)
                 .finish(),
             Self::SetDueToday(id) => f.debug_tuple("SetDueToday").field(id).finish(),
+            Self::EditTask { id, .. } => f
+                .debug_struct("EditTask")
+                .field("id", id)
+                .finish_non_exhaustive(),
             Self::Hold(id) => f.debug_tuple("Hold").field(id).finish(),
             Self::ResolveHeld { id, action } => f
                 .debug_struct("ResolveHeld")
@@ -401,6 +424,7 @@ impl Command {
             Self::PushChase { .. } => "push chase",
             Self::SetPriority { .. } => "set priority",
             Self::SetDueToday(_) => "set due date",
+            Self::EditTask { .. } => "edit task",
             Self::Hold(_) => "hold task",
             Self::ResolveHeld { .. } => "resolve held item",
             Self::AcceptPlan { .. } => "accept plan",
@@ -867,6 +891,26 @@ impl<S: TaskSink> Controller<S> {
             Command::PushChase { id, chase_on } => self.push_chase(id, chase_on, now),
             Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
             Command::SetDueToday(id) => self.set_due_today(id, now),
+            Command::EditTask {
+                id,
+                title,
+                notes,
+                project,
+                section,
+                priority,
+                due_on,
+                deadline_on,
+            } => self.edit_task(
+                id,
+                title,
+                notes,
+                project,
+                section,
+                priority,
+                due_on,
+                deadline_on,
+                now,
+            ),
             Command::Hold(id) => self.hold(id, now),
             Command::ResolveHeld { id, action } => self.resolve_held(id, action, now),
             Command::AcceptPlan { date } => self.accept_plan(date, now),
@@ -2512,6 +2556,83 @@ impl<S: TaskSink> Controller<S> {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one field per editable task column is the clearest command shape"
+    )]
+    fn edit_task(
+        &mut self,
+        id: TaskId,
+        title: String,
+        notes: Option<String>,
+        project: Option<ProjectId>,
+        section: Option<SectionId>,
+        priority: Priority,
+        due_on: Option<LocalDate>,
+        deadline_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        if let Some(project_id) = project {
+            self.require_active_project(project_id)?;
+        }
+        if let Some(section_id) = section {
+            let Some(found) = self
+                .sections
+                .iter()
+                .find(|candidate| candidate.id == section_id)
+            else {
+                return Err(DomainError::SectionNotFound(section_id));
+            };
+            let owner = found.project_id;
+            self.require_active_project(owner)?;
+            if project != Some(owner) {
+                return Err(DomainError::SectionProjectMismatch);
+            }
+        }
+        if let (Some(due), Some(deadline)) = (due_on, deadline_on)
+            && due > deadline
+        {
+            return Err(DomainError::DueAfterDeadline {
+                due_on: due,
+                deadline_on: deadline,
+            });
+        }
+
+        // Build the candidate first so a no-op edit writes nothing and the
+        // stored `updated_at` is left alone. The candidate has already been
+        // stamped with `now`, so compare only the editable fields, never the
+        // audit timestamps.
+        let mut candidate = current.clone();
+        candidate.edit(&title, notes.as_deref(), priority, due_on, deadline_on, now)?;
+        candidate.assign_section(section, project, now)?;
+        if candidate.title == current.title
+            && candidate.notes == current.notes
+            && candidate.priority == current.priority
+            && candidate.due_on == current.due_on
+            && candidate.deadline_on == current.deadline_on
+            && candidate.project_id == current.project_id
+            && candidate.section_id == current.section_id
+        {
+            return Ok(Change::Updated(id));
+        }
+
+        let change = self.transition(
+            id,
+            now,
+            EventKind::TaskEdited,
+            Change::Updated(id),
+            move |task, now| {
+                task.edit(&title, notes.as_deref(), priority, due_on, deadline_on, now)?;
+                task.assign_section(section, project, now)
+            },
+        )?;
+        self.maybe_auto_hold(id, now);
+        Ok(change)
+    }
+
     fn hold(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
         let Some(task) = self.index.get(id).cloned() else {
             return Err(DomainError::NotFound(id));
@@ -3918,8 +4039,20 @@ mod tests {
         )
         .unwrap();
         let event = &c.sink().events()[0];
+        let edit_command = Command::EditTask {
+            id,
+            title: private.to_owned(),
+            notes: Some(private.to_owned()),
+            project: None,
+            section: None,
+            priority: Priority::P4,
+            due_on: None,
+            deadline_on: None,
+        };
+        let edit_debug = format!("{edit_command:?}");
         for output in [
             command_debug,
+            edit_debug,
             format!("{c:?}"),
             format!("{task:?}"),
             format!("{event:?}"),
@@ -4786,6 +4919,361 @@ mod tests {
         let task = c.get(future).unwrap();
         assert_eq!(task.due_on, Some(date(2026, 11, 25)));
         assert_eq!(task.deadline_on, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
+    fn edit_task_writes_one_event_and_one_undo_entry() {
+        let task = active_candidate("draft", Priority::P4, Kind::Admin);
+        let original = task.clone();
+        let id = task.id;
+        let mut c = controller_with(vec![task], test_clock());
+        let project = add_project(&mut c, "Home");
+        let section = add_section(&mut c, project, "Kitchen");
+        let events_before = c.sink().events().len();
+
+        c.dispatch(Command::EditTask {
+            id,
+            title: "  rewrite the draft  ".into(),
+            notes: Some("  two paragraphs\n\nwith detail  ".into()),
+            project: Some(project),
+            section: Some(section),
+            priority: Priority::P1,
+            due_on: Some(date(2026, 12, 2)),
+            deadline_on: Some(date(2026, 12, 4)),
+        })
+        .unwrap();
+
+        let edited = c.get(id).unwrap();
+        assert_eq!(edited.title, "rewrite the draft");
+        assert_eq!(
+            edited.notes.as_deref(),
+            Some("two paragraphs\n\nwith detail")
+        );
+        assert_eq!(edited.project_id, Some(project));
+        assert_eq!(edited.section_id, Some(section));
+        assert_eq!(edited.priority, Priority::P1);
+        assert_eq!(edited.due_on, Some(date(2026, 12, 2)));
+        assert_eq!(edited.deadline_on, Some(date(2026, 12, 4)));
+        assert_eq!(c.sink().events().len(), events_before + 1);
+        assert_eq!(
+            c.sink().events().last().unwrap().kind,
+            EventKind::TaskEdited
+        );
+        assert_eq!(c.sink().undo_entries(10).len(), 1);
+        c.undo().unwrap();
+        assert_eq!(c.get(id).unwrap(), original);
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one refusal case per block reads clearest as a single table of the command's guards"
+    )]
+    fn edit_task_refuses_invalid_input_and_writes_nothing() {
+        fn fresh() -> (Controller<MemSink>, TaskId, Task) {
+            let task = active_candidate("draft", Priority::P4, Kind::Admin);
+            let id = task.id;
+            let original = task.clone();
+            (controller_with(vec![task], test_clock()), id, original)
+        }
+
+        // Empty or whitespace-only title.
+        let (mut c, id, original) = fresh();
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "   ".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::EmptyTitle)
+        );
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // A 501-grapheme title.
+        let (mut c, id, original) = fresh();
+        assert!(matches!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "x".repeat(501),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::TitleTooLong { .. })
+        ));
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // 10_001-grapheme notes.
+        let (mut c, id, original) = fresh();
+        assert!(matches!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: Some("x".repeat(10_001)),
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::NotesTooLong { .. })
+        ));
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // A 500-emoji title is accepted; a 501-emoji title is refused. The
+        // family emoji is one grapheme cluster but many bytes, proving the
+        // count is graphemes, not bytes.
+        let (mut c, id, _) = fresh();
+        c.dispatch(Command::EditTask {
+            id,
+            title: "👨‍👩‍👧‍👦".repeat(500),
+            notes: None,
+            project: None,
+            section: None,
+            priority: Priority::P4,
+            due_on: None,
+            deadline_on: None,
+        })
+        .unwrap();
+        let (mut c, id, original) = fresh();
+        assert!(matches!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "👨‍👩‍👧‍👦".repeat(501),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::TitleTooLong { .. })
+        ));
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // An archived project.
+        let (mut c, id, original) = fresh();
+        let project = add_project(&mut c, "Old");
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: Some(project),
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::ArchivedProject)
+        );
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // A section belonging to another project.
+        let (mut c, id, original) = fresh();
+        let alpha = add_project(&mut c, "Alpha");
+        let beta = add_project(&mut c, "Beta");
+        let section = add_section(&mut c, alpha, "Ops");
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: Some(beta),
+                section: Some(section),
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::SectionProjectMismatch)
+        );
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // A due date after the deadline.
+        let (mut c, id, original) = fresh();
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: Some(date(2026, 12, 5)),
+                deadline_on: Some(date(2026, 12, 4)),
+            }),
+            Err(DomainError::DueAfterDeadline {
+                due_on: date(2026, 12, 5),
+                deadline_on: date(2026, 12, 4),
+            })
+        );
+        assert_eq!(c.get(id).unwrap(), original);
+
+        // An unknown task id.
+        let mut c = empty_controller();
+        assert!(matches!(
+            c.dispatch(Command::EditTask {
+                id: TaskId::new(),
+                title: "draft".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            }),
+            Err(DomainError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn edit_task_auto_holds_an_urgent_edit_like_set_priority() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 540, 660, BlockKind::Admin);
+        let task = active_candidate("urgent", Priority::P2, Kind::Admin);
+        let mut c = controller_with_templates(
+            vec![task.clone()],
+            vec![block],
+            Vec::new(),
+            Vec::new(),
+            SharedClock::at(day),
+        );
+
+        c.dispatch(Command::EditTask {
+            id: task.id,
+            title: "urgent".into(),
+            notes: None,
+            project: None,
+            section: None,
+            priority: Priority::P1,
+            due_on: None,
+            deadline_on: None,
+        })
+        .unwrap();
+
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].task_id, task.id);
+        let kinds: Vec<EventKind> = c.sink().events().iter().map(|event| event.kind).collect();
+        assert!(kinds.contains(&EventKind::TaskEdited));
+        assert!(kinds.contains(&EventKind::HeldArrived));
+
+        c.undo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().priority, Priority::P2);
+        assert_eq!(c.held(), [] as [&HeldItem; 0]);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().priority, Priority::P1);
+        assert_eq!(c.held().len(), 1);
+        assert_eq!(c.held()[0].task_id, task.id);
+    }
+
+    #[test]
+    fn saving_an_unchanged_edit_writes_nothing() {
+        let task = active_candidate("draft", Priority::P4, Kind::Admin);
+        let id = task.id;
+        let mut c = controller_with(vec![task], test_clock());
+        let events_before = c.sink().events().len();
+        let journal_before = c.sink().journal().len();
+        let updated_before = c.get(id).unwrap().updated_at;
+
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            })
+            .unwrap(),
+            Change::Updated(id)
+        );
+        assert_eq!(c.sink().events().len(), events_before);
+        assert_eq!(c.sink().journal().len(), journal_before);
+        assert_eq!(c.get(id).unwrap().updated_at, updated_before);
+    }
+
+    #[test]
+    fn saving_an_unchanged_edit_after_the_clock_moves_writes_nothing() {
+        let task = active_candidate("draft", Priority::P4, Kind::Admin);
+        let id = task.id;
+        // The task's `updated_at` is 09:00 (from `active_candidate`); make the
+        // controller's now later so a timestamp-blind comparison would wrongly
+        // report a change and write a spurious event and undo entry.
+        let clock = FixedClock {
+            now: ts_within(date(2026, 11, 25), 11, 0),
+            date: date(2026, 11, 25),
+        };
+        let mut c = controller_with(vec![task], clock);
+        let events_before = c.sink().events().len();
+        let journal_before = c.sink().journal().len();
+        let updated_before = c.get(id).unwrap().updated_at;
+
+        assert_eq!(
+            c.dispatch(Command::EditTask {
+                id,
+                title: "draft".into(),
+                notes: None,
+                project: None,
+                section: None,
+                priority: Priority::P4,
+                due_on: None,
+                deadline_on: None,
+            })
+            .unwrap(),
+            Change::Updated(id)
+        );
+        assert_eq!(c.sink().events().len(), events_before);
+        assert_eq!(c.sink().journal().len(), journal_before);
+        assert_eq!(c.get(id).unwrap().updated_at, updated_before);
+    }
+
+    #[test]
+    fn edit_task_clears_project_and_section_with_none() {
+        let task = active_candidate("draft", Priority::P4, Kind::Admin);
+        let id = task.id;
+        let mut c = controller_with(vec![task], test_clock());
+        let project = add_project(&mut c, "Home");
+        let section = add_section(&mut c, project, "Kitchen");
+
+        c.dispatch(Command::EditTask {
+            id,
+            title: "draft".into(),
+            notes: None,
+            project: Some(project),
+            section: Some(section),
+            priority: Priority::P4,
+            due_on: None,
+            deadline_on: None,
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().project_id, Some(project));
+        assert_eq!(c.get(id).unwrap().section_id, Some(section));
+
+        c.dispatch(Command::EditTask {
+            id,
+            title: "draft".into(),
+            notes: None,
+            project: None,
+            section: None,
+            priority: Priority::P4,
+            due_on: None,
+            deadline_on: None,
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().project_id, None);
+        assert_eq!(c.get(id).unwrap().section_id, None);
     }
 
     #[test]

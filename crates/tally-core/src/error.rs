@@ -23,6 +23,15 @@ pub enum DomainError {
         max: usize,
     },
 
+    /// Task notes exceeded the grapheme limit after trimming.
+    #[error("notes are {graphemes} graphemes; the maximum is {max}")]
+    NotesTooLong {
+        /// Number of grapheme clusters in the trimmed notes.
+        graphemes: usize,
+        /// Maximum accepted grapheme clusters.
+        max: usize,
+    },
+
     /// A project, section, or person name was empty after trimming.
     #[error("a name is required")]
     EmptyName,
@@ -76,6 +85,15 @@ pub enum DomainError {
     ChaseInPast {
         /// Rejected chase date.
         chase_on: LocalDate,
+    },
+
+    /// A due date later than the task's deadline was rejected.
+    #[error("due date {due_on} is after the deadline {deadline_on}")]
+    DueAfterDeadline {
+        /// Rejected due date.
+        due_on: LocalDate,
+        /// Deadline the due date would contradict.
+        deadline_on: LocalDate,
     },
 
     /// A started task was asked to snooze; it must be finished first.

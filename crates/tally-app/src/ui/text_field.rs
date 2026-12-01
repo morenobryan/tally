@@ -4,12 +4,14 @@
 //! on the view; the element only paints it and registers the input handler so
 //! `EntityInputHandler` can route IME composition to the view.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    GlobalElementId, IntoElement, LayoutId, Pixels, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, point, px, relative, size,
+    GlobalElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, point, px, relative, size,
 };
 
 use crate::ui::theme::Theme;
@@ -64,6 +66,19 @@ impl TextFieldState {
         self.marked = None;
     }
 
+    /// Replaces the range (or the selection) with multiline text, clearing the mark.
+    ///
+    /// Mirrors [`Self::replace_committed`] but keeps newlines: `\r\n` and `\r`
+    /// are normalised to `\n` so pasted text keeps its paragraphs.
+    pub(crate) fn replace_committed_multiline(&mut self, range: Option<Range<usize>>, text: &str) {
+        let range = self.replacement_range(range);
+        let text = normalise_newlines(text);
+        let end = range.start + text.len();
+        self.text.replace_range(range, &text);
+        self.selection = end..end;
+        self.marked = None;
+    }
+
     /// Replaces a range with composing text and marks it.
     pub(crate) fn replace_marked(
         &mut self,
@@ -95,6 +110,24 @@ impl TextFieldState {
             };
             self.text.replace_range(previous..caret, "");
             self.selection = previous..previous;
+        } else {
+            let range = self.selection.clone();
+            self.text.replace_range(range.clone(), "");
+            self.selection = range.start..range.start;
+        }
+        self.marked = None;
+    }
+
+    /// Removes the selection, or one grapheme after the caret.
+    pub(crate) fn delete_forward(&mut self) {
+        if self.selection.is_empty() {
+            let caret = self.selection.start;
+            let Some((offset, grapheme)) = self.text[caret..].grapheme_indices().next() else {
+                return;
+            };
+            let end = caret + offset + grapheme.len();
+            self.text.replace_range(caret..end, "");
+            self.selection = caret..caret;
         } else {
             let range = self.selection.clone();
             self.text.replace_range(range.clone(), "");
@@ -174,6 +207,8 @@ pub(crate) struct TextField<E: EntityInputHandler> {
     pub(crate) theme: Theme,
     /// Reads the state out of the view.
     pub(crate) state: fn(&E) -> &TextFieldState,
+    /// Whether this field is the one the person is editing.
+    pub(crate) active: bool,
 }
 
 impl<E: TextFieldHost> IntoElement for TextField<E> {
@@ -278,7 +313,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
         cx: &mut App,
     ) {
         let focus = self.view.read(cx).field_focus();
-        let active = self.view.read(cx).field_is_active();
+        let active = self.active;
         if active {
             window.handle_input(
                 &focus,
@@ -331,8 +366,288 @@ pub(crate) trait TextFieldHost: EntityInputHandler {
     fn text_field_state_mut(&mut self) -> &mut TextFieldState;
     /// The handle that receives keyboard focus for this field.
     fn field_focus(&self) -> gpui::FocusHandle;
-    /// Whether this field is the one the person is editing.
-    fn field_is_active(&self) -> bool;
+}
+
+/// The laid-out geometry a [`TextArea`] shares with its owning view.
+///
+/// `prepaint` refreshes this every frame so the view can map clicks to byte
+/// offsets and offsets back to points without re-shaping the text itself.
+#[derive(Debug)]
+pub(crate) struct TextAreaLayout {
+    /// One shaped, wrapped line per newline-delimited paragraph.
+    pub(crate) lines: Vec<gpui::WrappedLine>,
+    /// The line height every line was shaped with.
+    pub(crate) line_height: Pixels,
+    /// The bounds the text was shaped into.
+    pub(crate) bounds: Bounds<Pixels>,
+}
+
+/// A multiline text area with caret, selection, and macOS IME support.
+///
+/// Like [`TextField`], state lives on the view; the element shapes, paints,
+/// and registers the input handler. The task-details modal hosts this element.
+pub(crate) struct TextArea<E: EntityInputHandler> {
+    /// The view that owns the state and receives input.
+    pub(crate) view: Entity<E>,
+    /// Placeholder shown while empty.
+    pub(crate) placeholder: SharedString,
+    /// Theme used for placeholder, selection, and caret.
+    pub(crate) theme: Theme,
+    /// Reads the state out of the view.
+    pub(crate) state: fn(&E) -> &TextFieldState,
+    /// Whether this area is the one the person is editing.
+    pub(crate) active: bool,
+    /// The fixed height of the area.
+    pub(crate) height: Pixels,
+    /// Vertical scroll offset, in pixels.
+    pub(crate) scroll: Pixels,
+    /// The layout shared with the owning view, refreshed by `prepaint`.
+    pub(crate) layout: Rc<RefCell<Option<TextAreaLayout>>>,
+}
+
+impl<E: TextFieldHost> IntoElement for TextArea<E> {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl<E: TextFieldHost> Element for TextArea<E> {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = self.height.into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let state = (self.state)(self.view.read(cx));
+        let text_style = window.text_style();
+        let (text, color) = if state.text.is_empty() {
+            (self.placeholder.clone(), self.theme.muted.into())
+        } else {
+            (SharedString::from(state.text.clone()), text_style.color)
+        };
+        let run = TextRun {
+            len: text.len(),
+            font: text_style.font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if let Some(range) = state.marked.clone() {
+            vec![
+                TextRun {
+                    len: range.start,
+                    ..run.clone()
+                },
+                TextRun {
+                    len: range.end.saturating_sub(range.start),
+                    underline: Some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: text.len().saturating_sub(range.end),
+                    ..run
+                },
+            ]
+            .into_iter()
+            .filter(|run| run.len > 0)
+            .collect()
+        } else {
+            vec![run]
+        };
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let lines = window
+            .text_system()
+            .shape_text(text, font_size, &runs, Some(bounds.size.width), None)
+            .unwrap_or_default();
+        let line_height = window.line_height();
+        *self.layout.borrow_mut() = Some(TextAreaLayout {
+            lines: lines.into_iter().collect(),
+            line_height,
+            bounds,
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus = self.view.read(cx).field_focus();
+        let active = self.active;
+        let scroll = self.scroll;
+        let theme = self.theme;
+        let (selection, composing) = {
+            let state = (self.state)(self.view.read(cx));
+            (state.selection.clone(), state.marked.is_some())
+        };
+        if active {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.view.clone()),
+                cx,
+            );
+        }
+        let layout_guard = self.layout.borrow();
+        let Some(layout) = layout_guard.as_ref() else {
+            return;
+        };
+        let line_height = layout.line_height;
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            let mut y = -scroll;
+            for line in &layout.lines {
+                let origin = point(bounds.left(), bounds.top() + y);
+                if let Err(error) = line.paint(
+                    origin,
+                    line_height,
+                    TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                ) {
+                    eprintln!("tally: could not paint the text area: {error}");
+                }
+                y += line.size(line_height).height;
+            }
+            if active && focus.is_focused(window) && !selection.is_empty() {
+                let start = text_area_position_for(layout, selection.start);
+                let end = text_area_position_for(layout, selection.end);
+                let start_y = start.y - scroll;
+                let end_y = end.y - scroll;
+                if start_y == end_y {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
+                        theme.selected,
+                    ));
+                } else {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(start.x, start_y),
+                            size(bounds.right() - start.x, line_height),
+                        ),
+                        theme.selected,
+                    ));
+                    let mut middle_y = start_y + line_height;
+                    while middle_y < end_y {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(
+                                point(bounds.left(), middle_y),
+                                size(bounds.size.width, line_height),
+                            ),
+                            theme.selected,
+                        ));
+                        middle_y += line_height;
+                    }
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(bounds.left(), end_y),
+                            size(end.x - bounds.left(), line_height),
+                        ),
+                        theme.selected,
+                    ));
+                }
+            }
+            if active && focus.is_focused(window) && selection.is_empty() && !composing {
+                let caret = text_area_position_for(layout, selection.end);
+                window.paint_quad(gpui::fill(
+                    Bounds::new(point(caret.x, caret.y - scroll), size(px(2.0), line_height)),
+                    theme.accent,
+                ));
+            }
+        });
+    }
+}
+
+/// Maps a byte `index` to its window-space point in `layout`, unscrolled.
+///
+/// Out-of-range indices clamp to the nearest edge of the text rather than
+/// panicking: values at or past the end resolve to the end of the last line.
+pub(crate) fn text_area_position_for(layout: &TextAreaLayout, index: usize) -> Point<Pixels> {
+    let mut offset = 0;
+    let mut y = px(0.0);
+    for line in &layout.lines {
+        let line_len = line.len();
+        if index <= offset + line_len {
+            let relative = index.saturating_sub(offset);
+            let local = line
+                .position_for_index(relative, layout.line_height)
+                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+            return point(
+                layout.bounds.left() + local.x,
+                layout.bounds.top() + y + local.y,
+            );
+        }
+        offset += line_len + 1;
+        y += line.size(layout.line_height).height;
+    }
+    point(layout.bounds.left(), layout.bounds.top() + y)
+}
+
+/// Maps a window-space `point` plus the current `scroll` to the byte index
+/// nearest that position in `layout`.
+///
+/// Points above or below the text clamp to the start or end rather than
+/// panicking.
+pub(crate) fn text_area_index_at(
+    layout: &TextAreaLayout,
+    position: Point<Pixels>,
+    scroll: Pixels,
+) -> usize {
+    let y = position.y - layout.bounds.top() + scroll;
+    let x = position.x - layout.bounds.left();
+    let mut offset = 0;
+    let mut line_top = px(0.0);
+    for line in &layout.lines {
+        let height = line.size(layout.line_height).height;
+        if y < line_top + height {
+            let local = point(x, y - line_top);
+            let relative = match line.closest_index_for_position(local, layout.line_height) {
+                Ok(index) | Err(index) => index,
+            };
+            return offset + relative;
+        }
+        offset += line.len() + 1;
+        line_top += height;
+    }
+    offset.saturating_sub(1)
 }
 
 fn single_line(text: &str) -> std::borrow::Cow<'_, str> {
@@ -340,6 +655,16 @@ fn single_line(text: &str) -> std::borrow::Cow<'_, str> {
     const SEPARATORS: [char; 3] = ['\n', '\r', '\u{2028}'];
     if text.contains(SEPARATORS) {
         Cow::Owned(text.replace("\r\n", " ").replace(SEPARATORS, " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Normalises `\r\n` and `\r` to `\n`, leaving every other character alone.
+fn normalise_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
         Cow::Borrowed(text)
     }
@@ -446,5 +771,33 @@ mod tests {
         assert_eq!(state.selection, 0..6);
         state.move_left(false);
         assert_eq!(state.selection, 0..0);
+    }
+
+    #[test]
+    fn multiline_commit_preserves_newlines_and_normalises_crlf() {
+        let mut state = TextFieldState::default();
+        state.replace_committed_multiline(None, "one\r\ntwo\rthree\nfour");
+        assert_eq!(state.text, "one\ntwo\nthree\nfour");
+        assert_eq!(state.selection, 18..18);
+        assert_eq!(state.marked, None);
+    }
+
+    #[test]
+    fn multiline_commit_replaces_the_selection_and_forward_delete_crosses_lines() {
+        let mut state = TextFieldState::default();
+        state.replace_committed_multiline(None, "ab\ncd");
+        state.selection = 2..5;
+        state.replace_committed_multiline(None, "X");
+        assert_eq!(state.text, "abX");
+        state.selection = 1..1;
+        state.delete_forward();
+        assert_eq!(state.text, "aX");
+    }
+
+    #[test]
+    fn single_line_commit_flattens_pasted_newlines() {
+        let mut state = TextFieldState::default();
+        state.replace_committed(None, "one\r\ntwo\nthree");
+        assert_eq!(state.text, "one two three");
     }
 }

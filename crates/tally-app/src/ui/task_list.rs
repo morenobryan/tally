@@ -7,18 +7,20 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render, ScrollHandle,
-    ScrollStrategy, Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea,
-    div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render,
+    ScrollHandle, ScrollStrategy, Styled, UTF16Selection, UniformListScrollHandle, Window,
+    WindowControlArea, div, prelude::*, px, uniform_list,
 };
 use tally_core::{
-    Command, DomainError, LocalDate, ProjectId, TaskId, TaskSink, default_chase_date,
+    Command, DomainError, LocalDate, PersonId, Priority, ProjectId, TaskId, TaskSink,
+    default_chase_date,
 };
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::ui::day::day_screen;
+use crate::ui::details::{DetailsAction, DetailsEditor, DetailsField, details_modal};
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
@@ -63,6 +65,7 @@ pub(crate) struct TaskListView {
     shortcuts_open: bool,
     project_menu: Option<ProjectMenu>,
     task_menu: Option<TaskMenu>,
+    details: Option<DetailsEditor>,
     notice: Option<String>,
 }
 
@@ -106,6 +109,7 @@ impl TaskListView {
             shortcuts_open: false,
             project_menu: None,
             task_menu: None,
+            details: None,
             notice: None,
         };
         view.reveal_selection(cx);
@@ -121,7 +125,8 @@ impl TaskListView {
         let app = self.app.read(cx);
         // The search field is only rendered by the list screen, so its focus
         // flag must not gate undo from Day or triage.
-        ((self.search_focused || self.composer_focused) && app.mode == AppMode::List)
+        self.details.is_some()
+            || ((self.search_focused || self.composer_focused) && app.mode == AppMode::List)
             || app.app_text_editor_open()
     }
 
@@ -169,6 +174,11 @@ impl TaskListView {
                 self.shortcuts_open = false;
                 cx.notify();
             }
+            return;
+        }
+        if self.details.is_some() {
+            cx.stop_propagation();
+            self.on_details_key(event, cx);
             return;
         }
         if self.app.read(cx).management.is_open() {
@@ -441,6 +451,487 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Opens the details modal for `task`, focusing the shared field handle.
+    ///
+    /// A missing task is a no-op.
+    pub(crate) fn open_details(
+        &mut self,
+        task: TaskId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_app_notice(cx);
+        let task = self
+            .app
+            .read(cx)
+            .controller
+            .as_ref()
+            .and_then(|controller| controller.get(task));
+        if let Some(task) = task {
+            self.details = Some(DetailsEditor::from_task(&task));
+        }
+        self.task_menu = None;
+        self.search_focused = false;
+        self.composer_focused = false;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    /// Closes the details modal, returning the keyboard to the list.
+    pub(crate) fn close_details(&mut self, cx: &mut Context<'_, Self>) {
+        if self.details.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Builds the draft and dispatches it, closing the modal on success.
+    ///
+    /// A no-op save just closes; a validation or dispatch error stays on the
+    /// modal as an inline message.
+    pub(crate) fn save_details(&mut self, cx: &mut Context<'_, Self>) {
+        // Refuse to save while the active field is still composing.
+        let Some(editor) = self.details.as_ref() else {
+            return;
+        };
+        if !editor.can_save() {
+            return;
+        }
+        let unchanged = editor.is_unchanged();
+
+        if unchanged {
+            self.details = None;
+            cx.notify();
+            return;
+        }
+
+        let draft = editor.draft();
+        let today = {
+            let app = self.app.read(cx);
+            app.controller
+                .as_ref()
+                .map_or(app.last_date, tally_core::Controller::today)
+        };
+        let command = match draft.command(today) {
+            Ok(command) => command,
+            Err(message) => {
+                self.set_details_error(cx, message);
+                return;
+            }
+        };
+
+        let result = self.app.update(cx, |app, _| {
+            app.controller
+                .as_mut()
+                .ok_or_else(|| "Tally is quitting".to_owned())
+                .and_then(|controller| {
+                    controller
+                        .dispatch(command)
+                        .map_err(|error| error.to_string())
+                })
+        });
+        match result {
+            Ok(_) => {
+                self.details = None;
+                self.app.update(cx, |app, _| {
+                    app.refresh_rows();
+                    app.refresh_waiting();
+                });
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+            }
+            Err(message) => self.set_details_error(cx, message),
+        }
+    }
+
+    /// Shows `message` inline on the open editor and repaints.
+    fn set_details_error(&mut self, cx: &mut Context<'_, Self>, message: String) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.error = Some(message);
+        }
+        cx.notify();
+    }
+
+    /// Clears the open details editor's inline error, if one is showing.
+    fn clear_details_error(&mut self) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.error = None;
+        }
+    }
+
+    /// Opens the details project picker.
+    pub(crate) fn open_details_project_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.open_project_picker();
+        }
+        cx.notify();
+    }
+
+    /// Opens the details section picker, refusing without a project.
+    pub(crate) fn open_details_section_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut()
+            && let Err(message) = editor.open_section_picker()
+        {
+            editor.error = Some(message.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Opens the details person picker, refusing with no people.
+    pub(crate) fn open_details_person_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        let refused = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            self.details
+                .as_mut()
+                .and_then(|editor| editor.open_person_picker(controller).err())
+        };
+        if let Some(message) = refused
+            && let Some(editor) = self.details.as_mut()
+        {
+            editor.error = Some(message.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Sets the details draft's priority from a chip click.
+    pub(crate) fn set_details_priority(&mut self, priority: Priority, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.set_priority(priority);
+        }
+        cx.notify();
+    }
+
+    /// Chooses a picker row by index and confirms it.
+    pub(crate) fn choose_details_picker(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.set_picker_selected(index);
+        }
+        self.confirm_details_picker(cx);
+    }
+
+    /// Confirms the open details picker and runs the resulting action.
+    fn confirm_details_picker(&mut self, cx: &mut Context<'_, Self>) {
+        let action = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_mut() else {
+                return;
+            };
+            editor.confirm_picker(controller)
+        };
+        match action {
+            Some(DetailsAction::Changed) => cx.notify(),
+            Some(DetailsAction::Delegated(person)) => self.delegate_details(person, cx),
+            None => {}
+        }
+    }
+
+    /// Moves the open details picker's highlight by `delta`.
+    fn move_details_picker(&mut self, delta: isize, cx: &mut Context<'_, Self>) {
+        {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_mut() else {
+                return;
+            };
+            editor.move_picker(controller, delta);
+        }
+        cx.notify();
+    }
+
+    /// Removes the last grapheme from the open details picker's filter.
+    fn details_picker_backspace(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.picker_backspace();
+        }
+        cx.notify();
+    }
+
+    /// Appends a printable character to the open details picker's filter.
+    fn details_picker_char(&mut self, ch: char, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.picker_char(ch);
+        }
+        cx.notify();
+    }
+
+    /// Delegates the details task to `person`, saving the draft first.
+    ///
+    /// The draft's `EditTask` (when changed) runs before `Delegate`; a refused
+    /// edit keeps the modal open with the error and never delegates.
+    fn delegate_details(&mut self, person: PersonId, cx: &mut Context<'_, Self>) {
+        let commands = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_ref() else {
+                return;
+            };
+            editor.person_commands(person, controller.today(), editor.task())
+        };
+        let commands = match commands {
+            Ok(commands) => commands,
+            Err(message) => {
+                self.set_details_error(cx, message);
+                return;
+            }
+        };
+
+        let result = self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_mut() else {
+                return Err("Tally is quitting".to_owned());
+            };
+            for command in commands {
+                controller
+                    .dispatch(command)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.details = None;
+                self.app.update(cx, |app, _| {
+                    app.refresh_rows();
+                    app.refresh_waiting();
+                });
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+            }
+            Err(message) => self.set_details_error(cx, message),
+        }
+    }
+
+    /// Routes one key to the open details modal.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the details key table is one readable routing decision"
+    )]
+    fn on_details_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        let extend = keystroke.modifiers.shift;
+
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // While a picker is open it owns the keyboard. Printable filter
+            // characters are not handled here: they arrive through the IME
+            // path (`replace_text_in_range`), which feeds the picker instead
+            // of the text field, so handling `key_char` too would double them.
+            cx.stop_propagation();
+            match keystroke.key.as_str() {
+                "escape" => {
+                    if let Some(editor) = self.details.as_mut() {
+                        editor.close_picker();
+                    }
+                    cx.notify();
+                }
+                "up" => self.move_details_picker(-1, cx),
+                "down" => self.move_details_picker(1, cx),
+                "enter" if !(event.is_held || native_key_is_repeat()) => {
+                    self.confirm_details_picker(cx);
+                }
+                "backspace" => self.details_picker_backspace(cx),
+                _ => {}
+            }
+            return;
+        }
+
+        if keystroke.modifiers.platform {
+            match keystroke.key.as_str() {
+                "a" => {
+                    cx.stop_propagation();
+                    self.details_select_all(cx);
+                }
+                "c" => {
+                    cx.stop_propagation();
+                    self.details_copy(cx);
+                }
+                "x" => {
+                    cx.stop_propagation();
+                    self.details_cut(cx);
+                }
+                "v" => {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        self.details_paste(cx);
+                    }
+                }
+                "enter" => {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        self.save_details(cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        match keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                self.close_details(cx);
+            }
+            "tab" => {
+                cx.stop_propagation();
+                if !tab_should_toggle(event.is_held, native_key_is_repeat()) {
+                    return;
+                }
+                if let Some(editor) = self.details.as_mut() {
+                    editor.focus = if extend {
+                        editor.prev_field()
+                    } else {
+                        editor.next_field()
+                    };
+                }
+                cx.notify();
+            }
+            "enter" => {
+                cx.stop_propagation();
+                if event.is_held || native_key_is_repeat() {
+                    return;
+                }
+                self.edit_details(cx, DetailsEditor::enter);
+            }
+            "backspace" => {
+                cx.stop_propagation();
+                if let Some(editor) = self.details.as_mut()
+                    && editor.active_state().marked.is_none()
+                {
+                    editor.active_state_mut().backspace();
+                    editor.error = None;
+                    cx.notify();
+                }
+            }
+            "delete" => {
+                cx.stop_propagation();
+                self.edit_details(cx, |editor| editor.active_state_mut().delete_forward());
+            }
+            "left" => {
+                cx.stop_propagation();
+                self.edit_details(cx, |editor| editor.active_state_mut().move_left(extend));
+            }
+            "right" => {
+                cx.stop_propagation();
+                self.edit_details(cx, |editor| editor.active_state_mut().move_right(extend));
+            }
+            "home" => {
+                cx.stop_propagation();
+                self.edit_details(cx, |editor| {
+                    editor.active_state_mut().selection = 0..0;
+                });
+            }
+            "end" => {
+                cx.stop_propagation();
+                self.edit_details(cx, |editor| editor.active_state_mut().move_to_end());
+            }
+            "up" | "down" => {
+                cx.stop_propagation();
+                let delta = if keystroke.key == "up" { -1.0 } else { 1.0 };
+                let is_notes = self
+                    .details
+                    .as_ref()
+                    .is_some_and(|editor| editor.focus == DetailsField::Notes);
+                if is_notes {
+                    self.edit_details(cx, |editor| {
+                        editor.move_notes_vertical(delta);
+                        editor.scroll_notes_to_caret();
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Applies an edit to the open editor, clearing its inline error.
+    fn edit_details(&mut self, cx: &mut Context<'_, Self>, edit: impl FnOnce(&mut DetailsEditor)) {
+        if let Some(editor) = self.details.as_mut() {
+            edit(editor);
+            editor.error = None;
+            cx.notify();
+        }
+    }
+
+    /// Returns the active field's selected text, for copy and cut.
+    fn details_selected_text(&self) -> String {
+        self.details.as_ref().map_or_else(String::new, |editor| {
+            let state = editor.active_state();
+            state
+                .text
+                .get(state.selection.clone())
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    /// Selects the active field's whole text.
+    fn details_select_all(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.active_state_mut().select_all();
+        }
+        cx.notify();
+    }
+
+    /// Copies the active field's selection to the clipboard.
+    fn details_copy(&self, cx: &App) {
+        let text = self.details_selected_text();
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Copies the active field's selection, then removes it.
+    fn details_cut(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.details_selected_text();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some(editor) = self.details.as_mut() {
+            editor.active_state_mut().backspace();
+            editor.error = None;
+        }
+        cx.notify();
+    }
+
+    /// Pastes the clipboard into the active field, preserving newlines in notes.
+    fn details_paste(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let multiline = self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.focus == DetailsField::Notes);
+        if let Some(editor) = self.details.as_mut() {
+            if multiline {
+                editor
+                    .active_state_mut()
+                    .replace_committed_multiline(None, &text);
+            } else {
+                editor.active_state_mut().replace_committed(None, &text);
+            }
+            editor.error = None;
+        }
+        cx.notify();
+    }
+
     /// Dispatches one task command from the context menu and refreshes.
     fn act_on_task(&self, task: TaskId, command: Command, cx: &mut Context<'_, Self>) {
         let _ = task;
@@ -490,6 +981,34 @@ impl TaskListView {
     /// Borrows the composer's state for the shared field element.
     pub(crate) const fn composer_state(&self) -> &TextFieldState {
         &self.composer
+    }
+
+    /// Borrows the details title's state for the shared field element.
+    pub(crate) fn details_title_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::title_state)
+    }
+
+    /// Borrows the details notes' state for the shared field element.
+    pub(crate) fn details_notes_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::notes_state)
+    }
+
+    /// Borrows the details due date's state for the shared field element.
+    pub(crate) fn details_due_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::due_state)
+    }
+
+    /// Borrows the details deadline's state for the shared field element.
+    pub(crate) fn details_deadline_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::deadline_state)
     }
 
     /// Focuses the inline composer and keeps the list's focus handle.
@@ -1436,6 +1955,14 @@ impl Render for TaskListView {
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
+        let details =
+            self.details
+                .as_ref()
+                .zip(app.controller.as_ref())
+                .map(|(editor, controller)| {
+                    details_modal(theme, editor, controller, window.line_height(), &entity)
+                        .into_any_element()
+                });
         let delegate_picker = app
             .controller
             .as_ref()
@@ -1477,6 +2004,9 @@ impl Render for TaskListView {
             .child(drag_strip());
         root = undo_actions(root, can_undo, can_redo, cx);
         if let Some(modal) = management {
+            root = root.child(modal);
+        }
+        if let Some(modal) = details {
             root = root.child(modal);
         }
         self.with_shortcuts(root, theme, cx)
@@ -1637,6 +2167,7 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
             placeholder: "New task…".into(),
             theme,
             state: TaskListView::composer_state,
+            active: focused,
         })
 }
 
@@ -2246,19 +2777,19 @@ pub(crate) enum ManagementEdit {
 
 impl TextFieldHost for TaskListView {
     fn text_field_state(&self) -> &TextFieldState {
-        &self.composer
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::active_state)
     }
 
     fn text_field_state_mut(&mut self) -> &mut TextFieldState {
-        &mut self.composer
+        self.details
+            .as_mut()
+            .map_or(&mut self.composer, DetailsEditor::active_state_mut)
     }
 
     fn field_focus(&self) -> FocusHandle {
         self.focus.clone()
-    }
-
-    fn field_is_active(&self) -> bool {
-        self.composer_focused
     }
 }
 
@@ -2304,9 +2835,21 @@ impl EntityInputHandler for TaskListView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // An open details picker takes typed text as its filter.
+            for ch in new_text.chars().filter(|ch| !ch.is_control()) {
+                self.details_picker_char(ch, cx);
+            }
+            return;
+        }
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_committed(range, new_text);
+        self.clear_details_error();
         cx.notify();
     }
 
@@ -2318,9 +2861,19 @@ impl EntityInputHandler for TaskListView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+        {
+            // Composition is ignored while a details picker is open.
+            cx.notify();
+            return;
+        }
         let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
             .replace_marked(range, new_text, new_selected_range_utf16);
+        self.clear_details_error();
         cx.notify();
     }
 
@@ -2547,6 +3100,7 @@ pub(crate) struct TaskMenu {
 fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> AnyElement {
     let task = menu.task;
     let close = entity.clone();
+    let open = entity.clone();
     let complete = entity.clone();
     let due = entity.clone();
     let snooze = entity.clone();
@@ -2577,6 +3131,22 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
                 .text_color(theme.faint)
                 .child(menu.title.clone()),
         )
+        .child(
+            div()
+                .id("Open details…")
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .hover(move |this| this.bg(theme.hover))
+                .active(move |this| this.bg(theme.pressed))
+                .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    open.update(cx, |this, cx| this.open_details(task, window, cx));
+                })
+                .child("Open details…"),
+        )
+        .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
         .child(menu_item(theme, "Complete", complete, move |this, cx| {
             this.task_menu = None;
             this.act_on_task(task, Command::Complete(task), cx);

@@ -599,6 +599,7 @@ chase order; `⌘6` opens the grouped Waiting screen instead.
 | `⇧⌘Z` | redo the most recently undone change |
 | `⇧⌘B` | back up the vault (also **Tally → Back Up Vault**) |
 | `⌘K` | focus the search field |
+| `⌘↵` / `Esc` | save / discard in the task details modal (right-click → **Open details…**) |
 | `Esc` | clear the search and return focus to the list |
 
 Search is a case-insensitive substring match over titles and notes, evaluated
@@ -629,6 +630,31 @@ If the hotkey cannot be registered — usually because another app already owns
 fully usable, including local **Capture…**. Free the shortcut in the other app
 and relaunch to restore the global hotkey; v2a has no hotkey-remapping UI.
 The Carbon hotkey does not require Accessibility permission.
+
+### Task details
+
+Right-click a task and choose **Open details…** (the first menu item) to edit it
+in an in-window modal, 560 px wide over a dimmed backdrop. Clicking the backdrop
+does nothing; close the modal with **Cancel** or **Esc**.
+
+| Field | Behavior |
+| --- | --- |
+| Title | Opens focused with everything selected. Up to 500 graphemes. |
+| Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. There is no mouse drag-selection. |
+| Due (`due…`), Deadline (`by…`) | Accept `today`, `tomorrow`, an English weekday, or `YYYY-MM-DD`; empty means no date. An unparseable date, or a due date after the deadline, is refused inline and nothing is written. |
+| Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
+| Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
+| Priority | **P1**–**P4** chips. |
+
+**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** saves; **Esc**
+or **Cancel** discards the draft. In a picker, type to filter, use **↑** / **↓**
+and **Enter** to choose, and **Backspace** to edit the filter; **Esc** closes
+only the picker, and a second **Esc** closes the modal. Undo and redo are
+disabled while the modal is open.
+
+Save is one undoable edit. Saving without changes writes nothing. As with a
+priority change, setting P1 or a deadline within a day can place the task in the
+held lane, still as a single undo step.
 
 ### Undo and redo
 
@@ -1180,8 +1206,7 @@ Deliberately **not** in Tally:
 - Drag-and-drop on the calendar or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
-- Post-capture editing outside triage (title, notes, priority, due date), plus
-  drag reordering or drag scheduling.
+- Drag reordering or drag scheduling.
 - Write tools, an app-hosted Unix socket, and in-app diagnostics screens; the
   v4 MCP server is read-only and cannot change tasks.
 
