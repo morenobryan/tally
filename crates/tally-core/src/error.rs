@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::ids::TaskId;
 use crate::ports::SinkError;
 use crate::task::State;
-use crate::time::Timestamp;
+use crate::time::{LocalDate, Timestamp};
 
 /// Something the domain rules refused to do.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -49,9 +49,28 @@ pub enum DomainError {
         state: State,
     },
 
+    /// A task that is already waiting was asked to wait again.
+    #[error("that task is already waiting on someone")]
+    AlreadyWaiting,
+
+    /// A resume or chase was asked for a task that is not waiting.
+    #[error("that task is not waiting")]
+    NotWaiting,
+
+    /// A chase date earlier than the local today was rejected.
+    #[error("chase date {chase_on} is before today")]
+    ChaseInPast {
+        /// Rejected chase date.
+        chase_on: LocalDate,
+    },
+
     /// A started task was asked to snooze; it must be finished first.
     #[error("cannot snooze a started task: complete or drop it first")]
     SnoozeStarted,
+
+    /// A waiting task was asked to snooze; it must keep its chase date.
+    #[error("waiting tasks keep their chase date")]
+    SnoozeWaiting,
 
     /// Snooze was asked to wake a task at or before the last recorded instant.
     #[error("snooze time {until} is not in the future")]
@@ -94,6 +113,10 @@ pub enum DomainError {
     /// A command named a section the controller does not know.
     #[error("no section with id {0}")]
     SectionNotFound(crate::entities::SectionId),
+
+    /// A command named a person the controller does not know.
+    #[error("no person with id {0}")]
+    PersonNotFound(crate::entities::PersonId),
 
     /// A command named a block the controller does not know.
     #[error("no block with id {0}")]

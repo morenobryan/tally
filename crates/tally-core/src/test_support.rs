@@ -5,7 +5,7 @@ use jiff::tz::TimeZone;
 use crate::capture::{NameResolver, Resolved};
 use crate::controller::{Controller, ControllerSeed};
 use crate::day::{Block, BlockId, HeldId, HeldItem, blocks_overlap};
-use crate::entities::{Person, Project, ProjectId, Section, SectionId};
+use crate::entities::{Person, PersonId, Project, ProjectId, Section, SectionId};
 use crate::ids::TaskId;
 use crate::ports::{Event, SinkError, TaskSink};
 use crate::query::Query;
@@ -538,7 +538,7 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     }
     for op in ops {
         if let UndoOp::RestoreTask(task) = op {
-            sink.updated.push(task.clone());
+            sink.updated.push(task.as_ref().clone());
         }
     }
     for op in ops {
@@ -666,6 +666,7 @@ pub struct FakeResolver {
     projects: Vec<(String, ProjectId)>,
     archived_projects: Vec<ProjectId>,
     sections: Vec<(String, SectionId, ProjectId)>,
+    persons: Vec<(String, PersonId)>,
 }
 
 impl Default for FakeResolver {
@@ -684,6 +685,7 @@ impl FakeResolver {
             projects: Vec::new(),
             archived_projects: Vec::new(),
             sections: Vec::new(),
+            persons: Vec::new(),
         }
     }
 
@@ -747,6 +749,13 @@ impl FakeResolver {
         self.sections.push((name.to_lowercase(), id, project));
         id
     }
+
+    /// Registers a person and returns its identifier.
+    pub fn add_person(&mut self, name: &str) -> PersonId {
+        let id = PersonId::new();
+        self.persons.push((name.to_lowercase(), id));
+        id
+    }
 }
 
 impl NameResolver for FakeResolver {
@@ -780,6 +789,16 @@ impl NameResolver for FakeResolver {
             .find(|(_, candidate, _)| *candidate == id)
             .map(|(_, _, project)| *project)
             .filter(|project| !self.archived_projects.contains(project))
+    }
+
+    fn person(&self, name: &str) -> Resolved<PersonId> {
+        let folded = name.to_lowercase();
+        let mut matches = self
+            .persons
+            .iter()
+            .filter(|(candidate, _)| candidate == &folded)
+            .map(|(_, id)| *id);
+        unique(&mut matches)
     }
 }
 

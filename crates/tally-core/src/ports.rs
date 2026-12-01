@@ -52,6 +52,12 @@ pub enum EventKind {
     Started,
     /// A task's project or section changed.
     Assigned,
+    /// A task was delegated to a person and moved to waiting.
+    Delegated,
+    /// A waiting task was resumed by the manager.
+    Resumed,
+    /// A waiting task was moved to a new chase date.
+    ChasePushed,
     /// A task's priority changed.
     PriorityChanged,
     /// A task's due date changed.
@@ -371,6 +377,21 @@ mod tests {
     #[test]
     fn undo_event_kinds_serialize_lowercase() {
         for (kind, stored) in [(EventKind::Undone, "undone"), (EventKind::Redone, "redone")] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
+            assert_eq!(
+                serde_json::from_value::<EventKind>(json!(stored)).unwrap(),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn delegation_event_kinds_serialize_lowercase() {
+        for (kind, stored) in [
+            (EventKind::Delegated, "delegated"),
+            (EventKind::Resumed, "resumed"),
+            (EventKind::ChasePushed, "chasepushed"),
+        ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(stored));
             assert_eq!(
                 serde_json::from_value::<EventKind>(json!(stored)).unwrap(),

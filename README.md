@@ -1,15 +1,16 @@
 # Tally
 
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
-slices; this repository contains **v2c calendar, focus, and overview** on top of
-the v2a day planner and v2b undo: capture a task from anywhere with a global
-hotkey, drain the inbox one task at a time, organise work into projects and
-sections, keep a visible WIP limit, plan today into time blocks with
-accept-or-refuse proposals, handle urgent interruptions in a held lane, browse
-the week read-only, focus one project, and see every project at a glance — while
-still completing, snoozing and searching the fast list from v0. There are no
-accounts, no sync, and no network calls. Vaults created by v0 or v1 are upgraded
-automatically to schema v4 (see [Upgrading older vaults](#upgrading-older-vaults)).
+slices; this repository contains **v3 delegation and chase** on top of the v2c
+calendar, focus, and overview, the v2a day planner, and v2b undo: capture a task
+from anywhere with a global hotkey, drain the inbox one task at a time,
+organise work into projects and sections, keep a visible WIP limit, delegate
+work to people and chase it, plan today into time blocks with accept-or-refuse
+proposals, handle urgent interruptions in a held lane, browse the week
+read-only, focus one project, and see every project at a glance — while still
+completing, snoozing and searching the fast list from v0. There are no accounts,
+no sync, and no network calls. Vaults created by v0 or v1 are upgraded
+automatically to schema v5 (see [Upgrading older vaults](#upgrading-older-vaults)).
 
 ## Requirements
 
@@ -88,9 +89,10 @@ does not supply an online backup tool. Verify recovery on an isolated copy.
 ## Upgrading older vaults
 
 v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
-version 3**, and v2b uses **schema version 4**. A v0 vault takes all upgrades
-on first launch; a v1 (v2) vault takes the last two, and a v2a (v3) vault takes
-the last one. The v3→v4 step adds the `undo_log` journal table and its `seq`
+version 3**, v2b used **schema version 4**, and v3 uses **schema version 5**. A
+v0 vault takes all upgrades on first launch; a v1 (v2) vault takes the last
+three, a v2a (v3) vault takes the last two, and a v2b (v4) vault takes the last
+one. The v3→v4 step adds the `undo_log` journal table and its `seq`
 index; it rewrites no existing table. The v2→v3 step added the `blocks`,
 `day_templates`, and `held_items` tables and the nullable `block_id`,
 `planned_order`, and `activated_at` columns on tasks. The v0→v2 step added
@@ -103,12 +105,14 @@ schema intact. Every existing task, event, project, section, person, setting,
 block, template, and held row is preserved. A v3 vault upgrades with an empty
 journal, so nothing from before v2b can be undone. Migrated tasks keep their
 project and section and start with no block: the day plan is empty until you
-accept a proposal. Today's weekday template materialises on the first v4
+accept a proposal. Today's weekday template materialises on the first v5
 startup, so the Day view opens with its stored blocks and nothing scheduled.
-Reopening a v4 vault does nothing.
+Reopening a v5 vault does nothing.
 
-The migrations only add storage. They do not rewrite task rows or events, and
-they cannot be reversed by an older Tally: an older binary refuses a newer schema
+The migrations add storage without rewriting events. The v5 step alone
+normalizes a legacy `waiting` row with no assignee to `active`, keeping its
+start instant; it writes no event and preserves every stored event. Migrations
+cannot be reversed by an older Tally: an older binary refuses a newer schema
 instead of damaging it. Back up the closed vault and its matching Keychain item
 before the first v2a launch if the data matters. The
 [v2a checklist](docs/qa/v2a-checklist.md#1-migrate-a-copy-of-a-v2-vault) covers a
@@ -160,6 +164,7 @@ are removed from the title; anything else stays in the title, word for word.
 | --- | --- |
 | `!p1` … `!p4` | priority |
 | `/deep`, `/reactive`, `/admin` | kind of work |
+| `/to:priya` | assignee, matched by person name in one token |
 | `@work` | project, matched by name |
 | `#ops` | section, matched by name |
 | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
@@ -177,8 +182,12 @@ Project and section names match case-insensitively using Unicode
 `to_lowercase` (not full Unicode case folding), and a `#section` is resolved
 within the `@project` token when one is present. Project and section names may
 not contain internal whitespace, so `@deep-work` is addressable while
-`@deep work` is not a name; person names may contain spaces. The last token of
-each kind wins. Tally never creates a project or section from capture. A name
+`@deep work` is not a name. Person records may contain spaces, but `/to:` is a
+single token, so only a name without spaces can be addressed from capture. A
+`/to:` token followed by a plain word is rejected and stays in the title, so
+`/to:Priya Sharma` never silently becomes Priya plus a leftover “Sharma”; use
+triage to delegate a person whose name has spaces. The last token of each kind
+wins. Tally never creates a project, section, or person from capture. A name
 that matches nothing, matches more than one entity, or belongs to an archived
 project stays in the title word for word, so the task is still filed with its
 text intact and no entity is guessed. A `#section` with no project works only
@@ -195,10 +204,14 @@ Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
 
 ### Projects, sections, and people
 
-The sidebar lists **Inbox**, **Today**, **All**, then every active project with
-its open-task count. Selecting a row filters the list for real. **+** creates a
-project; **People** opens the people list. Both open the same small management
-panel: type a name and press `Enter`, or `Esc` to close.
+The sidebar lists **Inbox**, **Today**, **Waiting**, **All**, then every active
+project with its open-task count. Selecting a row filters the list for real.
+**+** creates a project; **People** opens the people list. Both open the same
+small management panel: type a name and press `Enter`, or `Esc` to close.
+
+The **Waiting** row counts every delegated task, with a second badge for chases
+that are due today or earlier. Selecting it narrows the list to waiting work in
+chase order; `⌘6` opens the grouped Waiting screen instead.
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
@@ -213,8 +226,9 @@ panel: type a name and press `Enter`, or `Esc` to close.
   disappears from the sidebar, its existing tasks remain visible under **All**,
   and the name becomes available again for a new project. There is no
   unarchive. Capture and assignment refuse an archived project's name.
-- People are records in v2a; the panel creates and lists names. Tasks are not
-  delegated to them yet.
+- People are records with optional handles and notes; capture and triage can
+  delegate a task to one. A person is never an account and Tally never messages
+  them; see [Waiting on people](#waiting-on-people).
 
 ### The list
 
@@ -225,11 +239,13 @@ panel: type a name and press `Enter`, or `Esc` to close.
 | `Space` | start the selected task |
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
 | `x` | drop the selected task |
+| `d` | delegate the selected task to a person |
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
 | `⌘3` | open the week calendar |
 | `⌘4` | open focus for the current project filter |
 | `⌘5` | open the big-picture overview |
+| `⌘6` | open the Waiting screen grouped by person |
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
@@ -239,13 +255,15 @@ panel: type a name and press `Enter`, or `Esc` to close.
 Search is a case-insensitive substring match over titles and notes, evaluated
 against the in-memory index. Every view shows open tasks (inbox, active,
 waiting); **Inbox** narrows to untriaged tasks, **Today** to tasks due today or
-earlier (undated tasks are excluded), **All** to every open task, and a project
-row to that project. Future snoozes are hidden everywhere, and with an empty
-search each sidebar badge counts exactly the rows its filter shows. An open
-list refreshes at expiry and at local midnight without clearing its search or
-moving a still-visible selection. Completed tasks stay in the database and event log but
-leave the open list. Held `Enter`, `s`, `Space`, or `x` does not intentionally issue
-repeated commands; held navigation still moves the selection.
+earlier (undated tasks are excluded), **Waiting** to delegated work ordered by
+chase (due first, then the oldest chase, then title), **All** to every open task,
+and a project row to that project. Future snoozes are hidden everywhere, and
+with an empty search each sidebar badge counts exactly the rows its filter
+shows. An open list refreshes at expiry and at local midnight without clearing
+its search or moving a still-visible selection. Completed tasks stay in the
+database and event log but leave the open list. Held `Enter`, `s`, `Space`, or
+`x` does not intentionally issue repeated commands; held navigation still moves
+the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
@@ -274,8 +292,11 @@ repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
 triage accept; capture; plan and block accept; block create, move, kind,
-flexibility, and delete; per-task unplan; held resolution; and the WIP cap.
-Creating projects, sections, or people and archiving a project are not
+flexibility, and delete; per-task unplan; held resolution; delegation, resume,
+and chase pushes; and the WIP cap. A legacy journal entry written before schema
+v5 that restores a waiting task without delegation fields is normalized to
+active, exactly like the migration, so it undoes and redoes without a corrupt
+row. Creating projects, sections, or people and archiving a project are not
 undoable and write no journal entry. Automatic held expiry and the rollover's
 unplanning also write no journal entry, so **⌘Z** skips them and undoes the
 previous undoable command instead. Automatic template materialisation at
@@ -469,7 +490,7 @@ held item whose task was finished elsewhere is removed on the next sweep.
 `⌘3` opens a read-only week calendar. Weeks start on **Monday** and show seven
 columns with the date, today's highlight, each block as a compact bar with its
 start–end time, kind colour, and committed/flexible marker, plus the number of
-open tasks due that day. There is no drag-and-drop in v2c: move blocks in the
+open tasks due that day. There is no drag-and-drop in v3: move blocks in the
 Day view or let re-flow move flexible blocks.
 
 | Key | Action |
@@ -544,6 +565,7 @@ what remains. Decisions are durable before the next task appears.
 | `t` | set the due date to today |
 | `p` | open the project picker |
 | `s` | open the section picker for the task's project |
+| `d` | delegate to a person (`↑`/`↓`, type to filter, `Enter`) |
 | `n` | snooze until tomorrow at 09:00 local time |
 | `x` | drop the task |
 | `Esc` | close an open picker, or leave triage when none is open |
@@ -552,14 +574,89 @@ what remains. Decisions are durable before the next task appears.
 
 The project picker lists active projects. The section picker lists the current
 task's project's sections and asks you to pick a project first when the task has
-none. While a picker is open, printable characters edit its filter first —
-including `p`, `s`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts only
-when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓` move the
-highlight, and `Esc` closes the picker. Accepting keeps every other field as-is,
-including P4, and does not count against WIP. Dropping, accepting, or snoozing
-removes the task from the queue and shows the next one.
+none. The person picker lists every person by name. While a picker is open,
+printable characters edit its filter first —
+including `p`, `s`, `d`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts
+only when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓`
+move the highlight, and `Esc` closes the picker. Accepting keeps every other
+field as-is, including P4, and does not count against WIP. Dropping, accepting,
+snoozing, or delegating removes the task from the queue and shows the next one.
+With no people yet, `d` does not open an empty picker; it says to add someone in
+People.
 
-## Known v2c limitations
+## Waiting on people
+
+Delegation moves a task to **waiting**: it leaves the active list, gets a person,
+and carries a chase date. Nothing is sent to that person — no email, no
+notification, no network. A person is only a record you keep for yourself, so
+Tally is a reminder and an audit trail, not a messaging tool.
+
+Delegate in three ways:
+
+- **List:** select an Inbox or Active task and press `d`; choose a person with
+  the same picker. The task leaves the list's active work and the WIP meter drops
+  immediately if it was started. Waiting and finished tasks are refused.
+- **Triage:** press `d` on the current task. Choose a person from the picker
+  (`↑`/`↓`, type to filter, `Enter`), or `Esc` to cancel. The default chase is
+  **two working days** from today (Mon–Fri; Friday becomes Tuesday). The picker
+  title shows the date that `Enter` will use.
+- **Capture:** add `/to:name`, for example `Draft the deck /to:Priya`. The name
+  is matched case-insensitively against existing people. `/to:` is one token, so
+  a name with spaces must be delegated from triage, and a token followed by a
+  plain word is rejected rather than splitting the name. An unknown or ambiguous
+  name stays in the title and the task is filed unassigned; capture never
+  invents a person.
+
+Delegating from Inbox or Active is allowed. A waiting task cannot be started
+with `Space` or snoozed with `s`: both are refused with a notice, and `s` says
+**waiting tasks keep their chase date** so the task stays in the chase lane.
+Resume it first. Delegation keeps any existing `started_at`, but a waiting task
+never counts against the WIP cap, even if it was started before it was
+delegated.
+
+### The Waiting screen
+
+`⌘6` opens the Waiting screen; the sidebar's **Waiting** row filters the list
+instead. Waiting tasks are grouped by person, and the groups are ordered by each
+person's earliest chase, so the most overdue relationship is first. Rows show
+the title, how many whole local days the task has been waiting, and its chase
+date. An overdue chase is highlighted; a chase due today is marked separately.
+A legacy row without a chase date shows **no chase date** and is counted in the
+person's total but not as due.
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓`, `k` / `↑` | move the selection, clamped at both ends |
+| `r` | resume the selected task as active work |
+| `p` | push the chase out two working days from today |
+| `Esc` | return to the list |
+
+**Resume** moves the task back to active and clears its assignee, delegation
+instant, and chase. The person remains in the audit event. If the task had
+already been started and the WIP cap is full, resume is refused with a notice
+and the task stays waiting with its delegation intact. **Push chase** requires a
+waiting task, sets `chase_on` to today's default (+2 working days), and logs an
+event; the row stays selected and moves in the group order. Resume and push are
+undoable like any other command, and every undo or redo refreshes the screen.
+
+### Chase semantics
+
+A chase is **derived, not a task**. A waiting task with `chase_on <= today` is
+due; it appears in the Waiting screen's due count and in the sidebar badge. There
+is no separate chase task, no link between tasks, and no duplicate to reconcile.
+Resolving a due chase means either pushing it out (still waiting) or resuming
+the task (you are doing it again). Nothing notifies the person; the due state
+exists only inside Tally.
+
+Chase dates are local civil dates. The default and every push skip weekends.
+An explicit chase date before today is refused. Completing or dropping a waiting
+task clears its assignee, delegation instant, and chase in the same transition.
+
+The list marks waiting rows with `→ Name`; a chase due today reads
+`chase today` and an overdue one `chase overdue`. These strings are built with
+the row cache on refresh, not scanned from the controller every frame.
+
+## Known limitations
 
 - **The revised <200 ms launch-to-interactive target is not yet externally
   measured.** A warm in-process proxy is 134–136 ms to first render, within the
@@ -592,8 +689,10 @@ removes the task from the queue and shows the next one.
 - **The management panel creates and archives; it does not edit.** From the UI
   there is no project rename, colour picker, section reorder, person rename, or
   unarchive. Those values exist in storage and core but are not exposed yet.
-- **People are not attached to tasks.** Capture's `/to:person` token remains
-  reserved and stays in the title.
+- **Chase dates use the default in the UI.** Triage, capture, and `p` all use
+  +2 working days; there is no date picker for an arbitrary chase date yet.
+- **`/to:` is a single token.** Person names with spaces can be delegated from
+  triage, not from capture.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
 - **Limited text editing.** Capture supports marked IME text, paste and
@@ -685,31 +784,33 @@ loop and executor, including an async hotkey listener; the app does not
 start a separate async runtime. This is not an async-free startup.
 
 The manual acceptance pass for a release starts with
-[`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md) for the calendar, focus,
-and overview screens. It sends the v2b undo and migration checks to
-[`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md), reuses
-[`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the day-planning
-checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md)
+[`docs/qa/v3-checklist.md`](docs/qa/v3-checklist.md) for delegation, chase, and
+the Waiting screen. It keeps the v2c calendar, focus, and overview pass in
+[`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md), sends the v2b undo and
+migration checks to [`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md),
+reuses [`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the
+day-planning checks that still apply, [`docs/qa/v1-checklist.md`](docs/qa/v1-checklist.md)
 for the v1 checks, and [`docs/qa/v0-checklist.md`](docs/qa/v0-checklist.md) for
 the historical v0 procedures that carry forward.
 
-## v2c scope boundary
+## v3 scope boundary
 
-This slice adds a read-only Monday-first week calendar, date-parametric Day
-navigation, a per-project Focus view, and a big-picture overview of every active
-project and the week's load. It builds on the v2a day planner and v2b undo and
-needs no schema change. Deliberately **not** here yet:
+This slice adds delegation to people, the derived chase lane, the Waiting
+screen, and list/triage/capture delegation on top of the v2c views. It needs the
+schema-v5 migration and no new tables. Deliberately **not** here yet:
 
+- Per-person workload reports, arbitrary chase dates from the UI, and any
+  notification to the delegate. Chase dates use the default +2 working days.
+- Recurring tasks, OS reminders, and launch at login.
 - Drag-and-drop on the calendar or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
-- Delegation of tasks to people, and any per-person workload.
-- Recurring tasks, reminders, notifications, and launch at login.
 - Post-capture editing outside triage (title, notes, priority, due date), plus
-  drag reordering or drag scheduling. Project and section assignment exists only
-  in triage.
+  drag reordering or drag scheduling. Project, section, and person assignment
+  exist in triage, and list delegation reuses the same person picker.
 - The read-only MCP server, the Unix socket, and diagnostics.
 - Sync, accounts, sharing, and any network I/O.
 
-Capture resolves `@project` and `#section`; `/to:person` is reserved and stays
-in the title.
+Capture resolves `@project`, `#section`, and a single-token `/to:person`. A
+`/to:` token followed by a plain word is left in the title so a multi-word name
+is never silently split; delegate those names from triage.

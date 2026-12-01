@@ -5,7 +5,7 @@
 //! [`TriageViewModel`](crate::view_model::TriageViewModel).
 
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*};
-use tally_core::{Controller, Task, TaskSink};
+use tally_core::{Controller, Task, TaskSink, default_chase_date};
 
 use crate::ui::theme::Theme;
 use crate::view_model::{Picker, TriageViewModel, priority_label};
@@ -156,8 +156,25 @@ fn picker_panel<S: TaskSink>(
                 .map(|section| section.name.clone())
                 .collect(),
         ),
+        Picker::Person { .. } => (
+            "Person",
+            triage
+                .person_matches(controller)
+                .into_iter()
+                .map(|person| person.name.clone())
+                .collect(),
+        ),
     };
     let selected = picker.selected();
+    let title = match picker {
+        Picker::Person { .. } => {
+            let chase_on = default_chase_date(controller.today());
+            format!("Person: {} · chase {chase_on}", picker.query())
+        }
+        Picker::Project { .. } | Picker::Section { .. } => {
+            format!("{kind}: {}", picker.query())
+        }
+    };
     let window_start = selected
         .saturating_sub(4)
         .min(labels.len().saturating_sub(8));
@@ -190,7 +207,7 @@ fn picker_panel<S: TaskSink>(
                 .py_1()
                 .text_sm()
                 .text_color(theme.muted)
-                .child(format!("{kind}: {}", picker.query())),
+                .child(title),
         )
         .children(rows)
 }
@@ -252,6 +269,7 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("1–4 priority")
         .child("p project")
         .child("s section")
+        .child("d delegate")
         .child("↑↓ move")
         .child("esc back")
         .child("tab list")

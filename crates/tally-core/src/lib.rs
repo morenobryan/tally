@@ -55,7 +55,7 @@ pub use planner::{
 };
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
-pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task};
+pub use task::{Kind, MAX_TITLE_GRAPHEMES, Priority, State, Task, default_chase_date};
 pub use time::{Clock, LocalDate, SystemClock, Timestamp, week_days, week_start};
 pub use undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 pub use wip::{WIP_CAP_DEFAULT, WipCap, can_start, parse_stored_cap, settings_key, started_count};

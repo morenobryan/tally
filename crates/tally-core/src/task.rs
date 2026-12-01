@@ -3,14 +3,24 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::calendar::add_working_days;
 use crate::day::BlockId;
-use crate::entities::{ProjectId, SectionId};
+use crate::entities::{PersonId, ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
 use crate::time::{LocalDate, Timestamp};
 
 /// Maximum number of Unicode grapheme clusters allowed in a task title.
 pub const MAX_TITLE_GRAPHEMES: usize = 500;
+
+/// Returns the default chase date: two working days after `today`.
+///
+/// A task delegated on a Friday is chased on the following Tuesday. There is no
+/// holiday calendar, so only Saturdays and Sundays are skipped.
+#[must_use]
+pub fn default_chase_date(today: LocalDate) -> LocalDate {
+    add_working_days(today, 2)
+}
 
 /// Counts the Unicode grapheme clusters in `text`.
 pub(crate) fn grapheme_count(text: &str) -> usize {
@@ -173,6 +183,21 @@ pub struct Task {
     pub completed_at: Option<Timestamp>,
     /// Set when the task is dropped.
     pub dropped_at: Option<Timestamp>,
+    /// Person the task is waiting on, if it has been delegated.
+    ///
+    /// Rows written before delegation existed decode as [`None`].
+    #[serde(default)]
+    pub assignee_id: Option<PersonId>,
+    /// Instant the task was most recently delegated.
+    ///
+    /// Rows written before delegation existed decode as [`None`].
+    #[serde(default)]
+    pub delegated_at: Option<Timestamp>,
+    /// Local civil date on which the delegated task is due to be chased.
+    ///
+    /// Rows written before delegation existed decode as [`None`].
+    #[serde(default)]
+    pub chase_on: Option<LocalDate>,
     /// Audit instant for creation.
     pub created_at: Timestamp,
     /// Audit instant for the most recent change.
@@ -228,6 +253,9 @@ impl Task {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: now,
             updated_at: now,
         })
@@ -317,6 +345,9 @@ impl Task {
         self.completed_at = Some(at);
         self.block_id = None;
         self.planned_order = None;
+        self.assignee_id = None;
+        self.delegated_at = None;
+        self.chase_on = None;
         self.updated_at = at;
         Ok(())
     }
@@ -340,8 +371,31 @@ impl Task {
         self.dropped_at = Some(at);
         self.block_id = None;
         self.planned_order = None;
+        self.assignee_id = None;
+        self.delegated_at = None;
+        self.chase_on = None;
         self.updated_at = at;
         Ok(())
+    }
+
+    /// Clears delegation from a waiting row that predates schema v5.
+    ///
+    /// A `waiting` task without an assignee, delegation instant, or chase date
+    /// cannot be interpreted as delegated work. The v5 migration already
+    /// normalizes such stored rows to [`State::Active`], keeping their start
+    /// instant; this applies the same rule to legacy `RestoreTask` undo
+    /// snapshots before they are written back.
+    pub fn normalize_legacy_waiting(&mut self) {
+        if self.state == State::Waiting
+            && (self.assignee_id.is_none()
+                || self.delegated_at.is_none()
+                || self.chase_on.is_none())
+        {
+            self.state = State::Active;
+            self.assignee_id = None;
+            self.delegated_at = None;
+            self.chase_on = None;
+        }
     }
 
     /// Hides the task from active views until `until`, without changing its state.
@@ -362,6 +416,109 @@ impl Task {
         Ok(())
     }
 
+    /// Delegates the task to `person` and moves it to `waiting`.
+    ///
+    /// Only inbox and active tasks can be delegated. The caller supplies
+    /// `today` so the domain stays clock-free; `chase_on` must not be before
+    /// it. A previously started task keeps [`Task::started_at`]; waiting work
+    /// is simply excluded from the WIP count.
+    ///
+    /// Delegating frees any plan slot and clears the snooze, so a waiting task
+    /// cannot occupy a block or hide from the chase lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::AlreadyWaiting`] when the task is already waiting,
+    /// [`DomainError::InvalidTransition`] when it is terminal, and
+    /// [`DomainError::ChaseInPast`] when `chase_on` is before `today`. Every
+    /// rejection leaves the task unchanged.
+    pub fn delegate(
+        &mut self,
+        person: PersonId,
+        chase_on: LocalDate,
+        today: LocalDate,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        match self.state {
+            State::Inbox | State::Active => {}
+            State::Waiting => return Err(DomainError::AlreadyWaiting),
+            State::Done | State::Dropped => {
+                return Err(DomainError::InvalidTransition {
+                    action: "delegate",
+                    state: self.state,
+                });
+            }
+        }
+        if chase_on < today {
+            return Err(DomainError::ChaseInPast { chase_on });
+        }
+        self.state = State::Waiting;
+        self.assignee_id = Some(person);
+        self.delegated_at = Some(now);
+        self.chase_on = Some(chase_on);
+        self.block_id = None;
+        self.planned_order = None;
+        self.snooze_until = None;
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Resumes a waiting task, returning it to `active`.
+    ///
+    /// The assignee, delegation instant, and chase date are cleared; the person
+    /// survives only in the audit event written by the controller.
+    /// [`Task::activated_at`] is set when absent and kept otherwise, and
+    /// [`Task::started_at`] is never touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NotWaiting`] when the task is not waiting.
+    pub fn resume(&mut self, now: Timestamp) -> Result<(), DomainError> {
+        if self.state != State::Waiting {
+            return Err(DomainError::NotWaiting);
+        }
+        self.state = State::Active;
+        self.assignee_id = None;
+        self.delegated_at = None;
+        self.chase_on = None;
+        self.activated_at.get_or_insert(now);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Moves a waiting task's chase date to `to`.
+    ///
+    /// `to` may be today, so a task can be chased again on the day it was
+    /// chased.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NotWaiting`] when the task is not waiting and
+    /// [`DomainError::ChaseInPast`] when `to` is before `today`. A rejection
+    /// leaves the task unchanged.
+    pub fn push_chase(
+        &mut self,
+        to: LocalDate,
+        today: LocalDate,
+        now: Timestamp,
+    ) -> Result<(), DomainError> {
+        if self.state != State::Waiting {
+            return Err(DomainError::NotWaiting);
+        }
+        if to < today {
+            return Err(DomainError::ChaseInPast { chase_on: to });
+        }
+        self.chase_on = Some(to);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Returns whether a waiting task's chase date is `today` or earlier.
+    #[must_use]
+    pub fn is_chase_due(&self, today: LocalDate) -> bool {
+        self.state == State::Waiting && self.chase_on.is_some_and(|chase_on| chase_on <= today)
+    }
+
     /// Returns whether the task is done or dropped.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
@@ -373,6 +530,7 @@ impl Task {
 mod tests {
     use super::*;
     use crate::day::BlockId;
+    use crate::test_support::date;
     use crate::time::Timestamp;
 
     fn ts(millis: i64) -> Timestamp {
@@ -562,6 +720,9 @@ mod tests {
         assert_eq!(task.activated_at, None);
         assert_eq!(task.block_id, None);
         assert_eq!(task.planned_order, None);
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
     }
 
     #[test]
@@ -598,5 +759,267 @@ mod tests {
         assert!(t.complete(ts(30)).is_err());
         assert_eq!(t.state, State::Dropped);
         assert_eq!(t.completed_at, None);
+    }
+
+    fn inbox() -> Task {
+        Task::new("delegate me", ts(1)).unwrap()
+    }
+
+    fn active() -> Task {
+        let mut task = inbox();
+        task.state = State::Active;
+        task
+    }
+
+    fn waiting() -> Task {
+        let mut task = active();
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(2))
+            .unwrap();
+        task
+    }
+
+    #[test]
+    fn delegate_moves_inbox_to_waiting_and_sets_the_fields() {
+        let mut task = inbox();
+        let person = PersonId::new();
+        task.delegate(person, date(2026, 12, 1), date(2026, 12, 1), ts(2))
+            .unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(person));
+        assert_eq!(task.delegated_at, Some(ts(2)));
+        assert_eq!(task.chase_on, Some(date(2026, 12, 1)));
+        assert_eq!(task.updated_at, ts(2));
+        assert_eq!(task.started_at, None);
+    }
+
+    #[test]
+    fn delegate_from_active_keeps_started_and_activated_instants() {
+        let mut task = active();
+        task.started_at = Some(ts(5));
+        task.activated_at = Some(ts(6));
+        task.delegate(
+            PersonId::new(),
+            date(2026, 12, 2),
+            date(2026, 12, 1),
+            ts(10),
+        )
+        .unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.started_at, Some(ts(5)));
+        assert_eq!(task.activated_at, Some(ts(6)));
+    }
+
+    #[test]
+    fn delegating_a_planned_task_frees_its_slot() {
+        let mut task = active();
+        task.plan(Some(BlockId::new()), Some(3), ts(2));
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(3))
+            .unwrap();
+        assert_eq!(task.block_id, None);
+        assert_eq!(task.planned_order, None);
+    }
+
+    #[test]
+    fn delegating_a_snoozed_task_clears_the_snooze() {
+        let mut task = active();
+        task.snooze(ts(1), ts(99)).unwrap();
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(3))
+            .unwrap();
+        assert_eq!(task.snooze_until, None);
+    }
+
+    #[test]
+    fn delegate_from_waiting_is_already_waiting() {
+        let mut task = waiting();
+        let before = task.clone();
+        assert_eq!(
+            task.delegate(
+                PersonId::new(),
+                date(2026, 12, 3),
+                date(2026, 12, 1),
+                ts(20)
+            ),
+            Err(DomainError::AlreadyWaiting)
+        );
+        assert_eq!(task, before);
+    }
+
+    #[test]
+    fn delegate_from_a_terminal_task_is_an_invalid_transition() {
+        for terminal in [State::Done, State::Dropped] {
+            let mut task = inbox();
+            task.state = terminal;
+            assert_eq!(
+                task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(2)),
+                Err(DomainError::InvalidTransition {
+                    action: "delegate",
+                    state: terminal,
+                })
+            );
+            assert_eq!(task.state, terminal);
+            assert_eq!(task.assignee_id, None);
+        }
+    }
+
+    #[test]
+    fn delegate_rejects_a_chase_date_before_today() {
+        let mut task = inbox();
+        let before = task.clone();
+        assert_eq!(
+            task.delegate(
+                PersonId::new(),
+                date(2026, 11, 30),
+                date(2026, 12, 1),
+                ts(2)
+            ),
+            Err(DomainError::ChaseInPast {
+                chase_on: date(2026, 11, 30),
+            })
+        );
+        assert_eq!(task, before);
+    }
+
+    #[test]
+    fn resume_returns_to_active_and_clears_delegation() {
+        let mut task = active();
+        task.started_at = Some(ts(5));
+        task.delegate(PersonId::new(), date(2026, 12, 2), date(2026, 12, 1), ts(2))
+            .unwrap();
+        task.resume(ts(20)).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+        assert_eq!(task.activated_at, Some(ts(20)));
+        assert_eq!(task.started_at, Some(ts(5)));
+        assert_eq!(task.updated_at, ts(20));
+    }
+
+    #[test]
+    fn resume_keeps_an_existing_activation_instant() {
+        let mut task = waiting();
+        task.activated_at = Some(ts(5));
+        task.resume(ts(20)).unwrap();
+        assert_eq!(task.activated_at, Some(ts(5)));
+    }
+
+    #[test]
+    fn resume_refuses_a_task_that_is_not_waiting() {
+        for task in [inbox(), active(), {
+            let mut done = inbox();
+            done.state = State::Done;
+            done
+        }] {
+            let mut task = task;
+            let before = task.clone();
+            assert_eq!(task.resume(ts(20)), Err(DomainError::NotWaiting));
+            assert_eq!(task, before);
+        }
+    }
+
+    #[test]
+    fn push_chase_updates_a_waiting_task() {
+        let mut task = waiting();
+        task.push_chase(date(2026, 12, 4), date(2026, 12, 2), ts(20))
+            .unwrap();
+        assert_eq!(task.chase_on, Some(date(2026, 12, 4)));
+        assert_eq!(task.updated_at, ts(20));
+        task.push_chase(date(2026, 12, 2), date(2026, 12, 2), ts(21))
+            .unwrap();
+        assert_eq!(task.chase_on, Some(date(2026, 12, 2)));
+    }
+
+    #[test]
+    fn push_chase_refuses_a_task_that_is_not_waiting() {
+        let mut task = active();
+        assert_eq!(
+            task.push_chase(date(2026, 12, 2), date(2026, 12, 1), ts(2)),
+            Err(DomainError::NotWaiting)
+        );
+        assert_eq!(task.chase_on, None);
+    }
+
+    #[test]
+    fn push_chase_rejects_a_date_before_today() {
+        let mut task = waiting();
+        let before = task.clone();
+        assert_eq!(
+            task.push_chase(date(2026, 11, 30), date(2026, 12, 2), ts(20)),
+            Err(DomainError::ChaseInPast {
+                chase_on: date(2026, 11, 30),
+            })
+        );
+        assert_eq!(task, before);
+    }
+
+    #[test]
+    fn push_chase_crosses_a_month_and_a_year() {
+        let mut task = waiting();
+        task.push_chase(date(2027, 1, 4), date(2026, 12, 31), ts(20))
+            .unwrap();
+        assert_eq!(task.chase_on, Some(date(2027, 1, 4)));
+    }
+
+    #[test]
+    fn chase_is_due_only_for_a_waiting_task_on_or_after_its_chase_date() {
+        let mut task = waiting();
+        assert!(!task.is_chase_due(date(2026, 12, 1)));
+        assert!(task.is_chase_due(date(2026, 12, 2)));
+        assert!(task.is_chase_due(date(2026, 12, 3)));
+
+        task.state = State::Active;
+        assert!(!task.is_chase_due(date(2026, 12, 3)));
+
+        let mut no_chase = waiting();
+        no_chase.chase_on = None;
+        assert!(!no_chase.is_chase_due(date(2026, 12, 3)));
+    }
+
+    #[test]
+    fn completing_a_waiting_task_clears_delegation() {
+        let mut task = waiting();
+        task.complete(ts(20)).unwrap();
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+    }
+
+    #[test]
+    fn dropping_a_waiting_task_clears_delegation() {
+        let mut task = waiting();
+        task.drop_task(ts(20)).unwrap();
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+    }
+
+    #[test]
+    fn default_chase_date_skips_the_weekend() {
+        let friday = date(2026, 11, 27);
+        assert_eq!(default_chase_date(friday), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn default_chase_date_from_a_weekend_is_tuesday() {
+        // Saturday 2026-11-28 and Sunday 2026-11-29 both chase on Tuesday.
+        assert_eq!(default_chase_date(date(2026, 11, 28)), date(2026, 12, 1));
+        assert_eq!(default_chase_date(date(2026, 11, 29)), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn default_chase_date_crosses_a_month_and_a_year() {
+        // Thursday 2026-12-31 plus two working days is Monday 2027-01-04.
+        assert_eq!(default_chase_date(date(2026, 12, 31)), date(2027, 1, 4));
+        // Friday 2026-11-27 plus two working days is Tuesday 2026-12-01.
+        assert_eq!(default_chase_date(date(2026, 11, 27)), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn delegated_task_round_trips_through_json() {
+        let mut task = waiting();
+        task.assignee_id = Some(PersonId::new());
+        let json = serde_json::to_string(&task).unwrap();
+        let decoded: Task = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, task);
     }
 }

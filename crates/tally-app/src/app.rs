@@ -34,7 +34,7 @@ use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
 use crate::view_model::{
     CalendarAction, CalendarKey, CalendarViewModel, DayViewModel, FocusAction, FocusKey,
     FocusViewModel, ManagementViewModel, OverviewKey, OverviewViewModel, TaskListViewModel,
-    TriageViewModel,
+    TriageViewModel, WaitingAction, WaitingKey, WaitingViewModel,
 };
 
 /// Width of the capture overlay, in points.
@@ -156,6 +156,8 @@ pub(crate) enum AppMode {
     Focus,
     /// The big-picture project overview.
     Overview,
+    /// Tasks delegated to people, grouped by person.
+    Waiting,
     /// The one-task-at-a-time triage queue.
     Triage,
 }
@@ -169,6 +171,7 @@ pub(crate) struct TallyApp {
     pub(crate) calendar: CalendarViewModel,
     pub(crate) focus: FocusViewModel,
     pub(crate) overview: OverviewViewModel,
+    pub(crate) waiting: WaitingViewModel,
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
     pub(crate) mode: AppMode,
@@ -297,6 +300,7 @@ impl TallyApp {
             calendar: CalendarViewModel::new(last_date),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -319,6 +323,7 @@ impl TallyApp {
             &mut self.view_model,
             &mut self.day,
             &mut self.triage,
+            &mut self.waiting,
             self.mode,
             text,
         )?;
@@ -356,6 +361,7 @@ impl TallyApp {
     pub(crate) fn app_text_editor_open(&self) -> bool {
         self.management.is_open()
             || self.triage.picker.is_some()
+            || self.view_model.delegate_picker.is_some()
             || (self.mode == AppMode::Focus && self.focus.picker.is_some())
     }
 
@@ -439,10 +445,14 @@ impl TallyApp {
         self.calendar.refresh(controller, controller.today());
         self.focus.refresh(controller, controller.today());
         self.overview.refresh(controller, controller.today());
+        self.waiting.refresh(controller, controller.today());
     }
 
     /// Shows the list, rebuilding its rows.
     pub(crate) fn show_list(&mut self) {
+        // Leaving Waiting by any route drops its refusal so the list never
+        // inherits a message about a screen it is not showing.
+        self.waiting.clear_error();
         self.mode = AppMode::List;
         self.refresh_rows();
     }
@@ -469,6 +479,7 @@ impl TallyApp {
     /// date's template and pins the view when `date` is not today.
     pub(crate) fn show_day_at(&mut self, date: LocalDate) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let startup_notice = self.template_notice.take();
         let notice = match self.controller.as_mut() {
             Some(controller) => match self.day.open(date, controller) {
@@ -485,6 +496,7 @@ impl TallyApp {
     /// Shows the read-only week calendar, anchored to today's week.
     pub(crate) fn show_calendar(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let today = self
             .controller
             .as_ref()
@@ -522,11 +534,13 @@ impl TallyApp {
     /// away; a brand-new Focus view still shows the prompt.
     pub(crate) fn show_focus(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let project = match self.view_model.view_filter {
             crate::view_model::ViewFilter::Project(id) => Some(id),
             crate::view_model::ViewFilter::All
             | crate::view_model::ViewFilter::Inbox
-            | crate::view_model::ViewFilter::Today => self.focus.project,
+            | crate::view_model::ViewFilter::Today
+            | crate::view_model::ViewFilter::Waiting => self.focus.project,
         };
         self.show_focus_for(project);
     }
@@ -534,6 +548,7 @@ impl TallyApp {
     /// Shows `project`'s focus, or the no-project prompt for [`None`].
     pub(crate) fn show_focus_for(&mut self, project: Option<tally_core::ProjectId>) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         self.focus.show(project);
         self.refresh_focus();
         self.mode = AppMode::Focus;
@@ -565,6 +580,7 @@ impl TallyApp {
     /// Shows the big-picture overview, refreshing its counts first.
     pub(crate) fn show_overview(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         self.refresh_overview();
         self.mode = AppMode::Overview;
     }
@@ -589,6 +605,54 @@ impl TallyApp {
         }
     }
 
+    /// Shows waiting work grouped by person, refreshing its cache first.
+    pub(crate) fn show_waiting(&mut self) {
+        self.management.close();
+        self.view_model.close_delegate_picker();
+        // A fresh entry never reuses a refusal from an earlier visit.
+        self.waiting.clear_error();
+        // R16: the sidebar/list cache may lag a triage delegation that has just
+        // happened, so rebuild it before the screen shows its counts.
+        self.refresh_rows();
+        self.refresh_waiting();
+        self.mode = AppMode::Waiting;
+    }
+
+    /// Applies one Waiting key: select, resume, push the chase, or leave.
+    ///
+    /// Resume and push go through the controller; a refusal leaves the rows
+    /// untouched and its message becomes the screen's notice.
+    pub(crate) fn handle_waiting(&mut self, key: WaitingKey) {
+        if key == WaitingKey::Escape {
+            self.show_list();
+            return;
+        }
+        let today = self
+            .controller
+            .as_ref()
+            .map_or(self.last_date, Controller::today);
+        let action = match self.controller.as_mut() {
+            Some(controller) => self.waiting.handle(key, controller, today),
+            None => WaitingAction::Changed,
+        };
+        if action == WaitingAction::Leave {
+            self.show_list();
+            return;
+        }
+        // R16: a successful resume or push changes the Waiting counts and the
+        // due badge, so rebuild the list/sidebar cache with the screen.
+        if matches!(key, WaitingKey::Resume | WaitingKey::Push) && self.waiting.error().is_none() {
+            self.refresh_rows();
+        }
+    }
+
+    /// Rebuilds the Waiting rows for the current controller date.
+    pub(crate) fn refresh_waiting(&mut self) {
+        if let Some(controller) = &self.controller {
+            self.waiting.refresh(controller, controller.today());
+        }
+    }
+
     /// Switches between the keyboard triage screen and the previous list.
     ///
     /// Entering triage starts from a fresh inbox queue; leaving it rebuilds
@@ -601,6 +665,7 @@ impl TallyApp {
         // Triage does not render the management modal; close it so a hidden
         // panel cannot swallow keys or keep a stale draft.
         self.management.close();
+        self.view_model.close_delegate_picker();
         let Some(controller) = &self.controller else {
             return;
         };
@@ -696,6 +761,9 @@ impl TallyApp {
             if self.mode == AppMode::Overview {
                 self.overview.refresh(controller, today);
             }
+            // The Waiting cache is rebuilt on every wake that changes data, so
+            // entering the screen later never shows a stale chase.
+            self.waiting.refresh(controller, today);
             cx.notify();
         }
         delay
@@ -754,6 +822,7 @@ fn capture_into<S: TaskSink>(
     view_model: &mut TaskListViewModel,
     day: &mut DayViewModel,
     triage: &mut TriageViewModel,
+    waiting: &mut WaitingViewModel,
     mode: AppMode,
     text: &str,
 ) -> Result<(), String> {
@@ -761,10 +830,15 @@ fn capture_into<S: TaskSink>(
         .dispatch(Command::Capture(text.to_owned()))
         .map_err(|error| format!("could not capture the task: {error}"))?;
     view_model.refresh(controller, controller.now());
+    waiting.refresh(controller, controller.today());
     match mode {
         AppMode::Day => day.refresh(controller),
         AppMode::Triage => triage.refresh(controller),
-        AppMode::List | AppMode::Calendar | AppMode::Focus | AppMode::Overview => {}
+        AppMode::List
+        | AppMode::Calendar
+        | AppMode::Focus
+        | AppMode::Overview
+        | AppMode::Waiting => {}
     }
     Ok(())
 }
@@ -817,12 +891,13 @@ const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view_model::SidebarKind;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
-        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem, Kind,
-        LocalDate, Priority, Project, ProjectId, ProposedAction, State, Task, TemplateBlock,
-        Timestamp, WipCap, default_template,
+        Block, BlockKind, Change, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem,
+        Kind, LocalDate, Person, Priority, Project, ProjectId, ProposedAction, State, Task, TaskId,
+        TemplateBlock, Timestamp, WipCap, default_template,
     };
 
     /// A clock a test can move while the controller holds a shared handle.
@@ -1059,6 +1134,7 @@ mod tests {
             calendar: CalendarViewModel::default(),
             focus,
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Focus,
@@ -1122,6 +1198,7 @@ mod tests {
             calendar: CalendarViewModel::default(),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Day,
@@ -1515,6 +1592,7 @@ mod tests {
             calendar: CalendarViewModel::default(),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1592,6 +1670,7 @@ mod tests {
             calendar: CalendarViewModel::default(),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1645,6 +1724,7 @@ mod tests {
             calendar: CalendarViewModel::default(),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
@@ -1755,6 +1835,7 @@ mod tests {
         let mut view_model = TaskListViewModel::new();
         let mut day = DayViewModel::new();
         let mut triage = TriageViewModel::new();
+        let mut waiting = WaitingViewModel::new();
         view_model.refresh(&controller, controller.now());
         triage.refresh(&controller);
         assert_eq!(triage.current, None);
@@ -1765,6 +1846,7 @@ mod tests {
             &mut view_model,
             &mut day,
             &mut triage,
+            &mut waiting,
             AppMode::Triage,
             "new task",
         )
@@ -1797,6 +1879,7 @@ mod tests {
                 calendar: CalendarViewModel::default(),
                 focus: FocusViewModel::new(),
                 overview: OverviewViewModel::new(),
+                waiting: WaitingViewModel::new(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
@@ -1897,6 +1980,7 @@ mod tests {
             calendar: CalendarViewModel::new(today),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode,
@@ -1948,6 +2032,7 @@ mod tests {
             calendar: CalendarViewModel::new(day),
             focus: FocusViewModel::new(),
             overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode,
@@ -1974,6 +2059,7 @@ mod tests {
                 calendar: CalendarViewModel::default(),
                 focus: FocusViewModel::new(),
                 overview: OverviewViewModel::new(),
+                waiting: WaitingViewModel::new(),
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
@@ -2256,6 +2342,77 @@ mod tests {
             assert!(
                 app.triage.picker.is_some(),
                 "the test must still be in the picker context"
+            );
+        });
+    }
+
+    #[test]
+    fn undo_is_ignored_while_the_list_delegate_picker_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("delegate me", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        cx.simulate_keystrokes(list, "d");
+        assert!(
+            cx.update(|cx| app.read(cx).view_model.delegate_picker.is_some()),
+            "d opens the list delegate picker"
+        );
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active,
+                "undo must not fire behind the delegate picker"
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert!(app.view_model.delegate_picker.is_some());
+        });
+    }
+
+    #[test]
+    fn switching_modes_closes_the_list_delegate_picker() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("delegate me", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        cx.simulate_keystrokes(list, "d");
+        assert!(cx.update(|cx| app.read(cx).view_model.delegate_picker.is_some()));
+
+        cx.simulate_keystrokes(list, "tab");
+        cx.simulate_keystrokes(list, "tab");
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.mode, AppMode::List);
+            assert!(
+                app.view_model.delegate_picker.is_none(),
+                "the picker does not survive the mode switch"
             );
         });
     }
@@ -2803,6 +2960,320 @@ mod tests {
         assert!(!should_prewarm(Some(1), None));
         assert!(!should_prewarm(None, Some(2)));
     }
+
+    /// Builds a Waiting-mode app with one task delegated to Priya, due today.
+    fn waiting_app(
+        clock: MovableClock,
+        day: LocalDate,
+        mode: AppMode,
+    ) -> (TallyApp, tempfile::TempDir, TaskId) {
+        waiting_app_with_start(clock, day, mode, false)
+    }
+
+    /// Like [`waiting_app`], optionally marking the waiting task as started.
+    fn waiting_app_with_start(
+        clock: MovableClock,
+        day: LocalDate,
+        mode: AppMode,
+        started: bool,
+    ) -> (TallyApp, tempfile::TempDir, TaskId) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[7u8; 32]).unwrap();
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
+        let delegated_at = day
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp();
+        let mut task = Task::new("reply to Priya", ts_within(day, 8, 0)).unwrap();
+        task.state = State::Waiting;
+        task.assignee_id = Some(person.id);
+        task.delegated_at = Some(delegated_at);
+        task.chase_on = Some(day);
+        if started {
+            task.started_at = Some(ts_within(day, 8, 0));
+        }
+        let id = task.id;
+        store.insert(&task).unwrap();
+        let templates = store.day_templates().unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            store,
+            Box::new(clock),
+        );
+        let mut app = TallyApp {
+            controller: Some(controller),
+            view_model: TaskListViewModel::new(),
+            day: DayViewModel::new(),
+            calendar: CalendarViewModel::new(day),
+            focus: FocusViewModel::new(),
+            overview: OverviewViewModel::new(),
+            waiting: WaitingViewModel::new(),
+            triage: TriageViewModel::new(),
+            management: ManagementViewModel::new(),
+            mode,
+            last_date: day,
+            template_notice: None,
+            notice: None,
+            trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+        };
+        app.refresh_rows();
+        app.refresh_waiting();
+        (app, dir, id)
+    }
+
+    #[test]
+    fn cmd_6_opens_waiting_and_escape_returns_to_the_list() {
+        let (mut cx, list) = list_shell();
+        cx.simulate_keystrokes(list, "cmd-6");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::Waiting
+        );
+
+        cx.simulate_keystrokes(list, "escape");
+        assert_eq!(
+            cx.update(|cx| cx.global::<ShellState>().app.read(cx).mode),
+            AppMode::List
+        );
+    }
+
+    #[test]
+    fn undo_of_a_resume_restores_the_waiting_row_and_selection() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, id) = waiting_app(MovableClock::at(day), day, AppMode::Waiting);
+        assert_eq!(app.waiting.rows.len(), 1);
+        assert_eq!(app.waiting.selected, Some(id));
+        assert_eq!(waiting_sidebar_count(&app), (1, 1));
+
+        app.handle_waiting(WaitingKey::Resume);
+        assert_eq!(app.waiting.rows, [] as [crate::view_model::WaitingRow; 0]);
+        assert_eq!(app.waiting.selected, None);
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (0, 0),
+            "R16: the badge follows the resumed row immediately"
+        );
+        assert!(app.can_undo(), "resume is journaled");
+
+        app.undo();
+        assert_eq!(app.waiting.rows.len(), 1, "undo rebuilt the Waiting cache");
+        assert_eq!(app.waiting.selected, Some(id));
+        assert_eq!(waiting_sidebar_count(&app), (1, 1));
+        assert_eq!(
+            app.controller.as_ref().unwrap().get(id).unwrap().state,
+            State::Waiting
+        );
+    }
+
+    /// Returns the sidebar Waiting `(total, due)` counts.
+    fn waiting_sidebar_count(app: &TallyApp) -> (u32, u32) {
+        app.view_model
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Waiting)
+            .map_or((0, 0), |item| (item.count, item.due))
+    }
+
+    #[test]
+    fn resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, id) =
+            waiting_app_with_start(MovableClock::at(day), day, AppMode::Waiting, true);
+        {
+            let controller = app.controller.as_mut().unwrap();
+            controller.dispatch(Command::SetWipCap(1)).unwrap();
+            let Change::Captured(blocker) = controller
+                .dispatch(Command::Capture("blocker".into()))
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            controller.dispatch(Command::Start(blocker)).unwrap();
+        }
+        app.show_waiting();
+
+        app.handle_waiting(WaitingKey::Resume);
+        assert_eq!(app.waiting.rows.len(), 1, "the task stays waiting");
+        assert_eq!(
+            app.controller.as_ref().unwrap().get(id).unwrap().state,
+            State::Waiting
+        );
+        assert!(
+            app.waiting.error().is_some(),
+            "the refusal is recorded on the model"
+        );
+        let notice = crate::ui::named_screen_notice(&app).unwrap();
+        assert!(
+            notice.contains("could not resume the task"),
+            "the Waiting screen paints the refusal: {notice}"
+        );
+        assert!(
+            app.notice.is_none(),
+            "the refusal is not an app-wide notice"
+        );
+
+        app.handle_waiting(WaitingKey::Escape);
+        assert_eq!(app.mode, AppMode::List);
+        assert!(app.waiting.error().is_none(), "leaving clears the refusal");
+        assert!(
+            crate::ui::named_screen_notice(&app).is_none(),
+            "the list does not inherit the Waiting refusal"
+        );
+    }
+
+    #[test]
+    fn triage_delegation_then_waiting_shows_the_new_count() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+        {
+            let controller = app.controller.as_mut().unwrap();
+            controller
+                .dispatch(Command::Capture("delegate me".into()))
+                .unwrap();
+        }
+        app.toggle_triage();
+        {
+            let controller = app.controller.as_mut().unwrap();
+            assert!(app.triage.current.is_some());
+            app.triage
+                .handle(crate::view_model::TriageKey::Delegate, controller);
+            app.triage
+                .handle(crate::view_model::TriageKey::Accept, controller);
+        }
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (1, 1),
+            "the list cache has not seen the delegation yet"
+        );
+
+        app.show_waiting();
+        assert_eq!(app.waiting.rows.len(), 2, "the new waiting task appears");
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (2, 1),
+            "entering Waiting rebuilds the list and badge"
+        );
+    }
+
+    #[test]
+    fn clicking_the_active_waiting_sidebar_row_leaves_waiting_mode() {
+        let day = date(2026, 11, 25);
+        let (app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+        let controller = app.controller.unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.view_model.view_filter = crate::view_model::ViewFilter::Waiting;
+                app.refresh_rows();
+                app.show_waiting();
+            });
+        });
+
+        // The row is already the active filter, so no Filter action is
+        // returned; the mode change alone must still repaint the list.
+        let notified = Rc::new(std::cell::Cell::new(false));
+        let flag = notified.clone();
+        cx.update(|cx| {
+            view.update(cx, |_, _, cx| {
+                let entity = cx.entity();
+                cx.observe(&entity, move |_, _, _| flag.set(true)).detach();
+            })
+            .unwrap();
+        });
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| {
+                view.select_sidebar(SidebarKind::Waiting, cx);
+            })
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            notified.get(),
+            "the list view was notified when the mode changed"
+        );
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.mode, AppMode::List);
+            assert_eq!(
+                app.view_model.view_filter,
+                crate::view_model::ViewFilter::Waiting
+            );
+        });
+    }
+
+    #[test]
+    fn a_waiting_wake_rebuilds_the_chase_and_days_waiting() {
+        let day1 = date(2026, 11, 25);
+        let day2 = date(2026, 11, 26);
+        let clock = MovableClock::at(day1);
+        let (app, _dir, id) = waiting_app(clock.clone(), day1, AppMode::Waiting);
+        assert_eq!(app.waiting.rows.len(), 1);
+        assert_eq!(app.waiting.rows[0].days_waiting, 0);
+        assert!(app.waiting.rows[0].due, "the chase is today");
+
+        let cx = TestAppContext::single();
+        let handle = cx.update(|cx| cx.new(|_| app));
+        cx.update(|cx| {
+            clock.advance(ts_within(day2, 0, 1), day2);
+            handle.update(cx, |app, cx| {
+                app.check_wakes(cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let waiting = &handle.read(cx).waiting;
+            assert_eq!(waiting.rows.len(), 1);
+            assert_eq!(waiting.rows[0].task_id, id);
+            assert_eq!(waiting.rows[0].days_waiting, 1, "a day passed");
+            assert!(waiting.rows[0].due, "yesterday's chase is overdue");
+            assert_eq!(waiting.rows[0].chase_on, Some(day1));
+        });
+    }
+
+    #[test]
+    fn capture_refreshes_the_waiting_cache_for_a_delegated_task() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+        let mut view_model = TaskListViewModel::new();
+        let mut day_view = DayViewModel::new();
+        let mut triage = TriageViewModel::new();
+        let mut waiting = WaitingViewModel::new();
+
+        capture_into(
+            app.controller.as_mut().unwrap(),
+            &mut view_model,
+            &mut day_view,
+            &mut triage,
+            &mut waiting,
+            AppMode::List,
+            "reply now /to:Priya",
+        )
+        .unwrap();
+
+        assert_eq!(waiting.rows.len(), 2, "the captured task waits on Priya");
+        assert!(
+            waiting
+                .rows
+                .iter()
+                .any(|row| row.title == "reply now" && row.person == "Priya")
+        );
+    }
 }
 
 actions!(
@@ -2818,6 +3289,8 @@ actions!(
         ShowFocus,
         #[derive(Eq)]
         ShowOverview,
+        #[derive(Eq)]
+        ShowWaiting,
         #[derive(Eq)]
         Capture,
         #[derive(Eq)]
@@ -2963,6 +3436,16 @@ fn show_overview(cx: &mut App) {
     app.update(cx, |app, cx| {
         app.clear_notice();
         app.show_overview();
+        cx.notify();
+    });
+    open_list(cx, app);
+}
+
+fn show_waiting(cx: &mut App) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.clear_notice();
+        app.show_waiting();
         cx.notify();
     });
     open_list(cx, app);
@@ -3124,6 +3607,7 @@ fn install_menu(cx: &mut App, live: bool) {
         cx.on_action(|_: &ShowCalendar, cx| cx.defer(show_calendar));
         cx.on_action(|_: &ShowFocus, cx| cx.defer(show_focus));
         cx.on_action(|_: &ShowOverview, cx| cx.defer(show_overview));
+        cx.on_action(|_: &ShowWaiting, cx| cx.defer(show_waiting));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-1", ShowList, None),
@@ -3131,6 +3615,7 @@ fn install_menu(cx: &mut App, live: bool) {
             KeyBinding::new("cmd-3", ShowCalendar, None),
             KeyBinding::new("cmd-4", ShowFocus, None),
             KeyBinding::new("cmd-5", ShowOverview, None),
+            KeyBinding::new("cmd-6", ShowWaiting, None),
             KeyBinding::new("cmd-z", Undo, None),
             KeyBinding::new("cmd-shift-z", Redo, None),
         ]);
@@ -3143,6 +3628,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::action("Show Calendar", ShowCalendar),
             MenuItem::action("Show Focus", ShowFocus),
             MenuItem::action("Show Overview", ShowOverview),
+            MenuItem::action("Show Waiting", ShowWaiting),
             MenuItem::action("Capture…", Capture),
             MenuItem::separator(),
         ]);

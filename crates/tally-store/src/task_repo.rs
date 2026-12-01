@@ -29,7 +29,8 @@ use crate::{day_repo, held_repo, undo_repo};
 /// All task columns, in the order [`RawTask::from_row`] expects them.
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-     project_id, section_id, activated_at, block_id, planned_order";
+     project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
+     chase_on";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -875,12 +876,14 @@ pub(crate) fn upsert_task(conn: &Connection, task: &Task) -> Result<(), StoreErr
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
+    validate_waiting(task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
-         project_id, section_id, activated_at, block_id, planned_order) \
+         project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
+         chase_on) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20)",
+         ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             task.id.to_string(),
             task.title,
@@ -902,6 +905,9 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.activated_at.map(|at| at.to_string()),
             task.block_id.map(|id| id.to_string()),
             task.planned_order,
+            task.assignee_id.map(|id| id.to_string()),
+            task.delegated_at.map(|at| at.to_string()),
+            task.chase_on.map(|date| date.to_string()),
         ],
     )?;
     Ok(())
@@ -912,12 +918,14 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
+    validate_waiting(task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
          project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
-         planned_order = ?19 WHERE id = ?20",
+         planned_order = ?19, assignee_id = ?20, delegated_at = ?21, chase_on = ?22 \
+         WHERE id = ?23",
         params![
             task.title,
             task.notes,
@@ -938,6 +946,9 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.activated_at.map(|at| at.to_string()),
             task.block_id.map(|id| id.to_string()),
             task.planned_order,
+            task.assignee_id.map(|id| id.to_string()),
+            task.delegated_at.map(|at| at.to_string()),
+            task.chase_on.map(|date| date.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -953,6 +964,22 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 const fn validate_task_plan(task: &Task) -> Result<(), StoreError> {
     if task.block_id.is_none() && task.planned_order.is_some() {
         return Err(StoreError::BlockOrderRequiresBlock);
+    }
+    Ok(())
+}
+
+/// Refuses to write a waiting task missing its person, delegation, or chase.
+const fn validate_waiting(task: &Task) -> Result<(), StoreError> {
+    if matches!(task.state, State::Waiting) {
+        if task.assignee_id.is_none() {
+            return Err(corrupt("assignee_id"));
+        }
+        if task.delegated_at.is_none() {
+            return Err(corrupt("delegated_at"));
+        }
+        if task.chase_on.is_none() {
+            return Err(corrupt("chase_on"));
+        }
     }
     Ok(())
 }
@@ -979,6 +1006,9 @@ struct RawTask {
     activated_at: Option<String>,
     block_id: Option<String>,
     planned_order: Option<i64>,
+    assignee_id: Option<String>,
+    delegated_at: Option<String>,
+    chase_on: Option<String>,
 }
 
 impl RawTask {
@@ -1004,16 +1034,35 @@ impl RawTask {
             activated_at: row.get(17)?,
             block_id: row.get(18)?,
             planned_order: row.get(19)?,
+            assignee_id: row.get(20)?,
+            delegated_at: row.get(21)?,
+            chase_on: row.get(22)?,
         })
     }
 }
 
 fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
+    let state = decode_state(&raw.state)?;
+    let assignee_id = decode_id(raw.assignee_id.as_deref(), "assignee_id")?;
+    // R10/R12: waiting requires someone to wait on, when it was delegated, and
+    // when to chase. A row that escaped the v5 migration normalization is
+    // damage, not a task to reinterpret silently.
+    if state == State::Waiting {
+        if assignee_id.is_none() {
+            return Err(corrupt("assignee_id"));
+        }
+        if raw.delegated_at.is_none() {
+            return Err(corrupt("delegated_at"));
+        }
+        if raw.chase_on.is_none() {
+            return Err(corrupt("chase_on"));
+        }
+    }
     Ok(Task {
         id: raw.id.parse().map_err(|_| corrupt("id"))?,
         title: raw.title,
         notes: raw.notes,
-        state: decode_state(&raw.state)?,
+        state,
         priority: decode_priority(raw.priority)?,
         kind: decode_kind(raw.kind)?,
         project_id: decode_id(raw.project_id.as_deref(), "project_id")?,
@@ -1028,6 +1077,9 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         activated_at: decode_timestamp(raw.activated_at.as_deref(), "activated_at")?,
         completed_at: decode_timestamp(raw.completed_at.as_deref(), "completed_at")?,
         dropped_at: decode_timestamp(raw.dropped_at.as_deref(), "dropped_at")?,
+        assignee_id,
+        delegated_at: decode_timestamp(raw.delegated_at.as_deref(), "delegated_at")?,
+        chase_on: decode_date(raw.chase_on.as_deref(), "chase_on")?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })
@@ -1162,8 +1214,8 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority, Project,
-        ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Person, Priority,
+        Project, ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
     };
 
     use crate::error::StoreError;
@@ -1221,6 +1273,128 @@ mod tests {
         t.notes = Some("line one\nline two".into());
         store.insert(&t).unwrap();
         assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+    }
+
+    #[test]
+    fn round_trips_a_delegated_task_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let person = Person::new("Priya", Some("@priya".into()), ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
+
+        let mut t = active_task("waiting on priya");
+        t.started_at = Some(ts(2));
+        t.delegate(person.id, date(2026, 12, 1), date(2026, 11, 27), ts(3))
+            .unwrap();
+        store.insert(&t).unwrap();
+
+        assert_eq!(store.get(&t.id).unwrap().as_ref(), Some(&t));
+        let all = store.all().unwrap();
+        assert_eq!(all.first(), Some(&t));
+    }
+
+    #[test]
+    fn malformed_delegation_columns_are_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("damaged", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        // Simulate damage behind the validated write path. Foreign keys are
+        // off so an unknown assignee can reach the row at all.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+
+        let cases: [(&str, &str, &str); 3] = [
+            ("assignee_id", "'not-an-id'", "assignee_id"),
+            ("delegated_at", "'not-an-instant'", "delegated_at"),
+            ("chase_on", "'2026-13-40'", "chase_on"),
+        ];
+        for (column, value, expected) in cases {
+            store
+                .conn
+                .execute_batch(&format!(
+                    "UPDATE tasks SET assignee_id = NULL, delegated_at = NULL, chase_on = NULL, \
+                     {column} = {value} WHERE id = '{}'",
+                    t.id
+                ))
+                .unwrap();
+            assert!(
+                matches!(
+                    store.get(&t.id),
+                    Err(StoreError::Corrupt { column }) if column == expected
+                ),
+                "{column} should decode as corrupt"
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_without_an_assignee_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("orphaned waiting", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        // Simulate a row that escaped the v5 migration or was written behind
+        // the repository: waiting no longer has a meaning without an assignee.
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET state = 'waiting', assignee_id = NULL WHERE id = ?1",
+                [t.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get(&t.id),
+            Err(StoreError::Corrupt {
+                column: "assignee_id"
+            })
+        ));
+        assert!(matches!(
+            store.all(),
+            Err(StoreError::Corrupt {
+                column: "assignee_id"
+            })
+        ));
+    }
+
+    #[test]
+    fn waiting_without_delegation_fields_is_corrupt() {
+        for (column, sql) in [
+            ("delegated_at", "delegated_at = NULL"),
+            ("chase_on", "chase_on = NULL"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = open(&dir);
+            let person = Person::new("Priya", None, ts(1)).unwrap();
+            store.insert_person(&person).unwrap();
+            let mut t = Task::new("waiting on Priya", ts(1)).unwrap();
+            t.state = State::Waiting;
+            t.assignee_id = Some(person.id);
+            t.delegated_at = Some(ts(2));
+            t.chase_on = Some(date(2026, 1, 2));
+            store.insert(&t).unwrap();
+            // Simulate a row written behind the repository: waiting needs all
+            // three delegation fields to mean anything.
+            store
+                .conn
+                .execute(&format!("UPDATE tasks SET {sql} WHERE id = '{}'", t.id), [])
+                .unwrap();
+
+            assert!(
+                matches!(
+                    store.get(&t.id),
+                    Err(StoreError::Corrupt { column: found }) if found == column
+                ),
+                "{column} should decode as corrupt"
+            );
+            assert!(matches!(
+                store.all(),
+                Err(StoreError::Corrupt { column: found }) if found == column
+            ));
+        }
     }
 
     #[test]
@@ -2030,6 +2204,8 @@ mod tests {
         store.insert_project(&project).unwrap();
         let section = Section::new(project.id, "Now", 0).unwrap();
         store.insert_section(&section).unwrap();
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
         let mut t = Task::new("before", ts(1)).unwrap();
         t.notes = Some("note".into());
         t.state = State::Active;
@@ -2051,6 +2227,9 @@ mod tests {
         changed.title = "after".into();
         changed.notes = None;
         changed.state = State::Waiting;
+        changed.assignee_id = Some(person.id);
+        changed.delegated_at = Some(ts(6));
+        changed.chase_on = Some(date(2026, 1, 3));
         changed.priority = Priority::P4;
         changed.kind = Kind::Admin;
         changed.project_id = None;

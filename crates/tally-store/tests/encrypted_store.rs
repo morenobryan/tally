@@ -294,6 +294,17 @@ ALTER TABLE tasks ADD COLUMN planned_order INTEGER;
 CREATE INDEX tasks_block ON tasks(block_id);
 ";
 
+/// Historical version-4 additions, copied from the shipped v4 DDL. Combined
+/// with [`V1_SCHEMA`], [`V2_ADDITIONS`], and [`V3_ADDITIONS`], this builds the
+/// shape a v4 binary left on disk.
+const V4_ADDITIONS: &str = "
+CREATE TABLE undo_log (
+  id TEXT PRIMARY KEY, seq INTEGER NOT NULL, at TEXT NOT NULL, label TEXT NOT NULL,
+  undo_json TEXT NOT NULL, redo_json TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX undo_seq ON undo_log(seq DESC);
+";
+
 /// Builds a realistic v2 vault: five tasks across the v0 states and kinds,
 /// Unicode notes, a snooze, a waiting task, finished and dropped work, the v1
 /// and v2 event kinds, two projects (one archived), two sections, two people,
@@ -1043,6 +1054,79 @@ fn create_v3_fixture(path: &std::path::Path) {
     conn.execute_batch("PRAGMA user_version = 3;").unwrap();
 }
 
+/// Builds a small v4 vault from the shipped v4 DDL: one person, two tasks, two
+/// events, and one undo entry. The waiting row predates delegation, so it has
+/// no assignee and is the orphan the v5 migration must normalize.
+fn create_v4_fixture(path: &std::path::Path) {
+    use rusqlite::params;
+
+    let conn = create_v0_database(path);
+    conn.execute_batch(V2_ADDITIONS).unwrap();
+    conn.execute_batch(V3_ADDITIONS).unwrap();
+    conn.execute_batch(V4_ADDITIONS).unwrap();
+    conn.execute(
+        "INSERT INTO persons (id, name, name_folded, handle, notes, created_at, updated_at) \
+         VALUES (?1, 'Priya', 'priya', '@priya', NULL, '2026-01-01T00:00:00Z', \
+         '2026-01-01T00:00:00Z')",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FB3"],
+    )
+    .unwrap();
+    // Waiting before delegation existed: no assignee, but work had started.
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Legacy waiting 日本語', 'kept notes 🎌', 'waiting', 1, 0, '2026-12-03', NULL, \
+         30, NULL, '2026-11-28T09:00:00Z', NULL, NULL, '2026-12-01T06:00:00Z', \
+         '2026-12-01T06:10:00Z', NULL, NULL, NULL, NULL, NULL)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
+         estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
+         project_id, section_id, activated_at, block_id, planned_order) \
+         VALUES (?1, 'Active thing', NULL, 'active', 4, 2, NULL, NULL, NULL, NULL, \
+         NULL, NULL, NULL, '2026-12-01T06:05:00Z', '2026-12-01T06:05:00Z', NULL, NULL, NULL, \
+         NULL, NULL)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FAW"],
+    )
+    .unwrap();
+    let events: [(&str, Option<&str>, &str, &str, Option<&str>, Option<&str>); 2] = [
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            "triaged",
+            "2026-12-01T06:10:00Z",
+            Some(r#"{"state":"inbox"}"#),
+            Some(r#"{"state":"waiting"}"#),
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FB5",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            "captured",
+            "2026-12-01T06:05:00Z",
+            None,
+            Some(r#"{"state":"inbox","priority":"P4"}"#),
+        ),
+    ];
+    for (id, task_id, kind, at, before, after) in events {
+        conn.execute(
+            "INSERT INTO events (id, task_id, kind, at, reason, before_json, after_json) \
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)",
+            params![id, task_id, kind, at, before, after],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO undo_log (id, seq, at, label, undo_json, redo_json, undone) \
+         VALUES (?1, 1, '2026-12-01T06:20:00Z', 'legacy entry', '[]', '[]', 0)",
+        ["01ARZ3NDEKTSV4RRFFQ69G5FC1"],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+}
+
 struct UntouchableProvider;
 
 impl KeyProvider for UntouchableProvider {
@@ -1245,14 +1329,14 @@ fn unwritable_location_is_a_clean_error() {
 }
 
 #[test]
-fn fresh_database_gets_schema_version_four() {
+fn fresh_database_gets_schema_version_five() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     let conn = open(&path, &[4u8; 32]).unwrap();
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
@@ -1283,21 +1367,22 @@ fn fresh_database_gets_schema_version_four() {
     let added_columns: i64 = conn
         .query_row(
             "SELECT count(*) FROM pragma_table_info('tasks') \
-             WHERE name IN ('project_id', 'section_id', 'activated_at', 'block_id', 'planned_order')",
+             WHERE name IN ('project_id', 'section_id', 'activated_at', 'block_id', 'planned_order', \
+             'assignee_id', 'delegated_at', 'chase_on')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(added_columns, 5);
+    assert_eq!(added_columns, 8);
     let task_indexes: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
-             AND name IN ('tasks_project_id', 'tasks_section_id', 'tasks_block')",
+             AND name IN ('tasks_project_id', 'tasks_section_id', 'tasks_block', 'tasks_chase')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(task_indexes, 3);
+    assert_eq!(task_indexes, 4);
 }
 
 #[test]
@@ -1324,7 +1409,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -1340,7 +1425,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 4
+            supported: 5
         })
     ));
 }
@@ -1515,7 +1600,7 @@ fn debug_output_never_contains_the_database_key() {
 }
 
 #[test]
-fn v0_database_migrates_to_v4_without_losing_rows() {
+fn v0_database_migrates_to_v5_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v0_fixture(&path);
@@ -1539,19 +1624,22 @@ fn v0_database_migrates_to_v4_without_losing_rows() {
         activated_at: None,
         completed_at: None,
         dropped_at: None,
+        assignee_id: None,
+        delegated_at: None,
+        chase_on: None,
         created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
         updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
     };
     assert_eq!(store.all().unwrap(), vec![expected]);
     assert_eq!(store.events().unwrap().len(), 1);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     drop(store);
     assert_eq!(
         TaskStore::open(&path, &[4u8; 32])
             .unwrap()
             .schema_version()
             .unwrap(),
-        4
+        5
     );
 }
 
@@ -1583,6 +1671,9 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
             updated_at: "2026-01-02T03:04:06Z".parse().unwrap(),
         },
@@ -1605,6 +1696,9 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
             updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
         },
@@ -1612,7 +1706,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
             title: "Waiting, not started".into(),
             notes: None,
-            state: State::Waiting,
+            state: State::Active,
             priority: Priority::P3,
             kind: Kind::Admin,
             project_id: None,
@@ -1627,6 +1721,9 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-04T09:00:00Z".parse().unwrap(),
             updated_at: "2026-01-04T09:00:00Z".parse().unwrap(),
         },
@@ -1649,6 +1746,9 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             activated_at: None,
             completed_at: Some("2026-01-05T12:00:00Z".parse().unwrap()),
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
         },
@@ -1671,6 +1771,9 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             activated_at: None,
             completed_at: None,
             dropped_at: Some("2026-01-06T11:00:00Z".parse().unwrap()),
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
         },
@@ -1720,7 +1823,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     for task in store.all().unwrap() {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
@@ -1745,7 +1848,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     // Reopening must not migrate again, duplicate anything, or lose rows.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.schema_version().unwrap(), 5);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_projects().unwrap(), vec![project]);
@@ -1786,7 +1889,7 @@ fn v2_event_kinds_and_entity_events_round_trip() {
         &event(EventKind::Started, 2, Some(task.id)),
     )
     .unwrap();
-    task.state = State::Waiting;
+    task.state = State::Active;
     TaskSink::commit_update(
         &mut store,
         &task,
@@ -1941,7 +2044,7 @@ fn person_and_project_updates_are_visible_immediately() {
 }
 
 #[test]
-fn v2_fixture_migrates_to_v4_without_losing_rows() {
+fn v2_fixture_migrates_to_v5_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v2_fixture(&path);
@@ -1968,6 +2071,9 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
             updated_at: "2026-01-02T04:00:00Z".parse().unwrap(),
         },
@@ -1990,6 +2096,9 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
             updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
         },
@@ -1997,7 +2106,7 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
             title: "Waiting on Priya".into(),
             notes: None,
-            state: State::Waiting,
+            state: State::Active,
             priority: Priority::P2,
             kind: Kind::Reactive,
             project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
@@ -2012,6 +2121,9 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-04T06:00:00Z".parse().unwrap(),
             updated_at: "2026-01-04T07:00:00Z".parse().unwrap(),
         },
@@ -2034,6 +2146,9 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: Some("2026-01-05T12:00:00Z".parse().unwrap()),
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
         },
@@ -2056,6 +2171,9 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: Some("2026-01-06T11:00:00Z".parse().unwrap()),
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
         },
@@ -2261,7 +2379,7 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
         updated_at: "2026-01-06T12:05:00Z".parse().unwrap(),
     };
 
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
     assert_eq!(store.all_blocks().unwrap(), Vec::new());
@@ -2345,7 +2463,7 @@ fn v2_fixture_migrates_to_v4_without_losing_rows() {
 
     // Reopening must not migrate again or change any row.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.schema_version().unwrap(), 5);
     assert_eq!(reopened.all().unwrap(), expected_after);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap(), vec![block.clone()]);
@@ -2527,13 +2645,195 @@ fn event_of(id: &str, task_id: Option<&str>, kind: EventKind, at: &str) -> Event
 }
 
 #[test]
-fn v3_fixture_migrates_to_v4_without_losing_rows() {
+fn v4_fixture_migrates_to_v5_without_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v4_fixture(&path);
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 5);
+
+    let expected_tasks = vec![
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            title: "Legacy waiting 日本語".into(),
+            notes: Some("kept notes 🎌".into()),
+            // R10: a waiting row without an assignee becomes active, keeping
+            // the start instant and leaving delegation empty.
+            state: State::Active,
+            priority: Priority::P1,
+            kind: Kind::Deep,
+            project_id: None,
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: Some("2026-12-03".parse().unwrap()),
+            deadline_on: None,
+            estimate_min: Some(30),
+            snooze_until: None,
+            started_at: Some("2026-11-28T09:00:00Z".parse().unwrap()),
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
+            created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T06:10:00Z".parse().unwrap(),
+        },
+        Task {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            title: "Active thing".into(),
+            notes: None,
+            state: State::Active,
+            priority: Priority::P4,
+            kind: Kind::Admin,
+            project_id: None,
+            section_id: None,
+            block_id: None,
+            planned_order: None,
+            due_on: None,
+            deadline_on: None,
+            estimate_min: None,
+            snooze_until: None,
+            started_at: None,
+            activated_at: None,
+            completed_at: None,
+            dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
+            created_at: "2026-12-01T06:05:00Z".parse().unwrap(),
+            updated_at: "2026-12-01T06:05:00Z".parse().unwrap(),
+        },
+    ];
+    let expected_events = vec![
+        Event {
+            before: Some(serde_json::json!({"state": "inbox"})),
+            after: Some(serde_json::json!({"state": "waiting"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB4",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+                EventKind::Triaged,
+                "2026-12-01T06:10:00Z",
+            )
+        },
+        Event {
+            after: Some(serde_json::json!({"state": "inbox", "priority": "P4"})),
+            ..event_of(
+                "01ARZ3NDEKTSV4RRFFQ69G5FB5",
+                Some("01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+                EventKind::Captured,
+                "2026-12-01T06:05:00Z",
+            )
+        },
+    ];
+    let expected_person = Person {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FB3".parse().unwrap(),
+        name: "Priya".into(),
+        handle: Some("@priya".into()),
+        notes: None,
+        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    let expected_undo = UndoEntry {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap(),
+        seq: 1,
+        at: "2026-12-01T06:20:00Z".parse().unwrap(),
+        label: "legacy entry".into(),
+        undo_ops: Vec::new(),
+        redo_ops: Vec::new(),
+        undone: false,
+    };
+
+    assert_eq!(store.all().unwrap(), expected_tasks);
+    assert_eq!(store.events().unwrap(), expected_events);
+    assert_eq!(store.all_persons().unwrap(), vec![expected_person.clone()]);
+    assert_eq!(store.undo_entries(10).unwrap(), vec![expected_undo.clone()]);
+    drop(store);
+
+    // Reopening is a no-op: the version is already current and no row changes.
+    let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 5);
+    assert_eq!(reopened.all().unwrap(), expected_tasks);
+    assert_eq!(reopened.events().unwrap(), expected_events);
+    assert_eq!(reopened.all_persons().unwrap(), vec![expected_person]);
+    assert_eq!(reopened.undo_entries(10).unwrap(), vec![expected_undo]);
+}
+
+#[test]
+fn v4_legacy_waiting_restore_task_normalizes_on_undo_and_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    create_v4_fixture(&path);
+
+    let mut undo_task = Task::new("legacy waiting undo", ts(1)).unwrap();
+    undo_task.id = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
+    undo_task.state = State::Waiting;
+    let mut redo_task = Task::new("legacy waiting redo", ts(1)).unwrap();
+    redo_task.id = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+    redo_task.state = State::Waiting;
+    let undo_json =
+        serde_json::to_string(&vec![UndoOp::RestoreTask(Box::new(undo_task.clone()))]).unwrap();
+    let redo_json =
+        serde_json::to_string(&vec![UndoOp::RestoreTask(Box::new(redo_task.clone()))]).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "04".repeat(32)))
+            .unwrap();
+        conn.execute(
+            "UPDATE undo_log SET undo_json = ?1, redo_json = ?2 WHERE id = ?3",
+            rusqlite::params![undo_json, redo_json, "01ARZ3NDEKTSV4RRFFQ69G5FC1"],
+        )
+        .unwrap();
+    }
+
+    let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
+    let tasks = store.all().unwrap();
+    let undo_entries = store.undo_entries(50).unwrap();
+    let templates = store.day_templates().unwrap();
+    let mut controller = Controller::new(
+        ControllerSeed {
+            undo_entries,
+            templates,
+            tasks,
+            projects: store.all_projects().unwrap(),
+            sections: store.all_sections().unwrap(),
+            persons: store.all_persons().unwrap(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+        },
+        store,
+        Box::new(FixedClock::at(date(2026, 12, 1))),
+    );
+
+    let undone = controller.undo().unwrap();
+    assert_eq!(undone.label, "legacy entry");
+    let restored = controller.get(undo_task.id).unwrap();
+    assert_eq!(restored.state, State::Active, "legacy waiting undo");
+    assert_eq!(restored.assignee_id, None);
+    assert_eq!(restored.delegated_at, None);
+    assert_eq!(restored.chase_on, None);
+
+    let redone = controller.redo().unwrap();
+    assert_eq!(redone.label, "legacy entry");
+    let restored = controller.get(redo_task.id).unwrap();
+    assert_eq!(restored.state, State::Active, "legacy waiting redo");
+    assert_eq!(restored.assignee_id, None);
+    assert_eq!(restored.delegated_at, None);
+    assert_eq!(restored.chase_on, None);
+}
+
+#[test]
+fn v3_fixture_migrates_to_v5_without_losing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");
     create_v3_fixture(&path);
 
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
 
     let expected_tasks = vec![
         Task {
@@ -2555,6 +2855,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: Some("2026-11-30T12:00:00Z".parse().unwrap()),
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-11-30T10:00:00Z".parse().unwrap(),
             updated_at: "2026-11-30T12:00:00Z".parse().unwrap(),
         },
@@ -2577,6 +2880,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: Some("2026-11-30T13:00:00Z".parse().unwrap()),
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-11-30T12:30:00Z".parse().unwrap(),
             updated_at: "2026-11-30T13:00:00Z".parse().unwrap(),
         },
@@ -2599,6 +2905,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: Some("2026-12-01T07:00:00Z".parse().unwrap()),
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
             updated_at: "2026-12-01T08:00:00Z".parse().unwrap(),
         },
@@ -2621,6 +2930,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-12-01T06:10:00Z".parse().unwrap(),
             updated_at: "2026-12-01T06:20:00Z".parse().unwrap(),
         },
@@ -2628,7 +2940,7 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(),
             title: "Waiting on Priya".into(),
             notes: None,
-            state: State::Waiting,
+            state: State::Active,
             priority: Priority::P2,
             kind: Kind::Reactive,
             project_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap()),
@@ -2643,6 +2955,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-12-01T06:30:00Z".parse().unwrap(),
             updated_at: "2026-12-01T07:20:00Z".parse().unwrap(),
         },
@@ -2665,6 +2980,9 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
             activated_at: None,
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: "2026-12-01T06:40:00Z".parse().unwrap(),
             updated_at: "2026-12-01T07:25:00Z".parse().unwrap(),
         },
@@ -3171,8 +3489,8 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
         seq: 0,
         at: ts(9),
         label: "drop task".into(),
-        undo_ops: vec![UndoOp::RestoreTask(inbox.clone())],
-        redo_ops: vec![UndoOp::RestoreTask(dropped.clone())],
+        undo_ops: vec![UndoOp::RestoreTask(Box::new(inbox.clone()))],
+        redo_ops: vec![UndoOp::RestoreTask(Box::new(dropped.clone()))],
         undone: false,
     };
     let stored = store.push_undo(&entry).unwrap();
@@ -3188,7 +3506,7 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
 
     // Reopening must not migrate again, rewrite rows, or disturb the journal.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.schema_version().unwrap(), 5);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(
@@ -3228,7 +3546,7 @@ fn v3_fixture_migrates_to_v4_without_losing_rows() {
 
     // A second reopen is still a no-op migration.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.schema_version().unwrap(), 5);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap().len(), 2);
@@ -3745,7 +4063,7 @@ fn undo_journal_persists_ops_and_flags_across_reopen() {
         at: ts(2),
         label: "capture task".into(),
         undo_ops: vec![UndoOp::DeleteTask(task.id)],
-        redo_ops: vec![UndoOp::RestoreTask(task.clone())],
+        redo_ops: vec![UndoOp::RestoreTask(Box::new(task.clone()))],
         undone: false,
     };
     let stored = store.push_undo(&entry).unwrap();

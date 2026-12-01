@@ -11,7 +11,7 @@ use gpui::{
     Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use tally_core::{Command, ProjectId, TaskId};
+use tally_core::{Command, DomainError, ProjectId, TaskId, TaskSink, default_chase_date};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
@@ -20,12 +20,13 @@ use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::theme::Theme;
 use crate::ui::triage::triage_screen;
-use crate::ui::{calendar_screen, focus_screen, overview_screen};
+use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
-    DayAction, DayKey, FocusKey, ManagementAction, ManagementCreated, ManagementKey,
-    ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel, TriageAction,
-    TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for, day_key_for,
-    focus_key_for, management_text, overview_key_for, route_triage_key,
+    DayAction, DayKey, DelegatePickerKey, FocusKey, ManagementAction, ManagementCreated,
+    ManagementKey, ManagementMode, OverviewKey, SidebarKind, TaskListRow, TaskListViewModel,
+    TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey, calendar_key_for,
+    day_key_for, focus_key_for, management_text, overview_key_for, route_triage_key,
+    waiting_key_for,
 };
 
 /// Height of every row; the virtualized list measures the first one.
@@ -38,6 +39,12 @@ struct ProjectHeader {
     name: String,
 }
 
+/// Banner and picker elements layered under the list header.
+struct ListOverlays<'a> {
+    notice: Option<&'a str>,
+    delegate_picker: Option<AnyElement>,
+}
+
 /// The root view of the task-list window.
 #[derive(Debug)]
 pub(crate) struct TaskListView {
@@ -46,6 +53,7 @@ pub(crate) struct TaskListView {
     scroll_handle: UniformListScrollHandle,
     overview_scroll: ScrollHandle,
     focus_scroll: ScrollHandle,
+    waiting_scroll: ScrollHandle,
     search_focused: bool,
     notice: Option<String>,
 }
@@ -82,6 +90,7 @@ impl TaskListView {
             scroll_handle: UniformListScrollHandle::default(),
             overview_scroll: ScrollHandle::default(),
             focus_scroll: ScrollHandle::default(),
+            waiting_scroll: ScrollHandle::default(),
             search_focused: false,
             notice: None,
         };
@@ -173,6 +182,16 @@ impl TaskListView {
             self.on_overview_key(event, cx);
             return;
         }
+        if mode == AppMode::Waiting {
+            cx.stop_propagation();
+            self.on_waiting_key(event, cx);
+            return;
+        }
+        if self.delegate_picker_open(cx) {
+            cx.stop_propagation();
+            self.on_delegate_picker_key(event, cx);
+            return;
+        }
 
         let key = match keystroke.key.as_str() {
             "up" => Some(ViewKey::Up),
@@ -181,6 +200,7 @@ impl TaskListView {
             "escape" => Some(ViewKey::Escape),
             "s" if !self.search_focused => Some(ViewKey::Snooze),
             "x" if !self.search_focused => Some(ViewKey::Drop),
+            "d" if !self.search_focused => Some(ViewKey::Delegate),
             "space" if !self.search_focused => Some(ViewKey::Start),
             "j" if !self.search_focused => Some(ViewKey::Down),
             "k" if !self.search_focused => Some(ViewKey::Up),
@@ -329,6 +349,7 @@ impl TaskListView {
 
     fn apply_triage(&mut self, key: TriageKey, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
+        let before = self.app.read(cx).triage.current;
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.triage.handle(key, controller)
@@ -345,6 +366,12 @@ impl TaskListView {
                 return;
             }
             Some(TriageAction::Changed) | None => {
+                // Delegation advances the queue. Rebuild the Waiting cache only
+                // then; filter typing also reports `Changed` and must not scan
+                // every task on each keystroke.
+                if self.app.read(cx).triage.current != before {
+                    self.app.update(cx, |app, _| app.refresh_waiting());
+                }
                 self.notice = self.app.read(cx).triage.error().map(str::to_owned);
             }
         }
@@ -474,6 +501,83 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Returns whether the list's delegate person picker is open.
+    fn delegate_picker_open(&self, cx: &App) -> bool {
+        self.app.read(cx).view_model.delegate_picker.is_some()
+    }
+
+    /// Sends one key to the open delegate picker, or edits its filter.
+    fn on_delegate_picker_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
+            return;
+        }
+        let key = match keystroke.key.as_str() {
+            "escape" => Some(DelegatePickerKey::Cancel),
+            "enter" => Some(DelegatePickerKey::Confirm),
+            "up" => Some(DelegatePickerKey::Prev),
+            "down" => Some(DelegatePickerKey::Next),
+            "backspace" => Some(DelegatePickerKey::Backspace),
+            _ => None,
+        };
+        if matches!(
+            key,
+            Some(DelegatePickerKey::Confirm | DelegatePickerKey::Cancel)
+        ) && (event.is_held || native_key_is_repeat())
+        {
+            return;
+        }
+        let mut delegated = false;
+        if let Some(key) = key {
+            delegated = self.app.update(cx, |app, _| {
+                let controller = app.controller.as_mut()?;
+                Some(app.view_model.handle_delegate_picker(key, controller))
+            }) == Some(true);
+        } else if let Some(text) = keystroke.key_char.as_deref() {
+            self.app.update(cx, |app, _| {
+                let Some(controller) = app.controller.as_mut() else {
+                    return;
+                };
+                for ch in text.chars().filter(|ch| !ch.is_control()) {
+                    app.view_model
+                        .handle_delegate_picker(DelegatePickerKey::Char(ch), controller);
+                }
+            });
+        }
+        if delegated {
+            // The delegate path also changed the Waiting cache and its badge.
+            self.app.update(cx, |app, _| app.refresh_waiting());
+        }
+        self.search_focused = false;
+        self.notice = self.app.read(cx).view_model.error().map(str::to_owned);
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
+    /// Sends one Waiting key to the app and scrolls the cursor into view.
+    fn on_waiting_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let Some(key) = waiting_key_for(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.control,
+            event.keystroke.modifiers.alt,
+        ) else {
+            return;
+        };
+        if !key.accepts_repeat() && (event.is_held || native_key_is_repeat()) {
+            return;
+        }
+        self.app.update(cx, |app, _| app.handle_waiting(key));
+        self.search_focused = false;
+        // The Waiting screen paints its own refusal through the app banner;
+        // keeping it out of this view's notice stops it leaking to the list.
+        self.notice = None;
+        let selected = self.app.read(cx).waiting.selected_display_index();
+        if let Some(index) = selected {
+            self.waiting_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     /// Renders a screen inside the standard sidebar shell.
     fn render_named_screen(
         &self,
@@ -534,6 +638,17 @@ impl TaskListView {
                 "tally-overview-root",
                 overview_screen(theme, &app.overview, &self.overview_scroll).into_any_element(),
             ),
+            AppMode::Waiting => {
+                let today = app
+                    .controller
+                    .as_ref()
+                    .map_or(app.last_date, tally_core::Controller::today);
+                (
+                    "tally-waiting-root",
+                    waiting_screen(theme, &app.waiting, today, &self.waiting_scroll)
+                        .into_any_element(),
+                )
+            }
             AppMode::List | AppMode::Day | AppMode::Triage => return None,
         };
         Some(self.render_named_screen(theme, cx, can_undo, can_redo, id, content))
@@ -682,6 +797,12 @@ impl TaskListView {
                 self.reveal_selection(cx);
                 cx.notify();
             }
+            Some(Err(DomainError::SnoozeWaiting)) => {
+                // R18: the exact wording tells the person why the chase date
+                // wins over snoozing, without the generic command prefix.
+                self.notice = Some(DomainError::SnoozeWaiting.to_string());
+                cx.notify();
+            }
             Some(Err(error)) => {
                 self.notice = Some(format!("could not snooze the task: {error}"));
                 cx.notify();
@@ -737,14 +858,18 @@ impl TaskListView {
     /// Applies a sidebar click by changing the project filter and reloading.
     pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
-        let action = self.app.update(cx, |app, _| {
-            if app.mode != AppMode::List {
+        let (action, switched) = self.app.update(cx, |app, _| {
+            let switched = app.mode != AppMode::List;
+            if switched {
                 app.show_list();
             }
-            let controller = app.controller.as_ref()?;
-            app.view_model.handle_sidebar(kind, controller)
+            let action = match app.controller.as_ref() {
+                Some(controller) => app.view_model.handle_sidebar(kind, controller),
+                None => None,
+            };
+            (action, switched)
         });
-        if matches!(action, Some(ViewAction::Filter(_))) {
+        if switched || matches!(action, Some(ViewAction::Filter(_))) {
             self.search_focused = false;
             self.notice = None;
             self.reveal_selection(cx);
@@ -894,13 +1019,20 @@ impl Render for TaskListView {
         }
         let project_header = project_header(app, view_filter);
         let management = management_element(app, theme, &entity);
+        let delegate_picker = app
+            .controller
+            .as_ref()
+            .and_then(|controller| delegate_picker_element(theme, &app.view_model, controller));
         let notice = app.notice.as_deref().or(self.notice.as_deref());
         let main = list_panel(
             theme,
             &app.view_model,
             self.search_focused,
-            notice,
             project_header.as_ref(),
+            ListOverlays {
+                notice,
+                delegate_picker,
+            },
             self.scroll_handle.clone(),
             entity.clone(),
         );
@@ -933,9 +1065,16 @@ impl Render for TaskListView {
 /// Returns the app-wide banner a named screen paints above its content.
 ///
 /// Calendar, Focus, and Overview share the undo/redo notice with the list, Day,
-/// and triage screens; it is app state, not per-screen state.
+/// and triage screens; it is app state, not per-screen state. The Waiting screen
+/// also paints its own refusal from the waiting model.
 pub(crate) fn named_screen_notice(app: &TallyApp) -> Option<&str> {
-    app.notice.as_deref()
+    app.notice.as_deref().or_else(|| {
+        if app.mode == AppMode::Waiting {
+            app.waiting.error()
+        } else {
+            None
+        }
+    })
 }
 
 /// Adds Undo/Redo action listeners only while each command is available.
@@ -994,15 +1133,79 @@ fn management_element(
     })
 }
 
+/// Builds the list's delegate person picker when it is open.
+fn delegate_picker_element<S: TaskSink>(
+    theme: Theme,
+    view_model: &TaskListViewModel,
+    controller: &tally_core::Controller<S>,
+) -> Option<AnyElement> {
+    let picker = view_model.delegate_picker.as_ref()?;
+    let matches = view_model.delegate_matches(controller);
+    let selected = picker.selected();
+    let chase_on = default_chase_date(controller.today());
+    let title = format!("Person: {} · chase {chase_on}", picker.query());
+    let window_start = selected
+        .saturating_sub(4)
+        .min(matches.len().saturating_sub(8));
+    let mut rows: Vec<AnyElement> = matches
+        .iter()
+        .enumerate()
+        .skip(window_start)
+        .take(8)
+        .map(|(index, person)| {
+            div()
+                .id(("delegate-picker-row", index))
+                .px_4()
+                .py_1()
+                .text_sm()
+                .when(index == selected, |this| this.bg(theme.selected))
+                .child(person.name.clone())
+                .into_any_element()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .text_color(theme.muted)
+                .child("No matches.")
+                .into_any_element(),
+        );
+    }
+    Some(
+        div()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.panel)
+            .py_2()
+            .child(
+                div()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child(title),
+            )
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 fn list_panel(
     theme: Theme,
     view_model: &TaskListViewModel,
     search_focused: bool,
-    notice: Option<&str>,
     project_header: Option<&ProjectHeader>,
+    overlays: ListOverlays<'_>,
     scroll_handle: UniformListScrollHandle,
     entity: Entity<TaskListView>,
 ) -> gpui::Div {
+    let ListOverlays {
+        notice,
+        delegate_picker,
+    } = overlays;
     let rows = Rc::clone(&view_model.display_rows);
     let count = rows.len();
     let selected = view_model.selected;
@@ -1020,6 +1223,9 @@ fn list_panel(
             entity.clone(),
         ))
         .child(search_bar(theme, &query, search_focused));
+    if let Some(picker) = delegate_picker {
+        main = main.child(picker);
+    }
     if let Some(message) = notice {
         main = main.child(notice_banner(theme, message));
     }

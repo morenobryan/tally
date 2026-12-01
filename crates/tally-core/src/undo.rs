@@ -115,7 +115,9 @@ pub struct UndoEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UndoOp {
     /// Writes `task`, creating the row when it does not exist.
-    RestoreTask(Task),
+    ///
+    /// Boxed so a journal entry does not carry the whole task inline.
+    RestoreTask(Box<Task>),
     /// Hard-deletes the task row, leaving its audit events in place.
     ///
     /// Any held-lane row for the task is deleted in the same operation, so a
@@ -169,6 +171,9 @@ mod tests {
             activated_at: Some(ts(10)),
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: ts(1),
             updated_at: ts(20),
         }
@@ -202,7 +207,7 @@ mod tests {
     #[test]
     fn every_op_variant_round_trips_through_json() {
         let ops = vec![
-            UndoOp::RestoreTask(task()),
+            UndoOp::RestoreTask(Box::new(task())),
             UndoOp::DeleteTask(TaskId::new()),
             UndoOp::RestoreBlock(block()),
             UndoOp::DeleteBlock(BlockId::new()),
@@ -225,13 +230,43 @@ mod tests {
     }
 
     #[test]
+    fn legacy_restore_task_json_defaults_delegation_fields() {
+        let json = r#"{
+            "RestoreTask": {
+                "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "title": "legacy restore",
+                "notes": null,
+                "state": "active",
+                "priority": "P4",
+                "kind": "admin",
+                "due_on": null,
+                "deadline_on": null,
+                "estimate_min": null,
+                "snooze_until": null,
+                "started_at": null,
+                "completed_at": null,
+                "dropped_at": null,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z"
+            }
+        }"#;
+        let op: UndoOp = serde_json::from_str(json).unwrap();
+        let UndoOp::RestoreTask(task) = op else {
+            panic!("expected a RestoreTask operation");
+        };
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+    }
+
+    #[test]
     fn an_entry_round_trips_through_json_with_both_op_lists() {
         let entry = UndoEntry {
             id: UndoId::new(),
             seq: 7,
             at: ts(30),
             label: "complete task".into(),
-            undo_ops: vec![UndoOp::RestoreTask(task())],
+            undo_ops: vec![UndoOp::RestoreTask(Box::new(task()))],
             redo_ops: vec![UndoOp::DeleteTask(TaskId::new())],
             undone: false,
         };

@@ -26,7 +26,8 @@ pub(crate) fn sidebar(
     let mut fixed_rows = Vec::new();
     let mut project_rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let active = mode == AppMode::List && item.kind.filter() == filter;
+        let active = (mode == AppMode::List && item.kind.filter() == filter)
+            || (mode == AppMode::Waiting && item.kind == SidebarKind::Waiting);
         let row = sidebar_row(theme, item, index, active, entity);
         if matches!(item.kind, SidebarKind::Project(_)) {
             project_rows.push(row);
@@ -169,8 +170,25 @@ fn sidebar_row(
         .child(div().text_sm().truncate().child(label))
         .child(
             div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(count.to_string()),
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(item.due > 0, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(theme.danger_background)
+                            .text_color(theme.danger)
+                            .child(format!("{} due", item.due)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child(count.to_string()),
+                ),
         )
 }

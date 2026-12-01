@@ -323,7 +323,14 @@ fn apply_ops_in(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
 /// Applies one operation on a connection inside an `apply_ops` transaction.
 fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
     match op {
-        UndoOp::RestoreTask(task) => task_repo::upsert_task(conn, task),
+        UndoOp::RestoreTask(task) => {
+            // A journal entry written before v5 may still hold a waiting
+            // snapshot without delegation fields. Normalize it exactly as the
+            // migration does before the invariant check runs.
+            let mut task = task.as_ref().clone();
+            task.normalize_legacy_waiting();
+            task_repo::upsert_task(conn, &task)
+        }
         UndoOp::DeleteTask(id) => {
             conn.execute(
                 "DELETE FROM held_items WHERE task_id = ?1",
@@ -396,8 +403,8 @@ mod tests {
 
     use tally_core::test_support::{date, ts};
     use tally_core::{
-        Block, BlockId, BlockKind, EventKind, Flexibility, HeldId, HeldItem, Kind, Priority,
-        Project, ProposedAction, Section, State, Task, TaskId,
+        Block, BlockId, BlockKind, EventKind, Flexibility, HeldId, HeldItem, Kind, Person,
+        Priority, Project, ProposedAction, Section, State, Task, TaskId,
     };
 
     use crate::TaskStore;
@@ -461,6 +468,9 @@ mod tests {
             activated_at: Some(ts(10)),
             completed_at: None,
             dropped_at: None,
+            assignee_id: None,
+            delegated_at: None,
+            chase_on: None,
             created_at: ts(1),
             updated_at: ts(20),
         }
@@ -473,7 +483,7 @@ mod tests {
         let task = Task::new("journal", ts(1)).unwrap();
         let item = held(TaskId::new());
         let ops = vec![
-            UndoOp::RestoreTask(task.clone()),
+            UndoOp::RestoreTask(Box::new(task.clone())),
             UndoOp::DeleteTask(TaskId::new()),
             UndoOp::RestoreBlock(block()),
             UndoOp::DeleteBlock(BlockId::new()),
@@ -558,7 +568,7 @@ mod tests {
         assert_eq!(store.get(&task.id).unwrap(), None);
 
         store
-            .apply_ops(&[UndoOp::RestoreTask(task.clone())])
+            .apply_ops(&[UndoOp::RestoreTask(Box::new(task.clone()))])
             .unwrap();
         assert_eq!(store.get(&task.id).unwrap(), Some(task.clone()));
 
@@ -570,8 +580,39 @@ mod tests {
         changed.updated_at = ts(99);
         store.update(&changed).unwrap();
         store
-            .apply_ops(&[UndoOp::RestoreTask(task.clone())])
+            .apply_ops(&[UndoOp::RestoreTask(Box::new(task.clone()))])
             .unwrap();
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+    }
+
+    #[test]
+    fn restore_task_recreates_a_delegated_task_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&person).unwrap();
+        let mut task = Task::new("waiting on priya", ts(1)).unwrap();
+        task.delegate(person.id, date(2026, 12, 2), date(2026, 12, 1), ts(2))
+            .unwrap();
+        store.insert(&task).unwrap();
+
+        // A later command completes the task; undo restores the delegated
+        // snapshot, including all three new columns.
+        let mut completed = task.clone();
+        completed.complete(ts(3)).unwrap();
+        store.update(&completed).unwrap();
+
+        let mut entry = entry("delegate");
+        entry.undo_ops = vec![UndoOp::RestoreTask(Box::new(task.clone()))];
+        entry.redo_ops = vec![UndoOp::RestoreTask(Box::new(completed))];
+        let stored = store.push_undo(&entry).unwrap();
+        assert_eq!(
+            store.undo_entries(10).unwrap(),
+            vec![stored.clone()],
+            "the journal must encode the delegation fields exactly"
+        );
+
+        store.apply_ops(&stored.undo_ops).unwrap();
         assert_eq!(store.get(&task.id).unwrap(), Some(task));
     }
 
@@ -640,7 +681,7 @@ mod tests {
         // The redo side is RestoreHeld plus RestoreTask.
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreTask(Box::new(task.clone())),
                 UndoOp::RestoreHeld(item.clone()),
             ])
             .unwrap();
@@ -662,7 +703,7 @@ mod tests {
         // task's block reference.
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(task.clone()),
+                UndoOp::RestoreTask(Box::new(task.clone())),
                 UndoOp::RestoreBlock(b.clone()),
             ])
             .unwrap();
@@ -693,7 +734,7 @@ mod tests {
         store
             .apply_ops(&[
                 UndoOp::DeleteBlock(b.id),
-                UndoOp::RestoreTask(unplanned.clone()),
+                UndoOp::RestoreTask(Box::new(unplanned.clone())),
             ])
             .unwrap();
 
@@ -713,7 +754,7 @@ mod tests {
 
         store
             .apply_ops(&[
-                UndoOp::RestoreTask(planned.clone()),
+                UndoOp::RestoreTask(Box::new(planned.clone())),
                 UndoOp::RestoreBlock(b.clone()),
             ])
             .unwrap();
@@ -959,7 +1000,7 @@ mod tests {
                 value: Some("9".into()),
             },
             UndoOp::DeleteTask(task.id),
-            UndoOp::RestoreTask(invalid),
+            UndoOp::RestoreTask(Box::new(invalid)),
         ]);
 
         assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));
@@ -997,7 +1038,10 @@ mod tests {
         let result = store.apply_ops_and_mark(
             pushed.id,
             true,
-            &[UndoOp::DeleteTask(task.id), UndoOp::RestoreTask(invalid)],
+            &[
+                UndoOp::DeleteTask(task.id),
+                UndoOp::RestoreTask(Box::new(invalid)),
+            ],
         );
 
         assert!(matches!(result, Err(StoreError::BlockOrderRequiresBlock)));
