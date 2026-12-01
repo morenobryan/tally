@@ -667,16 +667,17 @@ like a block (a heading, list item, or rule) is shown literally.
 In the details modal, an unfocused Title or Notes field is shown rendered and a
 focused one is raw text; **Tab** or a click swaps between them. Notes support
 headings, lists, task lists, block quotes, code blocks, tables, and rules. Task
-list checkboxes are read-only, and code is not syntax-highlighted. Nesting is
-very deep (past about 30 levels) flattens. Only `http`, `https`, and
+list checkboxes are read-only, and code is not syntax-highlighted. Very deep
+nesting (past about 30 levels) flattens. Only `http`, `https`, and
 `mailto` links in notes are clickable: clicking one opens it and leaves the
 modal rendered, and other links are shown as plain text. Bare URLs in notes
 are not clickable; only `<https://…>` and `[text](url)` links are.
 
 In capture, a token starting with `~~` is strikethrough, never a due date, so
-`~~buy milk~~ ~tomorrow` files the title `~~buy milk~~` due tomorrow. A single tilde such as `~x~`
-also renders as strikethrough in titles, but capture still reads a leading `~`
-as a due date and flags `~x~` as not a date, so use `~~x~~` for strikethrough.
+`~~buy milk~~ ~tomorrow` files the title `~~buy milk~~` due tomorrow. A single
+tilde such as `~x~` also renders as strikethrough in titles, but capture still
+reads a leading `~` as a due date and flags `~x~` as not a date, so use `~~x~~`
+for strikethrough.
 
 ### Undo and redo
 

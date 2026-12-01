@@ -38,8 +38,8 @@ impl TextLook {
 }
 
 /// Builds one [`TextRun`] per span: look family (MONO for code), bold weight
-/// for bold, italic style for italic, a strikethrough when the span or the
-/// look is struck, the code background for code, and the link colour plus an
+/// for bold, italic style for italic, a strikethrough only when the span is
+/// struck, the code background for code, and the link colour plus an
 /// underline for links. An empty span list yields `("", vec![])`.
 pub(crate) fn inline_runs(spans: &[InlineSpan], look: TextLook) -> (SharedString, Vec<TextRun>) {
     let mut text = String::new();
