@@ -115,8 +115,7 @@ proposes for a Deep block.
       view opens on that date, shows no timeline blocks, and creates no
       template. Reopening the date still shows none. (Automated:
       `past_dates_do_not_materialise_a_template_or_change_week_totals`.)
-- [ ] On that past date, press `a`, `Enter`, `n`, `u`, `t`, `c`, `d`, and the
-      held keys `s`, `f`, `x`. Each mutating key is refused with the notice
+- [ ] On that past date, press `a`, `Enter`, `n`, `u`, `t`, `c`, `d`, and the held keys after pressing `h` to focus the lane: `s`, `f`, `x`. Each mutating key is refused with the notice
       **past dates are read-only; nothing was changed**. The task list, blocks,
       and **Undo** state do not change. (Automated:
       `past_dates_refuse_every_mutating_key_without_writing`.)

@@ -303,7 +303,7 @@ old redo rows survive and a restart can still offer them.
 
 The capture overlay enables **Undo** and **Redo** only while its draft is empty
 and no input-method composition is active; while you are typing, `⌘Z` is a no-op in the overlay rather than a journal undo (the draft field has no text undo). The overlay does not paint the undo/redo banner itself; the
-notice appears on the list, Day, or triage screen.
+notice appears on whichever Tally screen is behind the overlay.
 
 ### The day
 
@@ -341,7 +341,7 @@ The built-in weekday template is four blocks, Monday through Friday:
 Weekends have an empty template. Tally seeds the default template when the store
 has none, loads all seven weekdays at startup, and applies the current day's
 template whenever a date has no blocks: on launch, when the Day screen opens,
-and when a midnight wake rolls the open Day onto a new date. The guard is the
+and on any midnight wake, in every screen mode. The guard is the
 **empty date**, not a one-time marker: a day with blocks is never duplicated,
 while an emptied day gets the template back the next time it is opened or
 re-entered. Each created block is one `BlockCreated` event. If a block fails to
