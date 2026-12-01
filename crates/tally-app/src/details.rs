@@ -1,8 +1,6 @@
 //! The details modal's testable model: a draft of a task's editable fields and
 //! the `Command::EditTask` that saves it.
 
-#![allow(dead_code, reason = "first used by the details modal in Task 4")]
-
 use tally_core::{
     Command, DomainError, LocalDate, MAX_NOTES_GRAPHEMES, MAX_TITLE_GRAPHEMES, Priority, ProjectId,
     SectionId, Task, TaskId, parse_date_input,

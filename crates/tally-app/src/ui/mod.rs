@@ -2,7 +2,9 @@
 
 mod calendar;
 mod capture_overlay;
+mod controls;
 mod day;
+mod details;
 mod focus;
 pub(crate) mod icons;
 mod management;

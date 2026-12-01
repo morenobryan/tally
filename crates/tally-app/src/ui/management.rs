@@ -10,6 +10,7 @@ use gpui::{
 };
 use tally_core::{Controller, Folder, IconTarget, Project, ProjectId, TaskSink};
 
+use crate::ui::controls::{primary_button, quiet_button};
 use crate::ui::icons;
 use crate::ui::task_list::{ManagementEdit, TaskListView};
 use crate::ui::theme::{SERIF, Theme, label, meta, section_title};
@@ -1062,46 +1063,4 @@ fn error_banner(theme: Theme, message: &str) -> impl IntoElement {
         .bg(theme.danger_background)
         .text_color(theme.danger)
         .child(message.to_owned())
-}
-
-fn quiet_button(
-    theme: Theme,
-    id: &'static str,
-    label: &'static str,
-    action: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .text_size(px(12.0))
-        .text_color(theme.muted)
-        .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
-        .active(move |this| this.bg(theme.pressed))
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
-        .child(label)
-}
-
-fn primary_button(
-    theme: Theme,
-    id: &'static str,
-    label: &'static str,
-    action: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .text_size(px(12.0))
-        .text_color(theme.background)
-        .bg(theme.text)
-        .cursor_pointer()
-        .opacity(0.94)
-        .hover(move |this| this.opacity(1.0))
-        .active(move |this| this.opacity(0.85))
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
-        .child(label)
 }

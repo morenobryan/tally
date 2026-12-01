@@ -70,7 +70,6 @@ impl TextFieldState {
     ///
     /// Mirrors [`Self::replace_committed`] but keeps newlines: `\r\n` and `\r`
     /// are normalised to `\n` so pasted text keeps its paragraphs.
-    #[allow(dead_code, reason = "first used by the details modal in Task 4")]
     pub(crate) fn replace_committed_multiline(&mut self, range: Option<Range<usize>>, text: &str) {
         let range = self.replacement_range(range);
         let text = normalise_newlines(text);
@@ -120,7 +119,6 @@ impl TextFieldState {
     }
 
     /// Removes the selection, or one grapheme after the caret.
-    #[allow(dead_code, reason = "first used by the details modal in Task 4")]
     pub(crate) fn delete_forward(&mut self) {
         if self.selection.is_empty() {
             let caret = self.selection.start;
@@ -374,7 +372,7 @@ pub(crate) trait TextFieldHost: EntityInputHandler {
 ///
 /// `prepaint` refreshes this every frame so the view can map clicks to byte
 /// offsets and offsets back to points without re-shaping the text itself.
-#[allow(dead_code, reason = "first used by the details modal in Task 4")]
+#[derive(Debug)]
 pub(crate) struct TextAreaLayout {
     /// One shaped, wrapped line per newline-delimited paragraph.
     pub(crate) lines: Vec<gpui::WrappedLine>,
@@ -387,9 +385,7 @@ pub(crate) struct TextAreaLayout {
 /// A multiline text area with caret, selection, and macOS IME support.
 ///
 /// Like [`TextField`], state lives on the view; the element shapes, paints,
-/// and registers the input handler. The task-details modal will host this
-/// element in Task 4, which is why nothing wires it into a screen yet.
-#[allow(dead_code, reason = "first used by the details modal in Task 4")]
+/// and registers the input handler. The task-details modal hosts this element.
 pub(crate) struct TextArea<E: EntityInputHandler> {
     /// The view that owns the state and receives input.
     pub(crate) view: Entity<E>,
@@ -539,9 +535,14 @@ impl<E: TextFieldHost> Element for TextArea<E> {
             let mut y = -scroll;
             for line in &layout.lines {
                 let origin = point(bounds.left(), bounds.top() + y);
-                if let Err(error) =
-                    line.paint(origin, line_height, TextAlign::Left, Some(bounds), window, cx)
-                {
+                if let Err(error) = line.paint(
+                    origin,
+                    line_height,
+                    TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                ) {
                     eprintln!("tally: could not paint the text area: {error}");
                 }
                 y += line.size(line_height).height;
@@ -553,10 +554,7 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 let end_y = end.y - scroll;
                 if start_y == end_y {
                     window.paint_quad(gpui::fill(
-                        Bounds::new(
-                            point(start.x, start_y),
-                            size(end.x - start.x, line_height),
-                        ),
+                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
                         theme.selected,
                     ));
                 } else {
@@ -590,10 +588,7 @@ impl<E: TextFieldHost> Element for TextArea<E> {
             if active && focus.is_focused(window) && selection.is_empty() && !composing {
                 let caret = text_area_position_for(layout, selection.end);
                 window.paint_quad(gpui::fill(
-                    Bounds::new(
-                        point(caret.x, caret.y - scroll),
-                        size(px(2.0), line_height),
-                    ),
+                    Bounds::new(point(caret.x, caret.y - scroll), size(px(2.0), line_height)),
                     theme.accent,
                 ));
             }
@@ -605,8 +600,7 @@ impl<E: TextFieldHost> Element for TextArea<E> {
 ///
 /// Out-of-range indices clamp to the nearest edge of the text rather than
 /// panicking: values at or past the end resolve to the end of the last line.
-#[allow(dead_code, reason = "first used by the details modal in Task 4")]
-fn text_area_position_for(layout: &TextAreaLayout, index: usize) -> Point<Pixels> {
+pub(crate) fn text_area_position_for(layout: &TextAreaLayout, index: usize) -> Point<Pixels> {
     let mut offset = 0;
     let mut y = px(0.0);
     for line in &layout.lines {
@@ -616,7 +610,10 @@ fn text_area_position_for(layout: &TextAreaLayout, index: usize) -> Point<Pixels
             let local = line
                 .position_for_index(relative, layout.line_height)
                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
-            return point(layout.bounds.left() + local.x, layout.bounds.top() + y + local.y);
+            return point(
+                layout.bounds.left() + local.x,
+                layout.bounds.top() + y + local.y,
+            );
         }
         offset += line_len + 1;
         y += line.size(layout.line_height).height;
@@ -629,8 +626,11 @@ fn text_area_position_for(layout: &TextAreaLayout, index: usize) -> Point<Pixels
 ///
 /// Points above or below the text clamp to the start or end rather than
 /// panicking.
-#[allow(dead_code, reason = "first used by the details modal in Task 4")]
-fn text_area_index_at(layout: &TextAreaLayout, position: Point<Pixels>, scroll: Pixels) -> usize {
+pub(crate) fn text_area_index_at(
+    layout: &TextAreaLayout,
+    position: Point<Pixels>,
+    scroll: Pixels,
+) -> usize {
     let y = position.y - layout.bounds.top() + scroll;
     let x = position.x - layout.bounds.left();
     let mut offset = 0;
@@ -661,7 +661,6 @@ fn single_line(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Normalises `\r\n` and `\r` to `\n`, leaving every other character alone.
-#[allow(dead_code, reason = "first used by the details modal in Task 4")]
 fn normalise_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     if text.contains('\r') {
