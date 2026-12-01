@@ -54,7 +54,8 @@ Start with at least three inbox tasks and the three people above.
 
 - [ ] `Tab` opens triage. The footer shows `d delegate`.
 - [ ] Press `d`. A person picker opens, listing every person sorted by name; the
-      title shows the person and the default chase date.
+      title reads `Person: <query> · chase <date>`, showing the typed filter
+      (empty at first) and the default chase date.
 - [ ] Typing filters case-insensitively; `Backspace` shortens by one grapheme;
       a no-match query shows an empty result. `↑`/`↓` move and clamp; `Enter`
       confirms; `Esc` closes without delegating.
@@ -113,8 +114,10 @@ future chases.
       count. `M` equals the number of chases due today or earlier.
 - [ ] The sidebar **Waiting** row shows the total and a second `due` badge only
       when at least one chase is due; it disappears at zero.
-- [ ] A legacy waiting row with no chase date is still listed with
-      **no chase date**, is not counted as due, and is not silently dropped.
+- [ ] Defensive-only, not reachable from a normal vault: a crafted legacy
+      waiting row with no chase date stays listed with **no chase date**, is not
+      counted as due, and is not silently dropped. The v5 migration and store
+      invariant prevent this shape from a real database.
 
 ### 2.2 Keys, resume, and push
 
@@ -245,6 +248,9 @@ Core delegation and chase (`tally-core`):
 - `dropping_a_waiting_task_clears_delegation`
 - `a_waiting_task_cannot_be_snoozed_and_keeps_its_chase`
 - `delegate_defaults_the_chase_and_writes_one_event`
+- `delegating_a_held_task_removes_the_held_row`
+- `a_person_token_followed_by_a_plain_word_is_rejected`
+- `a_person_token_before_another_token_still_resolves`
 - `starting_a_waiting_task_is_refused_and_keeps_its_delegation`
 - `resuming_started_work_at_the_wip_cap_is_refused_until_a_slot_frees`
 - `undoing_a_delegation_restores_the_inbox_row_and_redo_reapplies_it`
@@ -272,8 +278,6 @@ View models and app (`tally-app`):
 - `waiting_keys_map_and_ignore_chords`
 - `list_delegation_moves_started_active_work_to_waiting_and_frees_wip`
 - `waiting_keeps_a_chase_less_row_and_counts_it`
-- `delegating_a_held_task_removes_the_held_row`
-- `a_person_token_followed_by_a_plain_word_is_rejected`
 - `cmd_6_opens_waiting_and_escape_returns_to_the_list`
 - `clicking_the_active_waiting_sidebar_row_leaves_waiting_mode`
 - `undo_of_a_resume_restores_the_waiting_row_and_selection`

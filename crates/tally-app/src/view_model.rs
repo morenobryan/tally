@@ -527,6 +527,11 @@ impl TaskListViewModel {
         self.handle_key(key, controller)
     }
 
+    /// Closes the list's delegate person picker, if it is open.
+    pub(crate) fn close_delegate_picker(&mut self) {
+        self.delegate_picker = None;
+    }
+
     /// Opens the person picker for the selected Inbox or Active task.
     ///
     /// Waiting and finished work cannot be delegated again; the refusal is

@@ -361,6 +361,7 @@ impl TallyApp {
     pub(crate) fn app_text_editor_open(&self) -> bool {
         self.management.is_open()
             || self.triage.picker.is_some()
+            || self.view_model.delegate_picker.is_some()
             || (self.mode == AppMode::Focus && self.focus.picker.is_some())
     }
 
@@ -478,6 +479,7 @@ impl TallyApp {
     /// date's template and pins the view when `date` is not today.
     pub(crate) fn show_day_at(&mut self, date: LocalDate) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let startup_notice = self.template_notice.take();
         let notice = match self.controller.as_mut() {
             Some(controller) => match self.day.open(date, controller) {
@@ -494,6 +496,7 @@ impl TallyApp {
     /// Shows the read-only week calendar, anchored to today's week.
     pub(crate) fn show_calendar(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let today = self
             .controller
             .as_ref()
@@ -531,6 +534,7 @@ impl TallyApp {
     /// away; a brand-new Focus view still shows the prompt.
     pub(crate) fn show_focus(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         let project = match self.view_model.view_filter {
             crate::view_model::ViewFilter::Project(id) => Some(id),
             crate::view_model::ViewFilter::All
@@ -544,6 +548,7 @@ impl TallyApp {
     /// Shows `project`'s focus, or the no-project prompt for [`None`].
     pub(crate) fn show_focus_for(&mut self, project: Option<tally_core::ProjectId>) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         self.focus.show(project);
         self.refresh_focus();
         self.mode = AppMode::Focus;
@@ -575,6 +580,7 @@ impl TallyApp {
     /// Shows the big-picture overview, refreshing its counts first.
     pub(crate) fn show_overview(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         self.refresh_overview();
         self.mode = AppMode::Overview;
     }
@@ -602,6 +608,7 @@ impl TallyApp {
     /// Shows waiting work grouped by person, refreshing its cache first.
     pub(crate) fn show_waiting(&mut self) {
         self.management.close();
+        self.view_model.close_delegate_picker();
         // A fresh entry never reuses a refusal from an earlier visit.
         self.waiting.clear_error();
         // R16: the sidebar/list cache may lag a triage delegation that has just
@@ -658,6 +665,7 @@ impl TallyApp {
         // Triage does not render the management modal; close it so a hidden
         // panel cannot swallow keys or keep a stale draft.
         self.management.close();
+        self.view_model.close_delegate_picker();
         let Some(controller) = &self.controller else {
             return;
         };
@@ -2334,6 +2342,77 @@ mod tests {
             assert!(
                 app.triage.picker.is_some(),
                 "the test must still be in the picker context"
+            );
+        });
+    }
+
+    #[test]
+    fn undo_is_ignored_while_the_list_delegate_picker_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("delegate me", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        cx.simulate_keystrokes(list, "d");
+        assert!(
+            cx.update(|cx| app.read(cx).view_model.delegate_picker.is_some()),
+            "d opens the list delegate picker"
+        );
+        assert!(!cx.update(|cx| {
+            view.update(cx, |_, window, cx| window.is_action_available(&Undo, cx))
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "cmd-z");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active,
+                "undo must not fire behind the delegate picker"
+            );
+            assert!(app.controller.as_ref().unwrap().can_undo());
+            assert!(app.view_model.delegate_picker.is_some());
+        });
+    }
+
+    #[test]
+    fn switching_modes_closes_the_list_delegate_picker() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("delegate me", ts(1)).unwrap();
+        let id = task.id;
+        let mut controller = stored_controller_with(&dir, vec![task]);
+        controller.dispatch(Command::Accept(id)).unwrap();
+        controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+
+        cx.simulate_keystrokes(list, "d");
+        assert!(cx.update(|cx| app.read(cx).view_model.delegate_picker.is_some()));
+
+        cx.simulate_keystrokes(list, "tab");
+        cx.simulate_keystrokes(list, "tab");
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.mode, AppMode::List);
+            assert!(
+                app.view_model.delegate_picker.is_none(),
+                "the picker does not survive the mode switch"
             );
         });
     }
