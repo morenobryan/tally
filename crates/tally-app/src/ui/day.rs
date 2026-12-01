@@ -7,7 +7,7 @@
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::SwapPreview;
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, Theme, label, long_date, meta, screen_title, section_title};
 use crate::view_model::{
     DAY_FOOTER_HINTS, DayBlockRow, DayItemRow, DayViewModel, HELD_FOOTER_HINTS, HeldRow,
 };
@@ -53,35 +53,31 @@ fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
     };
     div()
         .flex()
-        .items_center()
+        .items_end()
         .justify_between()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
+        .gap(px(24.0))
+        .px(px(GUTTER))
+        .pt(px(4.0))
+        .pb(px(16.0))
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .gap_3()
-                .child(div().text_xl().child("Day"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(day.date.to_string()),
-                ),
+                .flex_col()
+                .gap(px(4.0))
+                .child(label(theme, long_date(day.date)))
+                .child(screen_title(theme, "Day")),
         )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap(px(18.0))
                 .child(
                     div()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
+                        .id("day-held-chip")
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(px(999.0))
                         .border_1()
                         .border_color(if day.held_focused {
                             theme.accent
@@ -89,20 +85,15 @@ fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                             theme.border
                         })
                         .when(day.held_focused, |this| this.bg(theme.selected))
-                        .text_sm()
+                        .text_size(px(11.0))
                         .text_color(if day.held_count == 0 {
                             theme.muted
                         } else {
-                            theme.accent
+                            theme.text
                         })
                         .child(held),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(format!("WIP {} / {}", day.wip.0, day.wip.1)),
-                ),
+                .child(meta(theme, format!("WIP {} / {}", day.wip.0, day.wip.1))),
         )
 }
 
@@ -114,11 +105,15 @@ fn timeline(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         .flex_1()
         .min_w_0()
         .overflow_y_scroll()
-        .py_2();
+        .px(px(GUTTER))
+        .pt(px(6.0))
+        .pb(px(24.0))
+        .gap(px(8.0));
     if day.timeline.blocks.is_empty() {
         panel = panel.child(
             div()
-                .p_6()
+                .p(px(20.0))
+                .text_size(px(12.5))
                 .text_color(theme.muted)
                 .child("No blocks today. Press n to add the afternoon block."),
         );
@@ -148,25 +143,25 @@ fn block_card(
 ) -> impl IntoElement {
     let mut card = div()
         .id(("day-block", index))
-        .mx_3()
-        .mb_2()
-        .p_3()
-        .rounded_sm()
+        .p(px(16.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(if selected { theme.accent } else { theme.border })
         .when(selected, |this| this.bg(theme.selected))
+        .when(!selected, |this| this.bg(theme.surface))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_baseline()
                 .justify_between()
-                .child(div().text_sm().child(block.label.clone()))
+                .gap(px(12.0))
+                .child(section_title(theme, block.label.clone()))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(11.0))
                         .text_color(theme.muted)
                         .child(format!("{} / {} min", block.used_min, block.capacity_min)),
                 ),
@@ -174,7 +169,7 @@ fn block_card(
     if block.items.is_empty() {
         card = card.child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Nothing planned or proposed."),
         );
@@ -193,22 +188,23 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> im
         .id(("day-item", index))
         .flex()
         .flex_col()
-        .gap_1()
-        .py_1()
-        .px_1()
-        .rounded_sm()
+        .gap(px(2.0))
+        .py(px(4.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
         .when(selected, |this| this.bg(theme.hover))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .w(px(3.0))
+                        .w(px(2.0))
                         .h(px(14.0))
+                        .rounded_full()
                         .when(item.proposed, |this| this.bg(theme.accent))
-                        .when(!item.proposed, |this| this.bg(theme.priority_4))
+                        .when(!item.proposed, |this| this.bg(theme.faint))
                         .when(selected, |this| this.bg(theme.accent)),
                 )
                 .child(
@@ -216,26 +212,27 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> im
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .text_size(px(12.5))
                         .child(item.title.clone()),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(11.0))
                         .text_color(theme.muted)
                         .child(format!("{} min", item.minutes)),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted)
+                        .text_size(px(10.0))
+                        .text_color(theme.faint)
                         .child(if item.proposed { "proposed" } else { "planned" }),
                 ),
         );
     if !item.explanation.is_empty() {
         row = row.child(
             div()
-                .pl_2()
-                .text_sm()
+                .pl(px(12.0))
+                .text_size(px(11.5))
                 .text_color(theme.muted)
                 .child(item.explanation.clone()),
         );
@@ -258,23 +255,25 @@ fn unplanned_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_baseline()
                 .justify_between()
-                .px_4()
-                .py_3()
-                .child(div().text_sm().child("Not planned"))
+                .px(px(18.0))
+                .pt(px(18.0))
+                .pb(px(12.0))
+                .child(label(theme, "Not planned"))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted)
+                        .text_size(px(11.0))
+                        .text_color(theme.faint)
                         .child(count.to_string()),
                 ),
         );
     if day.timeline.unplanned.is_empty() {
         column = column.child(
             div()
-                .px_4()
-                .text_sm()
+                .px(px(18.0))
+                .pb(px(12.0))
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Every candidate fits today."),
         );
@@ -291,33 +290,34 @@ fn unplanned_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElem
         .id(("day-unplanned-row", index))
         .flex()
         .flex_col()
-        .gap_1()
-        .px_4()
-        .py_2()
+        .gap(px(2.0))
+        .px(px(18.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(theme.border)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .text_size(px(12.5))
                         .child(item.title.clone()),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(11.0))
                         .text_color(theme.muted)
                         .child(format!("{} min", item.minutes)),
                 ),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(11.0))
                 .text_color(theme.muted)
                 .child(item.explanation.clone()),
         )
@@ -338,23 +338,24 @@ fn held_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_baseline()
                 .justify_between()
-                .px_4()
-                .py_3()
-                .child(div().text_sm().child("Held"))
+                .px(px(18.0))
+                .pt(px(18.0))
+                .pb(px(12.0))
+                .child(label(theme, "Held"))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted)
+                        .text_size(px(11.0))
+                        .text_color(theme.faint)
                         .child(count.to_string()),
                 ),
         );
     if day.held.is_empty() {
         column = column.child(
             div()
-                .px_4()
-                .text_sm()
+                .px(px(18.0))
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Nothing held. Urgent arrivals wait here."),
         );
@@ -387,18 +388,24 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
         "fits without displacing".to_owned()
     };
     let mut panel = div()
-        .mx_3()
-        .mt_2()
-        .p_3()
-        .rounded_sm()
+        .mx(px(14.0))
+        .mt(px(10.0))
+        .mb(px(14.0))
+        .p(px(14.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(theme.accent)
         .bg(theme.selected)
         .flex()
         .flex_col()
-        .gap_1()
-        .child(div().text_sm().child(format!("Swap into {target}")))
-        .child(div().text_sm().text_color(theme.muted).child(cost));
+        .gap(px(6.0))
+        .child(section_title(theme, format!("Swap into {target}")))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.muted)
+                .child(cost),
+        );
     for row in &day.held_preview_rows {
         let next = row
             .next_fit
@@ -414,10 +421,16 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
             div()
                 .flex()
                 .flex_col()
-                .child(div().text_sm().truncate().child(row.title.clone()))
+                .gap(px(1.0))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(12.5))
+                        .truncate()
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
                         .text_color(theme.muted)
                         .child(format!("{} min → {next}", row.minutes)),
                 ),
@@ -425,7 +438,7 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
     }
     panel.child(
         div()
-            .text_sm()
+            .text_size(px(10.5))
             .text_color(theme.muted)
             .child("s confirm swap · esc cancel"),
     )
@@ -434,32 +447,40 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
 fn held_row(theme: Theme, row: &HeldRow, index: usize, selected: bool) -> impl IntoElement {
     div()
         .id(("day-held-row", index))
-        .mx_3()
-        .mb_2()
-        .p_2()
-        .rounded_sm()
+        .mx(px(14.0))
+        .mb(px(8.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(if selected { theme.accent } else { theme.border })
         .when(selected, |this| this.bg(theme.selected))
+        .when(!selected, |this| this.bg(theme.surface))
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                .gap(px(10.0))
                 .child(
                     div()
-                        .text_sm()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
                         .text_color(theme.muted)
                         .child(row.action_label),
                 ),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(11.0))
                 .text_color(theme.muted)
                 .child(row.detail_label.clone()),
         )
@@ -467,10 +488,10 @@ fn held_row(theme: Theme, row: &HeldRow, index: usize, selected: bool) -> impl I
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
-        .px_4()
-        .py_2()
+        .px(px(GUTTER))
+        .py(px(9.0))
         .bg(theme.danger_background)
-        .text_sm()
+        .text_size(px(12.0))
         .text_color(theme.danger)
         .child(message.to_owned())
 }
@@ -485,18 +506,15 @@ fn footer(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_4()
-        .px_4()
-        .py_2()
+        .gap(px(14.0))
+        .px(px(GUTTER))
+        .py(px(10.0))
         .border_t_1()
         .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted);
+        .text_size(px(10.5))
+        .text_color(theme.faint);
     for hint in hints {
         bar = bar.child((*hint).to_owned());
-    }
-    if !day.held_focused {
-        bar = bar.child(format!("WIP {} / {}", day.wip.0, day.wip.1));
     }
     bar
 }

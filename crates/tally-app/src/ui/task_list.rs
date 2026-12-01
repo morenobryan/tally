@@ -7,18 +7,22 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
+    UniformListScrollHandle, Window, WindowControlArea, div, prelude::*, px, uniform_list,
 };
-use tally_core::{Command, DomainError, ProjectId, TaskId, TaskSink, default_chase_date};
+use tally_core::{
+    Command, DomainError, LocalDate, ProjectId, TaskId, TaskSink, default_chase_date,
+};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::ui::day::day_screen;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{
+    GUTTER, ROW_HEIGHT, TITLE_STRIP, Theme, label, long_date, meta, screen_title,
+};
 use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
@@ -28,9 +32,6 @@ use crate::view_model::{
     day_key_for, focus_key_for, management_text, overview_key_for, route_triage_key,
     waiting_key_for,
 };
-
-/// Height of every row; the virtualized list measures the first one.
-const ROW_HEIGHT: f32 = 40.0;
 
 /// The project whose view is showing, named in the header.
 #[derive(Debug)]
@@ -591,7 +592,12 @@ impl TaskListView {
         let app = self.app.read(cx);
         let entity = cx.entity();
         let view_filter = app.view_model.view_filter;
-        let mut main = div().flex().flex_col().flex_1().min_w_0();
+        let mut main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .pt(px(TITLE_STRIP));
         if let Some(message) = named_screen_notice(app) {
             main = main.child(notice_banner(theme, message));
         }
@@ -612,7 +618,8 @@ impl TaskListView {
                 app.mode,
                 &entity,
             ))
-            .child(main);
+            .child(main)
+            .child(drag_strip());
         undo_actions(root, can_undo, can_redo, cx)
     }
 
@@ -680,9 +687,11 @@ impl TaskListView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
+            .pt(px(TITLE_STRIP))
             .bg(theme.background)
             .text_color(theme.text)
-            .child(content);
+            .child(content)
+            .child(drag_strip());
         undo_actions(root, can_undo, can_redo, cx)
     }
 
@@ -969,7 +978,7 @@ const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
 }
 
 impl Render for TaskListView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
         // Mark callback entry, not presentation. Setup may still be running.
         {
@@ -978,7 +987,7 @@ impl Render for TaskListView {
                 trace.record();
             }
         }
-        let theme = Theme::dark();
+        let theme = app.theme_mode.resolve(window.appearance());
         let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
             return self.render_triage(app, theme, cx, can_undo, can_redo);
@@ -1014,7 +1023,15 @@ impl Render for TaskListView {
                     app.mode,
                     &entity,
                 ))
-                .child(div().flex().flex_1().min_w_0().child(content));
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .pt(px(TITLE_STRIP))
+                        .child(content),
+                )
+                .child(drag_strip());
             return undo_actions(root, can_undo, can_redo, cx);
         }
         let project_header = project_header(app, view_filter);
@@ -1024,18 +1041,19 @@ impl Render for TaskListView {
             .as_ref()
             .and_then(|controller| delegate_picker_element(theme, &app.view_model, controller));
         let notice = app.notice.as_deref().or(self.notice.as_deref());
-        let main = list_panel(
+        let main = list_panel(ListPanel {
             theme,
-            &app.view_model,
-            self.search_focused,
-            project_header.as_ref(),
-            ListOverlays {
+            today: app.last_date,
+            view_model: &app.view_model,
+            search_focused: self.search_focused,
+            project_header: project_header.as_ref(),
+            overlays: ListOverlays {
                 notice,
                 delegate_picker,
             },
-            self.scroll_handle.clone(),
-            entity.clone(),
-        );
+            scroll_handle: self.scroll_handle.clone(),
+            entity: entity.clone(),
+        });
 
         let mut root = div()
             .id("tally-root")
@@ -1053,7 +1071,8 @@ impl Render for TaskListView {
                 app.mode,
                 &entity,
             ))
-            .child(main);
+            .child(main)
+            .child(drag_strip());
         root = undo_actions(root, can_undo, can_redo, cx);
         if let Some(modal) = management {
             root = root.child(modal);
@@ -1193,15 +1212,41 @@ fn delegate_picker_element<S: TaskSink>(
     )
 }
 
-fn list_panel(
+/// A transparent strip over the top of the window that drags it, like a title
+/// bar without the bar.
+fn drag_strip() -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(TITLE_STRIP))
+        .window_control_area(WindowControlArea::Drag)
+}
+
+/// Everything the list panel needs, bundled so the signature stays readable.
+struct ListPanel<'a> {
     theme: Theme,
-    view_model: &TaskListViewModel,
+    today: LocalDate,
+    view_model: &'a TaskListViewModel,
     search_focused: bool,
-    project_header: Option<&ProjectHeader>,
-    overlays: ListOverlays<'_>,
+    project_header: Option<&'a ProjectHeader>,
+    overlays: ListOverlays<'a>,
     scroll_handle: UniformListScrollHandle,
     entity: Entity<TaskListView>,
-) -> gpui::Div {
+}
+
+fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
+    let ListPanel {
+        theme,
+        today,
+        view_model,
+        search_focused,
+        project_header,
+        overlays,
+        scroll_handle,
+        entity,
+    } = panel;
     let ListOverlays {
         notice,
         delegate_picker,
@@ -1215,8 +1260,11 @@ fn list_panel(
         .flex_col()
         .flex_1()
         .min_w_0()
+        .pt(px(TITLE_STRIP))
         .child(header(
             theme,
+            today,
+            view_model.view_filter,
             count,
             view_model.wip,
             project_header,
@@ -1258,6 +1306,9 @@ fn list_panel(
 }
 
 /// Renders one task row. Clicking it selects it; keys still do the work.
+///
+/// Selection is a wash plus a two-point rule at the window edge, with real
+/// padding between the rule and the check so the row breathes.
 fn row_element(
     row: &TaskListRow,
     index: usize,
@@ -1266,16 +1317,20 @@ fn row_element(
     entity: Entity<TaskListView>,
 ) -> gpui::Stateful<gpui::Div> {
     let id = row.id;
+    let title_color = if selected {
+        theme.selected_text
+    } else {
+        theme.text
+    };
     div()
         .id(("task-row", index))
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(12.0))
         .w_full()
         .h(px(ROW_HEIGHT))
-        .px_4()
-        .border_b_1()
-        .border_color(theme.border)
+        .pl(px(14.0))
+        .pr(px(GUTTER))
         .cursor_pointer()
         .when(selected, |this| this.bg(theme.selected))
         .when(!selected, |this| {
@@ -1290,36 +1345,63 @@ fn row_element(
         })
         .child(
             div()
-                .w(px(3.0))
-                .h(px(20.0))
+                .w(px(2.0))
+                .h(px(26.0))
+                .rounded_full()
                 .when(selected, |this| this.bg(theme.accent)),
         )
         .child(
-            div().w(px(10.0)).child(
-                div()
-                    .size_2()
-                    .rounded_full()
-                    .bg(theme.priority(row.priority)),
-            ),
+            div()
+                .size(px(15.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected { theme.accent } else { theme.faint }),
         )
         .child(
             div()
-                .w(px(22.0))
-                .text_sm()
-                .text_color(theme.priority(row.priority))
-                .child(row.priority),
+                .size(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(theme.priority(row.priority)),
         )
-        .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
         .child(
             div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(row.meta.clone()),
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(title_color)
+                .child(row.title.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.0))
+                .text_color(if selected {
+                    theme.selected_text
+                } else {
+                    theme.muted
+                })
+                .opacity(if selected { 0.7 } else { 1.0 })
+                .child(row_meta(row)),
         )
 }
 
+/// The row's metadata without its priority label: the dot already says P1–P4.
+fn row_meta(row: &TaskListRow) -> String {
+    match row.meta.strip_prefix(row.priority) {
+        Some("") => String::new(),
+        Some(rest) => rest.strip_prefix(" · ").unwrap_or(rest).to_owned(),
+        None => row.meta.clone(),
+    }
+}
+
+/// The header: a dated kicker over a serif title, with quiet controls right.
 fn header(
     theme: Theme,
+    today: LocalDate,
+    filter: ViewFilter,
     count: usize,
     wip: (u32, u8),
     project: Option<&ProjectHeader>,
@@ -1331,16 +1413,16 @@ fn header(
         count => format!("{count} open tasks"),
     };
     let title = project.map_or_else(
-        || div().text_xl().child("Tally").into_any_element(),
+        || screen_title(theme, filter_title(filter)).into_any_element(),
         |project| {
             let id = project.id;
             let archive_entity = entity.clone();
             let section_entity = entity.clone();
             div()
                 .flex()
-                .items_center()
-                .gap_3()
-                .child(div().text_xl().child(project.name.clone()))
+                .items_baseline()
+                .gap(px(16.0))
+                .child(screen_title(theme, project.name.clone()))
                 .child(header_action(
                     theme,
                     "project-add-section",
@@ -1362,21 +1444,45 @@ fn header(
     );
     div()
         .flex()
-        .items_center()
+        .items_end()
         .justify_between()
-        .px_4()
-        .py_3()
-        .child(title)
+        .gap(px(24.0))
+        .px(px(GUTTER))
+        .pt(px(4.0))
+        .pb(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .min_w_0()
+                .child(label(theme, long_date(today)))
+                .child(title),
+        )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_4()
-                .child(div().text_sm().text_color(theme.muted).child(summary))
+                .gap(px(18.0))
+                .flex_shrink_0()
+                .child(meta(theme, summary))
                 .child(wip_meter(theme, wip, entity)),
         )
 }
 
+/// The filter's name, used as the list title when no project is open.
+const fn filter_title(filter: ViewFilter) -> &'static str {
+    match filter {
+        ViewFilter::All => "All tasks",
+        ViewFilter::Inbox => "Inbox",
+        ViewFilter::Today => "Today",
+        ViewFilter::Waiting => "Waiting",
+        ViewFilter::Project(_) => "Project",
+    }
+}
+
+/// A quiet text action in the header: no box, a wash on hover.
 fn header_action(
     theme: Theme,
     id: &'static str,
@@ -1385,14 +1491,13 @@ fn header_action(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px_2()
-        .py_1()
-        .text_sm()
-        .rounded_sm()
-        .border_1()
-        .border_color(theme.border)
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .text_size(px(11.0))
+        .text_color(theme.muted)
         .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover))
+        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
         .child(label)
 }
@@ -1406,10 +1511,21 @@ fn wip_meter(
     div()
         .flex()
         .items_center()
-        .gap_1()
-        .child(div().text_sm().text_color(theme.muted).child("WIP"))
-        .child(step_button(theme, "-", -1, entity.clone()))
-        .child(div().text_sm().child(format!("{started} / {cap}")))
+        .gap(px(6.0))
+        .pl(px(8.0))
+        .pr(px(5.0))
+        .py(px(2.0))
+        .rounded(px(999.0))
+        .border_1()
+        .border_color(theme.border)
+        .child(label(theme, "WIP"))
+        .child(step_button(theme, "−", -1, entity.clone()))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.muted)
+                .child(format!("{started} / {cap}")),
+        )
         .child(step_button(theme, "+", 1, entity))
 }
 
@@ -1430,18 +1546,20 @@ fn step_button(
         .justify_center()
         .w(px(20.0))
         .h(px(20.0))
-        .border_1()
-        .border_color(theme.border)
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .text_color(theme.muted)
         .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover))
+        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.adjust_cap(delta, cx));
         })
-        .child(div().text_sm().child(label))
+        .child(label)
 }
 
+/// A quiet search line: no band, just a hairline that warms while focused.
 fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
-    let (label, color) = if query.is_empty() {
+    let (placeholder, color) = if query.is_empty() {
         ("Search tasks…".to_owned(), theme.muted)
     } else {
         (query.to_owned(), theme.text)
@@ -1449,61 +1567,91 @@ fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap_2()
-        .px_4()
-        .py_2()
-        .bg(theme.panel)
+        .gap(px(10.0))
+        .mx(px(GUTTER))
+        .mb(px(6.0))
+        .pb(px(8.0))
         .border_b_1()
         .border_color(if focused { theme.accent } else { theme.border })
-        .child(div().text_sm().text_color(theme.muted).child("⌘K"))
-        .child(div().flex_1().truncate().text_color(color).child(label))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.faint)
+                .child("⌘K"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_size(px(12.0))
+                .text_color(color)
+                .child(placeholder),
+        )
         .when(focused, |this| {
             this.child(
                 div()
-                    .text_sm()
-                    .text_color(theme.accent)
-                    .child("typing · esc clears"),
+                    .text_size(px(11.0))
+                    .text_color(theme.muted)
+                    .child("esc clears"),
             )
         })
 }
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
-        .px_4()
-        .py_2()
+        .px(px(GUTTER))
+        .py(px(9.0))
         .bg(theme.danger_background)
-        .text_sm()
+        .text_size(px(12.0))
         .text_color(theme.danger)
         .child(message.to_owned())
 }
 
 fn empty_state(theme: Theme, searching: bool) -> impl IntoElement {
-    let message = if searching {
-        "No task matches that search."
+    let (title, hint) = if searching {
+        (
+            "Nothing matches",
+            "Try a shorter search, or clear it with esc.",
+        )
     } else {
-        "Nothing open. Capture something and it will appear here."
+        ("Nothing open", "Capture something and it will appear here.")
     };
     div()
         .flex_1()
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(6.0))
         .p_8()
-        .text_color(theme.muted)
-        .child(message)
+        .child(
+            div()
+                .font_family(crate::ui::theme::SERIF)
+                .text_size(px(20.0))
+                .text_color(theme.muted)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.faint)
+                .child(hint),
+        )
 }
 
 fn footer(theme: Theme) -> impl IntoElement {
     div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .justify_between()
-        .px_4()
-        .py_2()
+        .gap(px(18.0))
+        .px(px(GUTTER))
+        .py(px(10.0))
         .border_t_1()
         .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted)
+        .text_size(px(11.0))
+        .text_color(theme.faint)
         .child("j / k or ↑ ↓ move")
         .child("space start")
         .child("↵ complete")

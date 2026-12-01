@@ -6,7 +6,7 @@
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::LocalDate;
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, section_title};
 use crate::view_model::{WAITING_FOOTER_HINTS, WaitingRow, WaitingViewModel};
 
 /// Renders the Waiting screen.
@@ -20,19 +20,25 @@ pub(crate) fn waiting_screen(
     let screen = div().flex().flex_col().size_full().child(
         div()
             .flex()
-            .items_baseline()
+            .items_end()
             .justify_between()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().text_xl().child("Waiting"))
+            .gap(px(24.0))
+            .px(px(GUTTER))
+            .pt(px(4.0))
+            .pb(px(14.0))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child(format!("{} waiting · {due} due", waiting.rows.len())),
-            ),
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(4.0))
+                    .child(label(theme, "Delegated"))
+                    .child(screen_title(theme, "Waiting")),
+            )
+            .child(meta(
+                theme,
+                format!("{} waiting · {due} due", waiting.rows.len()),
+            )),
     );
     let mut list = div()
         .id("waiting-list")
@@ -40,15 +46,14 @@ pub(crate) fn waiting_screen(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .px_4()
-        .py_2()
+        .px(px(GUTTER))
         .overflow_y_scroll()
         .track_scroll(scroll_handle);
     if waiting.rows.is_empty() {
         list = list.child(
             div()
-                .py_4()
-                .text_sm()
+                .py(px(24.0))
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("No waiting work."),
         );
@@ -74,13 +79,13 @@ pub(crate) fn waiting_screen(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
+            .gap(px(18.0))
+            .px(px(GUTTER))
+            .py(px(10.0))
             .border_t_1()
             .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted)
+            .text_size(px(11.0))
+            .text_color(theme.faint)
             .children(WAITING_FOOTER_HINTS.map(str::to_owned)),
     )
 }
@@ -91,16 +96,16 @@ fn person_header(theme: Theme, person: &str, count: u32) -> impl IntoElement {
         .flex()
         .items_baseline()
         .justify_between()
-        .px_2()
-        .pt_3()
-        .pb_1()
+        .gap(px(12.0))
+        .pt(px(20.0))
+        .pb(px(6.0))
         .border_b_1()
         .border_color(theme.border)
-        .child(div().text_sm().child(person.to_owned()))
+        .child(section_title(theme, person.to_owned()))
         .child(
             div()
-                .text_xs()
-                .text_color(theme.muted)
+                .text_size(px(10.5))
+                .text_color(theme.faint)
                 .child(format!("{count} waiting")),
         )
 }
@@ -117,7 +122,7 @@ fn waiting_row(
         || ("no chase date".to_owned(), theme.muted),
         |chase_on| match chase_on.cmp(&today) {
             std::cmp::Ordering::Less => (format!("chase {chase_on} · overdue"), theme.danger),
-            std::cmp::Ordering::Equal => ("chase today".to_owned(), theme.priority_2),
+            std::cmp::Ordering::Equal => ("chase today".to_owned(), theme.text),
             std::cmp::Ordering::Greater => (format!("chase {chase_on}"), theme.muted),
         },
     );
@@ -125,23 +130,39 @@ fn waiting_row(
         .id(("waiting-row", index))
         .flex()
         .items_center()
-        .gap_4()
-        .px_2()
-        .py_2()
-        .rounded_sm()
+        .gap(px(16.0))
+        .h(px(40.0))
+        .pl(px(8.0))
+        .pr(px(2.0))
+        .rounded(px(5.0))
         .when(selected, |this| this.bg(theme.selected))
-        .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+        .when(!selected, |this| {
+            this.hover(move |this| this.bg(theme.hover))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(if selected {
+                    theme.selected_text
+                } else {
+                    theme.text
+                })
+                .child(row.title.clone()),
+        )
         .child(
             div()
                 .w(px(90.0))
-                .text_sm()
+                .text_size(px(11.0))
                 .text_color(theme.muted)
                 .child(format!("{}d waiting", row.days_waiting)),
         )
         .child(
             div()
                 .w(px(190.0))
-                .text_sm()
+                .text_size(px(11.0))
                 .text_color(chase_color)
                 .child(chase),
         )

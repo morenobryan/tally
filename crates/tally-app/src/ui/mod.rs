@@ -8,7 +8,7 @@ mod management;
 mod overview;
 mod sidebar;
 mod task_list;
-mod theme;
+pub(crate) mod theme;
 mod triage;
 mod waiting;
 
@@ -19,4 +19,5 @@ pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;
 #[cfg(test)]
 pub(crate) use task_list::named_screen_notice;
+pub(crate) use theme::ThemeMode;
 pub(crate) use waiting::waiting_screen;

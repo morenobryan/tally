@@ -7,7 +7,7 @@
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::{BlockKind, Flexibility};
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, section_title};
 use crate::view_model::{FOCUS_FOOTER_HINTS, FocusBlock, FocusItem, FocusSection, FocusViewModel};
 
 /// Renders the focus screen.
@@ -33,47 +33,52 @@ pub(crate) fn focus_screen(
 }
 
 fn header(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
-    let title = focus
-        .project_name
-        .clone()
-        .unwrap_or_else(|| "Focus".to_owned());
+    let (kicker, title) = focus.project_name.as_ref().map_or_else(
+        || ("No project selected".to_owned(), "Focus".to_owned()),
+        |name| ("Focus".to_owned(), name.clone()),
+    );
     div()
         .flex()
-        .items_center()
+        .items_end()
         .justify_between()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
+        .gap(px(24.0))
+        .px(px(GUTTER))
+        .pt(px(4.0))
+        .pb(px(16.0))
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .gap_3()
-                .child(div().text_xl().child("Focus"))
-                .child(div().text_sm().text_color(theme.muted).child(title)),
+                .flex_col()
+                .flex_1()
+                .gap(px(4.0))
+                .child(label(theme, kicker))
+                .child(screen_title(theme, title)),
         )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(format!("WIP {} / {}", focus.wip.0, focus.wip.1)),
-        )
+        .child(meta(
+            theme,
+            format!("WIP {} / {}", focus.wip.0, focus.wip.1),
+        ))
 }
 
 fn prompt(theme: Theme) -> impl IntoElement {
     div()
-        .flex()
         .flex_1()
+        .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
-        .child(div().text_lg().child("Choose a project to focus on"))
+        .gap(px(8.0))
         .child(
             div()
-                .text_sm()
+                .font_family(crate::ui::theme::SERIF)
+                .text_size(px(22.0))
                 .text_color(theme.muted)
+                .child("Choose a project to focus on"),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.faint)
                 .child("Press p, or select a project in the list first."),
         )
 }
@@ -90,9 +95,9 @@ fn picker_panel(
         .id("focus-picker")
         .flex()
         .flex_col()
-        .gap_2()
-        .px_4()
-        .py_3()
+        .gap(px(8.0))
+        .px(px(GUTTER))
+        .py(px(14.0))
         .max_h(px(240.0))
         .bg(theme.panel)
         .border_b_1()
@@ -101,17 +106,17 @@ fn picker_panel(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(div().text_sm().child("Project"))
+                .gap(px(10.0))
+                .child(label(theme, "Project"))
                 .child(
                     div()
                         .flex_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
                         .border_1()
                         .border_color(theme.accent)
-                        .text_sm()
+                        .text_size(px(12.0))
                         .child(if query.is_empty() {
                             "type to filter".to_owned()
                         } else {
@@ -123,14 +128,14 @@ fn picker_panel(
         .id("focus-picker-rows")
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(2.0))
         .max_h(px(180.0))
         .overflow_y_scroll()
         .track_scroll(scroll_handle);
     if focus.picker_rows.is_empty() {
         rows = rows.child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("No active project matches."),
         );
@@ -140,11 +145,11 @@ fn picker_panel(
             rows = rows.child(
                 div()
                     .id(("focus-picker-row", index))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
                     .when(highlighted, |this| this.bg(theme.selected))
-                    .text_sm()
+                    .text_size(px(12.5))
                     .child(row.name.clone()),
             );
         }
@@ -153,8 +158,16 @@ fn picker_panel(
 }
 
 fn project_body(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
-    let mut body = div().flex().flex_1().min_h_0().flex_row().gap_4().p_4();
-    let mut left = div().flex().flex_col().flex_1().min_w_0().gap_3();
+    let mut body = div()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .flex_row()
+        .gap(px(20.0))
+        .px(px(GUTTER))
+        .pt(px(6.0))
+        .pb(px(18.0));
+    let mut left = div().flex().flex_col().flex_1().min_w_0().gap(px(12.0));
     left = left.child(block_card(theme, focus.current_block.as_ref()));
     left = left.child(next_panel(theme, &focus.next));
     body = body.child(left);
@@ -166,39 +179,51 @@ fn block_card(theme: Theme, block: Option<&FocusBlock>) -> impl IntoElement {
     let mut card = div()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_3()
-        .rounded_sm()
+        .gap(px(6.0))
+        .p(px(16.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.panel)
-        .child(div().text_sm().text_color(theme.muted).child("Now / next"));
+        .bg(theme.surface)
+        .child(label(theme, "Now / next"));
     match block {
         Some(block) => {
             card = card.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .w(px(3.0))
-                            .h(px(22.0))
+                            .w(px(2.0))
+                            .h(px(24.0))
+                            .rounded_full()
                             .bg(kind_color(theme, block.kind)),
                     )
-                    .child(div().text_lg().child(format!(
-                        "{}–{} · {} · {}",
-                        minutes(block.start_min),
-                        minutes(block.end_min),
-                        kind_label(block.kind),
-                        flex_label(block.flexibility),
-                    ))),
+                    .child(
+                        div()
+                            .font_family(crate::ui::theme::SERIF)
+                            .text_size(px(18.0))
+                            .child(format!(
+                                "{} – {}",
+                                minutes(block.start_min),
+                                minutes(block.end_min)
+                            )),
+                    )
+                    .child(meta(
+                        theme,
+                        format!(
+                            "{} · {}",
+                            kind_label(block.kind),
+                            flex_label(block.flexibility)
+                        ),
+                    )),
             );
         }
         None => {
             card = card.child(
                 div()
-                    .text_sm()
+                    .text_size(px(12.0))
                     .text_color(theme.muted)
                     .child("No block left today."),
             );
@@ -212,23 +237,18 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
         .id("focus-next-panel")
         .flex()
         .flex_col()
-        .gap_1()
-        .p_3()
-        .max_h(px(260.0))
+        .gap(px(6.0))
+        .p(px(16.0))
+        .max_h(px(280.0))
         .overflow_y_scroll()
-        .rounded_sm()
+        .rounded(px(8.0))
         .border_1()
         .border_color(theme.border)
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child("Next priorities"),
-        );
+        .child(label(theme, "Next priorities"));
     if next.is_empty() {
         panel = panel.child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Nothing proposed for this project today."),
         );
@@ -239,16 +259,17 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
                     .id(("focus-next", index))
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .py_1()
+                    .gap(px(2.0))
+                    .py(px(3.0))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_2()
+                            .items_baseline()
+                            .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .font_family(crate::ui::theme::SERIF)
+                                    .text_size(px(14.0))
                                     .text_color(theme.accent)
                                     .child(format!("{}", index + 1)),
                             )
@@ -257,6 +278,7 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .text_size(px(13.0))
                                     .child(item.title.clone()),
                             ),
                     ),
@@ -264,9 +286,9 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
             if !item.explanation.is_empty() {
                 panel = panel.child(
                     div()
-                        .pl_3()
-                        .text_sm()
-                        .text_color(theme.muted)
+                        .pl(px(22.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.faint)
                         .child(item.explanation.clone()),
                 );
             }
@@ -282,12 +304,12 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
         .flex_col()
         .w(px(300.0))
         .flex_shrink_0()
-        .gap_2()
+        .gap(px(10.0))
         .overflow_y_scroll();
     if sections.is_empty() {
         column = column.child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("No planned work yet."),
         );
@@ -296,22 +318,23 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
             let mut card = div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded_sm()
+                .gap(px(6.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.panel)
+                .bg(theme.surface)
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .items_baseline()
                         .justify_between()
-                        .child(div().text_sm().child(section.name.clone()))
+                        .gap(px(10.0))
+                        .child(section_title(theme, section.name.clone()))
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(theme.muted)
+                                .text_size(px(11.0))
+                                .text_color(theme.faint)
                                 .child(section.tasks.len().to_string()),
                         ),
                 );
@@ -322,8 +345,9 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
                             "focus-section-task",
                             section_index.saturating_mul(100).saturating_add(index),
                         ))
-                        .text_sm()
                         .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.text)
                         .child(task.title.clone()),
                 );
             }
@@ -343,13 +367,13 @@ fn footer(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_4()
-        .px_4()
-        .py_2()
+        .gap(px(18.0))
+        .px(px(GUTTER))
+        .py(px(10.0))
         .border_t_1()
         .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted)
+        .text_size(px(11.0))
+        .text_color(theme.faint)
         .children(hints.iter().map(|hint| (*hint).to_owned()))
 }
 
@@ -363,7 +387,7 @@ const fn kind_color(theme: Theme, kind: BlockKind) -> Rgba {
     match kind {
         BlockKind::Deep => theme.accent,
         BlockKind::Reactive => theme.priority_2,
-        BlockKind::Admin => theme.priority_4,
+        BlockKind::Admin => theme.faint,
     }
 }
 

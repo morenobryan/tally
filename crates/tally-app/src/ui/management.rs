@@ -12,7 +12,7 @@ use gpui::{
 use tally_core::{Controller, ProjectId, TaskSink};
 
 use crate::ui::task_list::TaskListView;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, label, section_title};
 use crate::view_model::{ManagementMode, ManagementViewModel};
 
 /// Renders the modal over the list, or an archive confirmation.
@@ -48,16 +48,16 @@ pub(crate) fn management_modal<S: TaskSink>(
         .bg(rgba(0x00_00_00_aa))
         .child(
             div()
-                .w(px(420.0))
-                .max_h(px(560.0))
+                .w(px(440.0))
+                .max_h(px(600.0))
                 .flex()
                 .flex_col()
-                .gap_3()
-                .p_4()
-                .rounded_md()
+                .gap(px(18.0))
+                .p(px(24.0))
+                .rounded(px(12.0))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.panel)
+                .bg(theme.surface)
                 .text_color(theme.text)
                 .child(body),
         )
@@ -82,13 +82,13 @@ fn create_body<S: TaskSink>(
     };
     let input = if management.input.is_empty() {
         div()
-            .text_sm()
-            .text_color(theme.muted)
+            .text_size(px(13.0))
+            .text_color(theme.faint)
             .child("Type a name, then press ↵")
             .into_any_element()
     } else {
         div()
-            .text_sm()
+            .text_size(px(13.0))
             .child(format!("{}▌", management.input))
             .into_any_element()
     };
@@ -97,15 +97,17 @@ fn create_body<S: TaskSink>(
     let mut body = div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(16.0))
         .child(tabs(theme, management.mode, entity))
-        .child(div().text_lg().child(title))
+        .child(section_title(theme, title))
         .child(
             div()
-                .px_2()
-                .py_1()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.accent)
+                .bg(theme.background)
                 .child(input),
         );
     if let Some(message) = management.error() {
@@ -118,11 +120,11 @@ fn create_body<S: TaskSink>(
             .id("management-name-list")
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(2.0))
             .min_h_0()
             .max_h(px(260.0))
             .overflow_y_scroll()
-            .child(div().text_sm().text_color(theme.muted).child(list_title))
+            .child(label(theme, list_title))
             .children(name_rows(theme, &list)),
     )
     .child(create_actions(theme, entity))
@@ -135,7 +137,7 @@ fn tabs(theme: Theme, mode: ManagementMode, entity: &Entity<TaskListView>) -> im
     div()
         .flex()
         .items_center()
-        .gap_4()
+        .gap(px(14.0))
         .child(tab(
             theme,
             "management-tab-projects",
@@ -204,9 +206,9 @@ fn name_rows(theme: Theme, list: &[String]) -> Vec<AnyElement> {
         .iter()
         .map(|label| {
             div()
-                .px_2()
-                .py_1()
-                .text_sm()
+                .px(px(8.0))
+                .py(px(5.0))
+                .text_size(px(12.5))
                 .text_color(theme.muted)
                 .child(label.clone())
                 .into_any_element()
@@ -215,10 +217,10 @@ fn name_rows(theme: Theme, list: &[String]) -> Vec<AnyElement> {
     if rows.is_empty() {
         rows.push(
             div()
-                .px_2()
-                .py_1()
-                .text_sm()
-                .text_color(theme.muted)
+                .px(px(8.0))
+                .py(px(5.0))
+                .text_size(px(12.5))
+                .text_color(theme.faint)
                 .child("None yet.")
                 .into_any_element(),
         );
@@ -235,22 +237,22 @@ fn create_actions(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoEleme
         .justify_between()
         .child(
             div()
-                .text_sm()
-                .text_color(theme.muted)
+                .text_size(px(11.0))
+                .text_color(theme.faint)
                 .child("↵ create · esc close"),
         )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(text_button(
+                .gap(px(8.0))
+                .child(quiet_button(
                     theme,
                     "management-cancel",
                     "Cancel",
                     move |cx| cancel_entity.update(cx, TaskListView::cancel_management),
                 ))
-                .child(text_button(
+                .child(primary_button(
                     theme,
                     "management-create",
                     "Create",
@@ -272,11 +274,11 @@ fn confirm_body<S: TaskSink>(
     let mut body = div()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(div().text_lg().child(format!("Archive {name}?")))
+        .gap(px(14.0))
+        .child(section_title(theme, format!("Archive {name}?")))
         .child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
                 .text_color(theme.muted)
                 .child("Its tasks stay visible under All. You cannot unarchive it."),
         );
@@ -288,11 +290,11 @@ fn confirm_body<S: TaskSink>(
             .flex()
             .items_center()
             .justify_end()
-            .gap_2()
-            .child(text_button(theme, "archive-cancel", "Cancel", move |cx| {
+            .gap(px(8.0))
+            .child(quiet_button(theme, "archive-cancel", "Cancel", move |cx| {
                 cancel_entity.update(cx, TaskListView::cancel_management);
             }))
-            .child(text_button(
+            .child(primary_button(
                 theme,
                 "archive-confirm",
                 "Archive",
@@ -305,9 +307,10 @@ fn confirm_body<S: TaskSink>(
 
 fn error_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
-        .px_2()
-        .py_1()
-        .text_sm()
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(4.0))
+        .text_size(px(11.5))
         .bg(theme.danger_background)
         .text_color(theme.danger)
         .child(message.to_owned())
@@ -330,19 +333,21 @@ fn tab(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px_2()
-        .py_1()
-        .text_sm()
-        .cursor_pointer()
-        .border_b_1()
-        .border_color(if active { theme.accent } else { theme.border })
+        .pb(px(4.0))
+        .text_size(px(11.0))
         .text_color(if active { theme.text } else { theme.muted })
-        .when(!active, |this| this.hover(move |this| this.bg(theme.hover)))
+        .border_b_1()
+        .border_color(if active { theme.text } else { theme.border })
+        .cursor_pointer()
+        .when(!active, |this| {
+            this.hover(move |this| this.text_color(theme.text))
+        })
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
         .child(label)
 }
 
-fn text_button(
+/// A quiet action: text, no box, a wash on hover.
+fn quiet_button(
     theme: Theme,
     id: &'static str,
     label: &'static str,
@@ -350,14 +355,35 @@ fn text_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px_2()
-        .py_1()
-        .text_sm()
-        .rounded_sm()
-        .border_1()
-        .border_color(theme.border)
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(12.0))
+        .text_color(theme.muted)
         .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover))
+        .hover(move |this| this.bg(theme.hover).text_color(theme.text))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
+        .child(label)
+}
+
+/// The primary action: ink fill, paper text — no coloured button.
+fn primary_button(
+    theme: Theme,
+    id: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(12.0))
+        .text_color(theme.background)
+        .bg(theme.text)
+        .cursor_pointer()
+        .opacity(0.94)
+        .hover(move |this| this.opacity(1.0))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
         .child(label)
 }

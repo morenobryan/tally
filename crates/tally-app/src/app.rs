@@ -17,7 +17,7 @@ use async_channel::Sender;
 use gpui::{
     App, Application, AsyncApp, Bounds, Context, Entity, Global, IntoElement, KeyBinding, Menu,
     MenuItem, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, div, prelude::*, px, rgb, size,
+    WindowOptions, actions, div, prelude::*, px, size,
 };
 use jiff::civil::Weekday;
 use tally_core::{
@@ -31,7 +31,7 @@ use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, VaultLock};
 
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
-use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView};
+use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView, ThemeMode};
 use crate::view_model::{
     CalendarAction, CalendarKey, CalendarViewModel, DayViewModel, FocusAction, FocusKey,
     FocusViewModel, ManagementViewModel, OverviewKey, OverviewViewModel, TaskListViewModel,
@@ -230,6 +230,8 @@ pub(crate) struct TallyApp {
     pub(crate) triage: TriageViewModel,
     pub(crate) management: ManagementViewModel,
     pub(crate) mode: AppMode,
+    /// Whether to follow the system appearance or pin one scheme.
+    pub(crate) theme_mode: ThemeMode,
     /// The local date of the last wake, so a rollover runs exactly once per day.
     pub(crate) last_date: LocalDate,
     /// A template materialisation failure to report when the Day view opens.
@@ -359,6 +361,7 @@ impl TallyApp {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            theme_mode: load_theme_mode(),
             last_date,
             template_notice,
             notice: None,
@@ -423,6 +426,12 @@ impl TallyApp {
     /// Drops undo/redo feedback before a new, unrelated message can be shown.
     pub(crate) fn clear_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Switches the window scheme and remembers the choice.
+    pub(crate) fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.theme_mode = mode;
+        save_theme_mode(mode);
     }
 
     /// Undoes the newest journal entry and refreshes every cached screen.
@@ -950,6 +959,33 @@ fn database_path() -> Result<PathBuf, StartupError> {
     Ok(tally_platform::vault_path(&home))
 }
 
+/// Resolves `~/Library/Application Support/Tally/appearance`, Tally's one-word
+/// preference for the window scheme.
+fn appearance_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(tally_platform::support_directory(Path::new(&home)).join("appearance"))
+}
+
+/// Reads the stored appearance, treating anything unreadable as "follow the
+/// system". The preference is chrome, not data: a missing file must never keep
+/// the app from starting.
+fn load_theme_mode() -> ThemeMode {
+    appearance_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map_or(ThemeMode::System, |stored| ThemeMode::parse(&stored))
+}
+
+/// Writes the appearance preference. Failure is not fatal: the choice still
+/// applies to this session.
+fn save_theme_mode(mode: ThemeMode) {
+    let Some(path) = appearance_path() else {
+        return;
+    };
+    if let Err(error) = std::fs::write(&path, mode.as_str()) {
+        eprintln!("tally: could not save the appearance preference: {error}");
+    }
+}
+
 /// Resolves `~/Library/Application Support/Tally/Backups`, creating it private.
 fn backups_directory() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
@@ -1324,6 +1360,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Focus,
+            theme_mode: ThemeMode::System,
             last_date: day,
             template_notice: None,
             notice: None,
@@ -1388,6 +1425,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::Day,
+            theme_mode: ThemeMode::System,
             last_date: day1,
             template_notice: None,
             notice: None,
@@ -1782,6 +1820,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            theme_mode: ThemeMode::System,
             last_date: day1,
             template_notice: None,
             notice: None,
@@ -1860,6 +1899,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            theme_mode: ThemeMode::System,
             last_date: day,
             template_notice: Some("startup template failed".to_owned()),
             notice: None,
@@ -1914,6 +1954,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode: AppMode::List,
+            theme_mode: ThemeMode::System,
             last_date: day,
             template_notice: Some("startup template failed".to_owned()),
             notice: None,
@@ -2069,6 +2110,7 @@ mod tests {
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
+                theme_mode: ThemeMode::System,
                 last_date: date(2026, 11, 25),
                 template_notice: None,
                 notice: None,
@@ -2171,6 +2213,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode,
+            theme_mode: ThemeMode::System,
             last_date: today,
             template_notice: None,
             notice: None,
@@ -2361,6 +2404,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode,
+            theme_mode: ThemeMode::System,
             last_date: day,
             template_notice: None,
             notice: None,
@@ -2395,6 +2439,7 @@ mod tests {
                 triage: TriageViewModel::new(),
                 management: ManagementViewModel::new(),
                 mode: AppMode::List,
+                theme_mode: ThemeMode::System,
                 last_date: date(2026, 11, 25),
                 template_notice: None,
                 notice: None,
@@ -3357,6 +3402,7 @@ mod tests {
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
             mode,
+            theme_mode: ThemeMode::System,
             last_date: day,
             template_notice: None,
             notice: None,
@@ -3633,6 +3679,12 @@ actions!(
         #[derive(Eq)]
         Redo,
         #[derive(Eq)]
+        ThemeSystem,
+        #[derive(Eq)]
+        ThemeLight,
+        #[derive(Eq)]
+        ThemeDark,
+        #[derive(Eq)]
         Quit
     ]
 );
@@ -3729,6 +3781,15 @@ fn activate_existing_list(cx: &mut App) -> bool {
     })
 }
 
+/// Applies an appearance choice from the menu and repaints the list window.
+fn set_appearance(cx: &mut App, mode: ThemeMode) {
+    let app = cx.global::<ShellState>().app.clone();
+    app.update(cx, |app, cx| {
+        app.set_theme_mode(mode);
+        cx.notify();
+    });
+}
+
 fn show_list(cx: &mut App) {
     let app = cx.global::<ShellState>().app.clone();
     app.update(cx, |app, cx| {
@@ -3800,12 +3861,16 @@ fn open_list(cx: &mut App, app: Entity<TallyApp>) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(760.0), px(640.0)),
+            size(px(1040.0), px(720.0)),
             cx,
         ))),
+        window_min_size: Some(size(px(760.0), px(560.0))),
+        // The sidebar and content paint to the top edge; the traffic lights
+        // float on the sidebar instead of a system title bar.
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("Tally".into()),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(gpui::point(px(16.0), px(14.0))),
         }),
         ..Default::default()
     };
@@ -3950,6 +4015,9 @@ fn install_menu(cx: &mut App, live: bool) {
         cx.on_action(|_: &ShowOverview, cx| cx.defer(show_overview));
         cx.on_action(|_: &ShowWaiting, cx| cx.defer(show_waiting));
         cx.on_action(|_: &BackUpVault, cx| back_up_vault(cx));
+        cx.on_action(|_: &ThemeSystem, cx| set_appearance(cx, ThemeMode::System));
+        cx.on_action(|_: &ThemeLight, cx| set_appearance(cx, ThemeMode::Light));
+        cx.on_action(|_: &ThemeDark, cx| set_appearance(cx, ThemeMode::Dark));
         cx.bind_keys([
             KeyBinding::new("cmd-shift-n", Capture, None),
             KeyBinding::new("cmd-shift-b", BackUpVault, None),
@@ -3974,6 +4042,15 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::action("Show Waiting", ShowWaiting),
             MenuItem::action("Capture…", Capture),
             MenuItem::action("Back Up Vault", BackUpVault),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu {
+                name: "Appearance".into(),
+                items: vec![
+                    MenuItem::action(ThemeMode::System.label(), ThemeSystem),
+                    MenuItem::action(ThemeMode::Light.label(), ThemeLight),
+                    MenuItem::action(ThemeMode::Dark.label(), ThemeDark),
+                ],
+            }),
             MenuItem::separator(),
         ]);
     }
@@ -4097,7 +4174,8 @@ struct StartupErrorView {
 }
 
 impl Render for StartupErrorView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = ThemeMode::System.resolve(window.appearance());
         let message = self.error.message.clone();
         let recovery = self.error.recovery.clone();
         div()
@@ -4106,10 +4184,16 @@ impl Render for StartupErrorView {
             .flex_col()
             .gap_4()
             .p_8()
-            .bg(rgb(0x1e_1e_1e))
-            .text_color(rgb(0xe6_e6_e6))
-            .child(div().text_xl().child("Tally could not start"))
+            .bg(theme.background)
+            .text_color(theme.text)
+            .child(
+                div()
+                    .font_family(crate::ui::theme::SERIF)
+                    .text_size(px(28.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Tally could not start"),
+            )
             .child(div().text_lg().child(message))
-            .child(div().text_sm().text_color(rgb(0xb4_b4_b4)).child(recovery))
+            .child(div().text_sm().text_color(theme.muted).child(recovery))
     }
 }

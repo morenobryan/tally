@@ -4,12 +4,12 @@
 //! screen never reads the controller and never offers drag or drop; moving work
 //! stays in the Day view.
 
-use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*};
+use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*, px};
 use jiff::ToSpan as _;
 use jiff::civil::Weekday;
-use tally_core::{BlockKind, Flexibility, LocalDate};
+use tally_core::{BlockKind, LocalDate};
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, short_date};
 use crate::view_model::{CALENDAR_FOOTER_HINTS, CalendarDay, CalendarViewModel};
 
 /// Renders the calendar week.
@@ -18,33 +18,34 @@ pub(crate) fn calendar_screen(theme: Theme, calendar: &CalendarViewModel) -> imp
     let screen = div().flex().flex_col().size_full().child(
         div()
             .flex()
-            .items_baseline()
+            .items_end()
             .justify_between()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap(px(24.0))
+            .px(px(GUTTER))
+            .pt(px(4.0))
+            .pb(px(16.0))
             .child(
                 div()
                     .flex()
-                    .items_baseline()
-                    .gap_3()
-                    .child(div().text_xl().child("Calendar"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted)
-                            .child(format!("{} – {}", calendar.week_start, last)),
-                    ),
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(4.0))
+                    .child(label(
+                        theme,
+                        format!("{} – {}", short_date(calendar.week_start), short_date(last)),
+                    ))
+                    .child(screen_title(theme, "Calendar")),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child("read-only · move blocks in Day"),
-            ),
+            .child(meta(theme, "read-only · move blocks in Day")),
     );
-    let mut week = div().flex().flex_row().flex_1().min_h_0().gap_2().p_3();
+    let mut week = div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h_0()
+        .gap(px(10.0))
+        .px(px(GUTTER))
+        .pb(px(18.0));
     for (index, day) in calendar.days.iter().enumerate() {
         week = week.child(day_column(
             theme,
@@ -58,13 +59,13 @@ pub(crate) fn calendar_screen(theme: Theme, calendar: &CalendarViewModel) -> imp
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
+            .gap(px(18.0))
+            .px(px(GUTTER))
+            .py(px(10.0))
             .border_t_1()
             .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted)
+            .text_size(px(11.0))
+            .text_color(theme.faint)
             .children(CALENDAR_FOOTER_HINTS.map(str::to_owned)),
     )
 }
@@ -75,13 +76,6 @@ fn day_column(
     day_index: usize,
     selected: bool,
 ) -> impl IntoElement {
-    let border = if selected {
-        theme.accent
-    } else if day.is_today {
-        theme.priority_2
-    } else {
-        theme.border
-    };
     let column = div()
         .id(("calendar-day", day_index))
         .flex()
@@ -89,46 +83,67 @@ fn day_column(
         .flex_1()
         .min_w_0()
         .h_full()
-        .rounded_sm()
+        .rounded(px(8.0))
         .border_1()
-        .border_color(border)
+        .border_color(if selected { theme.accent } else { theme.border })
         .when(selected, |this| this.bg(theme.selected))
-        .when(!selected && day.is_today, |this| this.bg(theme.hover))
+        .when(!selected, |this| this.bg(theme.surface))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .px_2()
-                .py_2()
-                .border_b_1()
-                .border_color(theme.border)
+                .gap(px(3.0))
+                .px(px(12.0))
+                .pt(px(12.0))
+                .pb(px(10.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_sm().child(weekday_label(day.date)))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(theme.muted)
+                                .child(weekday_label(day.date).to_uppercase()),
+                        )
                         .when(day.is_today, |this| {
-                            this.child(div().text_sm().text_color(theme.priority_2).child("today"))
+                            this.child(div().size(px(5.0)).rounded_full().bg(theme.accent))
                         }),
                 )
-                .child(div().text_lg().child(format!(
-                    "{:02}-{:02}",
-                    day.date.month(),
-                    day.date.day()
-                ))),
+                .child(
+                    div()
+                        .font_family(crate::ui::theme::SERIF)
+                        .text_size(px(19.0))
+                        .text_color(if day.is_today {
+                            theme.text
+                        } else {
+                            theme.muted
+                        })
+                        .child(format!(
+                            "{} {}",
+                            month_label(day.date.month()),
+                            day.date.day()
+                        )),
+                ),
         );
     let mut bars = div()
         .id(("calendar-bars", day_index))
         .flex()
         .flex_col()
-        .gap_1()
-        .p_2()
+        .gap(px(4.0))
+        .px(px(8.0))
+        .pb(px(8.0))
         .flex_1()
         .overflow_y_scroll();
     if day.blocks.is_empty() {
-        bars = bars.child(div().text_sm().text_color(theme.muted).child("No blocks"));
+        bars = bars.child(
+            div()
+                .px(px(4.0))
+                .text_size(px(11.0))
+                .text_color(theme.faint)
+                .child("No blocks"),
+        );
     } else {
         for (bar_index, block) in day.blocks.iter().enumerate() {
             bars = bars.child(block_bar(theme, block, bar_index, day_index));
@@ -136,26 +151,26 @@ fn day_column(
     }
     column.child(bars).child(
         div()
-            .px_2()
-            .py_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .border_t_1()
             .border_color(theme.border)
-            .text_sm()
+            .text_size(px(10.0))
             .text_color(if day.open_count > 0 {
                 theme.text
             } else {
-                theme.muted
+                theme.faint
             })
-            .child(format!(
-                "{} open · {} {}",
-                day.open_count,
-                day.block_count,
-                if day.block_count == 1 {
-                    "block"
-                } else {
-                    "blocks"
-                }
-            )),
+            .child(div().child(format!("{} open", day.open_count)))
+            .child(
+                div()
+                    .text_color(theme.faint)
+                    .child(format!("{} blocks", day.block_count)),
+            ),
     )
 }
 
@@ -172,14 +187,14 @@ fn block_bar(
         ))
         .flex()
         .items_center()
-        .gap_1()
-        .rounded_sm()
+        .gap(px(6.0))
+        .rounded(px(4.0))
         .bg(theme.hover)
         .overflow_hidden()
         .child(
             div()
-                .w(gpui::px(3.0))
-                .h(gpui::px(18.0))
+                .w(px(2.0))
+                .h(px(16.0))
                 .bg(kind_color(theme, block.kind)),
         )
         .child(
@@ -187,15 +202,10 @@ fn block_bar(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .px_1()
-                .text_sm()
-                .child(format!(
-                    "{}–{} {}·{}",
-                    minutes(block.start_min),
-                    minutes(block.end_min),
-                    kind_letter(block.kind),
-                    flex_letter(block.flexibility),
-                )),
+                .pr(px(4.0))
+                .text_size(px(10.5))
+                .text_color(theme.muted)
+                .child(minutes(block.start_min)),
         )
 }
 
@@ -211,6 +221,23 @@ fn weekday_label(date: LocalDate) -> &'static str {
     }
 }
 
+const fn month_label(month: i8) -> &'static str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    }
+}
+
 fn minutes(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
@@ -219,21 +246,6 @@ const fn kind_color(theme: Theme, kind: BlockKind) -> Rgba {
     match kind {
         BlockKind::Deep => theme.accent,
         BlockKind::Reactive => theme.priority_2,
-        BlockKind::Admin => theme.priority_4,
-    }
-}
-
-const fn kind_letter(kind: BlockKind) -> &'static str {
-    match kind {
-        BlockKind::Deep => "D",
-        BlockKind::Reactive => "R",
-        BlockKind::Admin => "A",
-    }
-}
-
-const fn flex_letter(flexibility: Flexibility) -> &'static str {
-    match flexibility {
-        Flexibility::Committed => "C",
-        Flexibility::Flexible => "F",
+        BlockKind::Admin => theme.faint,
     }
 }
