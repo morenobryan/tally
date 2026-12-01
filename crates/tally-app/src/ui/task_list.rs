@@ -13,13 +13,14 @@ use gpui::{
     WindowControlArea, div, prelude::*, px, uniform_list,
 };
 use tally_core::{
-    Command, DomainError, LocalDate, ProjectId, TaskId, TaskSink, default_chase_date,
+    Command, DomainError, LocalDate, PersonId, Priority, ProjectId, TaskId, TaskSink,
+    default_chase_date,
 };
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::ui::day::day_screen;
-use crate::ui::details::{DetailsEditor, DetailsField, details_modal};
+use crate::ui::details::{DetailsAction, DetailsEditor, DetailsField, details_modal};
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
@@ -30,7 +31,7 @@ use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
     DayAction, DayKey, DelegatePickerKey, FocusKey, HeadingRow, ManagementAction,
-    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey,
+    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey, Picker,
     SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
     ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for, management_text,
     overview_key_for, route_triage_key, waiting_key_for,
@@ -558,6 +559,160 @@ impl TaskListView {
         }
     }
 
+    /// Opens the details project picker.
+    pub(crate) fn open_details_project_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.open_project_picker();
+        }
+        cx.notify();
+    }
+
+    /// Opens the details section picker, refusing without a project.
+    pub(crate) fn open_details_section_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut()
+            && let Err(message) = editor.open_section_picker()
+        {
+            editor.error = Some(message.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Opens the details person picker, refusing with no people.
+    pub(crate) fn open_details_person_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        let refused = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            self.details
+                .as_mut()
+                .and_then(|editor| editor.open_person_picker(controller).err())
+        };
+        if let Some(message) = refused
+            && let Some(editor) = self.details.as_mut()
+        {
+            editor.error = Some(message.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Sets the details draft's priority from a chip click.
+    fn set_details_priority(&mut self, priority: Priority, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.set_priority(priority);
+        }
+        cx.notify();
+    }
+
+    /// Chooses a picker row by index and confirms it.
+    fn choose_details_picker(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.set_picker_selected(index);
+        }
+        self.confirm_details_picker(cx);
+    }
+
+    /// Confirms the open details picker and runs the resulting action.
+    fn confirm_details_picker(&mut self, cx: &mut Context<'_, Self>) {
+        let action = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_mut() else {
+                return;
+            };
+            editor.confirm_picker(controller)
+        };
+        match action {
+            Some(DetailsAction::Changed) => cx.notify(),
+            Some(DetailsAction::Delegated(person)) => self.delegate_details(person, cx),
+            None => {}
+        }
+    }
+
+    /// Moves the open details picker's highlight by `delta`.
+    fn move_details_picker(&mut self, delta: isize, cx: &mut Context<'_, Self>) {
+        {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_mut() else {
+                return;
+            };
+            editor.move_picker(controller, delta);
+        }
+        cx.notify();
+    }
+
+    /// Removes the last grapheme from the open details picker's filter.
+    fn details_picker_backspace(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.picker_backspace();
+        }
+        cx.notify();
+    }
+
+    /// Appends a printable character to the open details picker's filter.
+    fn details_picker_char(&mut self, ch: char, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.picker_char(ch);
+        }
+        cx.notify();
+    }
+
+    /// Delegates the details task to `person`, saving the draft first.
+    ///
+    /// The draft's `EditTask` (when changed) runs before `Delegate`; a refused
+    /// edit keeps the modal open with the error and never delegates.
+    fn delegate_details(&mut self, person: PersonId, cx: &mut Context<'_, Self>) {
+        let commands = {
+            let app = self.app.read(cx);
+            let Some(controller) = app.controller.as_ref() else {
+                return;
+            };
+            let Some(editor) = self.details.as_ref() else {
+                return;
+            };
+            editor.person_commands(person, controller.today(), editor.task())
+        };
+        let commands = match commands {
+            Ok(commands) => commands,
+            Err(message) => {
+                self.set_details_error(cx, message);
+                return;
+            }
+        };
+
+        let result = self.app.update(cx, |app, _| {
+            let Some(controller) = app.controller.as_mut() else {
+                return Err("Tally is quitting".to_owned());
+            };
+            for command in commands {
+                controller.dispatch(command).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.details = None;
+                self.app.update(cx, |app, _| {
+                    app.refresh_rows();
+                    app.refresh_waiting();
+                });
+                self.notice = None;
+                self.reveal_selection(cx);
+                cx.notify();
+            }
+            Err(message) => self.set_details_error(cx, message),
+        }
+    }
+
     /// Routes one key to the open details modal.
     #[allow(
         clippy::too_many_lines,
@@ -809,6 +964,20 @@ impl TaskListView {
         self.details
             .as_ref()
             .map_or(&self.composer, DetailsEditor::notes_state)
+    }
+
+    /// Borrows the details due date's state for the shared field element.
+    pub(crate) fn details_due_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::due_state)
+    }
+
+    /// Borrows the details deadline's state for the shared field element.
+    pub(crate) fn details_deadline_state(&self) -> &TextFieldState {
+        self.details
+            .as_ref()
+            .map_or(&self.composer, DetailsEditor::deadline_state)
     }
 
     /// Focuses the inline composer and keeps the list's focus handle.

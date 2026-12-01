@@ -1751,21 +1751,21 @@ pub(crate) enum Picker {
 }
 
 impl Picker {
-    const fn project() -> Self {
+    pub(crate) const fn project() -> Self {
         Self::Project {
             query: String::new(),
             selected: 0,
         }
     }
 
-    const fn section() -> Self {
+    pub(crate) const fn section() -> Self {
         Self::Section {
             query: String::new(),
             selected: 0,
         }
     }
 
-    const fn person() -> Self {
+    pub(crate) const fn person() -> Self {
         Self::Person {
             query: String::new(),
             selected: 0,
@@ -1792,7 +1792,7 @@ impl Picker {
         }
     }
 
-    const fn set_selected(&mut self, index: usize) {
+    pub(crate) const fn set_selected(&mut self, index: usize) {
         match self {
             Self::Project { selected, .. }
             | Self::Section { selected, .. }
@@ -1802,7 +1802,7 @@ impl Picker {
         }
     }
 
-    fn push_char(&mut self, ch: char) {
+    pub(crate) fn push_char(&mut self, ch: char) {
         match self {
             Self::Project { query, selected }
             | Self::Section { query, selected }
@@ -1813,7 +1813,7 @@ impl Picker {
         }
     }
 
-    fn backspace(&mut self) {
+    pub(crate) fn backspace(&mut self) {
         match self {
             Self::Project { query, selected }
             | Self::Section { query, selected }
@@ -4438,7 +4438,7 @@ const fn flexibility_label(flexibility: Flexibility) -> &'static str {
 
 /// Returns non-archived projects whose names contain `query`, folded with
 /// Unicode lowercase and sorted by name.
-fn filtered_projects<'a, S: TaskSink>(
+pub(crate) fn filtered_projects<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     query: &str,
 ) -> Vec<&'a Project> {
@@ -4459,7 +4459,7 @@ fn filtered_projects<'a, S: TaskSink>(
 
 /// Returns sections of `project` whose names contain `query`, folded with
 /// Unicode lowercase and ordered by their position in the project.
-fn filtered_sections<'a, S: TaskSink>(
+pub(crate) fn filtered_sections<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     project: ProjectId,
     query: &str,
@@ -4483,7 +4483,7 @@ fn filtered_sections<'a, S: TaskSink>(
 
 /// Returns people whose names contain `query`, folded with Unicode lowercase
 /// and sorted by name.
-fn filtered_persons<'a, S: TaskSink>(
+pub(crate) fn filtered_persons<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     query: &str,
 ) -> Vec<&'a Person> {

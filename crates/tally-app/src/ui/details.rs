@@ -1,5 +1,6 @@
-//! The task-details modal: the editable title and notes fields, their focus,
-//! and the save/cancel surface the list view drives.
+//! The task-details modal: the editable title, notes, due, deadline, project,
+//! section, person, and priority, and the save/cancel surface the list view
+//! drives.
 //!
 //! Editing decisions live on [`DetailsEditor`]; the view model behind the
 //! modal is [`DetailsDraft`](crate::details::DetailsDraft), which owns the
@@ -8,8 +9,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Entity, IntoElement, ParentElement, Pixels, Styled, div, point, prelude::*, px, rgba};
-use tally_core::Task;
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div,
+    point, prelude::*, px, rgba,
+};
+use tally_core::{
+    Command, Controller, LocalDate, Person, PersonId, Priority, Project, ProjectId, Section,
+    SectionId, State, Task, TaskSink, default_chase_date,
+};
 
 use crate::details::DetailsDraft;
 use crate::ui::controls::{primary_button, quiet_button};
@@ -18,6 +25,7 @@ use crate::ui::text_field::{
     TextArea, TextAreaLayout, TextField, TextFieldState, text_area_index_at, text_area_position_for,
 };
 use crate::ui::theme::{Theme, label, section_title};
+use crate::view_model::{Picker, filtered_persons, filtered_projects, filtered_sections, priority_label};
 
 /// Which field of the editor currently owns the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +34,19 @@ pub(crate) enum DetailsField {
     Title,
     /// The multiline notes.
     Notes,
+    /// The single-line soft due date.
+    Due,
+    /// The single-line hard deadline.
+    Deadline,
+}
+
+/// What confirming an open picker asks the view to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailsAction {
+    /// The draft changed; the view repaints.
+    Changed,
+    /// Delegate to this person; the view runs the person commands.
+    Delegated(PersonId),
 }
 
 /// The editor state behind the details modal.
@@ -35,6 +56,16 @@ pub(crate) struct DetailsEditor {
     task: Task,
     title: TextFieldState,
     notes: TextFieldState,
+    due: TextFieldState,
+    deadline: TextFieldState,
+    /// The chosen project, or `None` for no project.
+    project: Option<ProjectId>,
+    /// The chosen section within `project`, or `None` for no section.
+    section: Option<SectionId>,
+    /// The chosen priority.
+    priority: Priority,
+    /// Open project, section, or person picker.
+    picker: Option<Picker>,
     /// The field currently receiving keys.
     pub(crate) focus: DetailsField,
     /// The inline save error, shown until the next edit.
@@ -47,7 +78,7 @@ pub(crate) struct DetailsEditor {
 
 impl DetailsEditor {
     /// Builds an editor from a task, selecting the whole title so typing
-    /// replaces it and leaving the notes caret at the end.
+    /// replaces it and leaving the other carets at the end.
     pub(crate) fn from_task(task: &Task) -> Self {
         let mut title = TextFieldState::default();
         title.text.clone_from(&task.title);
@@ -55,10 +86,22 @@ impl DetailsEditor {
         let mut notes = TextFieldState::default();
         notes.text = task.notes.clone().unwrap_or_default();
         notes.move_to_end();
+        let mut due = TextFieldState::default();
+        due.text = format_date(task.due_on);
+        due.move_to_end();
+        let mut deadline = TextFieldState::default();
+        deadline.text = format_date(task.deadline_on);
+        deadline.move_to_end();
         Self {
             task: task.clone(),
             title,
             notes,
+            due,
+            deadline,
+            project: task.project_id,
+            section: task.section_id,
+            priority: task.priority,
+            picker: None,
             focus: DetailsField::Title,
             error: None,
             notes_scroll: px(0.0),
@@ -66,12 +109,16 @@ impl DetailsEditor {
         }
     }
 
-    /// Builds the draft to save, copying the editor's text over the unchanged
-    /// project, section, priority, and dates from the task.
+    /// Builds the draft to save, copying the editor's fields over the task.
     pub(crate) fn draft(&self) -> DetailsDraft {
         let mut draft = DetailsDraft::from_task(&self.task);
         draft.title.clone_from(&self.title.text);
         draft.notes.clone_from(&self.notes.text);
+        draft.due.clone_from(&self.due.text);
+        draft.deadline.clone_from(&self.deadline.text);
+        draft.project = self.project;
+        draft.section = self.section;
+        draft.priority = self.priority;
         draft
     }
 
@@ -85,6 +132,8 @@ impl DetailsEditor {
         match self.focus {
             DetailsField::Title => &self.title,
             DetailsField::Notes => &self.notes,
+            DetailsField::Due => &self.due,
+            DetailsField::Deadline => &self.deadline,
         }
     }
 
@@ -93,6 +142,8 @@ impl DetailsEditor {
         match self.focus {
             DetailsField::Title => &mut self.title,
             DetailsField::Notes => &mut self.notes,
+            DetailsField::Due => &mut self.due,
+            DetailsField::Deadline => &mut self.deadline,
         }
     }
 
@@ -104,6 +155,16 @@ impl DetailsEditor {
     /// Borrows the notes field's state, for the shared element.
     pub(crate) const fn notes_state(&self) -> &TextFieldState {
         &self.notes
+    }
+
+    /// Borrows the due field's state, for the shared element.
+    pub(crate) const fn due_state(&self) -> &TextFieldState {
+        &self.due
+    }
+
+    /// Borrows the deadline field's state, for the shared element.
+    pub(crate) const fn deadline_state(&self) -> &TextFieldState {
+        &self.deadline
     }
 
     /// Clones the notes layout handle shared with the [`TextArea`].
@@ -121,11 +182,33 @@ impl DetailsEditor {
         self.active_state().marked.is_none()
     }
 
-    /// Applies Enter: it leaves the title for the notes, or inserts a newline.
+    /// The field after `focus` in the Tab cycle: Title → Notes → Due → Deadline.
+    pub(crate) const fn next_field(&self) -> DetailsField {
+        match self.focus {
+            DetailsField::Title => DetailsField::Notes,
+            DetailsField::Notes => DetailsField::Due,
+            DetailsField::Due => DetailsField::Deadline,
+            DetailsField::Deadline => DetailsField::Title,
+        }
+    }
+
+    /// The field before `focus` in the Tab cycle.
+    pub(crate) const fn prev_field(&self) -> DetailsField {
+        match self.focus {
+            DetailsField::Title => DetailsField::Deadline,
+            DetailsField::Notes => DetailsField::Title,
+            DetailsField::Due => DetailsField::Notes,
+            DetailsField::Deadline => DetailsField::Due,
+        }
+    }
+
+    /// Applies Enter: single-line fields move on; notes inserts a newline.
     pub(crate) fn enter(&mut self) {
         match self.focus {
             DetailsField::Title => self.focus = DetailsField::Notes,
             DetailsField::Notes => self.notes.replace_committed_multiline(None, "\n"),
+            DetailsField::Due => self.focus = DetailsField::Deadline,
+            DetailsField::Deadline => self.focus = DetailsField::Due,
         }
     }
 
@@ -162,20 +245,234 @@ impl DetailsEditor {
             self.notes_scroll = px(0.0);
         }
     }
+
+    /// Opens `picker`, replacing any picker already open.
+    pub(crate) fn open_picker(&mut self, picker: Picker) {
+        self.picker = Some(picker);
+    }
+
+    /// Opens the project picker.
+    pub(crate) fn open_project_picker(&mut self) {
+        self.picker = Some(Picker::project());
+    }
+
+    /// Opens the section picker, or reports that a project is needed first.
+    pub(crate) fn open_section_picker(&mut self) -> Result<(), &'static str> {
+        if self.project.is_none() {
+            return Err("pick a project first");
+        }
+        self.picker = Some(Picker::section());
+        Ok(())
+    }
+
+    /// Opens the person picker, or reports that someone must be added first.
+    pub(crate) fn open_person_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Result<(), &'static str> {
+        if controller.persons().is_empty() {
+            return Err("add someone in People");
+        }
+        self.picker = Some(Picker::person());
+        Ok(())
+    }
+
+    /// Closes the open picker without changing the draft.
+    pub(crate) fn close_picker(&mut self) {
+        self.picker = None;
+    }
+
+    /// Borrows the open picker, if any.
+    pub(crate) fn picker(&self) -> Option<&Picker> {
+        self.picker.as_ref()
+    }
+
+    /// Sets the open picker's highlighted row.
+    pub(crate) fn set_picker_selected(&mut self, index: usize) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_selected(index);
+        }
+    }
+
+    /// Appends a printable character to the open picker's filter.
+    pub(crate) fn picker_char(&mut self, ch: char) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.push_char(ch);
+        }
+    }
+
+    /// Removes the last grapheme from the open picker's filter.
+    pub(crate) fn picker_backspace(&mut self) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.backspace();
+        }
+    }
+
+    /// Moves the open picker's highlight by `delta`, clamped to its rows.
+    pub(crate) fn move_picker<S: TaskSink>(&mut self, controller: &Controller<S>, delta: isize) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let last = self.picker_row_count(controller).saturating_sub(1);
+        let selected = picker.selected().saturating_add_signed(delta).min(last);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_selected(selected);
+        }
+    }
+
+    /// Confirms the open picker, mutating only the draft. It never dispatches.
+    ///
+    /// Project and section pickers update their field (clearing the section
+    /// when the project changes) and return [`DetailsAction::Changed`]. The
+    /// person picker returns [`DetailsAction::Delegated`] for the view to run
+    /// the person commands.
+    pub(crate) fn confirm_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Option<DetailsAction> {
+        let picker = self.picker.clone()?;
+        match picker {
+            Picker::Project { query, selected } => {
+                let chosen = if selected == 0 {
+                    None
+                } else {
+                    filtered_projects(controller, &query)
+                        .get(selected - 1)
+                        .map(|project| project.id)
+                };
+                if chosen != self.project {
+                    self.section = None;
+                }
+                self.project = chosen;
+                self.picker = None;
+                Some(DetailsAction::Changed)
+            }
+            Picker::Section { query, selected } => {
+                let chosen = if selected == 0 {
+                    None
+                } else {
+                    self.project.and_then(|project| {
+                        filtered_sections(controller, project, &query)
+                            .get(selected - 1)
+                            .map(|section| section.id)
+                    })
+                };
+                self.section = chosen;
+                self.picker = None;
+                Some(DetailsAction::Changed)
+            }
+            Picker::Person { query, selected } => {
+                let person = filtered_persons(controller, &query)
+                    .get(selected)
+                    .map(|person| person.id)?;
+                self.picker = None;
+                Some(DetailsAction::Delegated(person))
+            }
+        }
+    }
+
+    /// Builds the commands a person choice must run, in order.
+    ///
+    /// When the draft is unchanged this is only the [`Command::Delegate`];
+    /// otherwise the draft is validated and saved as [`Command::EditTask`]
+    /// first, so the delegation is never folded into the edit. An invalid
+    /// draft returns the domain message and no commands.
+    pub(crate) fn person_commands(
+        &self,
+        person: PersonId,
+        today: LocalDate,
+        task: &Task,
+    ) -> Result<Vec<Command>, String> {
+        let delegate = Command::Delegate {
+            id: task.id,
+            person,
+            chase_on: None,
+        };
+        let draft = self.draft();
+        if draft.is_unchanged(task) {
+            return Ok(vec![delegate]);
+        }
+        let edit = draft.command(today)?;
+        Ok(vec![edit, delegate])
+    }
+
+    /// Borrows the task being edited, for the person flow and the Waiting name.
+    pub(crate) fn task(&self) -> &Task {
+        &self.task
+    }
+
+    /// Sets the priority chip's value.
+    pub(crate) fn set_priority(&mut self, priority: Priority) {
+        self.priority = priority;
+    }
+
+    /// Returns the projects matching the open project picker.
+    pub(crate) fn project_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Project> {
+        match &self.picker {
+            Some(Picker::Project { query, .. }) => filtered_projects(controller, query),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Returns the sections matching the open section picker.
+    pub(crate) fn section_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Section> {
+        match (&self.picker, self.project) {
+            (Some(Picker::Section { query, .. }), Some(project)) => {
+                filtered_sections(controller, project, query)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Returns the people matching the open person picker.
+    pub(crate) fn person_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Person> {
+        match &self.picker {
+            Some(Picker::Person { query, .. }) => filtered_persons(controller, query),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The number of rows the open picker shows, including the leading
+    /// "No project"/"No section" row for those pickers.
+    fn picker_row_count<S: TaskSink>(&self, controller: &Controller<S>) -> usize {
+        match self.picker.as_ref() {
+            Some(Picker::Project { query, .. }) => 1 + filtered_projects(controller, query).len(),
+            Some(Picker::Section { query, .. }) => match self.project {
+                Some(project) => 1 + filtered_sections(controller, project, query).len(),
+                None => 1,
+            },
+            Some(Picker::Person { query, .. }) => filtered_persons(controller, query).len(),
+            None => 0,
+        }
+    }
 }
 
 /// Renders the dimmed overlay, the panel, and the Cancel/Save buttons.
-pub(crate) fn details_modal(
+pub(crate) fn details_modal<S: TaskSink>(
     theme: Theme,
     editor: &DetailsEditor,
+    controller: &Controller<S>,
     line_height: Pixels,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
     let title_active = editor.focus == DetailsField::Title;
     let notes_active = editor.focus == DetailsField::Notes;
+    let due_active = editor.focus == DetailsField::Due;
+    let deadline_active = editor.focus == DetailsField::Deadline;
     let error = editor.error.clone();
     let save = entity.clone();
     let cancel = entity.clone();
+    let project_entity = entity.clone();
+    let section_entity = entity.clone();
 
     overlay().child(
         div()
@@ -192,50 +489,85 @@ pub(crate) fn details_modal(
             .text_color(theme.text)
             .child(section_title(theme, "Task details"))
             .child(label(theme, "Title"))
-            .child(
-                div()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(if title_active {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .bg(theme.background)
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .child(TextField {
-                        view: entity.clone(),
-                        placeholder: "Task title".into(),
-                        theme,
-                        state: TaskListView::details_title_state,
-                        active: title_active,
-                    }),
-            )
+            .child(field_box(theme, title_active).child(TextField {
+                view: entity.clone(),
+                placeholder: "Task title".into(),
+                theme,
+                state: TaskListView::details_title_state,
+                active: title_active,
+            }))
             .child(label(theme, "Notes"))
+            .child(field_box(theme, notes_active).child(TextArea {
+                view: entity.clone(),
+                placeholder: "Notes".into(),
+                theme,
+                state: TaskListView::details_notes_state,
+                active: notes_active,
+                height: line_height * 5.0,
+                scroll: editor.notes_scroll(),
+                layout: editor.notes_layout(),
+            }))
             .child(
                 div()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(if notes_active {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .bg(theme.background)
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .child(TextArea {
-                        view: entity.clone(),
-                        placeholder: "Notes".into(),
-                        theme,
-                        state: TaskListView::details_notes_state,
-                        active: notes_active,
-                        height: line_height * 5.0,
-                        scroll: editor.notes_scroll(),
-                        layout: editor.notes_layout(),
-                    }),
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap(px(6.0))
+                            .child(label(theme, "Due"))
+                            .child(field_box(theme, due_active).child(TextField {
+                                view: entity.clone(),
+                                placeholder: "due…".into(),
+                                theme,
+                                state: TaskListView::details_due_state,
+                                active: due_active,
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap(px(6.0))
+                            .child(label(theme, "Deadline"))
+                            .child(field_box(theme, deadline_active).child(TextField {
+                                view: entity.clone(),
+                                placeholder: "by…".into(),
+                                theme,
+                                state: TaskListView::details_deadline_state,
+                                active: deadline_active,
+                            })),
+                    ),
             )
+            .child(label(theme, "Project"))
+            .child(metadata_button(
+                theme,
+                "details-project",
+                project_label(editor, controller),
+                move |cx| {
+                    project_entity.update(cx, TaskListView::open_details_project_picker);
+                },
+            ))
+            .child(label(theme, "Section"))
+            .child(metadata_button(
+                theme,
+                "details-section",
+                section_label(editor, controller),
+                move |cx| {
+                    section_entity.update(cx, TaskListView::open_details_section_picker);
+                },
+            ))
+            .child(label(theme, "Person"))
+            .child(person_control(theme, editor, controller, entity))
+            .child(label(theme, "Priority"))
+            .child(priority_chips(theme, editor, entity))
+            .when_some(editor.picker.as_ref(), |this, _| {
+                this.child(picker_panel(theme, editor, controller, entity))
+            })
             .when_some(error.as_deref(), |this, message| {
                 this.child(error_banner(theme, message))
             })
@@ -253,6 +585,271 @@ pub(crate) fn details_modal(
                     })),
             ),
     )
+}
+
+/// The bordered box a single-line field or text area sits inside.
+fn field_box(theme: Theme, active: bool) -> gpui::Div {
+    div()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(if active { theme.accent } else { theme.border })
+        .bg(theme.background)
+        .px(px(10.0))
+        .py(px(7.0))
+}
+
+/// A clickable metadata button whose label is resolved from the controller.
+fn metadata_button(
+    theme: Theme,
+    id: &'static str,
+    text: String,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .px(px(10.0))
+        .py(px(7.0))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .hover(move |this| this.bg(theme.hover))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
+        .child(text)
+}
+
+/// The current project name, or `No project`.
+fn project_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>) -> String {
+    editor
+        .project
+        .and_then(|id| controller.projects().into_iter().find(|p| p.id == id))
+        .map_or_else(|| "No project".to_owned(), |project| project.name.clone())
+}
+
+/// The current section name, or `No section`.
+fn section_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>) -> String {
+    editor
+        .section
+        .and_then(|id| controller.sections().into_iter().find(|s| s.id == id))
+        .map_or_else(|| "No section".to_owned(), |section| section.name.clone())
+}
+
+/// The Person control: a button for Inbox/Active, read-only for the rest.
+fn person_control<S: TaskSink>(
+    theme: Theme,
+    editor: &DetailsEditor,
+    controller: &Controller<S>,
+    entity: &Entity<TaskListView>,
+) -> AnyElement {
+    let assignee = editor
+        .task
+        .assignee_id
+        .and_then(|id| controller.persons().into_iter().find(|p| p.id == id))
+        .map(|person| person.name.clone());
+    match editor.task.state {
+        State::Inbox | State::Active => {
+            let entity = entity.clone();
+            metadata_button(
+                theme,
+                "details-person",
+                assignee.unwrap_or_else(|| "Delegate…".to_owned()),
+                move |cx| {
+                    entity.update(cx, TaskListView::open_details_person_picker);
+                },
+            )
+            .into_any_element()
+        }
+        State::Waiting | State::Done | State::Dropped => div()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .px(px(10.0))
+            .py(px(7.0))
+            .text_size(px(12.5))
+            .text_color(theme.muted)
+            .child(assignee.unwrap_or_else(|| "—".to_owned()))
+            .into_any_element(),
+    }
+}
+
+/// The four priority chips; the active one is filled.
+fn priority_chips(
+    theme: Theme,
+    editor: &DetailsEditor,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let priorities = [
+        Priority::P1,
+        Priority::P2,
+        Priority::P3,
+        Priority::P4,
+    ];
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(8.0))
+        .children(
+            priorities
+                .into_iter()
+                .map(|priority| priority_chip(theme, editor, priority, entity)),
+        )
+}
+
+/// One priority chip, filled when it is the draft's priority.
+fn priority_chip(
+    theme: Theme,
+    editor: &DetailsEditor,
+    priority: Priority,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let active = editor.priority == priority;
+    let label = priority_label(priority);
+    let entity = entity.clone();
+    div()
+        .id(("details-priority", label))
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(11.5))
+        .cursor_pointer()
+        .when(active, |this| {
+            this.bg(theme.priority(label)).text_color(theme.background)
+        })
+        .when(!active, |this| {
+            this.bg(theme.background)
+                .text_color(theme.muted)
+                .hover(move |this| this.bg(theme.hover))
+        })
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.set_details_priority(priority, cx));
+        })
+        .child(label)
+}
+
+/// The small filter picker panel rendered inside the modal.
+fn picker_panel<S: TaskSink>(
+    theme: Theme,
+    editor: &DetailsEditor,
+    controller: &Controller<S>,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let picker = editor
+        .picker
+        .as_ref()
+        .expect("picker_panel is rendered only while a picker is open");
+    let selected = picker.selected();
+
+    let (kind, labels): (&str, Vec<String>) = match picker {
+        Picker::Project { .. } => {
+            let mut labels = vec!["No project".to_owned()];
+            labels.extend(
+                editor
+                    .project_matches(controller)
+                    .into_iter()
+                    .map(|project| project.name.clone()),
+            );
+            ("Project", labels)
+        }
+        Picker::Section { .. } => {
+            let mut labels = vec!["No section".to_owned()];
+            labels.extend(
+                editor
+                    .section_matches(controller)
+                    .into_iter()
+                    .map(|section| section.name.clone()),
+            );
+            ("Section", labels)
+        }
+        Picker::Person { .. } => (
+            "Person",
+            editor
+                .person_matches(controller)
+                .into_iter()
+                .map(|person| person.name.clone())
+                .collect(),
+        ),
+    };
+
+    let title = match picker {
+        Picker::Person { .. } => {
+            let chase_on = default_chase_date(controller.today());
+            format!("Person: {} · chase {chase_on}", picker.query())
+        }
+        Picker::Project { .. } | Picker::Section { .. } => {
+            format!("{kind}: {}", picker.query())
+        }
+    };
+
+    let window_start = selected
+        .saturating_sub(4)
+        .min(labels.len().saturating_sub(8));
+    let mut rows: Vec<AnyElement> = labels
+        .iter()
+        .enumerate()
+        .skip(window_start)
+        .take(8)
+        .map(|(index, label)| {
+            picker_row(theme, label, index, index == selected, entity).into_any_element()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .px(px(22.0))
+                .py(px(6.0))
+                .text_size(px(12.0))
+                .text_color(theme.muted)
+                .child("No matches.")
+                .into_any_element(),
+        );
+    }
+    div()
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.panel)
+        .py(px(8.0))
+        .child(
+            div()
+                .px(px(22.0))
+                .py(px(4.0))
+                .text_size(px(11.0))
+                .text_color(theme.muted)
+                .child(title),
+        )
+        .children(rows)
+}
+
+/// One row of the modal's picker panel.
+fn picker_row(
+    theme: Theme,
+    label: &str,
+    index: usize,
+    selected: bool,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let entity = entity.clone();
+    div()
+        .id(("details-picker-row", index))
+        .mx(px(8.0))
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .when(selected, |this| this.bg(theme.selected))
+        .when(!selected, |this| this.hover(move |this| this.bg(theme.hover)))
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.choose_details_picker(index, cx));
+        })
+        .child(label.to_owned())
+}
+
+/// Formats an optional date as its ISO string, or empty when unset.
+fn format_date(date: Option<LocalDate>) -> String {
+    date.map_or_else(String::new, |date| date.to_string())
 }
 
 fn overlay() -> gpui::Div {
@@ -282,7 +879,65 @@ fn error_banner(theme: Theme, message: &str) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tally_core::test_support::ts;
+    use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts};
+    use tally_core::{Change, Command, Controller, LocalDate, PersonId, ProjectId, SectionId};
+
+    const TODAY: LocalDate = date(2026, 12, 1);
+
+    /// Builds a controller with two projects, a section in the first, and one
+    /// person, returning the ids for the picker and person tests.
+    fn seeded() -> (
+        Controller<MemSink>,
+        ProjectId,
+        ProjectId,
+        SectionId,
+        PersonId,
+    ) {
+        let mut controller = controller_with(Vec::new(), FixedClock::at(TODAY));
+        let Change::ProjectCreated(alpha) = controller
+            .dispatch(Command::CreateProject {
+                name: "Alpha".into(),
+            })
+            .expect("project creates")
+        else {
+            unreachable!("CreateProject returns ProjectCreated");
+        };
+        let Change::ProjectCreated(beta) = controller
+            .dispatch(Command::CreateProject {
+                name: "Beta".into(),
+            })
+            .expect("project creates")
+        else {
+            unreachable!("CreateProject returns ProjectCreated");
+        };
+        let Change::SectionCreated(section) = controller
+            .dispatch(Command::CreateSection {
+                project: alpha,
+                name: "A1".into(),
+            })
+            .expect("section creates")
+        else {
+            unreachable!("CreateSection returns SectionCreated");
+        };
+        let Change::PersonCreated(person) = controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .expect("person creates")
+        else {
+            unreachable!("CreatePerson returns PersonCreated");
+        };
+        (controller, alpha, beta, section, person)
+    }
+
+    /// A task filed into `project` and `section`, for the picker tests.
+    fn filed_task(project: ProjectId, section: SectionId) -> Task {
+        let mut task = Task::new("draft", ts(1)).expect("valid title");
+        task.project_id = Some(project);
+        task.section_id = Some(section);
+        task
+    }
 
     #[test]
     fn editor_starts_on_the_title_with_all_text_selected() {
@@ -301,5 +956,108 @@ mod tests {
         assert!(!editor.can_save());
         editor.title.replace_committed(None, "日本");
         assert!(editor.can_save());
+    }
+
+    #[test]
+    fn project_picker_clears_the_section_when_the_project_changes() {
+        let (controller, alpha, beta, section, _person) = seeded();
+        let task = filed_task(alpha, section);
+        let mut editor = DetailsEditor::from_task(&task);
+
+        editor.open_picker(Picker::project());
+        // Rows: 0 "No project", 1 "Alpha", 2 "Beta".
+        editor.set_picker_selected(2);
+        assert_eq!(
+            editor.confirm_picker(&controller),
+            Some(DetailsAction::Changed)
+        );
+        assert_eq!(editor.project, Some(beta));
+        assert!(editor.section.is_none());
+        assert!(editor.picker.is_none());
+    }
+
+    #[test]
+    fn project_picker_has_a_no_project_row_and_section_has_no_section() {
+        let (controller, alpha, _beta, section, _person) = seeded();
+        let task = filed_task(alpha, section);
+
+        // The project picker's row 0 is "No project"; choosing it clears the
+        // project and, because the project changed, the section too.
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_picker(Picker::project());
+        editor.set_picker_selected(0);
+        assert_eq!(
+            editor.confirm_picker(&controller),
+            Some(DetailsAction::Changed)
+        );
+        assert!(editor.project.is_none());
+        assert!(editor.section.is_none());
+
+        // The section picker's row 0 is "No section"; choosing it clears only
+        // the section, leaving the project in place.
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_picker(Picker::section());
+        editor.set_picker_selected(0);
+        assert_eq!(
+            editor.confirm_picker(&controller),
+            Some(DetailsAction::Changed)
+        );
+        assert_eq!(editor.project, Some(alpha));
+        assert!(editor.section.is_none());
+    }
+
+    #[test]
+    fn person_choice_saves_the_draft_before_delegating() {
+        let (controller, _alpha, _beta, _section, person) = seeded();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.title.replace_committed(None, "new");
+
+        let commands = editor
+            .person_commands(person, TODAY, &task)
+            .expect("the retitled draft is valid");
+        assert_eq!(commands.len(), 2);
+
+        let Command::EditTask { title, .. } = &commands[0] else {
+            panic!("the first command should save the draft");
+        };
+        assert_eq!(title, "new");
+        assert_eq!(
+            commands[1],
+            Command::Delegate {
+                id: task.id,
+                person,
+                chase_on: None,
+            }
+        );
+    }
+
+    #[test]
+    fn person_choice_skips_the_edit_when_the_draft_is_unchanged() {
+        let (controller, _alpha, _beta, _section, person) = seeded();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let editor = DetailsEditor::from_task(&task);
+
+        let commands = editor
+            .person_commands(person, TODAY, &task)
+            .expect("the unchanged draft is valid");
+        assert_eq!(
+            commands,
+            vec![Command::Delegate {
+                id: task.id,
+                person,
+                chase_on: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn person_choice_stops_before_delegating_when_the_draft_is_invalid() {
+        let (controller, _alpha, _beta, _section, person) = seeded();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.title.replace_committed(None, "");
+
+        assert!(editor.person_commands(person, TODAY, &task).is_err());
     }
 }
