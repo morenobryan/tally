@@ -18,7 +18,7 @@
 pub mod protocol;
 
 use std::fmt;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use tally_store::{KeyProvider, StoreError, TaskStore, resolve_key};
@@ -69,10 +69,7 @@ pub fn database_path() -> Result<PathBuf, StartupError> {
 /// Returns the vault path inside `home`.
 #[must_use]
 pub fn database_path_in(home: &Path) -> PathBuf {
-    home.join("Library")
-        .join("Application Support")
-        .join("Tally")
-        .join("tally.db")
+    tally_platform::vault_path(home)
 }
 
 /// Opens the vault read-only, resolving its key through `provider`.
@@ -91,32 +88,89 @@ pub fn open_vault(path: &Path, provider: &dyn KeyProvider) -> Result<TaskStore, 
             "Launch Tally once so it creates the vault, then try again.",
         ));
     }
-    let key = resolve_key(provider, true).map_err(|error| store_error(path, &error))?;
+    // Never qualify for first-run provisioning: only a brand-new file plus a
+    // missing key may create anything, and that path is closed here.
+    let db_exists = true;
+    let key = resolve_key(provider, db_exists).map_err(|error| store_error(path, &error))?;
     TaskStore::open_readonly(path, &key).map_err(|error| store_error(path, &error))
 }
 
 /// Serves newline-delimited JSON-RPC until `reader` ends.
 ///
-/// One response line is written and flushed per request. Malformed requests are
-/// answered with `-32700` and the loop continues.
+/// Lines are read as bytes: a line that is not UTF-8, is over
+/// [`MAX_LINE_BYTES`], or is malformed JSON is answered with `-32700` and the
+/// loop continues. Only the end of input or a closed output ends the loop.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when reading a line or writing or flushing a response
-/// fails. A bad request is not an error.
-pub fn run<R: BufRead, W: Write>(reader: R, writer: W, store: &TaskStore) -> std::io::Result<()> {
-    let mut writer = writer;
-    for line in reader.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
+/// Returns an I/O error when reading or writing fails for a reason other than
+/// the client closing its end of the pipe.
+pub fn run<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    store: &TaskStore,
+) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut reader)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if line.len() > MAX_LINE_BYTES {
+            skip_line(&mut reader)?;
+            if !write_line(&mut writer, &protocol::parse_error())? {
+                return Ok(());
+            }
             continue;
         }
-        if let Some(response) = protocol::handle_line(&line, store) {
-            writeln!(writer, "{response}")?;
-            writer.flush()?;
+        let Ok(text) = std::str::from_utf8(&line) else {
+            if !write_line(&mut writer, &protocol::parse_error())? {
+                return Ok(());
+            }
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = protocol::handle_line(text, store)
+            && !write_line(&mut writer, &response)?
+        {
+            return Ok(());
         }
     }
-    Ok(())
+}
+
+/// Longest request line the server will buffer. A longer line is refused with
+/// `-32700` and discarded, so a client cannot exhaust memory.
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Discards the rest of an over-long line without buffering it.
+fn skip_line<R: BufRead>(reader: &mut R) -> std::io::Result<()> {
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let consumed = newline.map_or(available.len(), |position| position + 1);
+        reader.consume(consumed);
+        if newline.is_some() {
+            return Ok(());
+        }
+    }
+}
+
+/// Writes and flushes one response. Returns `false` when the client closed the
+/// pipe, which ends the loop cleanly.
+fn write_line<W: Write>(writer: &mut W, line: &str) -> std::io::Result<bool> {
+    match writeln!(writer, "{line}").and_then(|()| writer.flush()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Turns a store failure into a message and a recovery hint.
@@ -145,11 +199,32 @@ fn store_error(path: &Path, error: &StoreError) -> StartupError {
             "Unlock your login keychain, allow access to the db-key item (service \
              dev.tally), and try again.",
         ),
-        StoreError::NotEncrypted => StartupError::new(
-            "This copy of tally-mcp cannot read an encrypted database.",
-            "Install a tally-mcp build that links SQLCipher; refusing to open plaintext \
-             would otherwise hide the problem.",
+        StoreError::NotAVault => StartupError::new(
+            format!(
+                "The file at {} is not a Tally vault (schema version 0).",
+                path.display()
+            ),
+            "Launch Tally once so it creates or initializes the vault, then try again.",
         ),
+        StoreError::SchemaTooOld { found, supported } => StartupError::new(
+            format!(
+                "The database schema version {found} is older than this build supports \
+                 ({supported})."
+            ),
+            "Launch Tally once to finish updating the vault, then try again.",
+        ),
+        StoreError::NotEncrypted => StartupError::new(
+            "This build of tally-mcp lacks SQLCipher support.",
+            "Install a tally-mcp build linked with SQLCipher; a plain SQLite file is not \
+             a Tally vault.",
+        ),
+        StoreError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            StartupError::new(
+                format!("tally-mcp could not read {}: {error}", path.display()),
+                "Check that the Tally folder and its -wal/-shm sidecars are readable. Open \
+                 Tally once to recover the WAL, or restore a writable copy of the database.",
+            )
+        }
         other => StartupError::new(
             format!("tally-mcp could not open {}: {other}", path.display()),
             "Check that the database is readable and that Tally has created it, then try \
@@ -161,11 +236,12 @@ fn store_error(path: &Path, error: &StoreError) -> StartupError {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
+    use std::io::Cursor;
     use std::path::Path;
 
-    use tally_store::StaticKeyProvider;
+    use tally_store::{StaticKeyProvider, TaskStore};
 
-    use super::{database_path_in, open_vault};
+    use super::{MAX_LINE_BYTES, database_path_in, open_vault, run};
 
     #[test]
     fn database_path_is_inside_application_support() {
@@ -196,12 +272,88 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_database_is_actionable() {
+    fn a_missing_database_is_actionable_and_is_not_created() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tally.db");
+        let provider = StaticKeyProvider::none();
 
-        let error = open_vault(&path, &StaticKeyProvider::some([1; 32])).unwrap_err();
+        let error = open_vault(&path, &provider).unwrap_err();
         assert!(error.message.contains("not found"), "{error}");
         assert!(error.hint.contains("Launch Tally"), "{error}");
+        assert!(!path.exists(), "a missing vault must not be created");
+        assert_eq!(
+            provider.stored(),
+            None,
+            "a missing vault must not mint a key"
+        );
+    }
+
+    #[test]
+    fn an_empty_file_is_not_a_vault_and_is_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        File::create(&path).unwrap();
+
+        let error = open_vault(&path, &StaticKeyProvider::some([3; 32])).unwrap_err();
+        assert!(
+            error.message.contains("not a Tally vault"),
+            "the message must say the file is not a vault: {error}"
+        );
+        assert!(
+            error.hint.contains("Launch Tally"),
+            "the hint must say to launch Tally once: {error}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            0,
+            "an empty file must not be rewritten"
+        );
+    }
+
+    fn store(dir: &tempfile::TempDir) -> TaskStore {
+        TaskStore::open(&dir.path().join("tally.db"), &[7u8; 32]).unwrap()
+    }
+
+    #[test]
+    fn invalid_utf8_is_a_parse_error_and_the_loop_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut input = vec![0xff, b'\n'];
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}\n");
+
+        let mut output = Vec::new();
+        run(Cursor::new(input), &mut output, &store).unwrap();
+        let responses: Vec<serde_json::Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(responses.len(), 2);
+        assert_eq!(responses[0]["error"]["code"], -32700);
+        assert_eq!(responses[0]["id"], serde_json::Value::Null);
+        assert_eq!(responses[1]["id"], 11);
+        assert_eq!(responses[1]["result"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn an_over_long_line_is_refused_and_the_loop_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut input = vec![b'x'; MAX_LINE_BYTES + 32];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}\n");
+
+        let mut output = Vec::new();
+        run(Cursor::new(input), &mut output, &store).unwrap();
+        let responses: Vec<serde_json::Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(responses.len(), 2);
+        assert_eq!(responses[0]["error"]["code"], -32700);
+        assert_eq!(responses[1]["id"], 12);
     }
 }

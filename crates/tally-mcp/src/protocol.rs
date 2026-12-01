@@ -29,7 +29,7 @@ const INTERNAL_ERROR: i64 = -32603;
 #[must_use]
 pub fn handle_line(line: &str, _store: &TaskStore) -> Option<String> {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
-        return Some(render_error(&Value::Null, PARSE_ERROR, "Parse error"));
+        return Some(parse_error());
     };
     let Some(object) = message.as_object() else {
         return Some(render_error(
@@ -40,7 +40,10 @@ pub fn handle_line(line: &str, _store: &TaskStore) -> Option<String> {
     };
     let id = object.get("id").cloned();
     let Some(method) = object.get("method").and_then(Value::as_str) else {
-        return id.map(|id| render_error(&id, INVALID_REQUEST, "Invalid Request"));
+        // A malformed request object is answered even without an id; only a
+        // well-formed notification stays silent.
+        let id = id.as_ref().unwrap_or(&Value::Null);
+        return Some(render_error(id, INVALID_REQUEST, "Invalid Request"));
     };
     let id = id?;
 
@@ -53,6 +56,12 @@ pub fn handle_line(line: &str, _store: &TaskStore) -> Option<String> {
         _ => render_error(&id, METHOD_NOT_FOUND, "Method not found"),
     };
     Some(response)
+}
+
+/// The response line for a line that is not valid JSON (or not valid UTF-8).
+#[must_use]
+pub fn parse_error() -> String {
+    render_error(&Value::Null, PARSE_ERROR, "Parse error")
 }
 
 /// Builds the `initialize` result: protocol revision, tools capability, and
@@ -98,7 +107,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{METHOD_NOT_FOUND, PARSE_ERROR, PROTOCOL_VERSION, SERVER_NAME};
+    use super::{INTERNAL_ERROR, METHOD_NOT_FOUND, PARSE_ERROR, PROTOCOL_VERSION, SERVER_NAME};
     use crate::run;
 
     /// Serves `input` and returns the parsed response lines.
@@ -194,10 +203,18 @@ mod tests {
 
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0]["result"]["tools"], serde_json::json!([]));
-        assert!(
-            responses[1]["error"]["code"].as_i64().is_some(),
-            "tools/call must fail until Task 2: {}",
-            responses[1]
-        );
+        assert_eq!(responses[1]["error"]["code"], INTERNAL_ERROR);
+        assert_eq!(responses[1]["id"], 5);
+    }
+
+    #[test]
+    fn an_invalid_request_object_without_an_id_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let responses = exchange(&store, r#"{"jsonrpc":"2.0"}"#);
+
+        assert_eq!(responses.len(), 1, "only valid notifications stay silent");
+        assert_eq!(responses[0]["error"]["code"], -32600);
+        assert_eq!(responses[0]["id"], Value::Null);
     }
 }

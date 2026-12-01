@@ -4156,3 +4156,49 @@ fn read_only_open_refuses_a_newer_schema_without_migrating() {
         .unwrap();
     assert_eq!(version, 999);
 }
+
+#[test]
+fn read_only_open_refuses_a_non_vault_file_and_leaves_it_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    std::fs::write(&path, b"").unwrap();
+
+    assert!(matches!(
+        TaskStore::open_readonly(&path, &[22u8; 32]),
+        Err(StoreError::NotAVault)
+    ));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        0,
+        "a refused read-only open must not touch the file"
+    );
+}
+
+#[test]
+fn read_only_open_refuses_an_older_schema_without_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [23u8; 32];
+    TaskStore::open(&path, &key).unwrap();
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "17".repeat(32)))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 4).unwrap();
+    drop(conn);
+
+    assert!(matches!(
+        TaskStore::open_readonly(&path, &key),
+        Err(StoreError::SchemaTooOld {
+            found: 4,
+            supported: 5
+        })
+    ));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "17".repeat(32)))
+        .unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4, "a refused read-only open must not migrate");
+}

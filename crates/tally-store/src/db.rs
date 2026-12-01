@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 
@@ -50,17 +51,24 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
 ///
 /// The key is applied before any statement reads the file, `SQLCipher` is
 /// verified, `query_only` forbids writes for the life of the connection, and
-/// the stored schema version is checked. No migration runs and no vault lock is
-/// taken: a read-only reader coexists with the running app.
+/// the stored schema version is checked. A file without a Tally schema, an
+/// older schema, and a newer schema are all refused; no migration runs and no
+/// vault lock is taken, so a read-only reader coexists with the running app.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::BadKey`] when `key` does not decrypt the file,
 /// [`StoreError::Io`] when the file is missing or unreadable,
-/// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`, and
-/// [`StoreError::SchemaTooNew`] when the file was written by a newer Tally.
+/// [`StoreError::NotEncrypted`] if the linked SQLite is not `SQLCipher`,
+/// [`StoreError::NotAVault`] when the file has no schema,
+/// [`StoreError::SchemaTooOld`] when the app has not finished updating it, and
+/// [`StoreError::SchemaTooNew`] when it was written by a newer Tally.
 pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(map_sqlite_error)?;
+    // WAL readers may need to wait for a writer to finish a checkpoint; give
+    // them a bounded wait instead of failing immediately with `SQLITE_BUSY`.
+    conn.busy_timeout(Duration::from_secs(5))
         .map_err(map_sqlite_error)?;
 
     let key_hex = hex(key);
@@ -73,8 +81,23 @@ pub fn open_readonly(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreErr
     // handle that is not behind [`crate::TaskStore`].
     conn.execute_batch("PRAGMA query_only = ON;")
         .map_err(map_sqlite_error)?;
-    check_schema_version(&conn)?;
+    require_current_schema(&conn)?;
     Ok(conn)
+}
+
+/// Refuses a file this binary cannot read as-is: an empty SQLite file has no
+/// Tally schema, and an older schema is completed by launching Tally, not by
+/// this read-only server.
+fn require_current_schema(conn: &Connection) -> Result<(), StoreError> {
+    let found = check_schema_version(conn)?;
+    let supported = supported_schema_version();
+    if found == 0 {
+        return Err(StoreError::NotAVault);
+    }
+    if found < supported {
+        return Err(StoreError::SchemaTooOld { found, supported });
+    }
+    Ok(())
 }
 
 /// Brings `conn` up to the newest schema version this binary knows.
@@ -110,11 +133,16 @@ fn check_schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let found: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(map_sqlite_error)?;
-    let supported = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
+    let supported = supported_schema_version();
     if found > supported {
         return Err(StoreError::SchemaTooNew { found, supported });
     }
     Ok(found)
+}
+
+/// Highest schema version this binary knows how to migrate to.
+fn supported_schema_version() -> i64 {
+    i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX)
 }
 
 /// Confirms that the linked SQLite really is `SQLCipher`.

@@ -40,6 +40,19 @@ pub enum StoreError {
         supported: i64,
     },
 
+    /// The file has no Tally schema at all.
+    #[error("this file is not a Tally vault (schema version 0)")]
+    NotAVault,
+
+    /// The database was written by an older version of Tally.
+    #[error("database schema version {found} is older than the supported version {supported}")]
+    SchemaTooOld {
+        /// Version stored in `PRAGMA user_version`.
+        found: i64,
+        /// Highest version this binary knows how to migrate to.
+        supported: i64,
+    },
+
     /// The linked SQLite was not `SQLCipher`, so writing would leak plaintext.
     #[error("SQLite was built without SQLCipher; refusing to store plaintext")]
     NotEncrypted,

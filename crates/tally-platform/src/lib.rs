@@ -14,7 +14,9 @@ pub mod frontmost;
 pub mod hotkey;
 mod keyboard;
 pub mod keychain;
+pub mod paths;
 
 pub use frontmost::FrontmostApp;
 pub use keyboard::native_key_is_repeat;
 pub use keychain::MacKeychain;
+pub use paths::{support_directory, vault_path};
