@@ -449,6 +449,9 @@ impl TallyApp {
 
     /// Shows the list, rebuilding its rows.
     pub(crate) fn show_list(&mut self) {
+        // Leaving Waiting by any route drops its refusal so the list never
+        // inherits a message about a screen it is not showing.
+        self.waiting.clear_error();
         self.mode = AppMode::List;
         self.refresh_rows();
     }
@@ -599,6 +602,11 @@ impl TallyApp {
     /// Shows waiting work grouped by person, refreshing its cache first.
     pub(crate) fn show_waiting(&mut self) {
         self.management.close();
+        // A fresh entry never reuses a refusal from an earlier visit.
+        self.waiting.clear_error();
+        // R16: the sidebar/list cache may lag a triage delegation that has just
+        // happened, so rebuild it before the screen shows its counts.
+        self.refresh_rows();
         self.refresh_waiting();
         self.mode = AppMode::Waiting;
     }
@@ -622,6 +630,12 @@ impl TallyApp {
         };
         if action == WaitingAction::Leave {
             self.show_list();
+            return;
+        }
+        // R16: a successful resume or push changes the Waiting counts and the
+        // due badge, so rebuild the list/sidebar cache with the screen.
+        if matches!(key, WaitingKey::Resume | WaitingKey::Push) && self.waiting.error().is_none() {
+            self.refresh_rows();
         }
     }
 
@@ -869,11 +883,12 @@ const fn wake_requires_refresh(refreshed: bool, day_stale: bool, expired: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view_model::SidebarKind;
     use gpui::{AnyWindowHandle, TestAppContext, WindowId};
     use tally_core::test_support::{FixedClock, MemSink, controller_with, date, ts, ts_within};
     use tally_core::{
-        Block, BlockKind, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem, Kind,
-        LocalDate, Person, Priority, Project, ProjectId, ProposedAction, State, Task, TaskId,
+        Block, BlockKind, Change, Clock, ControllerSeed, EventKind, Flexibility, HeldId, HeldItem,
+        Kind, LocalDate, Person, Priority, Project, ProjectId, ProposedAction, State, Task, TaskId,
         TemplateBlock, Timestamp, WipCap, default_template,
     };
 
@@ -2873,6 +2888,16 @@ mod tests {
         day: LocalDate,
         mode: AppMode,
     ) -> (TallyApp, tempfile::TempDir, TaskId) {
+        waiting_app_with_start(clock, day, mode, false)
+    }
+
+    /// Like [`waiting_app`], optionally marking the waiting task as started.
+    fn waiting_app_with_start(
+        clock: MovableClock,
+        day: LocalDate,
+        mode: AppMode,
+        started: bool,
+    ) -> (TallyApp, tempfile::TempDir, TaskId) {
         let dir = tempfile::tempdir().unwrap();
         let mut store = TaskStore::open(&dir.path().join("tally.db"), &[7u8; 32]).unwrap();
         let person = Person::new("Priya", None, ts(1)).unwrap();
@@ -2887,6 +2912,9 @@ mod tests {
         task.assignee_id = Some(person.id);
         task.delegated_at = Some(delegated_at);
         task.chase_on = Some(day);
+        if started {
+            task.started_at = Some(ts_within(day, 8, 0));
+        }
         let id = task.id;
         store.insert(&task).unwrap();
         let templates = store.day_templates().unwrap();
@@ -2949,19 +2977,165 @@ mod tests {
         let (mut app, _dir, id) = waiting_app(MovableClock::at(day), day, AppMode::Waiting);
         assert_eq!(app.waiting.rows.len(), 1);
         assert_eq!(app.waiting.selected, Some(id));
+        assert_eq!(waiting_sidebar_count(&app), (1, 1));
 
         app.handle_waiting(WaitingKey::Resume);
         assert_eq!(app.waiting.rows, [] as [crate::view_model::WaitingRow; 0]);
         assert_eq!(app.waiting.selected, None);
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (0, 0),
+            "R16: the badge follows the resumed row immediately"
+        );
         assert!(app.can_undo(), "resume is journaled");
 
         app.undo();
         assert_eq!(app.waiting.rows.len(), 1, "undo rebuilt the Waiting cache");
         assert_eq!(app.waiting.selected, Some(id));
+        assert_eq!(waiting_sidebar_count(&app), (1, 1));
         assert_eq!(
             app.controller.as_ref().unwrap().get(id).unwrap().state,
             State::Waiting
         );
+    }
+
+    /// Returns the sidebar Waiting `(total, due)` counts.
+    fn waiting_sidebar_count(app: &TallyApp) -> (u32, u32) {
+        app.view_model
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Waiting)
+            .map_or((0, 0), |item| (item.count, item.due))
+    }
+
+    #[test]
+    fn resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, id) =
+            waiting_app_with_start(MovableClock::at(day), day, AppMode::Waiting, true);
+        {
+            let controller = app.controller.as_mut().unwrap();
+            controller.dispatch(Command::SetWipCap(1)).unwrap();
+            let Change::Captured(blocker) = controller
+                .dispatch(Command::Capture("blocker".into()))
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            controller.dispatch(Command::Start(blocker)).unwrap();
+        }
+        app.show_waiting();
+
+        app.handle_waiting(WaitingKey::Resume);
+        assert_eq!(app.waiting.rows.len(), 1, "the task stays waiting");
+        assert_eq!(
+            app.controller.as_ref().unwrap().get(id).unwrap().state,
+            State::Waiting
+        );
+        assert!(
+            app.waiting.error().is_some(),
+            "the refusal is recorded on the model"
+        );
+        let notice = crate::ui::named_screen_notice(&app).unwrap();
+        assert!(
+            notice.contains("could not resume the task"),
+            "the Waiting screen paints the refusal: {notice}"
+        );
+        assert!(
+            app.notice.is_none(),
+            "the refusal is not an app-wide notice"
+        );
+
+        app.handle_waiting(WaitingKey::Escape);
+        assert_eq!(app.mode, AppMode::List);
+        assert!(app.waiting.error().is_none(), "leaving clears the refusal");
+        assert!(
+            crate::ui::named_screen_notice(&app).is_none(),
+            "the list does not inherit the Waiting refusal"
+        );
+    }
+
+    #[test]
+    fn triage_delegation_then_waiting_shows_the_new_count() {
+        let day = date(2026, 11, 25);
+        let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+        {
+            let controller = app.controller.as_mut().unwrap();
+            controller
+                .dispatch(Command::Capture("delegate me".into()))
+                .unwrap();
+        }
+        app.toggle_triage();
+        {
+            let controller = app.controller.as_mut().unwrap();
+            assert!(app.triage.current.is_some());
+            app.triage
+                .handle(crate::view_model::TriageKey::Delegate, controller);
+            app.triage
+                .handle(crate::view_model::TriageKey::Accept, controller);
+        }
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (1, 1),
+            "the list cache has not seen the delegation yet"
+        );
+
+        app.show_waiting();
+        assert_eq!(app.waiting.rows.len(), 2, "the new waiting task appears");
+        assert_eq!(
+            waiting_sidebar_count(&app),
+            (2, 1),
+            "entering Waiting rebuilds the list and badge"
+        );
+    }
+
+    #[test]
+    fn clicking_the_active_waiting_sidebar_row_leaves_waiting_mode() {
+        let day = date(2026, 11, 25);
+        let (app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+        let controller = app.controller.unwrap();
+        let (mut cx, list) = list_shell_with(controller);
+        let view = list.downcast::<TaskListView>().expect("list window");
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.view_model.view_filter = crate::view_model::ViewFilter::Waiting;
+                app.refresh_rows();
+                app.show_waiting();
+            });
+        });
+
+        // The row is already the active filter, so no Filter action is
+        // returned; the mode change alone must still repaint the list.
+        let notified = Rc::new(std::cell::Cell::new(false));
+        let flag = notified.clone();
+        cx.update(|cx| {
+            view.update(cx, |_, _, cx| {
+                let entity = cx.entity();
+                cx.observe(&entity, move |_, _, _| flag.set(true)).detach();
+            })
+            .unwrap();
+        });
+        cx.update(|cx| {
+            view.update(cx, |view, _, cx| {
+                view.select_sidebar(SidebarKind::Waiting, cx);
+            })
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            notified.get(),
+            "the list view was notified when the mode changed"
+        );
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.mode, AppMode::List);
+            assert_eq!(
+                app.view_model.view_filter,
+                crate::view_model::ViewFilter::Waiting
+            );
+        });
     }
 
     #[test]

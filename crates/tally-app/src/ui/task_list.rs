@@ -11,7 +11,7 @@ use gpui::{
     Keystroke, ParentElement, Render, ScrollHandle, ScrollStrategy, Styled,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use tally_core::{Command, ProjectId, TaskId};
+use tally_core::{Command, DomainError, ProjectId, TaskId};
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
@@ -502,7 +502,9 @@ impl TaskListView {
         }
         self.app.update(cx, |app, _| app.handle_waiting(key));
         self.search_focused = false;
-        self.notice = self.app.read(cx).waiting.error().map(str::to_owned);
+        // The Waiting screen paints its own refusal through the app banner;
+        // keeping it out of this view's notice stops it leaking to the list.
+        self.notice = None;
         let selected = self.app.read(cx).waiting.selected_display_index();
         if let Some(index) = selected {
             self.waiting_scroll.scroll_to_item(index);
@@ -729,6 +731,12 @@ impl TaskListView {
                 self.reveal_selection(cx);
                 cx.notify();
             }
+            Some(Err(DomainError::SnoozeWaiting)) => {
+                // R18: the exact wording tells the person why the chase date
+                // wins over snoozing, without the generic command prefix.
+                self.notice = Some(DomainError::SnoozeWaiting.to_string());
+                cx.notify();
+            }
             Some(Err(error)) => {
                 self.notice = Some(format!("could not snooze the task: {error}"));
                 cx.notify();
@@ -784,14 +792,18 @@ impl TaskListView {
     /// Applies a sidebar click by changing the project filter and reloading.
     pub(crate) fn select_sidebar(&mut self, kind: SidebarKind, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
-        let action = self.app.update(cx, |app, _| {
-            if app.mode != AppMode::List {
+        let (action, switched) = self.app.update(cx, |app, _| {
+            let switched = app.mode != AppMode::List;
+            if switched {
                 app.show_list();
             }
-            let controller = app.controller.as_ref()?;
-            app.view_model.handle_sidebar(kind, controller)
+            let action = match app.controller.as_ref() {
+                Some(controller) => app.view_model.handle_sidebar(kind, controller),
+                None => None,
+            };
+            (action, switched)
         });
-        if matches!(action, Some(ViewAction::Filter(_))) {
+        if switched || matches!(action, Some(ViewAction::Filter(_))) {
             self.search_focused = false;
             self.notice = None;
             self.reveal_selection(cx);
@@ -980,9 +992,16 @@ impl Render for TaskListView {
 /// Returns the app-wide banner a named screen paints above its content.
 ///
 /// Calendar, Focus, and Overview share the undo/redo notice with the list, Day,
-/// and triage screens; it is app state, not per-screen state.
+/// and triage screens; it is app state, not per-screen state. The Waiting screen
+/// also paints its own refusal from the waiting model.
 pub(crate) fn named_screen_notice(app: &TallyApp) -> Option<&str> {
-    app.notice.as_deref()
+    app.notice.as_deref().or_else(|| {
+        if app.mode == AppMode::Waiting {
+            app.waiting.error()
+        } else {
+            None
+        }
+    })
 }
 
 /// Adds Undo/Redo action listeners only while each command is available.

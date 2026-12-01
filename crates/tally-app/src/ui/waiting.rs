@@ -56,7 +56,8 @@ pub(crate) fn waiting_screen(
         let mut previous_person: Option<&str> = None;
         for (index, row) in waiting.rows.iter().enumerate() {
             if previous_person != Some(row.person.as_str()) {
-                list = list.child(person_header(theme, waiting, &row.person));
+                let count = waiting.person_count(&row.person);
+                list = list.child(person_header(theme, &row.person, count.total));
                 previous_person = Some(row.person.as_str());
             }
             list = list.child(waiting_row(
@@ -85,12 +86,7 @@ pub(crate) fn waiting_screen(
 }
 
 /// Renders one person's heading, with how many of their tasks are waiting.
-fn person_header(theme: Theme, waiting: &WaitingViewModel, person: &str) -> impl IntoElement {
-    let count = waiting
-        .rows
-        .iter()
-        .filter(|row| row.person == person)
-        .count();
+fn person_header(theme: Theme, person: &str, count: u32) -> impl IntoElement {
     div()
         .flex()
         .items_baseline()

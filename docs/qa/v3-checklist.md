@@ -115,7 +115,8 @@ future chases.
 - [ ] `r` resumes the selected task: it disappears from Waiting, returns to the
       list as active, and its assignee, delegated instant, and chase are cleared.
       The person remains only in the audit event. The selection clamps to the
-      row that moved into its place.
+      row that moved into its place, and the sidebar total and due badge drop
+      immediately.
 - [ ] `p` pushes the selected task's chase to **+2 working days** from today. The
       row stays selected, its chase date updates, and its group may move.
 - [ ] `p` on a **Friday** moves the chase to **Tuesday**, not Sunday.
@@ -124,6 +125,8 @@ future chases.
 - [ ] The list filter shows waiting tasks ordered chase-due first, then the
       oldest chase, then title. A waiting row's metadata ends with `→ Name`, and
       a due chase adds `chase today` or `chase overdue`.
+- [ ] `s` on a waiting task is refused with **waiting tasks keep their chase
+      date**; the task stays in the chase lane and its chase does not change.
 - [ ] `Space` on a waiting task in the list is refused with a notice and keeps
       its delegation; resume is the only way back to active work.
 
@@ -144,8 +147,8 @@ future chases.
 
 - [ ] `⌘Z` after a delegate restores the task to its previous state and the
       Waiting counts return; `⇧⌘Z` delegates it again.
-- [ ] `⌘Z` after a resume restores the waiting row, its person, chase, and the
-      selection; `⇧⌘Z` resumes it again.
+- [ ] `⌘Z` after a resume restores the waiting row, its person, and chase; the
+      cursor stays on a visible row. `⇧⌘Z` resumes it again.
 - [ ] `⌘Z` after `p` restores the old chase date and row order; redo reapplies
       the push.
 - [ ] Undo/redo work from the Waiting screen and show `undid: …` / `redid: …`
@@ -226,6 +229,7 @@ Core delegation and chase (`tally-core`):
 - `push_chase_rejects_a_date_before_today`
 - `completing_a_waiting_task_clears_delegation`
 - `dropping_a_waiting_task_clears_delegation`
+- `a_waiting_task_cannot_be_snoozed_and_keeps_its_chase`
 - `delegate_defaults_the_chase_and_writes_one_event`
 - `starting_a_waiting_task_is_refused_and_keeps_its_delegation`
 - `resuming_started_work_at_the_wip_cap_is_refused_until_a_slot_frees`
@@ -239,6 +243,7 @@ Storage and migration (`tally-store`):
 - `round_trips_a_delegated_task_exactly`
 - `malformed_delegation_columns_are_corrupt`
 - `waiting_without_an_assignee_is_corrupt`
+- `waiting_without_delegation_fields_is_corrupt`
 - `every_event_kind_round_trips_through_storage`
 
 View models and app (`tally-app`):
@@ -251,7 +256,10 @@ View models and app (`tally-app`):
 - `resume_of_the_last_waiting_task_clears_the_selection`
 - `waiting_keys_map_and_ignore_chords`
 - `cmd_6_opens_waiting_and_escape_returns_to_the_list`
+- `clicking_the_active_waiting_sidebar_row_leaves_waiting_mode`
 - `undo_of_a_resume_restores_the_waiting_row_and_selection`
+- `resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list`
+- `triage_delegation_then_waiting_shows_the_new_count`
 - `a_waiting_wake_rebuilds_the_chase_and_days_waiting`
 - `capture_refreshes_the_waiting_cache_for_a_delegated_task`
 - `delegate_key_opens_a_person_picker_and_delegates_with_the_default_chase`

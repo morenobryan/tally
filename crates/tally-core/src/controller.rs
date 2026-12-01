@@ -605,6 +605,7 @@ impl<S: TaskSink> Controller<S> {
     /// when a capture does not produce a valid task,
     /// [`DomainError::InvalidTransition`] when a task cannot make the change,
     /// [`DomainError::SnoozeStarted`] when a started task is asked to snooze,
+    /// [`DomainError::SnoozeWaiting`] when a waiting task is asked to snooze,
     /// [`DomainError::SnoozeNotInFuture`] when a snooze is not later than now,
     /// [`DomainError::SnoozeSchedule`] when the local wake time is unavailable,
     /// [`DomainError::NotFound`] when the task is not in the index,
@@ -2003,6 +2004,11 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        // R18: hiding a waiting task would remove it from the derived chase
+        // lane, so it keeps its chase date instead.
+        if current.state == State::Waiting {
+            return Err(DomainError::SnoozeWaiting);
+        }
         // R17: hiding started work would strand it outside the list with no
         // reminder, so the person must complete or drop it first.
         if current.started_at.is_some() {
@@ -3453,6 +3459,46 @@ mod tests {
         let events = c.sink().events();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].kind, EventKind::Snoozed);
+    }
+
+    #[test]
+    fn a_waiting_task_cannot_be_snoozed_and_keeps_its_chase() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("waiting work".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        let Change::PersonCreated(person) = c
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::Delegate {
+            id,
+            person,
+            chase_on: None,
+        })
+        .unwrap();
+        let before = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+
+        let err = c.dispatch(Command::Snooze {
+            id,
+            until: ts_within(date(2026, 11, 26), 9, 0),
+        });
+
+        assert_eq!(err, Err(DomainError::SnoozeWaiting));
+        assert_eq!(c.get(id).unwrap(), before, "the chase row is unchanged");
+        assert_eq!(c.sink().events().len(), events_before);
+        assert_eq!(
+            DomainError::SnoozeWaiting.to_string(),
+            "waiting tasks keep their chase date"
+        );
     }
 
     #[test]

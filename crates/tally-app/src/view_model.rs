@@ -248,19 +248,14 @@ impl TaskListViewModel {
         }
         if self.view_filter == ViewFilter::Waiting {
             // A chase that is due comes first, then the oldest chase, then the
-            // title. The sort is recomputed with the rows, never per frame.
-            tasks.sort_by(|a, b| {
-                let a_due = !a.is_chase_due(today);
-                let b_due = !b.is_chase_due(today);
-                a_due
-                    .cmp(&b_due)
-                    .then_with(|| {
-                        a.chase_on
-                            .unwrap_or(LocalDate::MAX)
-                            .cmp(&b.chase_on.unwrap_or(LocalDate::MAX))
-                    })
-                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                    .then_with(|| a.id.cmp(&b.id))
+            // title. The cache is rebuilt with the rows, never per frame.
+            tasks.sort_by_cached_key(|task| {
+                (
+                    !task.is_chase_due(today),
+                    task.chase_on.unwrap_or(LocalDate::MAX),
+                    task.title.to_lowercase(),
+                    task.id,
+                )
             });
         }
         if let ViewFilter::Project(id) = self.view_filter {
@@ -2549,6 +2544,15 @@ pub(crate) struct WaitingRow {
     pub(crate) due: bool,
 }
 
+/// Cached per-person totals for the Waiting screen's headers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WaitingPersonCount {
+    /// Tasks waiting on this person.
+    pub(crate) total: u32,
+    /// Chases due today or earlier.
+    pub(crate) due: u32,
+}
+
 /// The Waiting screen's rows and selection, without any GUI types.
 ///
 /// Rows are grouped by person; groups are ordered by their earliest chase and
@@ -2558,6 +2562,8 @@ pub(crate) struct WaitingViewModel {
     pub(crate) rows: Vec<WaitingRow>,
     /// Task the keyboard cursor is on, when the list is not empty.
     pub(crate) selected: Option<TaskId>,
+    /// Per-person totals, built with the rows so headers never rescan.
+    counts: HashMap<String, WaitingPersonCount>,
     error: Option<String>,
 }
 
@@ -2572,12 +2578,24 @@ impl core::fmt::Debug for WaitingViewModel {
 impl WaitingViewModel {
     /// Builds an empty Waiting view. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             rows: Vec::new(),
             selected: None,
+            counts: HashMap::new(),
             error: None,
         }
+    }
+
+    /// Clears the last refusal; used when the screen is left.
+    pub(crate) fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Returns the cached total and due count for one person.
+    #[must_use]
+    pub(crate) fn person_count(&self, person: &str) -> WaitingPersonCount {
+        self.counts.get(person).copied().unwrap_or_default()
     }
 
     /// Rebuilds the rows from the controller, keeping a still-visible selection.
@@ -2621,21 +2639,28 @@ impl WaitingViewModel {
             })
             .collect();
         // Person groups by their earliest chase, then name; rows inside a group
-        // by chase and title. Sorting the whole vector this way keeps the flat
-        // row list ready for headers without a second pass in the view.
+        // by chase and title. Cached keys lowercase each name and title once,
+        // not once per comparison, and the flat list stays ready for headers.
         let earliest = earliest_chase_by_person(&rows);
-        rows.sort_by(|a, b| {
-            earliest
-                .get(&a.person)
-                .copied()
-                .unwrap_or(LocalDate::MAX)
-                .cmp(&earliest.get(&b.person).copied().unwrap_or(LocalDate::MAX))
-                .then_with(|| a.person.to_lowercase().cmp(&b.person.to_lowercase()))
-                .then_with(|| a.chase_on.cmp(&b.chase_on))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                .then_with(|| a.task_id.cmp(&b.task_id))
+        rows.sort_by_cached_key(|row| {
+            (
+                earliest.get(&row.person).copied().unwrap_or(LocalDate::MAX),
+                row.person.to_lowercase(),
+                row.chase_on,
+                row.title.to_lowercase(),
+                row.task_id,
+            )
         });
+        let mut counts: HashMap<String, WaitingPersonCount> = HashMap::new();
+        for row in &rows {
+            let count = counts.entry(row.person.clone()).or_default();
+            count.total = count.total.saturating_add(1);
+            if row.due {
+                count.due = count.due.saturating_add(1);
+            }
+        }
         self.rows = rows;
+        self.counts = counts;
         self.selected = self.selection_after_refresh(previous, previous_index);
     }
 
@@ -2683,7 +2708,10 @@ impl WaitingViewModel {
                 }
                 WaitingAction::Changed
             }
-            WaitingKey::Escape => WaitingAction::Leave,
+            WaitingKey::Escape => {
+                self.error = None;
+                WaitingAction::Leave
+            }
         }
     }
 
@@ -2817,7 +2845,7 @@ pub(crate) fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<Wai
 
 /// Legend shown at the bottom of the Waiting screen.
 pub(crate) const WAITING_FOOTER_HINTS: [&str; 4] =
-    ["j k person's work", "r resume", "p chase +2wd", "esc list"];
+    ["j k waiting work", "r resume", "p chase +2wd", "esc list"];
 
 /// One keystroke the day view understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8698,6 +8726,14 @@ mod tests {
             waiting.selected_display_index(),
             Some(1),
             "after Sam's header"
+        );
+        assert_eq!(
+            waiting.person_count("Sam"),
+            WaitingPersonCount { total: 2, due: 2 }
+        );
+        assert_eq!(
+            waiting.person_count("Priya"),
+            WaitingPersonCount { total: 2, due: 1 }
         );
     }
 

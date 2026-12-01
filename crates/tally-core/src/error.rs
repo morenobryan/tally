@@ -68,6 +68,10 @@ pub enum DomainError {
     #[error("cannot snooze a started task: complete or drop it first")]
     SnoozeStarted,
 
+    /// A waiting task was asked to snooze; it must keep its chase date.
+    #[error("waiting tasks keep their chase date")]
+    SnoozeWaiting,
+
     /// Snooze was asked to wake a task at or before the last recorded instant.
     #[error("snooze time {until} is not in the future")]
     SnoozeNotInFuture {

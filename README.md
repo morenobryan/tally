@@ -597,9 +597,11 @@ Delegate in two ways:
   person.
 
 Delegating from Inbox or Active is allowed. A waiting task cannot be started
-with `Space`; resume it first. Delegation keeps any existing `started_at`, but a
-waiting task never counts against the WIP cap, even if it was started before it
-was delegated.
+with `Space` or snoozed with `s`: both are refused with a notice, and `s` says
+**waiting tasks keep their chase date** so the task stays in the chase lane.
+Resume it first. Delegation keeps any existing `started_at`, but a waiting task
+never counts against the WIP cap, even if it was started before it was
+delegated.
 
 ### The Waiting screen
 

@@ -876,7 +876,7 @@ pub(crate) fn upsert_task(conn: &Connection, task: &Task) -> Result<(), StoreErr
 fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
-    validate_waiting_assignee(task)?;
+    validate_waiting(task)?;
     conn.execute(
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
@@ -918,7 +918,7 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
 fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
     validate_task_section_owner(conn, task)?;
     validate_task_plan(task)?;
-    validate_waiting_assignee(task)?;
+    validate_waiting(task)?;
     let changed = conn.execute(
         "UPDATE tasks SET title = ?1, notes = ?2, state = ?3, priority = ?4, kind = ?5, \
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
@@ -968,10 +968,18 @@ const fn validate_task_plan(task: &Task) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Refuses to write a waiting task with no assignee (R10).
-const fn validate_waiting_assignee(task: &Task) -> Result<(), StoreError> {
-    if matches!(task.state, State::Waiting) && task.assignee_id.is_none() {
-        return Err(corrupt("assignee_id"));
+/// Refuses to write a waiting task missing its person, delegation, or chase.
+const fn validate_waiting(task: &Task) -> Result<(), StoreError> {
+    if matches!(task.state, State::Waiting) {
+        if task.assignee_id.is_none() {
+            return Err(corrupt("assignee_id"));
+        }
+        if task.delegated_at.is_none() {
+            return Err(corrupt("delegated_at"));
+        }
+        if task.chase_on.is_none() {
+            return Err(corrupt("chase_on"));
+        }
     }
     Ok(())
 }
@@ -1036,10 +1044,19 @@ impl RawTask {
 fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
     let state = decode_state(&raw.state)?;
     let assignee_id = decode_id(raw.assignee_id.as_deref(), "assignee_id")?;
-    // R10: waiting requires someone to wait on. A row that escaped the v5
-    // migration normalization is damage, not a task to reinterpret silently.
-    if state == State::Waiting && assignee_id.is_none() {
-        return Err(corrupt("assignee_id"));
+    // R10/R12: waiting requires someone to wait on, when it was delegated, and
+    // when to chase. A row that escaped the v5 migration normalization is
+    // damage, not a task to reinterpret silently.
+    if state == State::Waiting {
+        if assignee_id.is_none() {
+            return Err(corrupt("assignee_id"));
+        }
+        if raw.delegated_at.is_none() {
+            return Err(corrupt("delegated_at"));
+        }
+        if raw.chase_on.is_none() {
+            return Err(corrupt("chase_on"));
+        }
     }
     Ok(Task {
         id: raw.id.parse().map_err(|_| corrupt("id"))?,
@@ -1341,6 +1358,43 @@ mod tests {
                 column: "assignee_id"
             })
         ));
+    }
+
+    #[test]
+    fn waiting_without_delegation_fields_is_corrupt() {
+        for (column, sql) in [
+            ("delegated_at", "delegated_at = NULL"),
+            ("chase_on", "chase_on = NULL"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = open(&dir);
+            let person = Person::new("Priya", None, ts(1)).unwrap();
+            store.insert_person(&person).unwrap();
+            let mut t = Task::new("waiting on Priya", ts(1)).unwrap();
+            t.state = State::Waiting;
+            t.assignee_id = Some(person.id);
+            t.delegated_at = Some(ts(2));
+            t.chase_on = Some(date(2026, 1, 2));
+            store.insert(&t).unwrap();
+            // Simulate a row written behind the repository: waiting needs all
+            // three delegation fields to mean anything.
+            store
+                .conn
+                .execute(&format!("UPDATE tasks SET {sql} WHERE id = '{}'", t.id), [])
+                .unwrap();
+
+            assert!(
+                matches!(
+                    store.get(&t.id),
+                    Err(StoreError::Corrupt { column: found }) if found == column
+                ),
+                "{column} should decode as corrupt"
+            );
+            assert!(matches!(
+                store.all(),
+                Err(StoreError::Corrupt { column: found }) if found == column
+            ));
+        }
     }
 
     #[test]
