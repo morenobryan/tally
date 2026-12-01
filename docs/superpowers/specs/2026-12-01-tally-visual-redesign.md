@@ -23,7 +23,7 @@ relies on whitespace, type weight, and a two-pixel rule instead of boxes.
 
 ## Non-negotiables
 
-- Serif (`.New York`) for screen titles, project names, and large numbers.
+- Serif (Iowan Old Style) for screen titles, project names, and large numbers.
   Sans (system UI) for rows, labels, metadata, and controls.
 - Light and dark are designed separately, not inverted.
 - Body and secondary text pass WCAG AA (4.5:1) on their own canvas.

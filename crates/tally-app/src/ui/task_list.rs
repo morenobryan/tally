@@ -846,6 +846,7 @@ impl TaskListView {
             .flex_row()
             .size_full()
             .bg(theme.background)
+            .font_family(crate::ui::theme::SANS)
             .text_color(theme.text)
             .child(sidebar(
                 theme,
@@ -925,6 +926,7 @@ impl TaskListView {
             .size_full()
             .pt(px(TITLE_STRIP))
             .bg(theme.background)
+            .font_family(crate::ui::theme::SANS)
             .text_color(theme.text)
             .child(content)
             .child(drag_strip());
@@ -1280,6 +1282,10 @@ const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
 }
 
 impl Render for TaskListView {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one render entry keeps the screen routing and its caches in one place"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
         // Mark callback entry, not presentation. Setup may still be running.
@@ -1318,6 +1324,8 @@ impl Render for TaskListView {
                 .flex_row()
                 .size_full()
                 .bg(theme.background)
+                .font_family(crate::ui::theme::SANS)
+                .font_family(crate::ui::theme::SANS)
                 .text_color(theme.text)
                 .child(sidebar(
                     theme,
@@ -1368,6 +1376,7 @@ impl Render for TaskListView {
             .flex_row()
             .size_full()
             .bg(theme.background)
+            .font_family(crate::ui::theme::SANS)
             .text_color(theme.text)
             .child(sidebar(
                 theme,
