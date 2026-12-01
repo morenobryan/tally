@@ -29,10 +29,30 @@ pub(crate) fn sidebar(
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     let mut tree = Vec::new();
+    let fixed = items
+        .iter()
+        .take_while(|item| {
+            matches!(
+                item.kind,
+                SidebarKind::Inbox | SidebarKind::Today | SidebarKind::Waiting | SidebarKind::All
+            )
+        })
+        .count();
     for (index, item) in items.iter().enumerate() {
+        if index == fixed {
+            tree.push(
+                div()
+                    .h(px(1.0))
+                    .mx(px(16.0))
+                    .mt(px(8.0))
+                    .mb(px(10.0))
+                    .bg(theme.border)
+                    .into_any_element(),
+            );
+        }
         let active = mode == AppMode::List && item.kind.filter() == Some(filter);
         let waiting = mode == AppMode::Waiting && item.kind == SidebarKind::Waiting;
-        tree.push(sidebar_row(theme, item, index, active || waiting, entity));
+        tree.push(sidebar_row(theme, item, index, active || waiting, entity).into_any_element());
     }
     div()
         .id("tally-sidebar")
