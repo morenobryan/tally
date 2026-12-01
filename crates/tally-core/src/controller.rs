@@ -84,6 +84,24 @@ pub enum Command {
         /// Destination section, or [`None`] to clear it.
         section: Option<SectionId>,
     },
+    /// Delegate a task to a person and move it to waiting.
+    Delegate {
+        /// Task to delegate.
+        id: TaskId,
+        /// Person who now owns the work.
+        person: PersonId,
+        /// Chase date, or [`None`] for two working days from today.
+        chase_on: Option<LocalDate>,
+    },
+    /// Resume a waiting task, returning it to active.
+    ResumeWaiting(TaskId),
+    /// Move a waiting task's chase date forward.
+    PushChase {
+        /// Task whose chase date changes.
+        id: TaskId,
+        /// New chase date, or [`None`] for two working days from today.
+        chase_on: Option<LocalDate>,
+    },
     /// Change the task's urgency and importance.
     SetPriority {
         /// Task to change.
@@ -204,6 +222,17 @@ impl fmt::Debug for Command {
                 .field("id", id)
                 .field("section", section)
                 .finish(),
+            Self::Delegate { id, person, .. } => f
+                .debug_struct("Delegate")
+                .field("id", id)
+                .field("person", person)
+                .finish(),
+            Self::ResumeWaiting(id) => f.debug_tuple("ResumeWaiting").field(id).finish(),
+            Self::PushChase { id, chase_on } => f
+                .debug_struct("PushChase")
+                .field("id", id)
+                .field("chase_on", chase_on)
+                .finish(),
             Self::SetPriority { id, priority } => f
                 .debug_struct("SetPriority")
                 .field("id", id)
@@ -283,6 +312,9 @@ impl Command {
             Self::Start(_) => "start task",
             Self::AssignProject { .. } => "assign project",
             Self::AssignSection { .. } => "assign section",
+            Self::Delegate { .. } => "delegate task",
+            Self::ResumeWaiting(_) => "resume task",
+            Self::PushChase { .. } => "push chase",
             Self::SetPriority { .. } => "set priority",
             Self::SetDueToday(_) => "set due date",
             Self::Hold(_) => "hold task",
@@ -647,6 +679,13 @@ impl<S: TaskSink> Controller<S> {
             Command::Start(id) => self.start(id, now),
             Command::AssignProject { id, project } => self.assign_project(id, project, now),
             Command::AssignSection { id, section } => self.assign_section(id, section, now),
+            Command::Delegate {
+                id,
+                person,
+                chase_on,
+            } => self.delegate(id, person, chase_on, now),
+            Command::ResumeWaiting(id) => self.resume_waiting(id, now),
+            Command::PushChase { id, chase_on } => self.push_chase(id, chase_on, now),
             Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
             Command::SetDueToday(id) => self.set_due_today(id, now),
             Command::Hold(id) => self.hold(id, now),
@@ -1999,6 +2038,12 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        if current.state == State::Waiting {
+            return Err(DomainError::InvalidTransition {
+                action: "start",
+                state: State::Waiting,
+            });
+        }
         if current.is_terminal() {
             return Err(DomainError::InvalidTransition {
                 action: "start",
@@ -2078,6 +2123,54 @@ impl<S: TaskSink> Controller<S> {
             EventKind::Assigned,
             Change::Updated(id),
             move |task, now| task.assign_section(section, project, now),
+        )
+    }
+
+    fn delegate(
+        &mut self,
+        id: TaskId,
+        person: PersonId,
+        chase_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        if !self.persons.iter().any(|candidate| candidate.id == person) {
+            return Err(DomainError::PersonNotFound(person));
+        }
+        let today = self.clock.local_calendar(now).0;
+        let chase_on = chase_on.unwrap_or_else(|| default_chase_date(today));
+        self.transition(
+            id,
+            now,
+            EventKind::Delegated,
+            Change::Updated(id),
+            move |task, now| task.delegate(person, chase_on, today, now),
+        )
+    }
+
+    fn resume_waiting(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
+        self.transition(
+            id,
+            now,
+            EventKind::Resumed,
+            Change::Updated(id),
+            Task::resume,
+        )
+    }
+
+    fn push_chase(
+        &mut self,
+        id: TaskId,
+        chase_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let today = self.clock.local_calendar(now).0;
+        let chase_on = chase_on.unwrap_or_else(|| default_chase_date(today));
+        self.transition(
+            id,
+            now,
+            EventKind::ChasePushed,
+            Change::Updated(id),
+            move |task, now| task.push_chase(chase_on, today, now),
         )
     }
 
@@ -2794,9 +2887,9 @@ mod tests {
     use crate::time::{Clock, LocalDate, Timestamp};
     use crate::{
         Block, BlockId, BlockKind, Change, Command, Controller, ControllerSeed, DomainError,
-        EventKind, Flexibility, HeldId, HeldItem, HeldResolution, Kind, Person, Priority, Project,
-        ProjectId, ProposedAction, Query, Section, SectionId, State, Task, TaskId, UndoEntry,
-        UndoId, UndoOp, WipCap, blocks_overlap, settings_key,
+        EventKind, Flexibility, HeldId, HeldItem, HeldResolution, Kind, Person, PersonId, Priority,
+        Project, ProjectId, ProposedAction, Query, Section, SectionId, State, Task, TaskId,
+        UndoEntry, UndoId, UndoOp, WipCap, blocks_overlap, settings_key,
     };
     use proptest::prelude::*;
 
@@ -7218,5 +7311,365 @@ mod tests {
         assert!(restarted.can_undo());
         restarted.undo().unwrap();
         assert_eq!(restarted.get(id).unwrap(), before);
+    }
+
+    fn person(name: &str) -> Person {
+        Person::new(name, None, ts(1)).unwrap()
+    }
+
+    #[test]
+    fn delegate_defaults_the_chase_and_writes_one_event() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        let events_before = c.sink().events().len();
+
+        let change = c
+            .dispatch(Command::Delegate {
+                id,
+                person: person_id,
+                chase_on: None,
+            })
+            .unwrap();
+
+        assert_eq!(change, Change::Updated(id));
+        let task = c.get(id).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(person_id));
+        assert_eq!(task.chase_on, Some(crate::default_chase_date(day)));
+        assert_eq!(task.delegated_at, Some(test_clock().now));
+        assert_eq!(c.sink().stored(id).unwrap(), &task);
+
+        let events = c.sink().events();
+        assert_eq!(events.len(), events_before + 1);
+        let event = events.last().unwrap();
+        assert_eq!(event.kind, EventKind::Delegated);
+        assert_eq!(event.before.as_ref().unwrap()["state"], "inbox");
+        assert_eq!(event.after.as_ref().unwrap()["state"], "waiting");
+        assert_eq!(
+            event.after.as_ref().unwrap()["chase_on"],
+            task.chase_on.unwrap().to_string()
+        );
+    }
+
+    #[test]
+    fn delegate_accepts_an_explicit_chase_and_rejects_an_unknown_person() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        let before = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+        let missing = PersonId::new();
+
+        assert_eq!(
+            c.dispatch(Command::Delegate {
+                id,
+                person: missing,
+                chase_on: None,
+            }),
+            Err(DomainError::PersonNotFound(missing))
+        );
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: Some(date(2026, 12, 9)),
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().chase_on, Some(date(2026, 12, 9)));
+    }
+
+    #[test]
+    fn starting_a_waiting_task_is_refused_and_keeps_its_delegation() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+        let wip_before = c.wip();
+
+        assert_eq!(
+            c.dispatch(Command::Start(id)),
+            Err(DomainError::InvalidTransition {
+                action: "start",
+                state: State::Waiting,
+            })
+        );
+        assert_eq!(c.get(id).unwrap(), waiting);
+        assert_eq!(c.get(id).unwrap().assignee_id, Some(person_id));
+        assert_eq!(c.sink().events().len(), events_before);
+        assert_eq!(c.wip(), wip_before);
+    }
+
+    #[test]
+    fn delegating_started_work_keeps_started_at_but_frees_wip_and_resume_restores_it() {
+        let person = person("Sam");
+        let person_id = person.id;
+        let task = started_task();
+        let id = task.id;
+        let started_at = task.started_at;
+        let mut c = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(test_clock()),
+        );
+        assert_eq!(c.wip().0, 1);
+
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        assert_eq!(waiting.state, State::Waiting);
+        assert_eq!(waiting.started_at, started_at);
+        assert_eq!(c.wip().0, 0, "waiting work never counts against WIP");
+
+        c.dispatch(Command::ResumeWaiting(id)).unwrap();
+        let resumed = c.get(id).unwrap();
+        assert_eq!(resumed.state, State::Active);
+        assert_eq!(resumed.started_at, started_at);
+        assert_eq!(resumed.assignee_id, None);
+        assert_eq!(c.wip().0, 1, "resuming restores WIP counting");
+    }
+
+    #[test]
+    fn resume_returns_to_active_clears_delegation_and_writes_one_event() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+
+        let change = c.dispatch(Command::ResumeWaiting(id)).unwrap();
+
+        assert_eq!(change, Change::Updated(id));
+        let task = c.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert_eq!(task.assignee_id, None);
+        assert_eq!(task.delegated_at, None);
+        assert_eq!(task.chase_on, None);
+        assert_eq!(c.sink().stored(id).unwrap(), &task);
+        let events = c.sink().events();
+        assert_eq!(events.len(), events_before + 1);
+        let event = events.last().unwrap();
+        assert_eq!(event.kind, EventKind::Resumed);
+        assert_eq!(event.before.as_ref().unwrap()["state"], "waiting");
+        assert_eq!(event.after.as_ref().unwrap()["state"], "active");
+        assert_eq!(waiting.state, State::Waiting);
+    }
+
+    #[test]
+    fn push_chase_updates_only_a_waiting_task_and_writes_one_event() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        let events_before = c.sink().events().len();
+
+        let change = c
+            .dispatch(Command::PushChase { id, chase_on: None })
+            .unwrap();
+
+        assert_eq!(change, Change::Updated(id));
+        let task = c.get(id).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.chase_on, Some(crate::default_chase_date(day)));
+        assert_eq!(c.sink().stored(id).unwrap(), &task);
+        let events = c.sink().events();
+        assert_eq!(events.len(), events_before + 1);
+        let event = events.last().unwrap();
+        assert_eq!(event.kind, EventKind::ChasePushed);
+        assert_eq!(
+            event.before.as_ref().unwrap()["chase_on"],
+            waiting.chase_on.unwrap().to_string()
+        );
+        assert_eq!(
+            event.after.as_ref().unwrap()["chase_on"],
+            task.chase_on.unwrap().to_string()
+        );
+
+        c.dispatch(Command::PushChase {
+            id,
+            chase_on: Some(date(2026, 12, 10)),
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().chase_on, Some(date(2026, 12, 10)));
+
+        c.dispatch(Command::ResumeWaiting(id)).unwrap();
+        let events_before = c.sink().events().len();
+        assert_eq!(
+            c.dispatch(Command::PushChase { id, chase_on: None }),
+            Err(DomainError::NotWaiting)
+        );
+        assert_eq!(c.sink().events().len(), events_before);
+    }
+
+    #[test]
+    fn undoing_a_delegation_restores_the_inbox_row_and_redo_reapplies_it() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        let before = c.get(id).unwrap();
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let delegated = c.get(id).unwrap();
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "delegate task");
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().stored(id).unwrap(), &before);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), delegated);
+        assert_eq!(c.sink().stored(id).unwrap(), &delegated);
+    }
+
+    #[test]
+    fn undoing_a_resume_restores_the_waiting_row_and_redo_reapplies_it() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        c.dispatch(Command::ResumeWaiting(id)).unwrap();
+        let resumed = c.get(id).unwrap();
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "resume task");
+        assert_eq!(c.get(id).unwrap(), waiting);
+        assert_eq!(c.sink().stored(id).unwrap(), &waiting);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), resumed);
+        assert_eq!(c.sink().stored(id).unwrap(), &resumed);
+    }
+
+    #[test]
+    fn undoing_a_push_chase_restores_the_previous_date_and_redo_reapplies_it() {
+        let day = date(2026, 11, 25);
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = controller_with_people(vec![person], FixedClock::at(day));
+        let id = capture_one(&mut c, "hand off the deck");
+        c.dispatch(Command::Delegate {
+            id,
+            person: person_id,
+            chase_on: None,
+        })
+        .unwrap();
+        let waiting = c.get(id).unwrap();
+        c.dispatch(Command::PushChase {
+            id,
+            chase_on: Some(date(2026, 12, 10)),
+        })
+        .unwrap();
+        let pushed = c.get(id).unwrap();
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "push chase");
+        assert_eq!(c.get(id).unwrap(), waiting);
+        assert_eq!(c.sink().stored(id).unwrap(), &waiting);
+
+        c.redo().unwrap();
+        assert_eq!(c.get(id).unwrap(), pushed);
+        assert_eq!(c.sink().stored(id).unwrap(), &pushed);
+    }
+
+    #[test]
+    fn a_failed_delegation_write_leaves_the_index_and_log_untouched() {
+        let person = person("Priya");
+        let person_id = person.id;
+        let mut c = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            UpdateFails::default(),
+            Box::new(test_clock()),
+        );
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("hand off the deck".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let before = c.get(id).unwrap();
+        let events_before = c.sink().inner().events().len();
+
+        assert!(matches!(
+            c.dispatch(Command::Delegate {
+                id,
+                person: person_id,
+                chase_on: None,
+            }),
+            Err(DomainError::Persistence(SinkError::Backend(_)))
+        ));
+        assert_eq!(c.get(id).unwrap(), before);
+        assert_eq!(c.sink().inner().stored(id).unwrap(), &before);
+        assert_eq!(c.sink().inner().events().len(), events_before);
     }
 }

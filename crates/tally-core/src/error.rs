@@ -110,6 +110,10 @@ pub enum DomainError {
     #[error("no section with id {0}")]
     SectionNotFound(crate::entities::SectionId),
 
+    /// A command named a person the controller does not know.
+    #[error("no person with id {0}")]
+    PersonNotFound(crate::entities::PersonId),
+
     /// A command named a block the controller does not know.
     #[error("no block with id {0}")]
     BlockNotFound(crate::day::BlockId),

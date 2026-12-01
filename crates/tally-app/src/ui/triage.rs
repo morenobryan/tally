@@ -156,6 +156,14 @@ fn picker_panel<S: TaskSink>(
                 .map(|section| section.name.clone())
                 .collect(),
         ),
+        Picker::Person { .. } => (
+            "Person",
+            triage
+                .person_matches(controller)
+                .into_iter()
+                .map(|person| person.name.clone())
+                .collect(),
+        ),
     };
     let selected = picker.selected();
     let window_start = selected
@@ -252,6 +260,7 @@ fn footer(theme: Theme) -> impl IntoElement {
         .child("1–4 priority")
         .child("p project")
         .child("s section")
+        .child("d delegate")
         .child("↑↓ move")
         .child("esc back")
         .child("tab list")

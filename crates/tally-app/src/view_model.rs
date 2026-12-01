@@ -8,9 +8,9 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use jiff::ToSpan as _;
 use tally_core::{
     Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
-    HeldId, HeldResolution, LocalDate, PersonId, Priority, Project, ProjectId, ProposedAction,
-    Query, Section, SectionId, State, SwapPreview, Task, TaskId, TaskSink, Timestamp, find_slot,
-    week_days, week_start as monday_of,
+    HeldId, HeldResolution, LocalDate, Person, PersonId, Priority, Project, ProjectId,
+    ProposedAction, Query, Section, SectionId, State, SwapPreview, Task, TaskId, TaskSink,
+    Timestamp, find_slot, week_days, week_start as monday_of,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -996,6 +996,8 @@ pub(crate) enum TriageKey {
     Project,
     /// Open the section picker for the task's project.
     Section,
+    /// Open the person picker and delegate the task.
+    Delegate,
     /// Move the picker highlight down one match, clamped at the last row.
     PickerDown,
     /// Move the picker highlight up one match, clamped at the first row.
@@ -1055,6 +1057,7 @@ pub(crate) fn route_triage_key<'a>(
         "x" => TriageInput::Command(TriageKey::Drop),
         "p" => TriageInput::Command(TriageKey::Project),
         "s" => TriageInput::Command(TriageKey::Section),
+        "d" => TriageInput::Command(TriageKey::Delegate),
         _ => TriageInput::Idle,
     }
 }
@@ -1087,6 +1090,13 @@ pub(crate) enum Picker {
         /// Index of the highlighted match.
         selected: usize,
     },
+    /// Choose one person to delegate the task to.
+    Person {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
 }
 
 impl Picker {
@@ -1104,11 +1114,20 @@ impl Picker {
         }
     }
 
+    const fn person() -> Self {
+        Self::Person {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
     /// Returns the text typed into the filter.
     #[must_use]
     pub(crate) fn query(&self) -> &str {
         match self {
-            Self::Project { query, .. } | Self::Section { query, .. } => query,
+            Self::Project { query, .. }
+            | Self::Section { query, .. }
+            | Self::Person { query, .. } => query,
         }
     }
 
@@ -1116,13 +1135,17 @@ impl Picker {
     #[must_use]
     pub(crate) const fn selected(&self) -> usize {
         match self {
-            Self::Project { selected, .. } | Self::Section { selected, .. } => *selected,
+            Self::Project { selected, .. }
+            | Self::Section { selected, .. }
+            | Self::Person { selected, .. } => *selected,
         }
     }
 
     const fn set_selected(&mut self, index: usize) {
         match self {
-            Self::Project { selected, .. } | Self::Section { selected, .. } => {
+            Self::Project { selected, .. }
+            | Self::Section { selected, .. }
+            | Self::Person { selected, .. } => {
                 *selected = index;
             }
         }
@@ -1130,7 +1153,9 @@ impl Picker {
 
     fn push_char(&mut self, ch: char) {
         match self {
-            Self::Project { query, selected } | Self::Section { query, selected } => {
+            Self::Project { query, selected }
+            | Self::Section { query, selected }
+            | Self::Person { query, selected } => {
                 query.push(ch);
                 *selected = 0;
             }
@@ -1139,7 +1164,9 @@ impl Picker {
 
     fn backspace(&mut self) {
         match self {
-            Self::Project { query, selected } | Self::Section { query, selected } => {
+            Self::Project { query, selected }
+            | Self::Section { query, selected }
+            | Self::Person { query, selected } => {
                 if let Some((offset, _)) = query.grapheme_indices(true).next_back() {
                     query.truncate(offset);
                 }
@@ -1238,6 +1265,7 @@ impl TriageViewModel {
                 Some(TriageAction::Changed)
             }
             TriageKey::Section => self.open_section_picker(controller),
+            TriageKey::Delegate => self.open_person_picker(controller),
             TriageKey::PickerDown | TriageKey::PickerUp => None,
             TriageKey::Escape => Some(TriageAction::Exit),
         }
@@ -1300,6 +1328,18 @@ impl TriageViewModel {
         filtered_sections(controller, project, query)
     }
 
+    /// Returns the people matching the open person picker.
+    #[must_use]
+    pub(crate) fn person_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Person> {
+        let Some(Picker::Person { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        filtered_persons(controller, query)
+    }
+
     fn apply<S: TaskSink>(
         &mut self,
         controller: &mut Controller<S>,
@@ -1330,6 +1370,19 @@ impl TriageViewModel {
             return None;
         }
         self.picker = Some(Picker::section());
+        Some(TriageAction::Changed)
+    }
+
+    fn open_person_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Option<TriageAction> {
+        self.current?;
+        if controller.persons().is_empty() {
+            self.error = Some("add someone in People".to_owned());
+            return None;
+        }
+        self.picker = Some(Picker::person());
         Some(TriageAction::Changed)
     }
 
@@ -1372,6 +1425,7 @@ impl TriageViewModel {
                 };
                 filtered_sections(controller, project, query).len()
             }
+            Picker::Person { query, .. } => filtered_persons(controller, query).len(),
         };
         let last = len.saturating_sub(1);
         let selected = picker.selected().saturating_add_signed(delta).min(last);
@@ -1433,6 +1487,29 @@ impl TriageViewModel {
                     }
                     Err(error) => {
                         self.error = Some(format!("could not assign the section: {error}"));
+                        None
+                    }
+                }
+            }
+            Picker::Person { query, selected } => {
+                let chosen = {
+                    let matches = filtered_persons(controller, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|person| person.id)
+                };
+                let person = chosen?;
+                match controller.dispatch(Command::Delegate {
+                    id,
+                    person,
+                    chase_on: None,
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("could not delegate the task: {error}"));
                         None
                     }
                 }
@@ -3427,6 +3504,27 @@ fn filtered_sections<'a, S: TaskSink>(
     matches
 }
 
+/// Returns people whose names contain `query`, folded with Unicode lowercase
+/// and sorted by name.
+fn filtered_persons<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    query: &str,
+) -> Vec<&'a Person> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Person> = controller
+        .persons()
+        .into_iter()
+        .filter(|person| person.name.to_lowercase().contains(&folded))
+        .collect();
+    matches.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
 pub(crate) const fn priority_label(priority: Priority) -> &'static str {
     match priority {
         Priority::P1 => "P1",
@@ -3468,8 +3566,8 @@ mod tests {
     };
     use tally_core::{
         Block, BlockKind, Change, Clock, ControllerSeed, Event, Flexibility, HeldId, HeldItem,
-        HeldResolution, Kind, LocalDate, Project, ProposedAction, Section, SinkError, State, Task,
-        TaskSink, WipCap, default_template,
+        HeldResolution, Kind, LocalDate, Person, Project, ProposedAction, Section, SinkError,
+        State, Task, TaskSink, WipCap, default_template,
     };
 
     /// A stable ULID for the first fixture task.
@@ -3694,6 +3792,35 @@ mod tests {
         let task = controller.get(id).unwrap();
         assert_eq!(task.state, State::Active);
         assert!(task.started_at.is_some());
+    }
+
+    #[test]
+    fn space_refuses_to_start_waiting_work_and_keeps_its_delegation() {
+        let mut task = fixture_task(FIRST, "waiting on priya");
+        task.state = State::Waiting;
+        let assignee = PersonId::new();
+        task.assignee_id = Some(assignee);
+        task.delegated_at = Some(ts(15));
+        task.chase_on = Some(date(2026, 11, 27));
+        let mut controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, now());
+        let id = vm.rows.first().copied().unwrap();
+        vm.selected = Some(id);
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, None);
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(assignee));
+        assert_eq!(task.chase_on, Some(date(2026, 11, 27)));
+        assert_eq!(controller.wip().0, 0);
+        let message = vm.error().unwrap();
+        assert!(
+            message.contains("cannot start"),
+            "unexpected notice: {message}"
+        );
     }
 
     #[test]
@@ -4705,6 +4832,25 @@ mod tests {
         )
     }
 
+    fn triage_person_controller(persons: Vec<Person>) -> Controller<MemSink> {
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons,
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
     #[test]
     fn accept_advances_to_the_next_inbox_task() {
         let mut controller = controller();
@@ -5271,6 +5417,127 @@ mod tests {
             .map(|project| project.name.as_str())
             .collect();
         assert_eq!(names, ["Équipe"]);
+    }
+
+    #[test]
+    fn delegate_key_opens_a_person_picker_and_delegates_with_the_default_chase() {
+        let priya = Person::new("Priya", None, ts(1)).unwrap();
+        let priya_id = priya.id;
+        let sam = Person::new("Sam", None, ts(2)).unwrap();
+        let mut controller = triage_person_controller(vec![priya, sam]);
+        let mut triage = triage_with(&controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Delegate, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(matches!(triage.picker, Some(Picker::Person { .. })));
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Priya", "Sam"]);
+
+        triage.type_char('p');
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Priya"]);
+
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        let task = controller.get(FIRST.parse().unwrap()).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(priya_id));
+        assert_eq!(
+            task.chase_on,
+            Some(tally_core::default_chase_date(date(2026, 11, 25)))
+        );
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn delegate_without_people_prompts_to_add_someone() {
+        let mut controller = triage_person_controller(Vec::new());
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Delegate, &mut controller), None);
+
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.error(), Some("add someone in People"));
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn person_picker_filters_navigates_and_escape_cancels() {
+        let priya = Person::new("Priya", None, ts(1)).unwrap();
+        let sam = Person::new("Sam", None, ts(2)).unwrap();
+        let mut controller = triage_person_controller(vec![priya, sam]);
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        triage.handle(TriageKey::Delegate, &mut controller);
+
+        triage.type_char('s');
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Sam"]);
+        triage.backspace();
+        assert_eq!(triage.person_matches(&controller).len(), 2);
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerDown, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(
+            triage.handle(TriageKey::PickerUp, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        assert_eq!(controller.get(first).unwrap().assignee_id, None);
+    }
+
+    #[test]
+    fn d_is_bound_to_delegate_without_colliding_with_existing_triage_keys() {
+        assert_eq!(
+            route_triage_key("d", Some("d"), false),
+            TriageInput::Command(TriageKey::Delegate)
+        );
+        for (key, expected) in [
+            ("p", TriageKey::Project),
+            ("s", TriageKey::Section),
+            ("t", TriageKey::DueToday),
+            ("n", TriageKey::Snooze),
+            ("x", TriageKey::Drop),
+        ] {
+            assert_eq!(
+                route_triage_key(key, Some(key), false),
+                TriageInput::Command(expected)
+            );
+        }
+        assert_eq!(
+            route_triage_key("d", Some("d"), true),
+            TriageInput::Text("d")
+        );
     }
 
     #[test]

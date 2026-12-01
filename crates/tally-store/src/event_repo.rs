@@ -102,6 +102,9 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "triaged" => Ok(EventKind::Triaged),
         "started" => Ok(EventKind::Started),
         "assigned" => Ok(EventKind::Assigned),
+        "delegated" => Ok(EventKind::Delegated),
+        "resumed" => Ok(EventKind::Resumed),
+        "chasepushed" => Ok(EventKind::ChasePushed),
         "prioritychanged" => Ok(EventKind::PriorityChanged),
         "duechanged" => Ok(EventKind::DueChanged),
         "projectcreated" => Ok(EventKind::ProjectCreated),
@@ -141,6 +144,9 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::Triaged => "triaged",
         EventKind::Started => "started",
         EventKind::Assigned => "assigned",
+        EventKind::Delegated => "delegated",
+        EventKind::Resumed => "resumed",
+        EventKind::ChasePushed => "chasepushed",
         EventKind::PriorityChanged => "prioritychanged",
         EventKind::DueChanged => "duechanged",
         EventKind::ProjectCreated => "projectcreated",
@@ -266,6 +272,11 @@ mod tests {
             EventKind::BlockDeleted,
             EventKind::HeldArrived,
             EventKind::HeldResolved,
+            EventKind::Delegated,
+            EventKind::Resumed,
+            EventKind::ChasePushed,
+            EventKind::Undone,
+            EventKind::Redone,
         ];
         for (index, kind) in kinds.into_iter().enumerate() {
             append(&conn, &event(kind, i64::try_from(index).unwrap())).unwrap();
