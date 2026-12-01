@@ -1,0 +1,36 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "invoke(\"completion_history\",\njson!({ \"from\": \"2026-12-01\", \"to\": \"2026-12-03\" }))"
+---
+{
+  "dates": [
+    {
+      "completed": 0,
+      "created": 2,
+      "date": "2026-12-01",
+      "dropped": 0
+    },
+    {
+      "completed": 2,
+      "created": 2,
+      "date": "2026-12-02",
+      "dropped": 1
+    },
+    {
+      "completed": 0,
+      "created": 1,
+      "date": "2026-12-03",
+      "dropped": 0
+    }
+  ],
+  "filters": {
+    "from": "2026-12-01",
+    "to": "2026-12-03"
+  },
+  "generated_at": "[timestamp]",
+  "totals": {
+    "completed": 2,
+    "created": 5,
+    "dropped": 1
+  }
+}

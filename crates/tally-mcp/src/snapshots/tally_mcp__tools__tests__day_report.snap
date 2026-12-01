@@ -1,0 +1,37 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "snap(\"day_report\", json!({ \"from\": \"2026-12-01\", \"to\": \"2026-12-07\" }))"
+---
+{
+  "carryover": 1,
+  "counts": {
+    "completed": 2,
+    "dropped": 1,
+    "held_resolved": 3,
+    "snoozed": 1
+  },
+  "filters": {
+    "from": "2026-12-01",
+    "to": "2026-12-07"
+  },
+  "generated_at": "[timestamp]",
+  "planned_minutes": {
+    "by_kind": {
+      "admin": 0,
+      "deep": 120,
+      "reactive": 60
+    },
+    "by_project": [
+      {
+        "minutes": 120,
+        "project_id": "[id]"
+      },
+      {
+        "minutes": 60,
+        "project_id": null
+      }
+    ],
+    "total": 180
+  },
+  "wip_peak": 2
+}

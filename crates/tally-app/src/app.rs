@@ -92,10 +92,23 @@ impl StartupError {
                 "Update Tally to a version that understands this database, or restore an \
                  older database backup. Do not let an older build write to it.",
             ),
+            StoreError::NotAVault => Self::new(
+                format!("Tally found a file that is not a Tally vault: {error}."),
+                "Move the file aside and relaunch Tally to create a new vault.",
+            ),
+            StoreError::SchemaTooOld { .. } => Self::new(
+                format!("Tally could not open its database: {error}."),
+                "Relaunch Tally to finish updating the database.",
+            ),
             StoreError::NotEncrypted => Self::new(
                 "This copy of Tally cannot encrypt its database.",
                 "Install a Tally build that links SQLCipher. Tally refuses to store tasks \
                  in plaintext.",
+            ),
+            StoreError::PlaintextDatabase => Self::new(
+                "Tally found a plaintext SQLite database where its encrypted vault belongs.",
+                "Move the plaintext file aside and restore the encrypted vault and its \
+                 matching key from a backup, or relaunch Tally to create a new vault.",
             ),
             StoreError::Corrupt { column } => Self::new(
                 format!("A task row contains a value this version cannot read ({column})."),
@@ -774,7 +787,7 @@ impl TallyApp {
         if let Err(error) = closed {
             eprintln!("tally: database close reported an error; keep all SQLite sidecars: {error}");
         }
-        Some(vault)
+        vault
     }
 }
 
@@ -851,17 +864,15 @@ fn database_path() -> Result<PathBuf, StartupError> {
             "Set the HOME environment variable and relaunch Tally.",
         )
     })?;
-    let directory = PathBuf::from(home)
-        .join("Library")
-        .join("Application Support")
-        .join("Tally");
+    let home = PathBuf::from(home);
+    let directory = tally_platform::support_directory(&home);
     std::fs::create_dir_all(&directory).map_err(|error| {
         StartupError::new(
             format!("Tally could not create {}: {error}", directory.display()),
             "Check that your home folder is writable and has room for the database.",
         )
     })?;
-    Ok(directory.join("tally.db"))
+    Ok(tally_platform::vault_path(&home))
 }
 
 /// Resolves held items whose expiry has passed, returning whether any moved.

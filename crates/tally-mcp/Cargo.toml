@@ -1,0 +1,19 @@
+[package]
+name = "tally-mcp"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+jiff = "1.0.3"
+serde_json = "1.0.154"
+tally-core = { version = "0.1.0", path = "../tally-core" }
+tally-platform = { version = "0.1.0", path = "../tally-platform" }
+tally-store = { version = "0.1.0", path = "../tally-store" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+insta = { version = "1.49.0", features = ["json", "redactions"] }
+tempfile = "3.27.0"

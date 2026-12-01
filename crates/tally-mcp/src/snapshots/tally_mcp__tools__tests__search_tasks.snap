@@ -1,0 +1,27 @@
+---
+source: crates/tally-mcp/src/tools.rs
+expression: "invoke(\"search_tasks\", json!({ \"query\": \"priya\" }))"
+---
+{
+  "count": 2,
+  "filters": {
+    "limit": 100,
+    "query": "priya"
+  },
+  "generated_at": "[timestamp]",
+  "limit": 100,
+  "matches": [
+    {
+      "id": "[id]",
+      "project_id": "[id]",
+      "state": "waiting",
+      "title": "Waiting on Priya report"
+    },
+    {
+      "id": "[id]",
+      "project_id": "[id]",
+      "state": "waiting",
+      "title": "Ask Priya about budget"
+    }
+  ]
+}
