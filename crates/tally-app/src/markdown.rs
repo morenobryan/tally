@@ -1,10 +1,5 @@
 //! Inline markdown parsing for task titles and notes.
 
-#![allow(
-    dead_code,
-    reason = "consumed by the title and notes renderers in later tasks"
-)]
-
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// Inline styles a span carries. Combinations are allowed.
@@ -141,6 +136,19 @@ impl InlineFolder {
             Event::SoftBreak => self.push(" ", self.style),
             Event::HardBreak => self.push(if self.notes { "\n" } else { " " }, self.style),
             _ => {}
+        }
+    }
+
+    /// Drops trailing newlines (raw HTML events end each line with one).
+    fn trim_trailing_newlines(&mut self) {
+        while let Some(last) = self.spans.last_mut() {
+            let kept = last.text.trim_end_matches('\n').len();
+            last.text.truncate(kept);
+            if last.text.is_empty() {
+                self.spans.pop();
+            } else {
+                break;
+            }
         }
     }
 
@@ -353,9 +361,11 @@ impl NotesBuilder {
                     self.push_block(Block::Table { header, rows });
                 }
             }
-            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::Paragraph | TagEnd::HtmlBlock) => {
+            Event::End(TagEnd::HtmlBlock) => {
+                self.inline.trim_trailing_newlines();
                 self.flush();
             }
+            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::Paragraph) => self.flush(),
             other => self.inline.feed(other),
         }
     }
@@ -683,6 +693,15 @@ mod tests {
         };
         assert_eq!(text_of(spans), "<b>x</b>");
         assert_eq!(parse_notes("![alt](a.png)"), vec![para("alt")]);
+    }
+
+    #[test]
+    fn notes_html_block_has_no_trailing_newlines() {
+        assert_eq!(
+            parse_notes("<div>\nx\n</div>\n"),
+            vec![para("<div>\nx\n</div>")]
+        );
+        assert_eq!(parse_notes("<br>\n"), vec![para("<br>")]);
     }
 
     #[test]

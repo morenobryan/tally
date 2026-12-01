@@ -560,6 +560,15 @@ impl TaskListView {
         }
     }
 
+    /// Click handler for a rendered title/notes box: focuses that field raw.
+    pub(crate) fn focus_details_field(&mut self, field: DetailsField, cx: &mut Context<'_, Self>) {
+        self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.focus_field(field);
+        }
+        cx.notify();
+    }
+
     /// Opens the details project picker.
     pub(crate) fn open_details_project_picker(&mut self, cx: &mut Context<'_, Self>) {
         self.clear_details_error();

@@ -19,7 +19,9 @@ use tally_core::{
 };
 
 use crate::details::DetailsDraft;
+use crate::markdown::{parse_notes, parse_title};
 use crate::ui::controls::{primary_button, quiet_button};
+use crate::ui::markdown::{TextLook, notes_view, styled_inline};
 use crate::ui::task_list::TaskListView;
 use crate::ui::text_field::{
     TextArea, TextAreaLayout, TextField, TextFieldState, text_area_index_at, text_area_position_for,
@@ -113,6 +115,12 @@ impl DetailsEditor {
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// Focuses `field` with the caret at the end of its text and no selection.
+    pub(crate) const fn focus_field(&mut self, field: DetailsField) {
+        self.focus = field;
+        self.active_state_mut().move_to_end();
     }
 
     /// Builds the draft to save, copying the editor's fields over the task.
@@ -498,24 +506,74 @@ pub(crate) fn details_modal<S: TaskSink>(
             .text_color(theme.text)
             .child(section_title(theme, "Task details"))
             .child(label(theme, "Title"))
-            .child(field_box(theme, title_active).child(TextField {
-                view: entity.clone(),
-                placeholder: "Task title".into(),
-                theme,
-                state: TaskListView::details_title_state,
-                active: title_active,
-            }))
+            .child(if title_active {
+                field_box(theme, true)
+                    .child(TextField {
+                        view: entity.clone(),
+                        placeholder: "Task title".into(),
+                        theme,
+                        state: TaskListView::details_title_state,
+                        active: true,
+                    })
+                    .into_any_element()
+            } else {
+                let spans = parse_title(&editor.title_state().text);
+                let title_entity = entity.clone();
+                field_box(theme, false)
+                    .id("details-title-rendered")
+                    .cursor_text()
+                    .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        title_entity.update(cx, |view, cx| {
+                            view.focus_details_field(DetailsField::Title, cx);
+                        });
+                    })
+                    .child(if spans.is_empty() {
+                        div()
+                            .text_color(theme.muted)
+                            .child("Task title")
+                            .into_any_element()
+                    } else {
+                        styled_inline(&spans, TextLook::title(theme, theme.text)).into_any_element()
+                    })
+                    .into_any_element()
+            })
             .child(label(theme, "Notes"))
-            .child(field_box(theme, notes_active).child(TextArea {
-                view: entity.clone(),
-                placeholder: "Notes".into(),
-                theme,
-                state: TaskListView::details_notes_state,
-                active: notes_active,
-                height: line_height * 5.0,
-                scroll: editor.notes_scroll(),
-                layout: editor.notes_layout(),
-            }))
+            .child(if notes_active {
+                field_box(theme, true)
+                    .child(TextArea {
+                        view: entity.clone(),
+                        placeholder: "Notes".into(),
+                        theme,
+                        state: TaskListView::details_notes_state,
+                        active: true,
+                        height: line_height * 5.0,
+                        scroll: editor.notes_scroll(),
+                        layout: editor.notes_layout(),
+                    })
+                    .into_any_element()
+            } else {
+                let text = &editor.notes_state().text;
+                let notes_entity = entity.clone();
+                field_box(theme, false)
+                    .id("details-notes-rendered")
+                    .h(line_height * 5.0)
+                    .overflow_y_scroll()
+                    .cursor_text()
+                    .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        notes_entity.update(cx, |view, cx| {
+                            view.focus_details_field(DetailsField::Notes, cx);
+                        });
+                    })
+                    .child(if text.trim().is_empty() {
+                        div()
+                            .text_color(theme.muted)
+                            .child("Notes")
+                            .into_any_element()
+                    } else {
+                        notes_view("details-notes", &parse_notes(text), theme)
+                    })
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex()
@@ -947,6 +1005,27 @@ mod tests {
         assert_eq!(editor.focus, DetailsField::Title);
         assert_eq!(editor.title.text, "draft");
         assert_eq!(editor.title.selection, 0..5);
+    }
+
+    #[test]
+    fn focus_field_moves_the_caret_to_the_end_without_selection() {
+        let mut task = Task::new("draft", ts(1)).unwrap();
+        task.notes = Some("abc".into());
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.focus_field(DetailsField::Notes);
+        assert_eq!(editor.focus, DetailsField::Notes);
+        assert_eq!(editor.notes.selection, 3..3);
+    }
+
+    #[test]
+    fn rendered_views_follow_the_unsaved_draft() {
+        let task = Task::new("old", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.title.replace_committed(None, "**new**");
+        let spans = crate::markdown::parse_title(&editor.title_state().text);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "new");
+        assert!(spans[0].style.bold);
     }
 
     #[test]

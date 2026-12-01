@@ -1,12 +1,14 @@
 //! Styled inline markdown for task titles.
 
+use std::cell::Cell;
+
 use gpui::{
-    FontStyle, FontWeight, Hsla, Rgba, SharedString, StrikethroughStyle, StyledText, TextRun,
-    UnderlineStyle, font, px,
+    AnyElement, FontStyle, FontWeight, Hsla, InteractiveText, Rgba, SharedString,
+    StrikethroughStyle, StyledText, TextRun, UnderlineStyle, div, font, prelude::*, px,
 };
 
 use crate::{
-    markdown::InlineSpan,
+    markdown::{Block, InlineSpan, ListItem, safe_link},
     ui::theme::{MONO, SANS, Theme},
 };
 
@@ -84,6 +86,216 @@ pub(crate) fn styled_inline(spans: &[InlineSpan], look: TextLook) -> StyledText 
     StyledText::new(text).with_runs(runs)
 }
 
+/// Renders parsed notes. Link spans are clickable through [`InteractiveText`];
+/// a click calls `cx.open_url(url)` and stops propagation, so the enclosing
+/// box's click-to-edit does not also fire. `id` namespaces the element ids.
+pub(crate) fn notes_view(id: &'static str, blocks: &[Block], theme: Theme) -> AnyElement {
+    let renderer = NotesRenderer {
+        id,
+        theme,
+        next: Cell::new(0),
+    };
+    renderer.blocks(blocks, theme.text.into())
+}
+
+/// Heading sizes for levels 1 to 3; deeper levels keep the body size.
+const HEADING_SIZES: [f32; 3] = [20.0, 18.0, 16.5];
+
+struct NotesRenderer {
+    id: &'static str,
+    theme: Theme,
+    next: Cell<usize>,
+}
+
+impl NotesRenderer {
+    /// A fresh element id, unique within this render.
+    fn next_id(&self) -> (&'static str, usize) {
+        let index = self.next.get();
+        self.next.set(index + 1);
+        (self.id, index)
+    }
+
+    fn look(&self, color: Hsla) -> TextLook {
+        TextLook {
+            color,
+            ..TextLook::title(self.theme, self.theme.text)
+        }
+    }
+
+    fn blocks(&self, blocks: &[Block], color: Hsla) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(blocks.iter().map(|block| self.block(block, color)))
+            .into_any_element()
+    }
+
+    fn block(&self, block: &Block, color: Hsla) -> AnyElement {
+        let theme = self.theme;
+        match block {
+            Block::Paragraph(spans) => self.inline(spans, color),
+            Block::Heading { level, spans } => {
+                let bold: Vec<InlineSpan> = spans
+                    .iter()
+                    .map(|span| {
+                        let mut span = span.clone();
+                        span.style.bold = true;
+                        span
+                    })
+                    .collect();
+                let size = HEADING_SIZES.get(usize::from(*level) - 1).copied();
+                div()
+                    .when_some(size, |this, size| this.text_size(px(size)))
+                    .child(self.inline(&bold, color))
+                    .into_any_element()
+            }
+            Block::CodeBlock(code) => div()
+                .id(self.next_id())
+                .overflow_x_scroll()
+                .rounded(px(4.0))
+                .bg(theme.hover)
+                .px(px(8.0))
+                .py(px(6.0))
+                .font_family(MONO)
+                .text_size(px(12.5))
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(code.clone())
+                .into_any_element(),
+            Block::Quote(inner) => div()
+                .border_l_2()
+                .border_color(theme.border)
+                .pl(px(10.0))
+                .child(self.blocks(inner, theme.muted.into()))
+                .into_any_element(),
+            Block::List { start, items } => div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .children(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| self.list_item(*start, index, item, color)),
+                )
+                .into_any_element(),
+            Block::Table { header, rows } => div()
+                .flex()
+                .flex_col()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border)
+                .child(self.table_row(header, true, color))
+                .children(rows.iter().map(|row| self.table_row(row, false, color)))
+                .into_any_element(),
+            Block::Rule => div()
+                .h(px(1.0))
+                .my(px(4.0))
+                .bg(theme.border)
+                .into_any_element(),
+        }
+    }
+
+    fn list_item(
+        &self,
+        start: Option<u64>,
+        index: usize,
+        item: &ListItem,
+        color: Hsla,
+    ) -> AnyElement {
+        let marker = match (item.checked, start) {
+            (Some(true), _) => "\u{2611}".to_owned(),
+            (Some(false), _) => "\u{2610}".to_owned(),
+            (None, Some(start)) => format!("{}.", start.saturating_add(index as u64)),
+            (None, None) => "\u{2022}".to_owned(),
+        };
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(6.0))
+            .pl(px(6.0))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .min_w(px(16.0))
+                    .text_color(self.theme.muted)
+                    .child(marker),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.blocks(&item.blocks, color)),
+            )
+            .into_any_element()
+    }
+
+    fn table_row(&self, cells: &[Vec<InlineSpan>], header: bool, color: Hsla) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .when(header, |this| {
+                this.bg(self.theme.hover)
+                    .border_b_1()
+                    .border_color(self.theme.border)
+            })
+            .children(cells.iter().enumerate().map(|(index, cell)| {
+                let spans: Vec<InlineSpan> = cell
+                    .iter()
+                    .map(|span| {
+                        let mut span = span.clone();
+                        span.style.bold |= header;
+                        span
+                    })
+                    .collect();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .when(index > 0, |this| {
+                        this.border_l_1().border_color(self.theme.border)
+                    })
+                    .child(self.inline(&spans, color))
+            }))
+            .into_any_element()
+    }
+
+    /// Styled text, clickable over its link spans.
+    fn inline(&self, spans: &[InlineSpan], color: Hsla) -> AnyElement {
+        let (ranges, urls) = link_targets(spans);
+        let styled = styled_inline(spans, self.look(color));
+        if urls.is_empty() {
+            return styled.into_any_element();
+        }
+        InteractiveText::new(self.next_id(), styled)
+            .on_click(ranges, move |index, _, cx| {
+                if let Some(url) = urls.get(index).and_then(|url| safe_link(url)) {
+                    cx.open_url(&url);
+                    cx.stop_propagation();
+                }
+            })
+            .into_any_element()
+    }
+}
+
+/// Byte ranges (into the text [`inline_runs`] builds) and targets of the link spans.
+fn link_targets(spans: &[InlineSpan]) -> (Vec<std::ops::Range<usize>>, Vec<String>) {
+    let mut offset = 0;
+    let mut ranges = Vec::new();
+    let mut urls = Vec::new();
+    for span in spans {
+        let end = offset + span.text.len();
+        if let Some(url) = &span.link {
+            ranges.push(offset..end);
+            urls.push(url.clone());
+        }
+        offset = end;
+    }
+    (ranges, urls)
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{FontWeight, hsla};
@@ -159,6 +371,19 @@ mod tests {
         let (_, runs) = inline_runs(&spans, look(true));
         assert_eq!(runs.len(), 4);
         assert!(runs.iter().all(|run| run.strikethrough.is_some()));
+    }
+
+    #[test]
+    fn link_targets_follow_the_run_offsets() {
+        let spans = crate::markdown::parse_notes("ab [é](https://x.test) cd [f](mailto:a@b.c)");
+        let [crate::markdown::Block::Paragraph(spans)] = spans.as_slice() else {
+            panic!("one paragraph");
+        };
+        let (text, _) = inline_runs(spans, look(false));
+        let (ranges, urls) = super::link_targets(spans);
+        assert_eq!(urls, ["https://x.test", "mailto:a@b.c"]);
+        assert_eq!(&text[ranges[0].clone()], "é");
+        assert_eq!(&text[ranges[1].clone()], "f");
     }
 
     #[test]
