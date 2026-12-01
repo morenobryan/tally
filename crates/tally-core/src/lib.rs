@@ -44,7 +44,7 @@ pub use day::{
 };
 pub use entities::{
     Folder, FolderId, IconTarget, MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId,
-    ProjectMeta, Section, SectionId, validate_icon, validate_name,
+    ProjectMeta, Section, SectionId, validate_color, validate_icon, validate_name,
 };
 pub use error::DomainError;
 pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_hold};

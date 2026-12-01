@@ -190,6 +190,20 @@ pub enum Command {
     },
     /// Delete a folder, unfiling its projects.
     DeleteFolder(FolderId),
+    /// Rename a project. Names remain capture tokens; spaces are refused.
+    RenameProject {
+        /// Project to rename.
+        id: ProjectId,
+        /// New name.
+        name: String,
+    },
+    /// Set or clear a project's display colour.
+    SetProjectColor {
+        /// Project to change.
+        id: ProjectId,
+        /// `#RRGGBB`, or [`None`] to clear.
+        color: Option<String>,
+    },
     /// Move a folder to a new zero-based position.
     MoveFolder {
         /// Folder to move.
@@ -336,6 +350,14 @@ impl fmt::Debug for Command {
                 .field("id", id)
                 .finish_non_exhaustive(),
             Self::DeleteFolder(id) => f.debug_tuple("DeleteFolder").field(id).finish(),
+            Self::RenameProject { id, .. } => f
+                .debug_struct("RenameProject")
+                .field("id", id)
+                .finish_non_exhaustive(),
+            Self::SetProjectColor { id, .. } => f
+                .debug_struct("SetProjectColor")
+                .field("id", id)
+                .finish_non_exhaustive(),
             Self::MoveFolder { id, position } => f
                 .debug_struct("MoveFolder")
                 .field("id", id)
@@ -393,6 +415,8 @@ impl Command {
             Self::CreateFolder { .. } => "create folder",
             Self::RenameFolder { .. } => "rename folder",
             Self::DeleteFolder(_) => "delete folder",
+            Self::RenameProject { .. } => "rename project",
+            Self::SetProjectColor { .. } => "change project colour",
             Self::MoveFolder { .. } => "move folder",
             Self::SetProjectFolder { .. } => "file project",
             Self::SetIcon { .. } => "change icon",
@@ -432,6 +456,10 @@ pub enum Change {
     ProjectFiled(ProjectId),
     /// An icon was set or cleared.
     IconChanged(IconTarget),
+    /// A project was renamed.
+    ProjectRenamed(ProjectId),
+    /// A project's colour changed.
+    ProjectColorChanged(ProjectId),
     /// A new project exists.
     ProjectCreated(ProjectId),
     /// A project was archived.
@@ -884,6 +912,10 @@ impl<S: TaskSink> Controller<S> {
             Command::CreateFolder { name } => self.create_folder(&name, now),
             Command::RenameFolder { id, name } => self.rename_folder(id, &name, now),
             Command::DeleteFolder(id) => self.delete_folder(id, now),
+            Command::RenameProject { id, name } => self.rename_project(id, &name, now),
+            Command::SetProjectColor { id, color } => {
+                self.set_project_color(id, color.as_deref(), now)
+            }
             Command::MoveFolder { id, position } => self.move_folder(id, position, now),
             Command::SetProjectFolder { project, folder } => {
                 self.set_project_folder(project, folder, now)
@@ -2784,6 +2816,76 @@ impl<S: TaskSink> Controller<S> {
         let id = project.id;
         self.projects.push(project);
         Ok(Change::ProjectCreated(id))
+    }
+
+    fn rename_project(
+        &mut self,
+        id: ProjectId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .cloned()
+        else {
+            return Err(DomainError::ProjectNotFound(id));
+        };
+        let mut renamed = current.clone();
+        renamed.rename(name)?;
+        let folded = renamed.name.to_lowercase();
+        if self.projects.iter().any(|other| {
+            other.id != id && !other.is_archived() && other.name.to_lowercase() == folded
+        }) {
+            return Err(DomainError::DuplicateName { entity: "project" });
+        }
+        if renamed.name == current.name {
+            return Ok(Change::ProjectRenamed(id));
+        }
+        let event = entity_event(
+            EventKind::ProjectRenamed,
+            now,
+            Some(entity_snapshot(&current)),
+            Some(entity_snapshot(&renamed)),
+        );
+        self.sink.commit_project(&renamed, &event)?;
+        if let Some(slot) = self.projects.iter_mut().find(|project| project.id == id) {
+            *slot = renamed;
+        }
+        Ok(Change::ProjectRenamed(id))
+    }
+
+    fn set_project_color(
+        &mut self,
+        id: ProjectId,
+        color: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .cloned()
+        else {
+            return Err(DomainError::ProjectNotFound(id));
+        };
+        let mut updated = current.clone();
+        updated.set_color(color)?;
+        if updated.color == current.color {
+            return Ok(Change::ProjectColorChanged(id));
+        }
+        let event = entity_event(
+            EventKind::ProjectColorChanged,
+            now,
+            Some(entity_snapshot(&current)),
+            Some(entity_snapshot(&updated)),
+        );
+        self.sink.commit_project(&updated, &event)?;
+        if let Some(slot) = self.projects.iter_mut().find(|project| project.id == id) {
+            *slot = updated;
+        }
+        Ok(Change::ProjectColorChanged(id))
     }
 
     fn archive_project(&mut self, id: ProjectId, now: Timestamp) -> Result<Change, DomainError> {

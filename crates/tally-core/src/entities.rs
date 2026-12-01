@@ -219,6 +219,27 @@ pub enum IconTarget {
     Section(SectionId),
 }
 
+/// Validates a display colour: `None`, or `#RRGGBB`.
+///
+/// # Errors
+///
+/// Returns [`DomainError::InvalidColor`] when the value is malformed.
+pub fn validate_color(color: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(color) = color else {
+        return Ok(None);
+    };
+    let invalid = || DomainError::InvalidColor {
+        color: color.to_owned(),
+    };
+    let Some(hex) = color.strip_prefix('#') else {
+        return Err(invalid());
+    };
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    Ok(Some(format!("#{}", hex.to_ascii_uppercase())))
+}
+
 /// Validates an icon reference: `None`, or `tabler:` plus a lowercase slug.
 ///
 /// # Errors
@@ -291,6 +312,16 @@ impl Project {
     /// [`validate_token_name`]; the current name is left unchanged.
     pub fn rename(&mut self, name: &str) -> Result<(), DomainError> {
         self.name = validate_token_name(name)?;
+        Ok(())
+    }
+
+    /// Sets or clears the project's display colour.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidColor`] when the value is not `#RRGGBB`.
+    pub fn set_color(&mut self, color: Option<&str>) -> Result<(), DomainError> {
+        self.color = validate_color(color)?;
         Ok(())
     }
 

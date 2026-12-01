@@ -199,6 +199,7 @@ fn project_item(
         icon,
         depth: 1,
         collapsed: false,
+        color: project.color.clone(),
     }
 }
 
@@ -232,6 +233,8 @@ pub(crate) struct SidebarItem {
     pub(crate) depth: u8,
     /// Whether this folder's projects are hidden.
     pub(crate) collapsed: bool,
+    /// Optional project colour, `#RRGGBB`.
+    pub(crate) color: Option<String>,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
@@ -473,6 +476,7 @@ impl TaskListViewModel {
             icon,
             depth: 0,
             collapsed: false,
+            color: None,
         };
         sidebar.push(fixed(
             SidebarKind::Inbox,
@@ -515,6 +519,7 @@ impl TaskListViewModel {
                 icon: folder.icon.clone(),
                 depth: 0,
                 collapsed: self.collapsed.contains(&folder.id),
+                color: None,
             });
             if self.collapsed.contains(&folder.id) {
                 continue;
@@ -1127,6 +1132,8 @@ pub(crate) struct ManagementViewModel {
     pub(crate) folder_confirm: Option<FolderId>,
     /// Folder whose name is loaded into the input.
     pub(crate) renaming: Option<FolderId>,
+    /// Project whose name is loaded into the input.
+    pub(crate) renaming_project: Option<ProjectId>,
     /// Project whose folder chooser is open.
     pub(crate) folder_picker: Option<ProjectId>,
     /// Open icon picker, when one is showing over the panel.
@@ -1181,6 +1188,7 @@ impl ManagementViewModel {
             confirm: None,
             folder_confirm: None,
             renaming: None,
+            renaming_project: None,
             folder_picker: None,
             icon_picker: None,
             recents: Vec::new(),
@@ -1231,6 +1239,7 @@ impl ManagementViewModel {
         self.confirm = None;
         self.folder_confirm = None;
         self.renaming = None;
+        self.renaming_project = None;
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1321,6 +1330,13 @@ impl ManagementViewModel {
         self.recents.truncate(12);
     }
 
+    /// Opens the project tab with `id`'s name ready to rename.
+    pub(crate) fn open_project_rename(&mut self, id: ProjectId, name: &str) {
+        self.open_projects();
+        self.renaming_project = Some(id);
+        name.clone_into(&mut self.input);
+    }
+
     /// Starts renaming `id` with `name` in the input.
     pub(crate) fn start_rename(&mut self, id: FolderId, name: &str) {
         self.renaming = Some(id);
@@ -1383,10 +1399,32 @@ impl ManagementViewModel {
     /// # Errors
     ///
     /// Returns the inline message when the controller refuses the command.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one submit path keeps create, rename, and their errors consistent"
+    )]
     pub(crate) fn submit<S: TaskSink>(
         &mut self,
         controller: &mut Controller<S>,
     ) -> Result<(), String> {
+        if let Some(id) = self.renaming_project {
+            return match controller.dispatch(Command::RenameProject {
+                id,
+                name: self.input.clone(),
+            }) {
+                Ok(_) => {
+                    self.renaming_project = None;
+                    self.input.clear();
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = format!("could not rename the project: {error}");
+                    self.error = Some(message.clone());
+                    Err(message)
+                }
+            };
+        }
         if let Some(id) = self.renaming {
             return match controller.dispatch(Command::RenameFolder {
                 id,

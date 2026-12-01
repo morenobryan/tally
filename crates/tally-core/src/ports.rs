@@ -66,6 +66,12 @@ pub enum EventKind {
     ProjectCreated,
     /// A project was archived.
     ProjectArchived,
+    /// A project was renamed.
+    #[serde(rename = "project_renamed")]
+    ProjectRenamed,
+    /// A project's colour changed.
+    #[serde(rename = "project_color_changed")]
+    ProjectColorChanged,
     /// A section was created.
     SectionCreated,
     /// A person was created.
