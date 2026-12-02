@@ -63,6 +63,12 @@ launch-to-interactive measurement also remains unrun (see
   Changing the project clears the section, and one undo restores both. A
   refusal, such as an archived project, appears in the notice. No schema change.
   See the [QA checklist](qa/v9-checklist.md).
+- **v10 — Brazilian Portuguese.** The interface, menus, notices, domain errors,
+  and app-formatted dates follow the first preferred macOS language at launch:
+  Portuguese selects pt-BR; other languages use English. Relaunch after changing
+  languages. Capture syntax and date input words remain English; user data is
+  unchanged. No schema change. The [QA checklist](qa/v10-checklist.md) is a
+  pending manual pass.
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
