@@ -1,6 +1,5 @@
 //! The pure model behind dragging a task onto a sidebar project: which rows
 //! accept a drop and which command a drop dispatches.
-#![allow(dead_code, reason = "wired up by the drag UI in the next task")]
 
 use crate::markdown::InlineSpan;
 use crate::view_model::SidebarKind;

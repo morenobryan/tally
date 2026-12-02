@@ -5,6 +5,7 @@ mod capture_overlay;
 mod controls;
 mod day;
 mod details;
+pub(crate) mod drag_preview;
 mod focus;
 pub(crate) mod icons;
 mod management;

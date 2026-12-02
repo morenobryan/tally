@@ -459,7 +459,7 @@ impl TallyApp {
         match controller.undo() {
             Ok(outcome) => {
                 self.notice = Some(format!("undid: {}", outcome.label));
-                self.refresh_after_undo();
+                self.refresh_all_screens();
                 true
             }
             Err(error) => {
@@ -479,7 +479,7 @@ impl TallyApp {
         match controller.redo() {
             Ok(outcome) => {
                 self.notice = Some(format!("redid: {}", outcome.label));
-                self.refresh_after_undo();
+                self.refresh_all_screens();
                 true
             }
             Err(error) => {
@@ -542,11 +542,11 @@ impl TallyApp {
     }
 
     /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
-    /// and overview after undo or redo.
+    /// and overview after undo, redo, or a drag-and-drop refile.
     ///
     /// All of them are refreshed because the shortcut is available from every
     /// screen, and an undo of a plan or held change can affect any of them.
-    fn refresh_after_undo(&mut self) {
+    pub(crate) fn refresh_all_screens(&mut self) {
         let Some(controller) = &self.controller else {
             return;
         };
