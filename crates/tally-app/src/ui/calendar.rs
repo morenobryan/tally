@@ -8,7 +8,7 @@ use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*, px};
 use jiff::ToSpan as _;
 use tally_core::BlockKind;
 
-use crate::i18n::{lang, month_day_short, t, tf, tn, weekday_short};
+use crate::i18n::{lang, month_day_short, t, tn, weekday_short};
 use crate::ui::day::planning_hint;
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, short_date};
 use crate::view_model::{CALENDAR_FOOTER_HINTS, CalendarDay, CalendarViewModel};
@@ -149,6 +149,7 @@ fn day_column(
     column.child(bars).child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(8.0))
@@ -162,7 +163,7 @@ fn day_column(
             } else {
                 theme.faint
             })
-            .child(div().child(tf("{} open", &[&day.open_count])))
+            .child(div().child(tn(day.open_count.into(), "{} open", "{} open")))
             .child(div().text_color(theme.faint).child(tn(
                 day.block_count.into(),
                 "{} block",

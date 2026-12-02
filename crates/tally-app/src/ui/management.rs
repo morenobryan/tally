@@ -835,7 +835,7 @@ fn icon_picker_modal(
         let entity = entity.clone();
         chips = chips.child(chip(
             theme,
-            name,
+            category_caption_in(crate::i18n::lang(), name),
             picker.category.as_deref() == Some(name),
             move |cx| {
                 entity.update(cx, |this, cx| {
@@ -940,6 +940,26 @@ fn icon_picker_modal(
                     })),
             ),
     )
+}
+
+fn category_caption_in(language: crate::i18n::Lang, category: &'static str) -> &'static str {
+    match category {
+        "Animals" => crate::i18n::t_in(language, "Animals"),
+        "Arrows" => crate::i18n::t_in(language, "Arrows"),
+        "Badges" => crate::i18n::t_in(language, "Badges"),
+        "Brand" => crate::i18n::t_in(language, "Brand"),
+        "Buildings" => crate::i18n::t_in(language, "Buildings"),
+        "Charts" => crate::i18n::t_in(language, "Charts"),
+        "Communication" => crate::i18n::t_in(language, "Communication"),
+        "Computers" => crate::i18n::t_in(language, "Computers"),
+        "Currencies" => crate::i18n::t_in(language, "Currencies"),
+        "Database" => crate::i18n::t_in(language, "Database"),
+        "Design" => crate::i18n::t_in(language, "Design"),
+        "Development" => crate::i18n::t_in(language, "Development"),
+        "Devices" => crate::i18n::t_in(language, "Devices"),
+        "Document" => crate::i18n::t_in(language, "Document"),
+        _ => category,
+    }
 }
 
 /// Assigns `icon` and remembers it in the recents row.
@@ -1072,4 +1092,24 @@ fn error_banner(theme: Theme, message: &str) -> impl IntoElement {
         .bg(theme.danger_background)
         .text_color(theme.danger)
         .child(message.to_owned())
+}
+
+#[cfg(test)]
+mod category_tests {
+    use crate::i18n::Lang;
+    #[test]
+    fn picker_categories_have_translated_captions_and_original_filter_keys() {
+        use crate::ui::icons;
+        for &category in icons::categories().iter().take(14) {
+            assert_ne!(
+                super::category_caption_in(Lang::PtBr, category),
+                category,
+                "{category}"
+            );
+            assert_eq!(super::category_caption_in(Lang::En, category), category);
+            let results = icons::search("", Some(category), 5);
+            assert!(!results.is_empty(), "{category}");
+            assert!(results.iter().all(|icon| icon.category == category));
+        }
+    }
 }

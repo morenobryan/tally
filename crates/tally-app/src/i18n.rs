@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::sync::OnceLock;
 
 mod errors;
-pub(crate) use errors::localized_error;
+pub(crate) use errors::{localized_error, localized_error_in};
 
 /// The interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,14 @@ pub(crate) fn tn_in(lang: Lang, count: u64, one: &'static str, other: &'static s
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,
     };
-    fill(t_in(lang, if singular { one } else { other }), &[&count])
+    let template = if lang == Lang::PtBr && singular && one == "{} open" && other == one {
+        "{} open (singular)"
+    } else if singular {
+        one
+    } else {
+        other
+    };
+    fill(t_in(lang, template), &[&count])
 }
 
 /// Replaces each `{}` in order with the matching argument; extra placeholders stay as written.
@@ -257,16 +264,22 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("All", "Todas"),
     ("All projects", "Todos os projetos"),
     ("All tasks", "Todas as tarefas"),
+    ("Animals", "Animais"),
     ("Appearance", "Aparência"),
     ("Archive", "Arquivar"),
     ("Archive {}?", "Arquivar {}?"),
     ("Archive…", "Arquivar…"),
+    ("Arrows", "Setas"),
     ("Back Up Vault", "Fazer backup do cofre"),
+    ("Badges", "Distintivos"),
+    ("Brand", "Marcas"),
+    ("Buildings", "Edifícios"),
     ("CAPTURE", "CAPTURAR"),
     ("Calendar", "Calendário"),
     ("Cancel", "Cancelar"),
     ("Capture…", "Capturar…"),
     ("Change icon…", "Alterar ícone…"),
+    ("Charts", "Gráficos"),
     (
         "Check that your home folder is writable and has room for the database.",
         "Verifique se a sua pasta pessoal permite gravação e tem espaço para o banco de dados.",
@@ -291,9 +304,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Close", "Fechar"),
     ("Colour", "Cor"),
     ("Committed", "Comprometido"),
+    ("Communication", "Comunicação"),
     ("Complete", "Concluir"),
+    ("Computers", "Computadores"),
     ("Create", "Criar"),
+    ("Currencies", "Moedas"),
     ("Dark", "Escuro"),
+    ("Database", "Banco de dados"),
     ("Day", "Dia"),
     ("Deadline", "Prazo"),
     ("Deep", "Foco profundo"),
@@ -304,6 +321,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Delete this folder? Its projects move to unfiled.",
         "Excluir esta pasta? Os projetos dela ficam sem pasta.",
     ),
+    ("Design", "Design gráfico"),
+    ("Development", "Desenvolvimento"),
+    ("Devices", "Dispositivos"),
+    ("Document", "Documento"),
     ("Drop", "Descartar"),
     ("Due", "Data"),
     ("Due today", "Vence hoje"),
@@ -1117,6 +1138,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "{} min comprometidos · {} min flexíveis · {} blocos",
     ),
     ("{} open", "{} abertas"),
+    ("{} open (singular)", "{} aberta"),
     ("{} open task", "{} tarefa aberta"),
     ("{} open tasks", "{} tarefas abertas"),
     ("{} remaining", "{} para triar"),
@@ -1274,6 +1296,24 @@ mod tests {
                 blocks(Lang::PtBr, 2)
             ],
             ["0 bloco", "1 bloco", "2 blocos"]
+        );
+    }
+
+    #[test]
+    fn calendar_open_counts_follow_language_plural_rules() {
+        assert_eq!(t_in(Lang::PtBr, "{} open (singular)"), "{} aberta");
+        let open = |language, count| tn_in(language, count, "{} open", "{} open");
+        assert_eq!(
+            [open(Lang::En, 0), open(Lang::En, 1), open(Lang::En, 2)],
+            ["0 open", "1 open", "2 open"]
+        );
+        assert_eq!(
+            [
+                open(Lang::PtBr, 0),
+                open(Lang::PtBr, 1),
+                open(Lang::PtBr, 2)
+            ],
+            ["0 aberta", "1 aberta", "2 abertas"]
         );
     }
 

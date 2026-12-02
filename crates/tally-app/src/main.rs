@@ -33,8 +33,7 @@ fn main() {
     match app::TallyApp::load(started) {
         Ok(tally) => app::run(tally),
         Err(error) => {
-            eprintln!("tally: {error}");
-            eprintln!("tally: {}", error.recovery);
+            eprintln!("tally: {}", error.diagnostic);
             app::run_startup_error(error);
         }
     }
