@@ -215,6 +215,8 @@ pub(crate) fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
 /// Keep it sorted by English key in plain byte order of `&str` (so `{` sorts after letters),
 /// with no duplicate keys: `t_in` binary-searches it and a test enforces this.
 pub(crate) static PT_BR: &[(&str, &str)] = &[
+    (" · chase overdue", " · cobrança atrasada"),
+    (" · chase today", " · cobrar hoje"),
     (
         "\"{}\" is not a #RRGGBB colour",
         "\"{}\" não é uma cor #RRGGBB",
@@ -324,6 +326,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Keyboard Shortcuts", "Atalhos de teclado"),
     ("Light", "Claro"),
     ("List", "Lista"),
+    ("Missing task", "Tarefa não encontrada"),
     (
         "Move the file aside and relaunch Tally to create a new vault.",
         "Mova o arquivo para outro lugar e abra o Tally de novo para criar um cofre novo.",
@@ -687,9 +690,37 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("chase today", "cobrar hoje"),
     ("chase {}", "cobrar em {}"),
     ("chase {} · overdue", "cobrar em {} · atrasada"),
+    (
+        "choose a project for the section",
+        "escolha um projeto para a seção",
+    ),
     ("clear search", "limpar a busca"),
     ("commit", "confirmar"),
     ("complete", "concluir"),
+    (
+        "could not accept the block",
+        "não foi possível aceitar o bloco",
+    ),
+    (
+        "could not accept the plan",
+        "não foi possível aceitar o plano",
+    ),
+    (
+        "could not accept the task",
+        "não foi possível aceitar a tarefa",
+    ),
+    (
+        "could not archive the project: {}",
+        "não foi possível arquivar o projeto: {}",
+    ),
+    (
+        "could not assign the project: {}",
+        "não foi possível atribuir o projeto: {}",
+    ),
+    (
+        "could not assign the section: {}",
+        "não foi possível atribuir a seção: {}",
+    ),
     (
         "could not back up: {}",
         "não foi possível fazer o backup: {}",
@@ -699,20 +730,112 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível capturar a tarefa: {}",
     ),
     (
+        "could not change the WIP cap: {}",
+        "não foi possível alterar o limite de tarefas em andamento: {}",
+    ),
+    (
+        "could not change the block flexibility",
+        "não foi possível alterar a flexibilidade do bloco",
+    ),
+    (
+        "could not change the block kind",
+        "não foi possível alterar o tipo do bloco",
+    ),
+    (
+        "could not complete the task: {}",
+        "não foi possível concluir a tarefa: {}",
+    ),
+    (
+        "could not create the block: {}",
+        "não foi possível criar o bloco: {}",
+    ),
+    (
+        "could not create the folder: {}",
+        "não foi possível criar a pasta: {}",
+    ),
+    (
+        "could not create the person: {}",
+        "não foi possível criar a pessoa: {}",
+    ),
+    (
+        "could not create the project: {}",
+        "não foi possível criar o projeto: {}",
+    ),
+    (
+        "could not create the section: {}",
+        "não foi possível criar a seção: {}",
+    ),
+    (
         "could not create today's template blocks: {}",
         "não foi possível criar os blocos do modelo de hoje: {}",
     ),
+    (
+        "could not create {}'s template blocks: {}",
+        "não foi possível criar os blocos do modelo de {}: {}",
+    ),
     ("could not create {}: {}", "não foi possível criar {}: {}"),
+    (
+        "could not delegate the task: {}",
+        "não foi possível delegar a tarefa: {}",
+    ),
+    (
+        "could not delete the block",
+        "não foi possível excluir o bloco",
+    ),
+    (
+        "could not drop the task",
+        "não foi possível descartar a tarefa",
+    ),
+    (
+        "could not drop the task: {}",
+        "não foi possível descartar a tarefa: {}",
+    ),
     (
         "could not persist the change: {}",
         "não foi possível salvar a alteração: {}",
     ),
+    (
+        "could not push the chase: {}",
+        "não foi possível adiar a cobrança: {}",
+    ),
     ("could not redo: {}", "não foi possível refazer: {}"),
+    (
+        "could not rename the folder: {}",
+        "não foi possível renomear a pasta: {}",
+    ),
+    (
+        "could not rename the project: {}",
+        "não foi possível renomear o projeto: {}",
+    ),
+    (
+        "could not resolve the held item: {}",
+        "não foi possível resolver o item urgente: {}",
+    ),
+    (
+        "could not resume the task: {}",
+        "não foi possível retomar a tarefa: {}",
+    ),
+    (
+        "could not set the due date",
+        "não foi possível definir a data",
+    ),
+    (
+        "could not set the priority",
+        "não foi possível definir a prioridade",
+    ),
     (
         "could not snooze the task: {}",
         "não foi possível adiar a tarefa: {}",
     ),
+    (
+        "could not start the task: {}",
+        "não foi possível iniciar a tarefa: {}",
+    ),
     ("could not undo: {}", "não foi possível desfazer: {}"),
+    (
+        "could not unplan the task",
+        "não foi possível remover a tarefa do plano",
+    ),
     (
         "could not work out tomorrow's local snooze time",
         "não foi possível calcular o horário local de adiamento para amanhã",
@@ -722,8 +845,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("day plan", "plano do dia"),
     ("deadline overdue", "prazo atrasado"),
     ("deadline today", "prazo hoje"),
+    ("defer", "adiar"),
     ("delegate", "delegar"),
     ("delete block", "excluir bloco"),
+    ("displaces {} min", "desloca {} min"),
     ("drop", "descartar"),
     ("due date passed", "data vencida"),
     (
@@ -763,13 +888,34 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("next task", "próxima tarefa"),
     ("no block with id {}", "nenhum bloco com o id {}"),
     ("no chase date", "sem data de cobrança"),
+    (
+        "no compatible block today or tomorrow; left unplanned",
+        "nenhum bloco compatível hoje ou amanhã; ficou fora do plano",
+    ),
     ("no date", "sem data"),
     ("no fit", "sem encaixe"),
     ("no folder with id {}", "nenhuma pasta com o id {}"),
+    (
+        "no free 60-minute slot left today",
+        "não há horário livre de 60 minutos hoje",
+    ),
     ("no held item with id {}", "nenhum item retido com o id {}"),
+    (
+        "no management panel is open",
+        "nenhum painel de gerenciamento está aberto",
+    ),
     ("no person with id {}", "nenhuma pessoa com o id {}"),
+    (
+        "no project is waiting to be archived",
+        "nenhum projeto aguarda arquivamento",
+    ),
     ("no project with id {}", "nenhum projeto com o id {}"),
     ("no section with id {}", "nenhuma seção com o id {}"),
+    (
+        "no swap fits today; defer instead",
+        "nenhuma troca cabe hoje; adie",
+    ),
+    ("no swap fits — defer", "nenhuma troca cabe — adie"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
     ("none", "nenhuma"),
     (
@@ -785,6 +931,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("overview", "visão geral"),
     ("p chase +2wd", "p cobrar em +2 dias úteis"),
     ("p project", "p projeto"),
+    (
+        "past dates are read-only; nothing was changed",
+        "datas passadas são somente leitura; nada foi alterado",
+    ),
     ("pick a project first", "escolha um projeto primeiro"),
     ("planned", "planejada"),
     ("previous / next block", "bloco anterior / seguinte"),
@@ -818,6 +968,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("s swap", "s trocar"),
     ("search", "buscar"),
     ("section", "seção"),
+    ("select a task first", "selecione uma tarefa primeiro"),
     ("snooze", "adiar"),
     (
         "snooze time {} is not in the future",
@@ -827,6 +978,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("snoozed over a day ago", "adiada há mais de um dia"),
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
+    ("swap", "trocar"),
     ("t due today", "t vence hoje"),
     ("t kind", "t tipo"),
     ("t today", "t hoje"),
@@ -874,6 +1026,22 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("u unplan", "u desplanejar"),
     ("undid: {}", "desfeito: {}"),
     ("undo", "desfazer"),
+    (
+        "unexpected change while creating a folder",
+        "alteração inesperada ao criar uma pasta",
+    ),
+    (
+        "unexpected change while creating a person",
+        "alteração inesperada ao criar uma pessoa",
+    ),
+    (
+        "unexpected change while creating a project",
+        "alteração inesperada ao criar um projeto",
+    ),
+    (
+        "unexpected change while creating a section",
+        "alteração inesperada ao criar uma seção",
+    ),
     ("unplan", "desplanejar"),
     ("waiting", "aguardando"),
     (
@@ -913,6 +1081,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} tasks remaining", "{} tarefas para triar"),
     ("{} waiting", "{} aguardando"),
     ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
+    ("{} · by {}", "{} · prazo {}"),
+    ("{} · due {}", "{} · data {}"),
+    ("{} · due {} · by {}", "{} · data {} · prazo {}"),
     ("{}d waiting", "{}d aguardando"),
     ("“{}” is not a date", "“{}” não é uma data"),
     ("↑↓ move", "↑↓ mover"),
