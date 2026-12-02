@@ -1,8 +1,8 @@
-//! Read-only MCP tools and diagnostic reports.
+//! MCP tools and diagnostic reports.
 //!
 //! Every handler reads the vault through [`TaskStore`]'s read methods and
 //! returns plain JSON with `generated_at` and the normalized filters. Nothing
-//! here writes to the database. The only write is the append-only audit line,
+//! here writes through the domain controller under the exclusive vault lock. The audit line
 //! which records the tool, filters, and row count — never a title or notes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,10 +16,11 @@ use jiff::ToSpan as _;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tally_core::{
-    Block, BlockId, BlockKind, Clock, Event, EventKind, Kind, LocalDate, PersonId, Priority,
-    ProjectId, State, SystemClock, Task, TaskId, Timestamp,
+    Block, BlockId, BlockKind, Clock, Command, Controller, ControllerSeed, Event, EventKind, Kind,
+    LocalDate, PersonId, Priority, ProjectId, State, SystemClock, Task, TaskId, Timestamp,
+    UNDO_LIMIT, parse_stored_cap, settings_key,
 };
-use tally_store::{StoreError, TaskStore};
+use tally_store::{KeyProvider, StoreError, TaskStore, VaultLock};
 
 /// Maximum rows any list-shaped tool returns in one call.
 pub const MAX_LIMIT: usize = 500;
@@ -158,11 +159,20 @@ pub struct ToolOutcome {
     pub audit_filters: Value,
 }
 
-/// The read-only tool dispatcher.
-#[derive(Debug)]
+/// The tool dispatcher.
 pub struct ToolService<'a> {
     store: &'a TaskStore,
     audit_path: PathBuf,
+    writer: Option<(&'a Path, &'a dyn KeyProvider)>,
+}
+
+impl fmt::Debug for ToolService<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolService")
+            .field("audit_path", &self.audit_path)
+            .field("writes_enabled", &self.writer.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> ToolService<'a> {
@@ -172,7 +182,158 @@ impl<'a> ToolService<'a> {
         Self {
             store,
             audit_path: audit_path.into(),
+            writer: None,
         }
+    }
+
+    /// Enables serialized writes when the app is not holding the vault lock.
+    #[must_use]
+    pub fn with_writer(mut self, path: &'a Path, provider: &'a dyn KeyProvider) -> Self {
+        self.writer = Some((path, provider));
+        self
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the write commands share one locked controller lifecycle"
+    )]
+    fn write_task(
+        &self,
+        name: &str,
+        arguments: &Value,
+        context: &ToolContext,
+    ) -> Result<ToolOutcome, ToolError> {
+        let object = arguments_object(arguments)?;
+        let (path, provider) = self
+            .writer
+            .ok_or_else(|| ToolError::new("write support is unavailable"))?;
+        if !path.is_file() {
+            return Err(ToolError::new("vault does not exist"));
+        }
+        let vault = VaultLock::acquire(path).map_err(|error| {
+            ToolError::new(format!(
+                "cannot acquire vault lock; quit Tally before using write tools: {error}"
+            ))
+        })?;
+        let key = vault
+            .resolve_key(provider)
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let store = vault
+            .open(&key)
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let stored_cap = store.get_setting(settings_key())?;
+        let seed = ControllerSeed {
+            tasks: store.all()?,
+            projects: store.all_projects()?,
+            sections: store.all_sections()?,
+            persons: store.all_persons()?,
+            blocks: store.all_blocks()?,
+            held: store.held_items()?,
+            cap: parse_stored_cap(stored_cap.as_deref()),
+            cap_persisted: stored_cap.is_some(),
+            undo_entries: store.undo_entries(UNDO_LIMIT)?,
+            templates: store.day_templates()?,
+        };
+        let mut controller = Controller::new(seed, store, Box::new(SystemClock));
+        let command = match name {
+            "create_task" => {
+                reject_unknown_keys(object, &["text"])?;
+                let text = optional_str(object, "text")?
+                    .ok_or_else(|| ToolError::new("text is required"))?;
+                Command::Capture(text.to_owned())
+            }
+            "update_task" => {
+                reject_unknown_keys(
+                    object,
+                    &[
+                        "id",
+                        "title",
+                        "notes",
+                        "due_on",
+                        "deadline_on",
+                        "priority",
+                        "project_id",
+                        "section_id",
+                    ],
+                )?;
+                let id = required_id(object, "id")?;
+                let task = controller
+                    .get(id)
+                    .ok_or_else(|| ToolError::new(format!("task not found: {id}")))?;
+                let title = optional_str(object, "title")?.map_or(task.title, str::to_owned);
+                let notes = if object.contains_key("notes") {
+                    optional_str(object, "notes")?.map(str::to_owned)
+                } else {
+                    task.notes
+                };
+                let due_on = if object.contains_key("due_on") {
+                    optional_date(object, "due_on")?
+                } else {
+                    task.due_on
+                };
+                let deadline_on = if object.contains_key("deadline_on") {
+                    optional_date(object, "deadline_on")?
+                } else {
+                    task.deadline_on
+                };
+                let priority = match optional_u64(object, "priority")? {
+                    None => task.priority,
+                    Some(1) => Priority::P1,
+                    Some(2) => Priority::P2,
+                    Some(3) => Priority::P3,
+                    Some(4) => Priority::P4,
+                    Some(_) => return Err(ToolError::new("priority must be 1 through 4")),
+                };
+                let project = if object.contains_key("project_id") {
+                    optional_str(object, "project_id")?
+                        .map(|v| v.parse().map_err(|_| ToolError::new("invalid project_id")))
+                        .transpose()?
+                } else {
+                    task.project_id
+                };
+                let section = if object.contains_key("section_id") {
+                    optional_str(object, "section_id")?
+                        .map(|v| v.parse().map_err(|_| ToolError::new("invalid section_id")))
+                        .transpose()?
+                } else {
+                    task.section_id
+                };
+                Command::EditTask {
+                    id,
+                    title,
+                    notes,
+                    due_on,
+                    deadline_on,
+                    priority,
+                    project,
+                    section,
+                }
+            }
+            "complete_task" | "drop_task" | "accept_task" | "start_task" | "resume_task" => {
+                reject_unknown_keys(object, &["id"])?;
+                let id = required_id(object, "id")?;
+                match name {
+                    "complete_task" => Command::Complete(id),
+                    "drop_task" => Command::Drop(id),
+                    "accept_task" => Command::Accept(id),
+                    "start_task" => Command::Start(id),
+                    _ => Command::ResumeWaiting(id),
+                }
+            }
+            _ => return Err(ToolError::new("unknown write tool")),
+        };
+        let change = controller
+            .dispatch(command)
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let id = match change {
+            tally_core::Change::Captured(id) => Some(id.to_string()),
+            _ => object.get("id").and_then(Value::as_str).map(str::to_owned),
+        };
+        Ok(ToolOutcome {
+            payload: json!({"generated_at": context.now.to_string(), "id": id}),
+            rows: 1,
+            audit_filters: json!({}),
+        })
     }
 
     /// Runs one tool and returns its payload and audit metadata.
@@ -188,6 +349,8 @@ impl<'a> ToolService<'a> {
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
         match name {
+            "create_task" | "update_task" | "complete_task" | "drop_task" | "accept_task"
+            | "start_task" | "resume_task" => self.write_task(name, arguments, context),
             "list_tasks" => self.list_tasks(arguments, context),
             "get_task" => self.get_task(arguments, context),
             "search_tasks" => self.search_tasks(arguments, context),
@@ -220,6 +383,21 @@ impl<'a> ToolService<'a> {
         match outcome {
             Ok(outcome) => match audit {
                 Ok(()) => tool_success(&outcome.payload),
+                Err(error)
+                    if matches!(
+                        name,
+                        "create_task"
+                            | "update_task"
+                            | "complete_task"
+                            | "drop_task"
+                            | "accept_task"
+                            | "start_task"
+                            | "resume_task"
+                    ) =>
+                {
+                    eprintln!("tally-mcp: audit failed after a successful write: {error}");
+                    tool_success(&outcome.payload)
+                }
                 Err(error) => tool_failure(error.message()),
             },
             Err(error) => {
@@ -1200,8 +1378,12 @@ fn days_between(earlier: Timestamp, later: Timestamp) -> f64 {
 
 /// Returns the MCP tool definitions advertised by `tools/list`.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the complete tool catalog is kept together"
+)]
 pub fn definitions() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         tool_definition(
             "list_tasks",
             "List tasks with optional filters. Titles are returned but notes never are.",
@@ -1273,7 +1455,47 @@ pub fn definitions() -> Vec<Value> {
             "Deep/reactive/admin planned shares, estimate versus actual, block-based plan survival (automatic reflow counts as change), raw interruption counts, and follow-up latency.",
             &range_schema(),
         ),
-    ]
+    ];
+    for (name, description, schema) in [
+        (
+            "create_task",
+            "Capture a task. Tally must be closed.",
+            json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
+        ),
+        (
+            "update_task",
+            "Edit task fields; omitted fields stay unchanged, null clears optional fields. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"notes":{"type":["string","null"]},"due_on":{"type":["string","null"]},"deadline_on":{"type":["string","null"]},"priority":{"type":"integer","minimum":1,"maximum":4},"project_id":{"type":["string","null"]},"section_id":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "complete_task",
+            "Complete a task. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "drop_task",
+            "Drop a task. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "accept_task",
+            "Accept an inbox task. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "start_task",
+            "Start a task. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "resume_task",
+            "Resume a waiting task. Tally must be closed.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+    ] {
+        tools.push(json!({"name":name,"description":description,"inputSchema":schema,"annotations":{"readOnlyHint":false}}));
+    }
+    tools
 }
 
 fn tool_definition(name: &str, description: &str, schema: &Value) -> Value {
@@ -2004,6 +2226,47 @@ fn open_private_audit(path: &Path) -> Result<std::fs::File, ToolError> {
 mod tests {
     use super::*;
     use tally_core::{BlockId, Flexibility, Person, Project, Section, SectionId};
+
+    #[test]
+    fn writes_use_domain_commands_and_refuse_a_locked_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let key = [7u8; 32];
+        drop(TaskStore::open(&path, &key).unwrap());
+        let reader = TaskStore::open_readonly(&path, &key).unwrap();
+        let provider = tally_store::StaticKeyProvider::some(key);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let lock = VaultLock::acquire(&path).unwrap();
+        assert!(
+            service
+                .invoke("create_task", &json!({"text":"first"}), &context())
+                .is_err()
+        );
+        drop(lock);
+        let result = service
+            .invoke("create_task", &json!({"text":"first"}), &context())
+            .unwrap();
+        let id = result.payload["id"].as_str().unwrap();
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"title":"changed","notes":"notes","due_on":"2026-12-10"}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(task.title, "changed");
+        assert_eq!(task.notes.as_deref(), Some("notes"));
+        assert_eq!(task.due_on, Some(d(2026, 12, 10)));
+        service
+            .invoke("complete_task", &json!({"id":id}), &context())
+            .unwrap();
+        assert_eq!(
+            reader.get(&id.parse().unwrap()).unwrap().unwrap().state,
+            State::Done
+        );
+    }
 
     fn d(year: i16, month: i8, day: i8) -> LocalDate {
         jiff::civil::date(year, month, day)

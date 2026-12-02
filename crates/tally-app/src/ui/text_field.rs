@@ -9,8 +9,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    GlobalElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Style, TextAlign, TextRun,
+    App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, point, px, relative, size,
 };
 
@@ -25,6 +26,7 @@ pub(crate) struct TextFieldState {
     pub(crate) selection: Range<usize>,
     /// Marked (IME) range in `UTF-8` byte offsets.
     pub(crate) marked: Option<Range<usize>>,
+    pub(crate) reversed: bool,
 }
 
 impl TextFieldState {
@@ -64,6 +66,7 @@ impl TextFieldState {
         self.text.replace_range(range, &text);
         self.selection = end..end;
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Replaces the range (or the selection) with multiline text, clearing the mark.
@@ -77,6 +80,7 @@ impl TextFieldState {
         self.text.replace_range(range, &text);
         self.selection = end..end;
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Replaces a range with composing text and marks it.
@@ -116,6 +120,7 @@ impl TextFieldState {
             self.selection = range.start..range.start;
         }
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Removes the selection, or one grapheme after the caret.
@@ -134,55 +139,169 @@ impl TextFieldState {
             self.selection = range.start..range.start;
         }
         self.marked = None;
+        self.reversed = false;
     }
 
-    /// Moves the caret one grapheme left, collapsing any selection.
+    pub(crate) const fn caret(&self) -> usize {
+        if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    fn move_caret(&mut self, target: usize, extend: bool) {
+        if extend {
+            let anchor = if self.reversed {
+                self.selection.end
+            } else {
+                self.selection.start
+            };
+            self.selection = anchor.min(target)..anchor.max(target);
+            self.reversed = target < anchor;
+        } else {
+            self.selection = target..target;
+            self.reversed = false;
+        }
+    }
+
     pub(crate) fn move_left(&mut self, extend: bool) {
-        if !extend && !self.selection.is_empty() {
-            self.selection = self.selection.start..self.selection.start;
-            return;
-        }
-        let Some(previous) = self.text[..self.selection.start]
-            .grapheme_indices()
-            .last()
-            .map(|(index, _)| index)
-        else {
-            return;
-        };
-        if extend {
-            self.selection.start = previous;
+        let caret = self.caret();
+        let target = if !extend && !self.selection.is_empty() {
+            self.selection.start
         } else {
-            self.selection = previous..previous;
-        }
+            self.text[..caret]
+                .grapheme_indices()
+                .last()
+                .map_or(0, |(index, _)| index)
+        };
+        self.move_caret(target, extend);
     }
 
-    /// Moves the caret one grapheme right, collapsing any selection.
     pub(crate) fn move_right(&mut self, extend: bool) {
-        if !extend && !self.selection.is_empty() {
-            self.selection = self.selection.end..self.selection.end;
-            return;
-        }
-        let Some((offset, grapheme)) = self.text[self.selection.end..].grapheme_indices().next()
-        else {
-            return;
-        };
-        let next = self.selection.end + offset + grapheme.len();
-        if extend {
-            self.selection.end = next;
+        let caret = self.caret();
+        let target = if !extend && !self.selection.is_empty() {
+            self.selection.end
         } else {
-            self.selection = next..next;
-        }
+            self.text[caret..]
+                .grapheme_indices()
+                .next()
+                .map_or(self.text.len(), |(offset, g)| caret + offset + g.len())
+        };
+        self.move_caret(target, extend);
     }
 
-    /// Selects everything.
+    pub(crate) fn move_boundary(&mut self, end: bool, extend: bool) {
+        self.move_caret(if end { self.text.len() } else { 0 }, extend);
+    }
+
+    fn move_line_boundary(&mut self, end: bool, extend: bool) {
+        let caret = self.caret();
+        let target = if end {
+            self.text[caret..]
+                .find('\n')
+                .map_or(self.text.len(), |offset| caret + offset)
+        } else {
+            self.text[..caret]
+                .rfind('\n')
+                .map_or(0, |offset| offset + 1)
+        };
+        self.move_caret(target, extend);
+    }
+
+    fn move_word(&mut self, right: bool, extend: bool) {
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let caret = self.caret();
+        let target = if right {
+            self.text[caret..]
+                .split_word_bound_indices()
+                .find(|(_, word)| word.chars().any(char::is_alphanumeric))
+                .map_or(self.text.len(), |(i, word)| caret + i + word.len())
+        } else {
+            self.text[..caret]
+                .split_word_bound_indices()
+                .rev()
+                .find(|(_, word)| word.chars().any(char::is_alphanumeric))
+                .map_or(0, |(i, _)| i)
+        };
+        self.move_caret(target, extend);
+    }
+
     pub(crate) const fn select_all(&mut self) {
         self.selection = 0..self.text.len();
+        self.reversed = false;
     }
 
-    /// Places the caret at the end.
     pub(crate) const fn move_to_end(&mut self) {
         self.selection = self.text.len()..self.text.len();
+        self.reversed = false;
     }
+}
+
+/// Shared keyboard editing for single and multiline fields. Returns whether the key was handled.
+pub(crate) fn handle_edit_key(
+    state: &mut TextFieldState,
+    event: &KeyDownEvent,
+    cx: &App,
+    multiline: bool,
+) -> bool {
+    let key = event.keystroke.key.as_str();
+    let modifiers = event.keystroke.modifiers;
+    if state.marked.is_some() {
+        return false;
+    }
+    if modifiers.platform {
+        match key {
+            "a" => state.select_all(),
+            "c" | "x" => {
+                let selected = state.text.get(state.selection.clone()).unwrap_or_default();
+                if !selected.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+                    if key == "x" {
+                        state.backspace();
+                    }
+                }
+            }
+            "v" => {
+                if !event.is_held
+                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                {
+                    if multiline {
+                        state.replace_committed_multiline(None, &text);
+                    } else {
+                        state.replace_committed(None, &text);
+                    }
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                let end = matches!(key, "right" | "down");
+                if multiline && matches!(key, "left" | "right") {
+                    state.move_line_boundary(end, modifiers.shift);
+                } else {
+                    state.move_boundary(end, modifiers.shift);
+                }
+            }
+            _ => return false,
+        }
+        return true;
+    }
+    if modifiers.alt && matches!(key, "left" | "right") {
+        state.move_word(key == "right", modifiers.shift);
+        return true;
+    }
+    if modifiers.alt || modifiers.control {
+        return false;
+    }
+    match key {
+        "left" => state.move_left(modifiers.shift),
+        "right" => state.move_right(modifiers.shift),
+        "backspace" => state.backspace(),
+        "delete" => state.delete_forward(),
+        "home" => state.move_boundary(false, modifiers.shift),
+        "end" => state.move_boundary(true, modifiers.shift),
+        _ => return false,
+    }
+    true
 }
 
 /// A grapheme iterator shim so the field does not depend on a range type.
@@ -221,7 +340,7 @@ impl<E: TextFieldHost> IntoElement for TextField<E> {
 
 impl<E: TextFieldHost> Element for TextField<E> {
     type RequestLayoutState = ();
-    type PrepaintState = Option<gpui::ShapedLine>;
+    type PrepaintState = (gpui::ShapedLine, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -248,7 +367,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
@@ -295,11 +414,10 @@ impl<E: TextFieldHost> Element for TextField<E> {
             vec![run]
         };
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        Some(
-            window
-                .text_system()
-                .shape_line(text, font_size, &runs, None),
-        )
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &runs, None);
+        (line, window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -321,25 +439,62 @@ impl<E: TextFieldHost> Element for TextField<E> {
                 cx,
             );
         }
-        let Some(line) = prepaint.take() else {
-            return;
-        };
-        let (selection, composing) = {
+        let (line, hitbox) = prepaint;
+        if active {
+            let hitbox = hitbox.clone();
+            let line = line.clone();
+            let view = self.view.clone();
+            let focus = focus.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                window.focus(&focus);
+                view.update(cx, |host, cx| {
+                    let state = host.text_field_state_mut();
+                    if state.marked.is_some() {
+                        return;
+                    }
+                    let caret = line.x_for_index(state.caret());
+                    let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
+                    let index = if state.text.is_empty() {
+                        0
+                    } else {
+                        line.closest_index_for_x(event.position.x - bounds.left() + offset)
+                            .min(state.text.len())
+                    };
+                    state.move_caret(index, event.modifiers.shift);
+                    cx.notify();
+                });
+            });
+        }
+        let (selection, caret_index, composing) = {
             let state = (self.state)(self.view.read(cx));
-            (state.selection.clone(), state.marked.is_some())
+            (
+                state.selection.clone(),
+                state.caret(),
+                state.marked.is_some(),
+            )
         };
-        let caret = line.x_for_index(selection.end);
+        let caret = line.x_for_index(caret_index);
         let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
         let origin = point(bounds.left() - offset, bounds.top());
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if active && focus.is_focused(window) && !selection.is_empty() {
                 let start = line.x_for_index(selection.start);
+                let end = line.x_for_index(selection.end);
                 window.paint_quad(gpui::fill(
                     Bounds::new(
-                        point(origin.x + start.min(caret), origin.y),
-                        size((caret - start).abs(), bounds.size.height),
+                        point(origin.x + start.min(end), origin.y),
+                        size((end - start).abs(), bounds.size.height),
                     ),
-                    self.theme.selected,
+                    gpui::Rgba {
+                        a: 0.4,
+                        ..self.theme.accent
+                    },
                 ));
             }
             if let Err(error) = line.paint(origin, window.line_height(), window, cx) {
@@ -415,7 +570,7 @@ impl<E: TextFieldHost> IntoElement for TextArea<E> {
 
 impl<E: TextFieldHost> Element for TextArea<E> {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -499,15 +654,20 @@ impl<E: TextFieldHost> Element for TextArea<E> {
             line_height,
             bounds,
         });
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the area paints selection, text, and caret together"
+    )]
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -526,12 +686,91 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 cx,
             );
         }
+        if active {
+            let hitbox = prepaint.clone();
+            let layout = Rc::clone(&self.layout);
+            let view = self.view.clone();
+            let focus = focus.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                let Some(index) = layout
+                    .borrow()
+                    .as_ref()
+                    .map(|layout| text_area_index_at(layout, event.position, scroll))
+                else {
+                    return;
+                };
+                window.focus(&focus);
+                view.update(cx, |host, cx| {
+                    let state = host.text_field_state_mut();
+                    if state.marked.is_none() {
+                        state.move_caret(index.min(state.text.len()), event.modifiers.shift);
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let layout_guard = self.layout.borrow();
         let Some(layout) = layout_guard.as_ref() else {
             return;
         };
         let line_height = layout.line_height;
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if active && focus.is_focused(window) && !selection.is_empty() {
+                let start = text_area_position_for(layout, selection.start);
+                let end = text_area_position_for(layout, selection.end);
+                let start_y = start.y - scroll;
+                let end_y = end.y - scroll;
+                if start_y == end_y {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                } else {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(start.x, start_y),
+                            size(bounds.right() - start.x, line_height),
+                        ),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                    let mut middle_y = start_y + line_height;
+                    while middle_y < end_y {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(
+                                point(bounds.left(), middle_y),
+                                size(bounds.size.width, line_height),
+                            ),
+                            gpui::Rgba {
+                                a: 0.4,
+                                ..theme.accent
+                            },
+                        ));
+                        middle_y += line_height;
+                    }
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(bounds.left(), end_y),
+                            size(end.x - bounds.left(), line_height),
+                        ),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                }
+            }
             let mut y = -scroll;
             for line in &layout.lines {
                 let origin = point(bounds.left(), bounds.top() + y);
@@ -546,44 +785,6 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                     eprintln!("tally: could not paint the text area: {error}");
                 }
                 y += line.size(line_height).height;
-            }
-            if active && focus.is_focused(window) && !selection.is_empty() {
-                let start = text_area_position_for(layout, selection.start);
-                let end = text_area_position_for(layout, selection.end);
-                let start_y = start.y - scroll;
-                let end_y = end.y - scroll;
-                if start_y == end_y {
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
-                        theme.selected,
-                    ));
-                } else {
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(
-                            point(start.x, start_y),
-                            size(bounds.right() - start.x, line_height),
-                        ),
-                        theme.selected,
-                    ));
-                    let mut middle_y = start_y + line_height;
-                    while middle_y < end_y {
-                        window.paint_quad(gpui::fill(
-                            Bounds::new(
-                                point(bounds.left(), middle_y),
-                                size(bounds.size.width, line_height),
-                            ),
-                            theme.selected,
-                        ));
-                        middle_y += line_height;
-                    }
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(
-                            point(bounds.left(), end_y),
-                            size(end.x - bounds.left(), line_height),
-                        ),
-                        theme.selected,
-                    ));
-                }
             }
             if active && focus.is_focused(window) && selection.is_empty() && !composing {
                 let caret = text_area_position_for(layout, selection.end);
@@ -705,7 +906,7 @@ fn utf16_offset(text: &str, utf8_offset: usize) -> usize {
 pub(crate) fn selected_range(state: &TextFieldState) -> UTF16Selection {
     UTF16Selection {
         range: state.range_to_utf16(&state.selection),
-        reversed: false,
+        reversed: state.reversed,
     }
 }
 
@@ -723,17 +924,54 @@ pub(crate) fn marked_range(state: &TextFieldState) -> Option<Range<usize>> {
         .map(|range| state.range_to_utf16(range))
 }
 
-/// Converts a UTF-16 range to UTF-8 for `replace_committed`.
-pub(crate) fn negotiated_range(
-    state: &TextFieldState,
-    range: Option<Range<usize>>,
-) -> Option<Range<usize>> {
-    range.map(|range| state.range_from_utf16(range))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_arrows_use_visual_line_boundaries_in_multiline_text() {
+        let mut state = TextFieldState {
+            text: "first line\nsecond line".into(),
+            ..Default::default()
+        };
+        state.move_to_end();
+        state.move_line_boundary(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "second line");
+        state.move_boundary(false, true);
+        assert_eq!(state.selection, 0..state.text.len());
+    }
+
+    #[test]
+    fn word_selection_can_reverse_and_contract() {
+        let mut state = TextFieldState {
+            text: "one two 🌍 three".into(),
+            ..Default::default()
+        };
+        state.move_to_end();
+        state.move_word(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "three");
+        state.move_word(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "two 🌍 three");
+        state.move_word(true, true);
+        assert_eq!(&state.text[state.selection.clone()], " 🌍 three");
+        state.move_boundary(false, false);
+        state.move_word(true, true);
+        assert_eq!(&state.text[state.selection.clone()], "one");
+    }
+
+    #[test]
+    fn command_shift_selects_to_the_requested_boundary() {
+        let mut state = TextFieldState {
+            text: "hello 🌍".into(),
+            selection: 6..6,
+            ..Default::default()
+        };
+        state.move_boundary(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "hello ");
+        state.selection = 6..6;
+        state.move_boundary(true, true);
+        assert_eq!(&state.text[state.selection.clone()], "🌍");
+    }
 
     #[test]
     fn composition_blocks_submit_and_respects_relative_utf16_selection() {

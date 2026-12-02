@@ -187,7 +187,7 @@ impl ThemeMode {
 pub(crate) fn screen_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(30.0))
+        .text_size(px(34.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(text.into())
@@ -197,7 +197,7 @@ pub(crate) fn screen_title(theme: Theme, text: impl Into<SharedString>) -> impl 
 pub(crate) fn section_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(17.0))
+        .text_size(px(21.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(text.into())
@@ -223,7 +223,7 @@ pub(crate) fn meta(theme: Theme, text: impl Into<SharedString>) -> impl IntoElem
 
 /// Formats a date compactly: `30 Nov`.
 pub(crate) fn short_date(date: tally_core::LocalDate) -> String {
-    crate::i18n::short_date(crate::i18n::lang(), date)
+    crate::i18n::numeric_date(date)
 }
 
 /// Parses a stored `#RRGGBB` colour.
@@ -237,7 +237,7 @@ pub(crate) fn parse_hex(value: &str) -> Option<Rgba> {
 
 /// Formats a date the way the interface speaks it: `Monday, 1 December`.
 pub(crate) fn long_date(date: tally_core::LocalDate) -> String {
-    crate::i18n::long_date(crate::i18n::lang(), date)
+    tally_platform::locale::format_date_full(date)
 }
 
 #[cfg(test)]

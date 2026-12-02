@@ -3,16 +3,18 @@
 
 use tally_core::{
     Command, DomainError, LocalDate, MAX_NOTES_GRAPHEMES, MAX_TITLE_GRAPHEMES, Priority, ProjectId,
-    SectionId, Task, TaskId, parse_date_input,
+    SectionId, Task, TaskId,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::i18n::{localized_error, t, tf};
+use crate::i18n::{localized_error, numeric_date, parse_date, t, tf};
 
 /// A task's editable fields as the details modal holds them before Save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DetailsDraft {
     id: TaskId,
+    pub(crate) original_due: Option<LocalDate>,
+    pub(crate) original_deadline: Option<LocalDate>,
     pub(crate) title: String,
     pub(crate) notes: String,
     pub(crate) due: String,
@@ -26,6 +28,8 @@ impl DetailsDraft {
     pub(crate) fn from_task(task: &Task) -> Self {
         Self {
             id: task.id,
+            original_due: task.due_on,
+            original_deadline: task.deadline_on,
             title: task.title.clone(),
             notes: task.notes.clone().unwrap_or_default(),
             due: format_date(task.due_on),
@@ -38,8 +42,8 @@ impl DetailsDraft {
 
     pub(crate) fn command(&self, today: LocalDate) -> Result<Command, String> {
         let (title, notes) = self.text()?;
-        let due_on = parse_optional_date(&self.due, today)?;
-        let deadline_on = parse_optional_date(&self.deadline, today)?;
+        let due_on = parse_optional_date(&self.due, today, self.original_due)?;
+        let deadline_on = parse_optional_date(&self.deadline, today, self.original_deadline)?;
         if due_on
             .zip(deadline_on)
             .is_some_and(|(due, deadline)| due > deadline)
@@ -58,7 +62,7 @@ impl DetailsDraft {
         })
     }
 
-    /// Dates compare as ISO strings because this takes no `today`, so a
+    /// Dates compare as formatted strings because this takes no `today`, so a
     /// relative word such as "tomorrow" counts as a change; the core's no-op
     /// guard then keeps the save harmless.
     pub(crate) fn is_unchanged(&self, task: &Task) -> bool {
@@ -67,6 +71,8 @@ impl DetailsDraft {
         };
         title == task.title
             && notes == task.notes
+            && self.original_due == task.due_on
+            && self.original_deadline == task.deadline_on
             && self.due.trim() == format_date(task.due_on)
             && self.deadline.trim() == format_date(task.deadline_on)
             && self.project == task.project_id
@@ -104,18 +110,25 @@ impl DetailsDraft {
     }
 }
 
-fn parse_optional_date(input: &str, today: LocalDate) -> Result<Option<LocalDate>, String> {
+fn parse_optional_date(
+    input: &str,
+    today: LocalDate,
+    original: Option<LocalDate>,
+) -> Result<Option<LocalDate>, String> {
     let input = input.trim();
     if input.is_empty() {
         return Ok(None);
     }
-    parse_date_input(input, today)
+    if original.is_some() && input == format_date(original) {
+        return Ok(original);
+    }
+    parse_date(input, today)
         .map(Some)
         .ok_or_else(|| tf("“{}” is not a date", &[&input]))
 }
 
 fn format_date(date: Option<LocalDate>) -> String {
-    date.map_or_else(String::new, |date| date.to_string())
+    date.map_or_else(String::new, numeric_date)
 }
 
 #[cfg(test)]
@@ -147,8 +160,8 @@ mod tests {
 
         assert_eq!(draft.title, "Write report");
         assert_eq!(draft.notes, "First draft");
-        assert_eq!(draft.due, "2026-12-03");
-        assert_eq!(draft.deadline, "2026-12-10");
+        assert_eq!(draft.due, numeric_date(date(2026, 12, 3)));
+        assert_eq!(draft.deadline, numeric_date(date(2026, 12, 10)));
         assert_eq!(draft.project, task.project_id);
         assert_eq!(draft.section, task.section_id);
         assert_eq!(draft.priority, Priority::P2);
@@ -208,6 +221,36 @@ mod tests {
         assert_eq!(deadline_on, Some(date(2026, 12, 31)));
         assert_eq!(priority, Priority::P1);
         assert_eq!(project, None);
+    }
+
+    #[test]
+    fn unchanged_localized_dates_preserve_the_original_century() {
+        let mut task = Task::new("draft", ts(1)).unwrap();
+        task.due_on = Some(date(1950, 12, 18));
+        let mut draft = DetailsDraft::from_task(&task);
+        draft.title = "changed".into();
+        let Command::EditTask { due_on, .. } = draft.command(TODAY).unwrap() else {
+            panic!("expected edit")
+        };
+        assert_eq!(due_on, task.due_on);
+    }
+
+    #[test]
+    fn save_parses_natural_language_dates() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut draft = DetailsDraft::from_task(&task);
+        draft.due = "next Friday".into();
+        draft.deadline = "dec 18".into();
+        let Command::EditTask {
+            due_on,
+            deadline_on,
+            ..
+        } = draft.command(TODAY).unwrap()
+        else {
+            panic!("expected edit")
+        };
+        assert_eq!(due_on, Some(date(2026, 12, 11)));
+        assert_eq!(deadline_on, Some(date(2026, 12, 18)));
     }
 
     #[test]

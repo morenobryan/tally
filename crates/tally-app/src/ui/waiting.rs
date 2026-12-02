@@ -125,9 +125,18 @@ fn waiting_row(
     let (chase, chase_color) = row.chase_on.map_or_else(
         || (t("no chase date").to_owned(), theme.muted),
         |chase_on| match chase_on.cmp(&today) {
-            std::cmp::Ordering::Less => (tf("chase {} · overdue", &[&chase_on]), theme.danger),
+            std::cmp::Ordering::Less => (
+                tf(
+                    "chase {} · overdue",
+                    &[&crate::i18n::numeric_date(chase_on)],
+                ),
+                theme.danger,
+            ),
             std::cmp::Ordering::Equal => (t("chase today").to_owned(), theme.text),
-            std::cmp::Ordering::Greater => (tf("chase {}", &[&chase_on]), theme.muted),
+            std::cmp::Ordering::Greater => (
+                tf("chase {}", &[&crate::i18n::numeric_date(chase_on)]),
+                theme.muted,
+            ),
         },
     );
     draggable_task(
