@@ -187,7 +187,7 @@ impl ThemeMode {
 pub(crate) fn screen_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(30.0))
+        .text_size(px(34.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(text.into())
@@ -197,7 +197,7 @@ pub(crate) fn screen_title(theme: Theme, text: impl Into<SharedString>) -> impl 
 pub(crate) fn section_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(17.0))
+        .text_size(px(21.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(text.into())

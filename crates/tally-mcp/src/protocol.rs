@@ -1,4 +1,4 @@
-//! Newline-delimited JSON-RPC 2.0 for the read-only diagnostics server.
+//! Newline-delimited JSON-RPC 2.0 for the MCP server.
 //!
 //! One request is one line and one response is one line. A bad request is
 //! answered with an error and never ends the loop; the transport only stops
@@ -266,7 +266,7 @@ mod tests {
 
         assert_eq!(responses.len(), 2);
         let listed = responses[0]["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed.len(), 8, "every read-only tool is advertised");
+        assert_eq!(listed.len(), 15, "all tools are advertised");
         let names: Vec<&str> = listed
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -288,7 +288,20 @@ mod tests {
                 tool["inputSchema"].is_object(),
                 "every tool needs a JSON schema: {tool}"
             );
-            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(
+                tool["annotations"]["readOnlyHint"],
+                !matches!(
+                    name,
+                    "create_task"
+                        | "update_task"
+                        | "complete_task"
+                        | "drop_task"
+                        | "accept_task"
+                        | "start_task"
+                        | "resume_task"
+                )
+            );
         }
         let by_name = |name: &str| listed.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(

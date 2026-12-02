@@ -3,7 +3,7 @@
 Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
 slices; this repository contains **v5 backups and release polish** — one-action
 encrypted vault backups with documented restore — on top of **v4 diagnostics**,
-a read-only Model Context Protocol (MCP) server for local AI clients, **v3
+a Model Context Protocol (MCP) server for local AI clients, **v3
 delegation and chase**, the v2c calendar, focus, and overview, the v2a day
 planner, and v2b undo: capture a task from anywhere with a global hotkey, drain
 the inbox one task at a time, organise work into projects and sections, keep a
@@ -15,7 +15,7 @@ snoozing and searching the fast list from v0. There are no accounts, no sync,
 and no network calls. Vaults created by v0 or v1 are
 upgraded automatically to schema v5 (see
 [Upgrading older vaults](#upgrading-older-vaults)). The MCP server is a
-separate, read-only process; see
+separate process; see
 [Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp).
 
 ## Requirements
@@ -57,7 +57,7 @@ Later builds are incremental. The binary lands at
 ./target/release/tally-app
 ```
 
-The read-only MCP server is a separate binary in the same workspace. It does
+The MCP server is a separate binary in the same workspace. It does
 not link GPUI, so the Metal toolchain is not needed for it:
 
 ```sh
@@ -174,9 +174,9 @@ reference.
   delete it to clear the trail. See
   [Privacy and the audit log](#privacy-and-the-audit-log).
 
-The app is the only writer. `tally-mcp` is a reader: it opens the same database
-read-only, with the same key, and never migrates, locks, or writes it.
-Concurrent use is expected; the app stays usable while an MCP client queries.
+MCP reads use a read-only connection and work concurrently with the app. Write
+tools acquire the exclusive vault lock and require Tally to be closed; they use
+the same domain commands and undo journal as the app.
 
 Tally can write a consistent encrypted backup while the vault is open; see
 [Backing up and restoring](#backing-up-and-restoring). For a manual file copy,
@@ -335,7 +335,7 @@ simulate a failure. See the [recovery checklist](docs/qa/v0-checklist.md#5-wrong
 
 ## Reading Tally with an AI client (MCP)
 
-`tally-mcp` is a local, read-only
+`tally-mcp` is a local
 [Model Context Protocol](https://modelcontextprotocol.io) server. An MCP-capable
 client — Claude Desktop, Claude Code, an editor, or anything else that speaks
 MCP — launches it and asks diagnostic questions: where the week went, what is
@@ -369,15 +369,14 @@ that matter are `command` and `args`. No arguments, environment variables, or
 working directory are required. Like the app, the server resolves `HOME` to
 find `~/Library/Application Support/Tally/tally.db`.
 
-The app is the writer and the MCP process is a reader. **Concurrent use is
-expected.** The reader opens the same encrypted file with the key from the
-login Keychain, takes no vault lock, and never migrates or writes. It also works
-while Tally is closed, provided the vault and key exist. Each call sees the
-latest committed data without blocking the app.
+Read tools work while Tally is open or closed. Write tools require Tally to be
+closed: they acquire the exclusive vault lock, reload the vault, and dispatch
+through the domain controller. If Tally holds the lock, a write returns an error
+and changes nothing. Reopen Tally after writing to see the changes.
 
 ### Tools
 
-All eight tools are read-only and require no write access. Each successful
+The eight report and lookup tools are read-only. Each successful
 `tools/call` returns MCP content whose single `text` part is a stable JSON
 payload with `generated_at` and the normalized `filters`; report dates are
 inclusive local dates. List pages are limited to 500 rows, and report
@@ -397,25 +396,28 @@ instead of a payload.
 
 Report ranges may span at most **366 inclusive dates**. `waiting_report.items`
 and `project_health.projects` cap at 500 and set `truncated: true` when more
-exist; the waiting aggregates still count every waiting task. There is no write
-tool in v4: the server cannot complete, plan, delegate, or edit anything.
+exist; the waiting aggregates still count every waiting task.
+
+Write tools require Tally to be closed: `create_task` captures a task from text;
+`update_task` edits title, notes, dates, priority, project, and section; and
+`complete_task`, `drop_task`, `accept_task`, `start_task`, and `resume_task`
+perform the corresponding task actions. Omitted update fields are preserved;
+optional fields can be cleared with `null`. Writes are undoable in Tally.
 
 Each call reads the vault independently. A report is **not** a transaction
 snapshot across separate queries: a write between two calls can change the
 second result, and `generated_at` tells you when each was taken.
 
-### Read-only guarantee
+### Vault access
 
 - The vault is opened with `SQLITE_OPEN_READ_ONLY`; the key is applied and the
   linked build is confirmed as SQLCipher. The key is verified by reading
   `sqlite_master`; a wrong key is an error, never a fresh empty vault. Only
   after that verification is `PRAGMA query_only = ON` set for the report
   queries.
-- The server runs no migrations and never downgrades a newer schema. It does
-  not create the database, a key, or `tally.db.lock`.
-- There are no write methods and no write tools. Unknown methods return
-  `-32601`; unknown arguments are rejected. The only write is the audit line
-  outside the vault.
+- Read tools never migrate or modify the vault. Write tools take the exclusive
+  lock before opening it and refuse to run while the app holds that lock.
+  Neither path creates a missing vault or a key. Unknown arguments are rejected.
 - No network I/O: the process uses stdin/stdout and the local files it opens.
 
 ### Privacy and the audit log
@@ -1127,13 +1129,12 @@ the row cache on refresh, not scanned from the controller every frame.
   triage, not from capture.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
-- **Limited text editing.** Capture supports marked IME text, paste and
-  grapheme backspace, not a general-purpose editor with arbitrary cursor
-  movement, selection or click-to-position. The list's search field is simpler.
+- **Text editing.** Capture, search, management names, and task details share
+  keyboard selection and clipboard shortcuts. Click-to-position remains limited.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
   or custom wake time in v2c.
-- **The MCP surface is read-only and metadata-first.** It cannot complete,
-  plan, delegate, or edit; notes require `include_notes: true`; ranges are
+- **The MCP surface is metadata-first.** Writes require Tally to be closed;
+  planning and delegation are not exposed. Notes require `include_notes: true`; ranges are
   limited to 366 dates and waiting/project collections to 500 rows. See
   [Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp).
 
@@ -1259,8 +1260,8 @@ Deliberately **not** in Tally:
 - Focus's per-kind filter and a section-level focus target.
 - Drag reordering or drag scheduling. Drag *filing* (dropping a task on a
   sidebar project or Inbox) is supported.
-- Write tools, an app-hosted Unix socket, and in-app diagnostics screens; the
-  v4 MCP server is read-only and cannot change tasks.
+- An app-hosted Unix socket for writes while Tally is running, and in-app
+  diagnostics screens.
 
 **Release status.** The automated gate is `./scripts/check.sh` (format, clippy,
 nextest, deny); it must exit 0 before a release. The last recorded local run was

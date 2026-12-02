@@ -9,9 +9,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    GlobalElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, point, px, relative, size,
+    App, Bounds, ClipboardItem, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, GlobalElementId, IntoElement, KeyDownEvent, LayoutId, Pixels, Point,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, point, px,
+    relative, size,
 };
 
 use crate::ui::theme::Theme;
@@ -25,6 +26,7 @@ pub(crate) struct TextFieldState {
     pub(crate) selection: Range<usize>,
     /// Marked (IME) range in `UTF-8` byte offsets.
     pub(crate) marked: Option<Range<usize>>,
+    pub(crate) reversed: bool,
 }
 
 impl TextFieldState {
@@ -64,6 +66,7 @@ impl TextFieldState {
         self.text.replace_range(range, &text);
         self.selection = end..end;
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Replaces the range (or the selection) with multiline text, clearing the mark.
@@ -77,6 +80,7 @@ impl TextFieldState {
         self.text.replace_range(range, &text);
         self.selection = end..end;
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Replaces a range with composing text and marks it.
@@ -116,6 +120,7 @@ impl TextFieldState {
             self.selection = range.start..range.start;
         }
         self.marked = None;
+        self.reversed = false;
     }
 
     /// Removes the selection, or one grapheme after the caret.
@@ -134,55 +139,150 @@ impl TextFieldState {
             self.selection = range.start..range.start;
         }
         self.marked = None;
+        self.reversed = false;
     }
 
-    /// Moves the caret one grapheme left, collapsing any selection.
+    const fn caret(&self) -> usize {
+        if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    fn move_caret(&mut self, target: usize, extend: bool) {
+        if extend {
+            let anchor = if self.reversed {
+                self.selection.end
+            } else {
+                self.selection.start
+            };
+            self.selection = anchor.min(target)..anchor.max(target);
+            self.reversed = target < anchor;
+        } else {
+            self.selection = target..target;
+            self.reversed = false;
+        }
+    }
+
     pub(crate) fn move_left(&mut self, extend: bool) {
-        if !extend && !self.selection.is_empty() {
-            self.selection = self.selection.start..self.selection.start;
-            return;
-        }
-        let Some(previous) = self.text[..self.selection.start]
-            .grapheme_indices()
-            .last()
-            .map(|(index, _)| index)
-        else {
-            return;
-        };
-        if extend {
-            self.selection.start = previous;
+        let caret = self.caret();
+        let target = if !extend && !self.selection.is_empty() {
+            self.selection.start
         } else {
-            self.selection = previous..previous;
-        }
+            self.text[..caret]
+                .grapheme_indices()
+                .last()
+                .map_or(0, |(index, _)| index)
+        };
+        self.move_caret(target, extend);
     }
 
-    /// Moves the caret one grapheme right, collapsing any selection.
     pub(crate) fn move_right(&mut self, extend: bool) {
-        if !extend && !self.selection.is_empty() {
-            self.selection = self.selection.end..self.selection.end;
-            return;
-        }
-        let Some((offset, grapheme)) = self.text[self.selection.end..].grapheme_indices().next()
-        else {
-            return;
-        };
-        let next = self.selection.end + offset + grapheme.len();
-        if extend {
-            self.selection.end = next;
+        let caret = self.caret();
+        let target = if !extend && !self.selection.is_empty() {
+            self.selection.end
         } else {
-            self.selection = next..next;
-        }
+            self.text[caret..]
+                .grapheme_indices()
+                .next()
+                .map_or(self.text.len(), |(offset, g)| caret + offset + g.len())
+        };
+        self.move_caret(target, extend);
     }
 
-    /// Selects everything.
+    pub(crate) fn move_boundary(&mut self, end: bool, extend: bool) {
+        self.move_caret(if end { self.text.len() } else { 0 }, extend);
+    }
+
+    fn move_word(&mut self, right: bool, extend: bool) {
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let caret = self.caret();
+        let target = if right {
+            self.text[caret..]
+                .split_word_bound_indices()
+                .find(|(_, word)| word.chars().any(char::is_alphanumeric))
+                .map_or(self.text.len(), |(i, word)| caret + i + word.len())
+        } else {
+            self.text[..caret]
+                .split_word_bound_indices()
+                .rev()
+                .find(|(_, word)| word.chars().any(char::is_alphanumeric))
+                .map_or(0, |(i, _)| i)
+        };
+        self.move_caret(target, extend);
+    }
+
     pub(crate) const fn select_all(&mut self) {
         self.selection = 0..self.text.len();
+        self.reversed = false;
     }
 
-    /// Places the caret at the end.
     pub(crate) const fn move_to_end(&mut self) {
         self.selection = self.text.len()..self.text.len();
+        self.reversed = false;
     }
+}
+
+/// Shared keyboard editing for single and multiline fields. Returns whether the key was handled.
+pub(crate) fn handle_edit_key(
+    state: &mut TextFieldState,
+    event: &KeyDownEvent,
+    cx: &App,
+    multiline: bool,
+) -> bool {
+    let key = event.keystroke.key.as_str();
+    let modifiers = event.keystroke.modifiers;
+    if state.marked.is_some() {
+        return false;
+    }
+    if modifiers.platform {
+        match key {
+            "a" => state.select_all(),
+            "c" | "x" => {
+                let selected = state.text.get(state.selection.clone()).unwrap_or_default();
+                if !selected.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+                    if key == "x" {
+                        state.backspace();
+                    }
+                }
+            }
+            "v" => {
+                if !event.is_held
+                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                {
+                    if multiline {
+                        state.replace_committed_multiline(None, &text);
+                    } else {
+                        state.replace_committed(None, &text);
+                    }
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                state.move_boundary(matches!(key, "right" | "down"), modifiers.shift);
+            }
+            _ => return false,
+        }
+        return true;
+    }
+    if modifiers.alt && matches!(key, "left" | "right") {
+        state.move_word(key == "right", modifiers.shift);
+        return true;
+    }
+    if modifiers.alt || modifiers.control {
+        return false;
+    }
+    match key {
+        "left" => state.move_left(modifiers.shift),
+        "right" => state.move_right(modifiers.shift),
+        "backspace" => state.backspace(),
+        "delete" => state.delete_forward(),
+        "home" => state.move_boundary(false, modifiers.shift),
+        "end" => state.move_boundary(true, modifiers.shift),
+        _ => return false,
+    }
+    true
 }
 
 /// A grapheme iterator shim so the field does not depend on a range type.
@@ -705,7 +805,7 @@ fn utf16_offset(text: &str, utf8_offset: usize) -> usize {
 pub(crate) fn selected_range(state: &TextFieldState) -> UTF16Selection {
     UTF16Selection {
         range: state.range_to_utf16(&state.selection),
-        reversed: false,
+        reversed: state.reversed,
     }
 }
 
@@ -734,6 +834,38 @@ pub(crate) fn negotiated_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_selection_can_reverse_and_contract() {
+        let mut state = TextFieldState {
+            text: "one two 🌍 three".into(),
+            ..Default::default()
+        };
+        state.move_to_end();
+        state.move_word(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "three");
+        state.move_word(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "two 🌍 three");
+        state.move_word(true, true);
+        assert_eq!(&state.text[state.selection.clone()], " 🌍 three");
+        state.move_boundary(false, false);
+        state.move_word(true, true);
+        assert_eq!(&state.text[state.selection.clone()], "one");
+    }
+
+    #[test]
+    fn command_shift_selects_to_the_requested_boundary() {
+        let mut state = TextFieldState {
+            text: "hello 🌍".into(),
+            selection: 6..6,
+            ..Default::default()
+        };
+        state.move_boundary(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "hello ");
+        state.selection = 6..6;
+        state.move_boundary(true, true);
+        assert_eq!(&state.text[state.selection.clone()], "🌍");
+    }
 
     #[test]
     fn composition_blocks_submit_and_respects_relative_utf16_selection() {

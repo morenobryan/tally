@@ -9,10 +9,10 @@ use crate::ui::markdown::{TextLook, styled_inline};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render,
-    ScrollHandle, ScrollStrategy, Styled, UTF16Selection, UniformListScrollHandle, Window,
-    WindowControlArea, div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, ScrollStrategy,
+    Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea, div, prelude::*,
+    px, uniform_list,
 };
 use tally_core::{
     Command, DomainError, LocalDate, PersonId, Priority, ProjectId, TaskId, TaskSink,
@@ -35,10 +35,10 @@ use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
 use crate::view_model::{
     DayAction, DayKey, DelegatePickerKey, FocusKey, HeadingRow, ManagementAction,
-    ManagementCreated, ManagementKey, ManagementMode, ManagementViewModel, OverviewKey,
-    SidebarKind, TaskListRow, TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction,
-    ViewFilter, ViewKey, calendar_key_for, day_key_for, focus_key_for, management_text,
-    overview_key_for, route_triage_key, waiting_key_for,
+    ManagementCreated, ManagementKey, ManagementViewModel, OverviewKey, SidebarKind, TaskListRow,
+    TaskListViewModel, TriageAction, TriageInput, TriageKey, ViewAction, ViewFilter, ViewKey,
+    calendar_key_for, day_key_for, focus_key_for, overview_key_for, route_triage_key,
+    waiting_key_for,
 };
 
 /// The project whose view is showing, named in the header.
@@ -56,6 +56,10 @@ struct ListOverlays<'a> {
 
 /// The root view of the task-list window.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent UI focus and overlay states"
+)]
 pub(crate) struct TaskListView {
     app: Entity<TallyApp>,
     focus: FocusHandle,
@@ -65,6 +69,9 @@ pub(crate) struct TaskListView {
     waiting_scroll: ScrollHandle,
     search_focused: bool,
     composer: TextFieldState,
+    management_input: TextFieldState,
+    management_focused: bool,
+    search_input: TextFieldState,
     composer_focused: bool,
     shortcuts_open: bool,
     project_menu: Option<ProjectMenu>,
@@ -109,6 +116,9 @@ impl TaskListView {
             waiting_scroll: ScrollHandle::default(),
             search_focused: false,
             composer: TextFieldState::default(),
+            management_input: TextFieldState::default(),
+            management_focused: false,
+            search_input: TextFieldState::default(),
             composer_focused: false,
             shortcuts_open: false,
             project_menu: None,
@@ -181,18 +191,24 @@ impl TaskListView {
             return;
         }
         if self.details.is_some() {
-            cx.stop_propagation();
             self.on_details_key(event, cx);
             return;
         }
         if self.app.read(cx).management.is_open() {
-            cx.stop_propagation();
             self.on_management_key(event, cx);
             return;
         }
         let mode = self.app.read(cx).mode;
         if self.composer_focused && mode == AppMode::List {
             self.on_composer_key(event, window, cx);
+            return;
+        }
+        if self.search_focused
+            && mode == AppMode::List
+            && text_field::handle_edit_key(&mut self.search_input, event, cx, false)
+        {
+            cx.stop_propagation();
+            self.sync_search_input(cx);
             return;
         }
         if keystroke.modifiers.platform {
@@ -275,8 +291,6 @@ impl TaskListView {
                 return;
             }
             self.apply(key, window, cx);
-        } else if self.search_focused {
-            self.edit_query(keystroke, cx);
         }
     }
 
@@ -287,48 +301,38 @@ impl TaskListView {
             return;
         }
         let keystroke = &event.keystroke;
-        // Modified keystrokes belong to the system or the app menu, not to the
-        // name field. Without this, Cmd+V appended "v" instead of pasting.
+        if text_field::handle_edit_key(&mut self.management_input, event, cx, false) {
+            cx.stop_propagation();
+            self.sync_management_input(cx);
+            return;
+        }
         if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
             return;
         }
-        let key = match keystroke.key.as_str() {
-            "enter" => Some(ManagementKey::Enter),
-            "escape" => Some(ManagementKey::Escape),
-            "backspace" => Some(ManagementKey::Backspace),
-            _ => None,
-        };
-        if let Some(key) = key {
-            if matches!(key, ManagementKey::Enter | ManagementKey::Escape)
-                && (event.is_held || native_key_is_repeat())
-            {
-                return;
+        match keystroke.key.as_str() {
+            "enter" | "escape" => {
+                cx.stop_propagation();
+                if !(event.is_held || native_key_is_repeat()) {
+                    self.apply_management(
+                        if keystroke.key == "enter" {
+                            ManagementKey::Enter
+                        } else {
+                            ManagementKey::Escape
+                        },
+                        cx,
+                    );
+                }
             }
-            self.apply_management(key, cx);
-            return;
+            _ => {}
         }
-        if self.app.read(cx).management.mode == ManagementMode::Closed {
-            return;
-        }
-        let Some(text) = management_text(
-            keystroke.key_char.as_deref(),
-            keystroke.modifiers.platform,
-            keystroke.modifiers.control,
-            keystroke.modifiers.alt,
-        ) else {
-            return;
-        };
-        let changed = self.app.update(cx, |app, _| {
-            let before = app.management.input.len();
-            for ch in text.chars().filter(|ch| !ch.is_control()) {
-                app.management.type_char(ch);
-            }
-            app.management.input.len() != before
+    }
+
+    fn sync_management_input(&self, cx: &mut Context<'_, Self>) {
+        let text = self.management_input.text.clone();
+        self.app.update(cx, |app, _| {
+            app.management.input = text;
         });
-        if changed {
-            self.notice = None;
-            cx.notify();
-        }
+        cx.notify();
     }
 
     /// Drives the icon picker: type, arrows, Enter, Escape.
@@ -572,6 +576,20 @@ impl TaskListView {
         cx.notify();
     }
 
+    pub(crate) fn shift_details_calendar(&mut self, delta: i32, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.shift_calendar(delta);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn choose_details_date(&mut self, date: LocalDate, cx: &mut Context<'_, Self>) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.choose_date(date);
+            cx.notify();
+        }
+    }
+
     /// Opens the details project picker.
     pub(crate) fn open_details_project_picker(&mut self, cx: &mut Context<'_, Self>) {
         self.clear_details_error();
@@ -765,33 +783,22 @@ impl TaskListView {
             return;
         }
 
+        let handled = self.details.as_mut().is_some_and(|editor| {
+            let multiline = editor.focus == DetailsField::Notes;
+            text_field::handle_edit_key(editor.active_state_mut(), event, cx, multiline)
+        });
+        if handled {
+            cx.stop_propagation();
+            self.clear_details_error();
+            cx.notify();
+            return;
+        }
         if keystroke.modifiers.platform {
-            match keystroke.key.as_str() {
-                "a" => {
-                    cx.stop_propagation();
-                    self.details_select_all(cx);
+            if keystroke.key == "enter" {
+                cx.stop_propagation();
+                if !event.is_held {
+                    self.save_details(cx);
                 }
-                "c" => {
-                    cx.stop_propagation();
-                    self.details_copy(cx);
-                }
-                "x" => {
-                    cx.stop_propagation();
-                    self.details_cut(cx);
-                }
-                "v" => {
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        self.details_paste(cx);
-                    }
-                }
-                "enter" => {
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        self.save_details(cx);
-                    }
-                }
-                _ => {}
             }
             return;
         }
@@ -881,70 +888,6 @@ impl TaskListView {
         }
     }
 
-    /// Returns the active field's selected text, for copy and cut.
-    fn details_selected_text(&self) -> String {
-        self.details.as_ref().map_or_else(String::new, |editor| {
-            let state = editor.active_state();
-            state
-                .text
-                .get(state.selection.clone())
-                .unwrap_or_default()
-                .to_owned()
-        })
-    }
-
-    /// Selects the active field's whole text.
-    fn details_select_all(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(editor) = self.details.as_mut() {
-            editor.active_state_mut().select_all();
-        }
-        cx.notify();
-    }
-
-    /// Copies the active field's selection to the clipboard.
-    fn details_copy(&self, cx: &App) {
-        let text = self.details_selected_text();
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-    }
-
-    /// Copies the active field's selection, then removes it.
-    fn details_cut(&mut self, cx: &mut Context<'_, Self>) {
-        let text = self.details_selected_text();
-        if text.is_empty() {
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        if let Some(editor) = self.details.as_mut() {
-            editor.active_state_mut().backspace();
-            editor.error = None;
-        }
-        cx.notify();
-    }
-
-    /// Pastes the clipboard into the active field, preserving newlines in notes.
-    fn details_paste(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        let multiline = self
-            .details
-            .as_ref()
-            .is_some_and(|editor| editor.focus == DetailsField::Notes);
-        if let Some(editor) = self.details.as_mut() {
-            if multiline {
-                editor
-                    .active_state_mut()
-                    .replace_committed_multiline(None, &text);
-            } else {
-                editor.active_state_mut().replace_committed(None, &text);
-            }
-            editor.error = None;
-        }
-        cx.notify();
-    }
-
     /// Files a dragged task into the drop target and refreshes every screen.
     ///
     /// A refusal (such as an archived project) is shown in the notice; a drop
@@ -1032,6 +975,13 @@ impl TaskListView {
     }
 
     /// Borrows the composer's state for the shared field element.
+    pub(crate) const fn management_state(&self) -> &TextFieldState {
+        &self.management_input
+    }
+    pub(crate) const fn search_state(&self) -> &TextFieldState {
+        &self.search_input
+    }
+
     pub(crate) const fn composer_state(&self) -> &TextFieldState {
         &self.composer
     }
@@ -1092,27 +1042,15 @@ impl TaskListView {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
-        let extend = keystroke.modifiers.shift;
-        if keystroke.modifiers.platform {
-            match keystroke.key.as_str() {
-                "a" => {
-                    cx.stop_propagation();
-                    self.composer.select_all();
-                    cx.notify();
-                }
-                "v" => {
-                    cx.stop_propagation();
-                    if !event.is_held
-                        && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                    {
-                        self.composer.replace_committed(None, &text);
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            }
+        if text_field::handle_edit_key(&mut self.composer, event, cx, false) {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
+        if keystroke.modifiers.platform || keystroke.modifiers.alt || keystroke.modifiers.control {
+            return;
+        }
+        let extend = keystroke.modifiers.shift;
         match keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
@@ -1718,23 +1656,10 @@ impl TaskListView {
         }
     }
 
-    fn edit_query(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) {
-        self.clear_app_notice(cx);
-        let changed = self.app.update(cx, |app, _| {
-            let view_model = &mut app.view_model;
-            let before = view_model.query.len();
-            if keystroke.key == "backspace" {
-                view_model.backspace();
-            } else if let Some(text) = keystroke.key_char.as_deref() {
-                for ch in text.chars().filter(|ch| !ch.is_control()) {
-                    view_model.type_char(ch);
-                }
-            }
-            view_model.query.len() != before
-        });
-        if changed {
-            self.refresh(cx);
-        }
+    fn sync_search_input(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.search_input.text.clone();
+        self.app.update(cx, |app, _| app.view_model.query = text);
+        self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<'_, Self>) {
@@ -1951,6 +1876,15 @@ impl Render for TaskListView {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.app.read(cx);
+        self.management_focused = app.management.is_open() && app.management.icon_picker.is_none();
+        if self.management_input.text != app.management.input {
+            self.management_input.text.clone_from(&app.management.input);
+            self.management_input.move_to_end();
+        }
+        if self.search_input.text != app.view_model.query {
+            self.search_input.text.clone_from(&app.view_model.query);
+            self.search_input.move_to_end();
+        }
         // Mark callback entry, not presentation. Setup may still be running.
         {
             let mut trace = app.trace.borrow_mut();
@@ -2318,7 +2252,7 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
             project_header,
             entity.clone(),
         ))
-        .child(search_bar(theme, &query, search_focused))
+        .child(search_bar(theme, &query, search_focused, entity.clone()))
         .child(composer_row(theme, entity.clone(), composer_focused));
     if let Some(picker) = delegate_picker {
         main = main.child(picker);
@@ -2462,13 +2396,19 @@ fn row_element(
         .when(!selected, |this| {
             this.hover(move |this| this.bg(theme.hover))
         })
-        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            entity.update(cx, |this, cx| {
-                this.select(id, cx);
-                window.focus(&this.focus);
-                cx.notify();
-            });
-        });
+        .on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.select(id, cx);
+                    if event.click_count() == 2 {
+                        this.open_details(id, window, cx);
+                        return;
+                    }
+                    window.focus(&this.focus);
+                    cx.notify();
+                });
+            },
+        );
     draggable_task(base, id, &row.title_spans, theme)
         .on_drop::<DraggedTask>(move |dragged, window: &mut Window, cx: &mut App| {
             // A click whose pointer moved past GPUI's drag threshold becomes a
@@ -2709,12 +2649,12 @@ fn step_button(
 }
 
 /// A quiet search line: no band, just a hairline that warms while focused.
-fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
-    let (placeholder, color) = if query.is_empty() {
-        (t("Search tasks…").to_owned(), theme.muted)
-    } else {
-        (query.to_owned(), theme.text)
-    };
+fn search_bar(
+    theme: Theme,
+    _query: &str,
+    focused: bool,
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -2731,14 +2671,13 @@ fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
                 .text_color(theme.faint)
                 .child("⌘K"),
         )
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_size(px(12.0))
-                .text_color(color)
-                .child(placeholder),
-        )
+        .child(div().flex_1().child(TextField {
+            view: entity,
+            placeholder: t("Search tasks…").into(),
+            theme,
+            state: TaskListView::search_state,
+            active: focused,
+        }))
         .when(focused, |this| {
             this.child(
                 div()
@@ -2864,15 +2803,28 @@ pub(crate) enum ManagementEdit {
 
 impl TextFieldHost for TaskListView {
     fn text_field_state(&self) -> &TextFieldState {
-        self.details
-            .as_ref()
-            .map_or(&self.composer, DetailsEditor::active_state)
+        self.details.as_ref().map_or(
+            if self.management_focused {
+                &self.management_input
+            } else if self.search_focused {
+                &self.search_input
+            } else {
+                &self.composer
+            },
+            DetailsEditor::active_state,
+        )
     }
 
     fn text_field_state_mut(&mut self) -> &mut TextFieldState {
-        self.details
-            .as_mut()
-            .map_or(&mut self.composer, DetailsEditor::active_state_mut)
+        if let Some(editor) = &mut self.details {
+            editor.active_state_mut()
+        } else if self.management_focused {
+            &mut self.management_input
+        } else if self.search_focused {
+            &mut self.search_input
+        } else {
+            &mut self.composer
+        }
     }
 
     fn field_focus(&self) -> FocusHandle {
@@ -2937,6 +2889,11 @@ impl EntityInputHandler for TaskListView {
         self.text_field_state_mut()
             .replace_committed(range, new_text);
         self.clear_details_error();
+        if self.details.is_none() && self.management_focused {
+            self.sync_management_input(cx);
+        } else if self.details.is_none() && self.search_focused {
+            self.sync_search_input(cx);
+        }
         cx.notify();
     }
 
@@ -2961,6 +2918,11 @@ impl EntityInputHandler for TaskListView {
         self.text_field_state_mut()
             .replace_marked(range, new_text, new_selected_range_utf16);
         self.clear_details_error();
+        if self.details.is_none() && self.management_focused {
+            self.sync_management_input(cx);
+        } else if self.details.is_none() && self.search_focused {
+            self.sync_search_input(cx);
+        }
         cx.notify();
     }
 

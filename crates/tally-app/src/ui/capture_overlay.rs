@@ -22,6 +22,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::app::{Redo, TallyApp, Undo};
 use crate::i18n::t;
+use crate::ui::text_field::{self, TextFieldState};
 use crate::ui::theme::Theme;
 /// Messages the overlay and the hotkey listener send to the window manager
 /// task in [`app`](crate::app).
@@ -50,6 +51,7 @@ struct CaptureState {
     text: String,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
+    reversed: bool,
 }
 
 impl fmt::Debug for CaptureState {
@@ -65,6 +67,7 @@ impl CaptureState {
             text: text.to_owned(),
             selection: text.len()..text.len(),
             marked: None,
+            reversed: false,
         }
     }
 
@@ -217,16 +220,23 @@ impl CaptureOverlayView {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.platform {
-            if keystroke.key == "v" && self.state.marked.is_none() {
-                cx.stop_propagation();
-                if !event.is_held
-                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                {
-                    self.state.replace_committed(None, &text);
-                    cx.notify();
-                }
-            }
+        let mut state = TextFieldState {
+            text: std::mem::take(&mut self.state.text),
+            selection: self.state.selection.clone(),
+            marked: self.state.marked.clone(),
+            reversed: self.state.reversed,
+        };
+        let handled = text_field::handle_edit_key(&mut state, event, cx, false);
+        self.state.text = state.text;
+        self.state.selection = state.selection;
+        self.state.marked = state.marked;
+        self.state.reversed = state.reversed;
+        if handled {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if keystroke.modifiers.platform || keystroke.modifiers.alt || keystroke.modifiers.control {
             return;
         }
         match keystroke.key.as_str() {

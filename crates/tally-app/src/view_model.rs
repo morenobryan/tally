@@ -111,6 +111,7 @@ pub(crate) enum DelegatePickerKey {
     /// Close the picker without delegating.
     Cancel,
     /// Remove one grapheme from the filter.
+    #[cfg_attr(not(test), allow(dead_code))]
     Backspace,
     /// Append filter text.
     Char(char),
@@ -679,6 +680,7 @@ impl TaskListViewModel {
     }
 
     /// Appends a typed character to the search text.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn type_char(&mut self, ch: char) {
         self.query.push(ch);
     }
@@ -847,6 +849,7 @@ impl TaskListViewModel {
     }
 
     /// Removes the last grapheme from the search text, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn backspace(&mut self) {
         if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
             self.query.truncate(offset);
@@ -1059,6 +1062,7 @@ impl Default for TaskListViewModel {
 /// The modal is not a general editor: modified keys such as `Cmd+V` and `Cmd+K`
 /// must not append their bare letter to the name. Only unmodified printable
 /// text is accepted.
+#[cfg(test)]
 pub(crate) fn management_text(
     key_char: Option<&str>,
     command: bool,
@@ -1101,6 +1105,7 @@ pub(crate) enum ManagementKey {
     /// Close the panel, or cancel a pending archive.
     Escape,
     /// Remove the last grapheme from the input.
+    #[cfg_attr(not(test), allow(dead_code))]
     Backspace,
 }
 
@@ -1627,6 +1632,7 @@ impl ManagementViewModel {
     }
 
     /// Appends a typed character to the input and drops a stale error.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn type_char(&mut self, ch: char) {
         self.input.push(ch);
         self.error = None;

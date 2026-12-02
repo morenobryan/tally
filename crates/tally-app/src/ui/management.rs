@@ -6,7 +6,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Entity, IntoElement, ParentElement, Styled, Window, div,
-    prelude::*, px, rgba,
+    prelude::*, px, relative, rgba,
 };
 use tally_core::{Controller, Folder, IconTarget, Project, ProjectId, TaskSink};
 
@@ -14,6 +14,7 @@ use crate::i18n::{t, tf};
 use crate::ui::controls::{primary_button, quiet_button};
 use crate::ui::icons;
 use crate::ui::task_list::{ManagementEdit, TaskListView};
+use crate::ui::text_field::TextField;
 use crate::ui::theme::{SERIF, Theme, label, meta, section_title};
 use crate::view_model::{IconPicker, ManagementMode, ManagementViewModel};
 
@@ -43,8 +44,12 @@ pub(crate) fn management_modal<S: TaskSink>(
     overlay()
         .child(
             div()
+                .id("management-modal")
                 .w(px(520.0))
-                .max_h(px(620.0))
+                .max_w(relative(0.95))
+                .max_h(relative(0.95))
+                .overflow_y_scroll()
+                .shadow_xl()
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
@@ -76,7 +81,12 @@ fn confirm_modal<S: TaskSink>(
     overlay()
         .child(
             div()
+                .id("confirm-modal")
                 .w(px(440.0))
+                .max_w(relative(0.95))
+                .max_h(relative(0.95))
+                .overflow_y_scroll()
+                .shadow_xl()
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
@@ -207,7 +217,7 @@ fn folders_body<S: TaskSink>(
                 t("Folders")
             },
         ))
-        .child(input_row(theme, management, t("New folder name")));
+        .child(input_row(theme, entity, t("New folder name")));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -390,7 +400,7 @@ fn projects_body<S: TaskSink>(
         ))
         .child(input_row(
             theme,
-            management,
+            entity,
             if management.renaming_project.is_some() {
                 t("Project name")
             } else {
@@ -656,7 +666,7 @@ fn people_body<S: TaskSink>(
     let mut body = div().flex().flex_col().gap(px(12.0));
     body = body
         .child(section_title(theme, t("People")))
-        .child(input_row(theme, management, t("New person name")));
+        .child(input_row(theme, entity, t("New person name")));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -691,23 +701,7 @@ fn people_body<S: TaskSink>(
     .into_any_element()
 }
 
-fn input_row(
-    theme: Theme,
-    management: &ManagementViewModel,
-    placeholder: &str,
-) -> impl IntoElement {
-    let text = if management.input.is_empty() {
-        div()
-            .text_size(px(13.0))
-            .text_color(theme.faint)
-            .child(placeholder.to_owned())
-            .into_any_element()
-    } else {
-        div()
-            .text_size(px(13.0))
-            .child(format!("{}▌", management.input))
-            .into_any_element()
-    };
+fn input_row(theme: Theme, entity: &Entity<TaskListView>, placeholder: &str) -> impl IntoElement {
     div()
         .px(px(10.0))
         .py(px(7.0))
@@ -715,7 +709,13 @@ fn input_row(
         .border_1()
         .border_color(theme.accent)
         .bg(theme.background)
-        .child(text)
+        .child(TextField {
+            view: entity.clone(),
+            placeholder: placeholder.to_owned().into(),
+            theme,
+            state: TaskListView::management_state,
+            active: true,
+        })
 }
 
 fn actions(
@@ -849,8 +849,12 @@ fn icon_picker_modal(
     let close_entity = entity.clone();
     overlay().child(
         div()
+            .id("icon-modal")
             .w(px(620.0))
-            .max_h(px(640.0))
+            .max_w(relative(0.95))
+            .max_h(relative(0.95))
+            .overflow_y_scroll()
+            .shadow_xl()
             .flex()
             .flex_col()
             .gap(px(12.0))

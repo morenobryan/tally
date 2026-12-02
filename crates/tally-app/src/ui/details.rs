@@ -11,11 +11,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div,
-    point, prelude::*, px, rgba,
+    point, prelude::*, px, relative, rgba,
 };
+use jiff::ToSpan as _;
 use tally_core::{
     Command, Controller, LocalDate, Person, PersonId, Priority, Project, ProjectId, Section,
-    SectionId, State, Task, TaskSink, default_chase_date,
+    SectionId, State, Task, TaskSink, default_chase_date, parse_date_input,
 };
 
 use crate::details::DetailsDraft;
@@ -76,6 +77,7 @@ pub(crate) struct DetailsEditor {
     /// The inline save error, shown until the next edit.
     pub(crate) error: Option<String>,
     /// Vertical scroll of the notes area, in pixels.
+    calendar_offset: i32,
     notes_scroll: Pixels,
     /// The laid-out notes geometry, refreshed by the [`TextArea`] every frame.
     notes_layout: Rc<RefCell<Option<TextAreaLayout>>>,
@@ -113,6 +115,7 @@ impl DetailsEditor {
             picker: None,
             focus: DetailsField::Title,
             error: None,
+            calendar_offset: 0,
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
         }
@@ -121,7 +124,18 @@ impl DetailsEditor {
     /// Focuses `field` with the caret at the end of its text and no selection.
     pub(crate) const fn focus_field(&mut self, field: DetailsField) {
         self.focus = field;
+        self.calendar_offset = 0;
         self.active_state_mut().move_to_end();
+    }
+
+    pub(crate) const fn shift_calendar(&mut self, delta: i32) {
+        self.calendar_offset += delta;
+    }
+
+    pub(crate) fn choose_date(&mut self, date: LocalDate) {
+        let state = self.active_state_mut();
+        state.text = date.to_string();
+        state.move_to_end();
     }
 
     /// Builds the draft to save, copying the editor's fields over the task.
@@ -496,6 +510,10 @@ pub(crate) fn details_modal<S: TaskSink>(
         div()
             .id("details-modal")
             .w(px(560.0))
+            .max_w(relative(0.95))
+            .max_h(relative(0.95))
+            .overflow_y_scroll()
+            .shadow_xl()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -594,13 +612,25 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .flex_1()
                             .gap(px(6.0))
                             .child(label(theme, t("Due")))
-                            .child(field_box(theme, due_active).child(TextField {
-                                view: entity.clone(),
-                                placeholder: t("due…").into(),
-                                theme,
-                                state: TaskListView::details_due_state,
-                                active: due_active,
-                            })),
+                            .child(
+                                field_box(theme, due_active)
+                                    .id("details-due")
+                                    .on_click({
+                                        let entity = entity.clone();
+                                        move |_, _, cx| {
+                                            entity.update(cx, |view, cx| {
+                                                view.focus_details_field(DetailsField::Due, cx);
+                                            });
+                                        }
+                                    })
+                                    .child(TextField {
+                                        view: entity.clone(),
+                                        placeholder: t("due…").into(),
+                                        theme,
+                                        state: TaskListView::details_due_state,
+                                        active: due_active,
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -609,40 +639,76 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .flex_1()
                             .gap(px(6.0))
                             .child(label(theme, t("Deadline")))
-                            .child(field_box(theme, deadline_active).child(TextField {
-                                view: entity.clone(),
-                                placeholder: t("by…").into(),
-                                theme,
-                                state: TaskListView::details_deadline_state,
-                                active: deadline_active,
-                            })),
+                            .child(
+                                field_box(theme, deadline_active)
+                                    .id("details-deadline")
+                                    .on_click({
+                                        let entity = entity.clone();
+                                        move |_, _, cx| {
+                                            entity.update(cx, |view, cx| {
+                                                view.focus_details_field(
+                                                    DetailsField::Deadline,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    })
+                                    .child(TextField {
+                                        view: entity.clone(),
+                                        placeholder: t("by…").into(),
+                                        theme,
+                                        state: TaskListView::details_deadline_state,
+                                        active: deadline_active,
+                                    }),
+                            ),
                     ),
             )
+            .when(due_active || deadline_active, |this| {
+                this.child(date_calendar(theme, editor, controller.today(), entity))
+            })
             .child(label(theme, t("Project")))
-            .child(metadata_button(
+            .child(dropdown(
                 theme,
-                "details-project",
-                project_label(editor, controller),
-                move |cx| {
-                    project_entity.update(cx, TaskListView::open_details_project_picker);
-                },
+                metadata_button(
+                    theme,
+                    "details-project",
+                    project_label(editor, controller),
+                    move |cx| {
+                        project_entity.update(cx, TaskListView::open_details_project_picker);
+                    },
+                ),
+                matches!(editor.picker(), Some(Picker::Project { .. })),
+                editor,
+                controller,
+                entity,
             ))
             .child(label(theme, t("Section")))
-            .child(metadata_button(
+            .child(dropdown(
                 theme,
-                "details-section",
-                section_label(editor, controller),
-                move |cx| {
-                    section_entity.update(cx, TaskListView::open_details_section_picker);
-                },
+                metadata_button(
+                    theme,
+                    "details-section",
+                    section_label(editor, controller),
+                    move |cx| {
+                        section_entity.update(cx, TaskListView::open_details_section_picker);
+                    },
+                ),
+                matches!(editor.picker(), Some(Picker::Section { .. })),
+                editor,
+                controller,
+                entity,
             ))
             .child(label(theme, t("Person")))
-            .child(person_control(theme, editor, controller, entity))
+            .child(dropdown(
+                theme,
+                person_control(theme, editor, controller, entity),
+                matches!(editor.picker(), Some(Picker::Person { .. })),
+                editor,
+                controller,
+                entity,
+            ))
             .child(label(theme, t("Priority")))
             .child(priority_chips(theme, editor, entity))
-            .when_some(editor.picker(), |this, picker| {
-                this.child(picker_panel(theme, editor, picker, controller, entity))
-            })
             .when_some(error.as_deref(), |this, message| {
                 this.child(error_banner(theme, message))
             })
@@ -672,6 +738,125 @@ pub(crate) fn details_modal<S: TaskSink>(
     )
 }
 
+fn dropdown<S: TaskSink>(
+    theme: Theme,
+    button: impl IntoElement,
+    open: bool,
+    editor: &DetailsEditor,
+    controller: &Controller<S>,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    div()
+        .relative()
+        .child(button)
+        .when_some(editor.picker().filter(|_| open), |this, picker| {
+            this.child(gpui::deferred(
+                div()
+                    .absolute()
+                    .top(relative(1.0))
+                    .left_0()
+                    .w_full()
+                    .child(picker_panel(theme, editor, picker, controller, entity)),
+            ))
+        })
+}
+
+/// A month grid follows the date parsed from the active input.
+fn date_calendar(
+    theme: Theme,
+    editor: &DetailsEditor,
+    today: LocalDate,
+    entity: &Entity<TaskListView>,
+) -> impl IntoElement {
+    let selected = parse_date_input(&editor.active_state().text, today);
+    let base = selected.unwrap_or(today);
+    let first = base.with().day(1).build().unwrap_or(today);
+    let month = first.saturating_add(editor.calendar_offset.months());
+    let start = month.saturating_sub(i64::from(month.weekday().to_monday_zero_offset()).days());
+    let mut grid = div().flex().flex_col().gap(px(2.0));
+    for week in 0..6 {
+        let mut row = div().flex().gap(px(2.0));
+        for day in 0..7 {
+            let date = start.saturating_add((week * 7 + day).days());
+            let entity = entity.clone();
+            row = row.child(
+                div()
+                    .id((
+                        "date-day",
+                        usize::try_from(week * 7 + day).unwrap_or_default(),
+                    ))
+                    .flex_1()
+                    .text_center()
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .text_size(px(12.0))
+                    .text_color(if date.month() == month.month() {
+                        theme.text
+                    } else {
+                        theme.faint
+                    })
+                    .when(selected == Some(date), |this| this.bg(theme.selected))
+                    .hover(move |this| this.bg(theme.hover))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |view, cx| view.choose_details_date(date, cx));
+                    })
+                    .child(date.day().to_string()),
+            );
+        }
+        grid = grid.child(row);
+    }
+    let prev = entity.clone();
+    let next = entity.clone();
+    div()
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .shadow_sm()
+        .p(px(8.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .id("date-prev")
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .on_click(move |_, _, cx| {
+                            prev.update(cx, |view, cx| view.shift_details_calendar(-1, cx));
+                        })
+                        .child("‹"),
+                )
+                .child(format!("{}-{:02}", month.year(), month.month()))
+                .child(
+                    div()
+                        .id("date-next")
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .on_click(move |_, _, cx| {
+                            next.update(cx, |view, cx| view.shift_details_calendar(1, cx));
+                        })
+                        .child("›"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .children(["M", "T", "W", "T", "F", "S", "S"].into_iter().map(|day| {
+                    div()
+                        .flex_1()
+                        .text_center()
+                        .text_color(theme.muted)
+                        .text_size(px(10.0))
+                        .child(day)
+                })),
+        )
+        .child(grid)
+}
+
 /// The bordered box a single-line field or text area sits inside.
 fn field_box(theme: Theme, active: bool) -> gpui::Div {
     div()
@@ -695,7 +880,8 @@ fn metadata_button(
         .rounded(px(6.0))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.background)
+        .bg(theme.surface)
+        .shadow_xs()
         .px(px(10.0))
         .py(px(7.0))
         .text_size(px(12.5))
@@ -884,8 +1070,10 @@ fn picker_panel<S: TaskSink>(
         );
     }
     div()
-        .border_t_1()
+        .rounded(px(7.0))
+        .border_1()
         .border_color(theme.border)
+        .shadow_md()
         .bg(theme.panel)
         .py(px(8.0))
         .child(
@@ -1189,6 +1377,16 @@ mod tests {
             editor.focus = editor.prev_field();
             assert_eq!(editor.focus, expected);
         }
+    }
+
+    #[test]
+    fn calendar_choice_updates_only_the_focused_date() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.focus_field(DetailsField::Deadline);
+        editor.choose_date(date(2027, 1, 3));
+        assert_eq!(editor.draft().deadline, "2027-01-03");
+        assert!(editor.draft().due.is_empty());
     }
 
     #[test]

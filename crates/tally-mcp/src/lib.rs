@@ -8,12 +8,12 @@
     )
 )]
 
-//! A read-only MCP diagnostics server for the Tally vault.
+//! An MCP server for the Tally vault.
 //!
 //! The server opens the same encrypted database the app uses, with
 //! `SQLITE_OPEN_READ_ONLY` and `PRAGMA query_only`, and speaks newline-delimited
-//! JSON-RPC over stdio. It never migrates, never takes the vault lock, and
-//! never writes: the app remains the only writer.
+//! JSON-RPC over stdio. Read tools use that connection; write tools take the
+//! exclusive vault lock and use the domain controller while the app is closed.
 
 pub mod protocol;
 pub mod tools;
