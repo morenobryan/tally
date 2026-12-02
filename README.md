@@ -111,6 +111,10 @@ The choice is written to
 `~/Library/Application Support/Tally/appearance` as one word (`system`, `light`,
 or `dark`). Delete the file to return to the default.
 
+The app icon follows the same appearances: paper in Light, graphite in Dark,
+and a system-tinted monochrome mark in Tinted on macOS 26 or later. Older
+macOS versions use the static fallback icon compiled alongside it.
+
 ### Install as a Mac app
 
 ```sh
