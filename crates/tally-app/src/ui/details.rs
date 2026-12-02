@@ -76,8 +76,11 @@ pub(crate) struct DetailsEditor {
     pub(crate) focus: DetailsField,
     /// The inline save error, shown until the next edit.
     pub(crate) error: Option<String>,
-    /// Vertical scroll of the notes area, in pixels.
+    /// Date field whose calendar dropdown is open.
+    calendar: Option<DetailsField>,
+    /// Number of months browsed from the parsed input.
     calendar_offset: i32,
+    /// Vertical scroll of the notes area, in pixels.
     notes_scroll: Pixels,
     /// The laid-out notes geometry, refreshed by the [`TextArea`] every frame.
     notes_layout: Rc<RefCell<Option<TextAreaLayout>>>,
@@ -115,6 +118,7 @@ impl DetailsEditor {
             picker: None,
             focus: DetailsField::Title,
             error: None,
+            calendar: None,
             calendar_offset: 0,
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
@@ -122,10 +126,35 @@ impl DetailsEditor {
     }
 
     /// Focuses `field` with the caret at the end of its text and no selection.
-    pub(crate) const fn focus_field(&mut self, field: DetailsField) {
+    pub(crate) fn focus_field(&mut self, field: DetailsField) {
         self.focus = field;
+        self.calendar = None;
+        self.picker = None;
         self.calendar_offset = 0;
         self.active_state_mut().move_to_end();
+    }
+
+    pub(crate) fn open_calendar(&mut self, field: DetailsField, toggle: bool) {
+        if toggle && self.calendar == Some(field) {
+            self.calendar = None;
+            return;
+        }
+        if self.focus != field {
+            self.focus_field(field);
+        }
+        self.picker = None;
+        if self.calendar != Some(field) {
+            self.calendar_offset = 0;
+        }
+        self.calendar = Some(field);
+    }
+
+    pub(crate) const fn close_calendar(&mut self) -> bool {
+        self.calendar.take().is_some()
+    }
+
+    pub(crate) const fn reset_calendar_month(&mut self) {
+        self.calendar_offset = 0;
     }
 
     pub(crate) const fn shift_calendar(&mut self, delta: i32) {
@@ -136,6 +165,7 @@ impl DetailsEditor {
         let state = self.active_state_mut();
         state.text = date.to_string();
         state.move_to_end();
+        self.calendar = None;
     }
 
     /// Builds the draft to save, copying the editor's fields over the task.
@@ -277,6 +307,7 @@ impl DetailsEditor {
 
     /// Toggles a picker, replacing any different picker already open.
     pub(crate) fn open_picker(&mut self, picker: Picker) {
+        self.calendar = None;
         if self.picker.as_ref().is_some_and(|current| {
             std::mem::discriminant(current) == std::mem::discriminant(&picker)
         }) {
@@ -504,8 +535,6 @@ pub(crate) fn details_modal<S: TaskSink>(
 ) -> impl IntoElement {
     let title_active = editor.focus == DetailsField::Title;
     let notes_active = editor.focus == DetailsField::Notes;
-    let due_active = editor.focus == DetailsField::Due;
-    let deadline_active = editor.focus == DetailsField::Deadline;
     let error = editor.error.clone();
     let save = entity.clone();
     let cancel = entity.clone();
@@ -611,67 +640,21 @@ pub(crate) fn details_modal<S: TaskSink>(
                     .flex()
                     .flex_row()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .gap(px(6.0))
-                            .child(label(theme, t("Due")))
-                            .child(
-                                field_box(theme, due_active)
-                                    .id("details-due")
-                                    .on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
-                                            entity.update(cx, |view, cx| {
-                                                view.focus_details_field(DetailsField::Due, cx);
-                                            });
-                                        }
-                                    })
-                                    .child(TextField {
-                                        view: entity.clone(),
-                                        placeholder: t("due…").into(),
-                                        theme,
-                                        state: TaskListView::details_due_state,
-                                        active: due_active,
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .gap(px(6.0))
-                            .child(label(theme, t("Deadline")))
-                            .child(
-                                field_box(theme, deadline_active)
-                                    .id("details-deadline")
-                                    .on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
-                                            entity.update(cx, |view, cx| {
-                                                view.focus_details_field(
-                                                    DetailsField::Deadline,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                    })
-                                    .child(TextField {
-                                        view: entity.clone(),
-                                        placeholder: t("by…").into(),
-                                        theme,
-                                        state: TaskListView::details_deadline_state,
-                                        active: deadline_active,
-                                    }),
-                            ),
-                    ),
+                    .child(date_control(
+                        theme,
+                        editor,
+                        controller.today(),
+                        entity,
+                        DetailsField::Due,
+                    ))
+                    .child(date_control(
+                        theme,
+                        editor,
+                        controller.today(),
+                        entity,
+                        DetailsField::Deadline,
+                    )),
             )
-            .when(due_active || deadline_active, |this| {
-                this.child(date_calendar(theme, editor, controller.today(), entity))
-            })
             .child(label(theme, t("Project")))
             .child(dropdown(
                 theme,
@@ -744,6 +727,96 @@ pub(crate) fn details_modal<S: TaskSink>(
                     )),
             ),
     )
+}
+
+fn date_control(
+    theme: Theme,
+    editor: &DetailsEditor,
+    today: LocalDate,
+    entity: &Entity<TaskListView>,
+    field: DetailsField,
+) -> impl IntoElement {
+    let (label_text, placeholder, id, arrow_id, state) = match field {
+        DetailsField::Due => (
+            t("Due"),
+            t("due…"),
+            "details-due",
+            "details-due-toggle",
+            TaskListView::details_due_state as fn(&TaskListView) -> &TextFieldState,
+        ),
+        DetailsField::Deadline => (
+            t("Deadline"),
+            t("by…"),
+            "details-deadline",
+            "details-deadline-toggle",
+            TaskListView::details_deadline_state as fn(&TaskListView) -> &TextFieldState,
+        ),
+        _ => unreachable!("date control requires a date field"),
+    };
+    let active = editor.focus == field;
+    let open = editor.calendar == Some(field);
+    let focus_entity = entity.clone();
+    let toggle_entity = entity.clone();
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(6.0))
+        .child(label(theme, label_text))
+        .child(
+            div()
+                .relative()
+                .child(
+                    field_box(theme, active)
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id((id, 0_usize))
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_text()
+                                .on_click(move |_, _, cx| {
+                                    focus_entity.update(cx, |view, cx| {
+                                        view.open_details_calendar(field, false, cx);
+                                    });
+                                })
+                                .child(TextField {
+                                    view: entity.clone(),
+                                    placeholder: placeholder.into(),
+                                    theme,
+                                    state,
+                                    active,
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(arrow_id)
+                                .cursor_pointer()
+                                .text_color(theme.muted)
+                                .on_click(move |_, _, cx| {
+                                    toggle_entity.update(cx, |view, cx| {
+                                        view.open_details_calendar(field, true, cx);
+                                    });
+                                })
+                                .child(if open { "▴" } else { "▾" }),
+                        ),
+                )
+                .when(open, |this| {
+                    this.child(gpui::deferred(
+                        div().absolute().top(relative(1.0)).left_0().child(
+                            gpui::anchored().snap_to_window().child(
+                                div()
+                                    .w(px(250.0))
+                                    .child(date_calendar(theme, editor, today, entity)),
+                            ),
+                        ),
+                    ))
+                }),
+        )
 }
 
 fn dropdown<S: TaskSink>(
@@ -1396,6 +1469,22 @@ mod tests {
             editor.focus = editor.prev_field();
             assert_eq!(editor.focus, expected);
         }
+    }
+
+    #[test]
+    fn date_dropdown_toggles_switches_and_closes_on_choice() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_calendar(DetailsField::Due, true);
+        assert_eq!(editor.calendar, Some(DetailsField::Due));
+        editor.open_calendar(DetailsField::Due, true);
+        assert_eq!(editor.calendar, None);
+        editor.open_calendar(DetailsField::Due, false);
+        editor.open_calendar(DetailsField::Deadline, true);
+        assert_eq!(editor.calendar, Some(DetailsField::Deadline));
+        editor.choose_date(date(2026, 12, 18));
+        assert!(editor.calendar.is_none());
+        assert_eq!(editor.draft().deadline, "2026-12-18");
     }
 
     #[test]

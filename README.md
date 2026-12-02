@@ -671,7 +671,7 @@ does nothing; close the modal with **Cancel** or **Esc**.
 | --- | --- |
 | Title | Opens focused with everything selected. Up to 500 graphemes. |
 | Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. There is no mouse drag-selection. |
-| Due (`due…`), Deadline (`by…`) | Accept `today`, `tomorrow`, an English weekday, or `YYYY-MM-DD`; empty means no date. An unparseable date, or a due date after the deadline, is refused inline and nothing is written. |
+| Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
 | Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
 | Priority | **P1**–**P4** chips. |

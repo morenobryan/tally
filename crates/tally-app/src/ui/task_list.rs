@@ -576,6 +576,18 @@ impl TaskListView {
         cx.notify();
     }
 
+    pub(crate) fn open_details_calendar(
+        &mut self,
+        field: DetailsField,
+        toggle: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(editor) = self.details.as_mut() {
+            editor.open_calendar(field, toggle);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn shift_details_calendar(&mut self, delta: i32, cx: &mut Context<'_, Self>) {
         if let Some(editor) = self.details.as_mut() {
             editor.shift_calendar(delta);
@@ -784,8 +796,14 @@ impl TaskListView {
         }
 
         let handled = self.details.as_mut().is_some_and(|editor| {
+            let old_text = editor.active_state().text.clone();
             let multiline = editor.focus == DetailsField::Notes;
-            text_field::handle_edit_key(editor.active_state_mut(), event, cx, multiline)
+            let handled =
+                text_field::handle_edit_key(editor.active_state_mut(), event, cx, multiline);
+            if editor.active_state().text != old_text {
+                editor.reset_calendar_month();
+            }
+            handled
         });
         if handled {
             cx.stop_propagation();
@@ -806,7 +824,15 @@ impl TaskListView {
         match keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
-                self.close_details(cx);
+                if self
+                    .details
+                    .as_mut()
+                    .is_some_and(DetailsEditor::close_calendar)
+                {
+                    cx.notify();
+                } else {
+                    self.close_details(cx);
+                }
             }
             "tab" => {
                 cx.stop_propagation();
@@ -814,6 +840,7 @@ impl TaskListView {
                     return;
                 }
                 if let Some(editor) = self.details.as_mut() {
+                    editor.close_calendar();
                     editor.focus = if extend {
                         editor.prev_field()
                     } else {
@@ -827,7 +854,10 @@ impl TaskListView {
                 if event.is_held || native_key_is_repeat() {
                     return;
                 }
-                self.edit_details(cx, DetailsEditor::enter);
+                self.edit_details(cx, |editor| {
+                    editor.close_calendar();
+                    editor.enter();
+                });
             }
             "backspace" => {
                 cx.stop_propagation();
@@ -2889,6 +2919,9 @@ impl EntityInputHandler for TaskListView {
         self.text_field_state_mut()
             .replace_committed(range, new_text);
         self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.reset_calendar_month();
+        }
         if self.details.is_none() && self.management_focused {
             self.sync_management_input(cx);
         } else if self.details.is_none() && self.search_focused {
@@ -2918,6 +2951,9 @@ impl EntityInputHandler for TaskListView {
         self.text_field_state_mut()
             .replace_marked(range, new_text, new_selected_range_utf16);
         self.clear_details_error();
+        if let Some(editor) = self.details.as_mut() {
+            editor.reset_calendar_month();
+        }
         if self.details.is_none() && self.management_focused {
             self.sync_management_input(cx);
         } else if self.details.is_none() && self.search_focused {

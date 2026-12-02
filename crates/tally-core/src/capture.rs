@@ -335,15 +335,118 @@ fn parse_date(payload: &str, today: LocalDate) -> Option<LocalDate> {
     parse_iso_date(payload)
 }
 
-/// Parses user-supplied date text against `today`, trimming surrounding
-/// whitespace first.
+/// Parses user-supplied date text against `today`.
 ///
-/// Accepts `today`, `tomorrow`, a weekday word, or a strict `YYYY-MM-DD` date.
-/// Returns [`None`] for anything else, so callers can report an unparseable
-/// value rather than guessing.
+/// Supports ISO dates, relative days and weeks, weekdays, and English month
+/// names with an optional year. A yearless date resolves to its next occurrence.
+/// "Next Friday" refers to Friday of the next Monday-starting calendar week.
 #[must_use]
 pub fn parse_date_input(input: &str, today: LocalDate) -> Option<LocalDate> {
-    parse_date(input.trim(), today)
+    let input = input.trim().to_ascii_lowercase();
+    if let Some(date) = parse_date(&input, today) {
+        return Some(date);
+    }
+    let cleaned = input.replace(',', " ");
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    match words.as_slice() {
+        ["day", "after", "tomorrow"] => return Some(today.saturating_add(2.days())),
+        ["next", "week"] => return Some(today.saturating_add(7.days())),
+        ["in", count, unit] => {
+            let n: i64 = count.parse().ok()?;
+            if !(1..=10_000).contains(&n) {
+                return None;
+            }
+            return match *unit {
+                "day" | "days" => today.checked_add(n.days()).ok(),
+                "week" | "weeks" => today.checked_add((n * 7).days()).ok(),
+                _ => None,
+            };
+        }
+        ["next", day] => {
+            let weekday = full_weekday(day)?;
+            let monday = today
+                .checked_sub(i64::from(today.weekday().to_monday_zero_offset()).days())
+                .ok()?;
+            return monday
+                .checked_add((7 + i64::from(weekday.to_monday_zero_offset())).days())
+                .ok();
+        }
+        [day] => return full_weekday(day).map(|weekday| next_weekday_inclusive(today, weekday)),
+        _ => {}
+    }
+    let (month, day, year) = match words.as_slice() {
+        [first, second] => {
+            if let Some(month) = month_number(first) {
+                (month, parse_day(second)?, None)
+            } else {
+                (month_number(second)?, parse_day(first)?, None)
+            }
+        }
+        [month, day, year] if month_number(month).is_some() => (
+            month_number(month)?,
+            parse_day(day)?,
+            Some(year.parse::<i16>().ok()?),
+        ),
+        [day, month, year] => (
+            month_number(month)?,
+            parse_day(day)?,
+            Some(year.parse::<i16>().ok()?),
+        ),
+        _ => return None,
+    };
+    if let Some(year) = year {
+        return LocalDate::new(year, month, day).ok();
+    }
+    // Leap days can be more than one year away; impossible month/day pairs fail.
+    for offset in 0..=8_i16 {
+        let year = today.year().checked_add(offset)?;
+        if let Ok(date) = LocalDate::new(year, month, day)
+            && date >= today
+        {
+            return Some(date);
+        }
+    }
+    None
+}
+
+fn full_weekday(word: &str) -> Option<Weekday> {
+    match word {
+        "monday" => Some(Weekday::Monday),
+        "tuesday" => Some(Weekday::Tuesday),
+        "wednesday" => Some(Weekday::Wednesday),
+        "thursday" => Some(Weekday::Thursday),
+        "friday" => Some(Weekday::Friday),
+        "saturday" => Some(Weekday::Saturday),
+        "sunday" => Some(Weekday::Sunday),
+        _ => parse_weekday(word),
+    }
+}
+
+fn month_number(word: &str) -> Option<i8> {
+    match word.trim_end_matches('.') {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_day(word: &str) -> Option<i8> {
+    let number = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let suffix = &word[number.len()..];
+    if !matches!(suffix, "" | "st" | "nd" | "rd" | "th") {
+        return None;
+    }
+    number.parse().ok()
 }
 
 /// Resolves `target` to `today` or the first matching weekday after it.
@@ -413,6 +516,27 @@ mod tests {
     fn parsed(input: &str) -> CaptureParse {
         let resolver = FakeResolver::empty();
         parse_capture(input, date(2026, 11, 25), &resolver).unwrap()
+    }
+
+    #[test]
+    fn date_input_understands_natural_phrases_and_year_rollover() {
+        let today = date(2026, 12, 2);
+        for (text, expected) in [
+            ("next Friday", date(2026, 12, 11)),
+            ("Friday", date(2026, 12, 4)),
+            ("dec 18", date(2026, 12, 18)),
+            ("December 18th, 2027", date(2027, 12, 18)),
+            ("18 dec", date(2026, 12, 18)),
+            ("jan 5", date(2027, 1, 5)),
+            ("in 2 weeks", date(2026, 12, 16)),
+            ("day after tomorrow", date(2026, 12, 4)),
+            ("feb 29", date(2028, 2, 29)),
+        ] {
+            assert_eq!(parse_date_input(text, today), Some(expected), "{text}");
+        }
+        for text in ["feb 30", "dec 40", "in -2 days", "dec 18 2026 extra"] {
+            assert_eq!(parse_date_input(text, today), None, "{text}");
+        }
     }
 
     #[test]

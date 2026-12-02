@@ -211,6 +211,24 @@ mod tests {
     }
 
     #[test]
+    fn save_parses_natural_language_dates() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut draft = DetailsDraft::from_task(&task);
+        draft.due = "next Friday".into();
+        draft.deadline = "dec 18".into();
+        let Command::EditTask {
+            due_on,
+            deadline_on,
+            ..
+        } = draft.command(TODAY).unwrap()
+        else {
+            panic!("expected edit")
+        };
+        assert_eq!(due_on, Some(date(2026, 12, 11)));
+        assert_eq!(deadline_on, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
     fn save_refuses_empty_title_long_notes_and_bad_dates() {
         let base = DetailsDraft::from_task(&task());
 
