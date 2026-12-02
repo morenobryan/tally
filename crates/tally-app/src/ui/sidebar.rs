@@ -11,7 +11,7 @@ use gpui::{
 
 use super::icons::icon;
 use super::task_list::TaskListView;
-use super::theme::{SIDEBAR_WIDTH, TITLE_STRIP, Theme};
+use super::theme::{TITLE_STRIP, Theme};
 use crate::app::AppMode;
 use crate::drag::{DraggedTask, drop_target};
 use crate::i18n::{t, tf};
@@ -28,6 +28,7 @@ pub(crate) fn sidebar(
     items: &[SidebarItem],
     filter: ViewFilter,
     mode: AppMode,
+    width: f32,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     let mut tree = Vec::new();
@@ -60,7 +61,8 @@ pub(crate) fn sidebar(
         .id("tally-sidebar")
         .flex()
         .flex_col()
-        .w(px(SIDEBAR_WIDTH))
+        .w(px(width))
+        .max_w(gpui::relative(0.55))
         .h_full()
         .flex_shrink_0()
         .bg(theme.panel)

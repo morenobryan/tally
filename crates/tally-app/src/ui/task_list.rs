@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, ScrollStrategy,
-    Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea, div, prelude::*,
-    px, uniform_list,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, ScrollHandle, ScrollStrategy, Styled, UTF16Selection,
+    UniformListScrollHandle, Window, WindowControlArea, div, prelude::*, px, uniform_list,
 };
 use tally_core::{
     Command, DomainError, LocalDate, PersonId, Priority, ProjectId, TaskId, TaskSink,
@@ -29,7 +29,7 @@ use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
 use crate::ui::theme::{
-    GUTTER, ROW_HEIGHT, TITLE_STRIP, Theme, label, long_date, meta, screen_title,
+    GUTTER, ROW_HEIGHT, SIDEBAR_WIDTH, TITLE_STRIP, Theme, label, long_date, meta, screen_title,
 };
 use crate::ui::triage::triage_screen;
 use crate::ui::{calendar_screen, focus_screen, overview_screen, waiting_screen};
@@ -68,6 +68,8 @@ pub(crate) struct TaskListView {
     focus_scroll: ScrollHandle,
     waiting_scroll: ScrollHandle,
     search_focused: bool,
+    sidebar_width: f32,
+    sidebar_resize: Option<(f32, f32)>,
     composer: TextFieldState,
     management_input: TextFieldState,
     management_focused: bool,
@@ -115,6 +117,8 @@ impl TaskListView {
             focus_scroll: ScrollHandle::default(),
             waiting_scroll: ScrollHandle::default(),
             search_focused: false,
+            sidebar_width: load_sidebar_width(),
+            sidebar_resize: None,
             composer: TextFieldState::default(),
             management_input: TextFieldState::default(),
             management_focused: false,
@@ -150,6 +154,57 @@ impl TaskListView {
             (false, false)
         } else {
             journal_actions(app)
+        }
+    }
+
+    #[allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "GPUI mouse listeners require a mutable window"
+    )]
+    fn begin_sidebar_resize(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let width = self
+            .sidebar_width
+            .min(f32::from(window.viewport_size().width) * 0.55);
+        self.sidebar_resize = Some((f32::from(event.position.x), width));
+        cx.stop_propagation();
+    }
+
+    fn resize_sidebar(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((start_x, start_width)) = self.sidebar_resize else {
+            return;
+        };
+        if !event.dragging() {
+            self.sidebar_resize = None;
+            save_sidebar_width(self.sidebar_width);
+            return;
+        }
+        self.sidebar_width = sidebar_width_for_drag(
+            start_width,
+            f32::from(event.position.x) - start_x,
+            f32::from(window.viewport_size().width),
+        );
+        cx.notify();
+    }
+
+    fn finish_sidebar_resize(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.sidebar_resize.take().is_some() {
+            save_sidebar_width(self.sidebar_width);
+            cx.notify();
         }
     }
 
@@ -1469,6 +1524,9 @@ impl TaskListView {
         let root = div()
             .id(id)
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(Self::resize_sidebar))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
             .on_key_down(cx.listener(Self::on_key_down))
             .flex()
             .flex_row()
@@ -1481,8 +1539,10 @@ impl TaskListView {
                 &app.view_model.sidebar,
                 view_filter,
                 app.mode,
+                self.sidebar_width,
                 &entity,
             ))
+            .child(sidebar_resize_handle(theme, &entity))
             .child(main)
             .child(drag_strip());
         undo_actions(root, can_undo, can_redo, cx)
@@ -1896,6 +1956,59 @@ impl TaskListView {
     }
 }
 
+const SIDEBAR_MIN: f32 = 150.0;
+const SIDEBAR_MAX: f32 = 440.0;
+
+fn sidebar_width_for_drag(start_width: f32, delta: f32, window_width: f32) -> f32 {
+    let max_width = (window_width * 0.55).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+    (start_width + delta).clamp(SIDEBAR_MIN, max_width)
+}
+
+fn parse_sidebar_width(value: &str) -> f32 {
+    value
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|width| width.is_finite())
+        .map_or(SIDEBAR_WIDTH, |width| width.clamp(SIDEBAR_MIN, SIDEBAR_MAX))
+}
+
+fn sidebar_width_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(tally_platform::support_directory(std::path::Path::new(&home)).join("sidebar-width"))
+}
+
+fn load_sidebar_width() -> f32 {
+    sidebar_width_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map_or(SIDEBAR_WIDTH, |value| parse_sidebar_width(&value))
+}
+
+fn save_sidebar_width(width: f32) {
+    if let Some(path) = sidebar_width_path()
+        && let Err(error) = std::fs::write(path, format!("{width:.1}"))
+    {
+        eprintln!("tally: could not save sidebar width: {error}");
+    }
+}
+
+fn sidebar_resize_handle(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoElement {
+    let entity = entity.clone();
+    div()
+        .id("sidebar-resize")
+        .w(px(6.0))
+        .h_full()
+        .flex_shrink_0()
+        .cursor_col_resize()
+        .bg(theme.panel)
+        .border_l_1()
+        .border_color(theme.border)
+        .hover(move |this| this.bg(theme.accent))
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            entity.update(cx, |view, cx| view.begin_sidebar_resize(event, window, cx));
+        })
+}
+
 /// Tab toggles one screen per physical press; held and native repeats are
 /// ignored, like the other destructive commands.
 const fn tab_should_toggle(is_held: bool, native_repeat: bool) -> bool {
@@ -1949,6 +2062,9 @@ impl Render for TaskListView {
             let root = div()
                 .id("tally-day-root")
                 .track_focus(&self.focus)
+                .on_mouse_move(cx.listener(Self::resize_sidebar))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
                 .on_key_down(cx.listener(Self::on_key_down))
                 .flex()
                 .flex_row()
@@ -1962,8 +2078,10 @@ impl Render for TaskListView {
                     &app.view_model.sidebar,
                     view_filter,
                     app.mode,
+                    self.sidebar_width,
                     &entity,
                 ))
+                .child(sidebar_resize_handle(theme, &entity))
                 .child(
                     div()
                         .flex()
@@ -2009,6 +2127,9 @@ impl Render for TaskListView {
         let mut root = div()
             .id("tally-root")
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(Self::resize_sidebar))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
             .on_key_down(cx.listener(Self::on_key_down))
             .flex()
             .flex_row()
@@ -2021,8 +2142,10 @@ impl Render for TaskListView {
                 &app.view_model.sidebar,
                 view_filter,
                 app.mode,
+                self.sidebar_width,
                 &entity,
             ))
+            .child(sidebar_resize_handle(theme, &entity))
             .child(main)
             .child(drag_strip());
         root = undo_actions(root, can_undo, can_redo, cx);
@@ -2789,6 +2912,20 @@ fn footer(theme: Theme) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidebar_width_is_bounded_and_invalid_preferences_fall_back() {
+        use super::{
+            SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, parse_sidebar_width, sidebar_width_for_drag,
+        };
+        assert_eq!(parse_sidebar_width(" 320.5 "), 320.5);
+        assert_eq!(parse_sidebar_width("NaN"), SIDEBAR_WIDTH);
+        assert_eq!(parse_sidebar_width("bad"), SIDEBAR_WIDTH);
+        assert_eq!(parse_sidebar_width("999"), SIDEBAR_MAX);
+        assert_eq!(sidebar_width_for_drag(208.0, -500.0, 1000.0), SIDEBAR_MIN);
+        assert_eq!(sidebar_width_for_drag(208.0, 500.0, 1000.0), SIDEBAR_MAX);
+        assert_eq!(sidebar_width_for_drag(208.0, 500.0, 500.0), 275.0);
+    }
+
     use super::tab_should_toggle;
 
     #[test]
