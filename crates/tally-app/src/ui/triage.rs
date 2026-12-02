@@ -4,6 +4,7 @@
 //! controller, so a frame never rebuilds the full list. All decisions live in
 //! [`TriageViewModel`](crate::view_model::TriageViewModel).
 
+use crate::i18n::{t, tf};
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::{Controller, Task, TaskSink, default_chase_date};
@@ -45,9 +46,8 @@ pub(crate) fn triage_screen<S: TaskSink>(
 
 fn header(theme: Theme, remaining: u32) -> impl IntoElement {
     let summary = match remaining {
-        0 => "Inbox empty".to_owned(),
-        1 => "1 remaining".to_owned(),
-        count => format!("{count} remaining"),
+        0 => t("Inbox empty").to_owned(),
+        count => tf("{} remaining", &[&count]),
     };
     div()
         .flex()
@@ -62,8 +62,8 @@ fn header(theme: Theme, remaining: u32) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(label(theme, "One at a time"))
-                .child(screen_title(theme, "Triage")),
+                .child(label(theme, t("One at a time")))
+                .child(screen_title(theme, t("Triage"))),
         )
         .child(meta(theme, summary))
 }
@@ -145,16 +145,16 @@ fn context_line<S: TaskSink>(task: &Task, controller: &Controller<S>) -> String 
     match (project, section) {
         (Some(project), Some(section)) => format!("{project} · {section}"),
         (Some(project), None) => project,
-        (None, _) => "No project".to_owned(),
+        (None, _) => t("No project").to_owned(),
     }
 }
 
 fn date_line(task: &Task) -> String {
     match (task.due_on, task.deadline_on) {
-        (Some(due), Some(deadline)) => format!("due {due} · by {deadline}"),
-        (Some(due), None) => format!("due {due}"),
-        (None, Some(deadline)) => format!("by {deadline}"),
-        (None, None) => "no date".to_owned(),
+        (Some(due), Some(deadline)) => tf("due {} · by {}", &[&due, &deadline]),
+        (Some(due), None) => tf("due {}", &[&due]),
+        (None, Some(deadline)) => tf("by {}", &[&deadline]),
+        (None, None) => t("no date").to_owned(),
     }
 }
 
@@ -164,41 +164,31 @@ fn picker_panel<S: TaskSink>(
     triage: &TriageViewModel,
     controller: &Controller<S>,
 ) -> impl IntoElement {
-    let (kind, labels): (&str, Vec<String>) = match picker {
-        Picker::Project { .. } => (
-            "Project",
-            triage
-                .project_matches(controller)
-                .into_iter()
-                .map(|project| project.name.clone())
-                .collect(),
-        ),
-        Picker::Section { .. } => (
-            "Section",
-            triage
-                .section_matches(controller)
-                .into_iter()
-                .map(|section| section.name.clone())
-                .collect(),
-        ),
-        Picker::Person { .. } => (
-            "Person",
-            triage
-                .person_matches(controller)
-                .into_iter()
-                .map(|person| person.name.clone())
-                .collect(),
-        ),
+    let labels: Vec<String> = match picker {
+        Picker::Project { .. } => triage
+            .project_matches(controller)
+            .into_iter()
+            .map(|project| project.name.clone())
+            .collect(),
+        Picker::Section { .. } => triage
+            .section_matches(controller)
+            .into_iter()
+            .map(|section| section.name.clone())
+            .collect(),
+        Picker::Person { .. } => triage
+            .person_matches(controller)
+            .into_iter()
+            .map(|person| person.name.clone())
+            .collect(),
     };
     let selected = picker.selected();
     let title = match picker {
         Picker::Person { .. } => {
             let chase_on = default_chase_date(controller.today());
-            format!("Person: {} · chase {chase_on}", picker.query())
+            tf("Person: {} · chase {}", &[&picker.query(), &chase_on])
         }
-        Picker::Project { .. } | Picker::Section { .. } => {
-            format!("{kind}: {}", picker.query())
-        }
+        Picker::Project { .. } => tf("Project: {}", &[&picker.query()]),
+        Picker::Section { .. } => tf("Section: {}", &[&picker.query()]),
     };
     let window_start = selected
         .saturating_sub(4)
@@ -217,7 +207,7 @@ fn picker_panel<S: TaskSink>(
                 .py(px(6.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No matches.")
+                .child(t("No matches."))
                 .into_any_element(),
         );
     }
@@ -258,13 +248,10 @@ fn empty_state(theme: Theme) -> impl IntoElement {
         .justify_center()
         .gap(px(8.0))
         .pb(px(48.0))
-        .child(section_title(theme, "Inbox empty"))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted)
-                .child("Nothing left to triage. Press tab to return to the list."),
-        )
+        .child(section_title(theme, t("Inbox empty")))
+        .child(div().text_size(px(12.0)).text_color(theme.muted).child(t(
+            "Nothing left to triage. Press tab to return to the list.",
+        )))
 }
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
@@ -289,15 +276,15 @@ fn footer(theme: Theme) -> impl IntoElement {
         .border_color(theme.border)
         .text_size(px(11.0))
         .text_color(theme.faint)
-        .child("↵ accept")
-        .child("x drop")
-        .child("n snooze")
-        .child("t due today")
-        .child("1–4 priority")
-        .child("p project")
-        .child("s section")
-        .child("d delegate")
-        .child("↑↓ move")
-        .child("esc back")
-        .child("tab list")
+        .child(t("↵ accept"))
+        .child(t("x drop"))
+        .child(t("n snooze"))
+        .child(t("t due today"))
+        .child(t("1–4 priority"))
+        .child(t("p project"))
+        .child(t("s section"))
+        .child(t("d delegate"))
+        .child(t("↑↓ move"))
+        .child(t("esc back"))
+        .child(t("tab list"))
 }

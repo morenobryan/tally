@@ -7,7 +7,7 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::i18n::localized_error;
+use crate::i18n::{localized_error, t, tf};
 
 /// A task's editable fields as the details modal holds them before Save.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ impl DetailsDraft {
             .zip(deadline_on)
             .is_some_and(|(due, deadline)| due > deadline)
         {
-            return Err("the due date is after the deadline".to_owned());
+            return Err(t("the due date is after the deadline").to_owned());
         }
         Ok(Command::EditTask {
             id: self.id,
@@ -111,7 +111,7 @@ fn parse_optional_date(input: &str, today: LocalDate) -> Result<Option<LocalDate
     }
     parse_date_input(input, today)
         .map(Some)
-        .ok_or_else(|| format!("“{input}” is not a date"))
+        .ok_or_else(|| tf("“{}” is not a date", &[&input]))
 }
 
 fn format_date(date: Option<LocalDate>) -> String {
