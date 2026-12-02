@@ -57,13 +57,22 @@ pub(crate) fn tf_in(language: Lang, template: &'static str, args: &[&dyn Display
     fill(t_in(language, template), args)
 }
 
+/// Formats journal feedback without changing the persisted label.
+pub(crate) fn journal_notice(template: &'static str, label: &str) -> String {
+    journal_notice_in(lang(), template, label)
+}
+
+fn journal_notice_in(language: Lang, template: &'static str, label: &str) -> String {
+    tf_in(language, template, &[&t_in(language, label)])
+}
+
 /// Picks the singular or plural English form, translated, and fills `{}` with `count`.
 pub(crate) fn tn(count: u64, one: &'static str, other: &'static str) -> String {
     tn_in(lang(), count, one, other)
 }
 
 /// Same as `t` but for an explicit language.
-pub(crate) fn t_in(lang: Lang, en: &'static str) -> &'static str {
+pub(crate) fn t_in(lang: Lang, en: &str) -> &str {
     match lang {
         Lang::En => en,
         Lang::PtBr => PT_BR
@@ -655,8 +664,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("accept", "aceitar"),
     ("accept all", "aceitar tudo"),
     ("accept block", "aceitar bloco"),
+    ("accept plan", "aceitar plano"),
+    ("accept task", "aceitar tarefa"),
     ("add someone in People", "adicione alguém em Pessoas"),
     ("an open block", "um bloco livre"),
+    ("archive project", "arquivar projeto"),
+    ("assign project", "atribuir projeto"),
+    ("assign section", "atribuir seção"),
     ("back", "voltar"),
     ("back up vault", "fazer backup do cofre"),
     ("backed up to {}", "backup salvo em {}"),
@@ -681,7 +695,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não é possível {} uma tarefa no estado {}",
     ),
     ("capture anywhere", "capturar em qualquer lugar"),
+    ("capture task", "capturar tarefa"),
     ("capture window", "janela de captura"),
+    ("change icon", "alterar ícone"),
+    ("change project colour", "alterar cor do projeto"),
     ("chase +2 working days", "cobrar em +2 dias úteis"),
     (
         "chase date {} is before today",
@@ -697,6 +714,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("clear search", "limpar a busca"),
     ("commit", "confirmar"),
     ("complete", "concluir"),
+    ("complete task", "concluir tarefa"),
     (
         "could not accept the block",
         "não foi possível aceitar o bloco",
@@ -840,6 +858,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "could not work out tomorrow's local snooze time",
         "não foi possível calcular o horário local de adiamento para amanhã",
     ),
+    ("create block", "criar bloco"),
+    ("create folder", "criar pasta"),
+    ("create person", "criar pessoa"),
+    ("create project", "criar projeto"),
+    ("create section", "criar seção"),
     ("d delegate", "d delegar"),
     ("d delete", "d excluir"),
     ("day plan", "plano do dia"),
@@ -847,9 +870,12 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("deadline today", "prazo hoje"),
     ("defer", "adiar"),
     ("delegate", "delegar"),
+    ("delegate task", "delegar tarefa"),
     ("delete block", "excluir bloco"),
+    ("delete folder", "excluir pasta"),
     ("displaces {} min", "desloca {} min"),
     ("drop", "descartar"),
+    ("drop task", "descartar tarefa"),
     ("due date passed", "data vencida"),
     (
         "due date {} is after the deadline {}",
@@ -859,15 +885,18 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("due {}", "vence {}"),
     ("due {} · by {}", "vence {} · prazo {}"),
     ("due…", "data…"),
+    ("edit task", "editar tarefa"),
     ("esc back", "esc voltar"),
     ("esc clears", "esc limpa"),
     ("esc close", "esc fechar"),
     ("esc list", "esc lista"),
     ("f defer", "f adiar"),
+    ("file project", "mover projeto para pasta"),
     ("fits without displacing", "cabe sem deslocar nada"),
     ("h held", "h urgentes"),
     ("h l week", "h l semana"),
     ("held lane", "faixa de urgentes"),
+    ("hold task", "suspender tarefa"),
     ("j / k or ↑ ↓ move", "j / k ou ↑ ↓ mover"),
     ("j k day", "j k dia"),
     ("j k move", "j k mover"),
@@ -876,6 +905,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("j k waiting work", "j k tarefas aguardando"),
     ("list", "lista"),
     ("move", "mover"),
+    ("move block", "mover bloco"),
+    ("move folder", "mover pasta"),
     ("move task", "mover tarefa"),
     ("n new block", "n novo bloco"),
     ("n snooze", "n adiar"),
@@ -950,6 +981,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("project focus", "foco do projeto"),
     ("project picker (focus)", "seletor de projeto (foco)"),
     ("proposed", "proposta"),
+    ("push chase", "adiar cobrança"),
     ("r resume", "r retomar"),
     ("read-only", "somente leitura"),
     (
@@ -958,7 +990,12 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("redid: {}", "refeito: {}"),
     ("redo", "refazer"),
+    ("reflow day", "reorganizar dia"),
+    ("rename folder", "renomear pasta"),
+    ("rename project", "renomear projeto"),
+    ("resolve held item", "resolver item suspenso"),
     ("resume (waiting)", "retomar (aguardando)"),
+    ("resume task", "retomar tarefa"),
     (
         "s confirm swap · esc cancel",
         "s confirma a troca · esc cancela",
@@ -969,7 +1006,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("search", "buscar"),
     ("section", "seção"),
     ("select a task first", "selecione uma tarefa primeiro"),
+    ("set WIP cap", "definir limite de tarefas em andamento"),
+    ("set block flexibility", "definir flexibilidade do bloco"),
+    ("set block kind", "definir tipo de bloco"),
+    ("set due date", "definir data de vencimento"),
+    ("set priority", "definir prioridade"),
     ("snooze", "adiar"),
+    ("snooze task", "adiar tarefa"),
     (
         "snooze time {} is not in the future",
         "o horário de adiamento {} não está no futuro",
@@ -978,6 +1021,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("snoozed over a day ago", "adiada há mais de um dia"),
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
+    ("start task", "iniciar tarefa"),
     ("swap", "trocar"),
     ("t due today", "t vence hoje"),
     ("t kind", "t tipo"),
@@ -1043,6 +1087,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "alteração inesperada ao criar uma seção",
     ),
     ("unplan", "desplanejar"),
+    ("unplan task", "desplanejar tarefa"),
     ("waiting", "aguardando"),
     (
         "waiting tasks keep their chase date",
@@ -1104,7 +1149,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        Lang, PT_BR, lang_for, long_date, month_day_short, short_date, t_in, tn_in, weekday_short,
+        Lang, PT_BR, journal_notice_in, lang_for, long_date, month_day_short, short_date, t_in,
+        tn_in, weekday_short,
     };
     use jiff::civil::date;
     use std::collections::BTreeSet;
@@ -1126,6 +1172,74 @@ mod tests {
         for (key, _) in PT_BR {
             assert_eq!(t_in(Lang::En, key), *key);
         }
+    }
+
+    const JOURNAL_LABELS: &[&str] = &[
+        "capture task",
+        "complete task",
+        "drop task",
+        "snooze task",
+        "accept task",
+        "start task",
+        "assign project",
+        "assign section",
+        "delegate task",
+        "resume task",
+        "push chase",
+        "set priority",
+        "set due date",
+        "edit task",
+        "hold task",
+        "resolve held item",
+        "accept plan",
+        "accept block",
+        "unplan task",
+        "create block",
+        "move block",
+        "set block kind",
+        "set block flexibility",
+        "delete block",
+        "reflow day",
+        "create folder",
+        "rename folder",
+        "delete folder",
+        "rename project",
+        "change project colour",
+        "move folder",
+        "file project",
+        "change icon",
+        "create project",
+        "archive project",
+        "create section",
+        "create person",
+        "set WIP cap",
+    ];
+
+    #[test]
+    fn journal_labels_are_translated_without_changing_english_or_unknown_labels() {
+        for &label in JOURNAL_LABELS {
+            assert_ne!(
+                t_in(Lang::PtBr, label),
+                label,
+                "missing journal label: {label}"
+            );
+            assert_eq!(t_in(Lang::En, label), label);
+            for template in ["undid: {}", "redid: {}"] {
+                assert!(!journal_notice_in(Lang::PtBr, template, label).contains(label));
+                assert_eq!(
+                    journal_notice_in(Lang::En, template, label),
+                    template.replace("{}", label)
+                );
+            }
+        }
+        assert_eq!(
+            t_in(Lang::PtBr, "unknown historic label"),
+            "unknown historic label"
+        );
+        assert_eq!(
+            journal_notice_in(Lang::PtBr, "undid: {}", "unknown historic label"),
+            "desfeito: unknown historic label"
+        );
     }
 
     #[test]
@@ -1323,7 +1437,8 @@ mod tests {
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
             &mut files,
         );
-        let mut used = BTreeSet::new();
+        let mut used: BTreeSet<String> =
+            JOURNAL_LABELS.iter().map(|label| (*label).into()).collect();
         let mut needed = BTreeSet::new();
         let mut violations = Vec::new();
         for path in files {
@@ -1341,6 +1456,7 @@ mod tests {
             for (name, skip, literals) in [
                 ("t", 0, 1),
                 ("tf", 0, 1),
+                ("journal_notice", 0, 1),
                 ("tn", 1, 2),
                 ("t_in", 1, 1),
                 ("tf_in", 1, 1),

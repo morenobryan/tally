@@ -499,7 +499,7 @@ impl TallyApp {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(tf("undid: {}", &[&outcome.label]));
+                self.notice = Some(crate::i18n::journal_notice("undid: {}", &outcome.label));
                 self.refresh_all_screens();
                 true
             }
@@ -519,7 +519,7 @@ impl TallyApp {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(tf("redid: {}", &[&outcome.label]));
+                self.notice = Some(crate::i18n::journal_notice("redid: {}", &outcome.label));
                 self.refresh_all_screens();
                 true
             }
