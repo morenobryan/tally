@@ -14,6 +14,7 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::i18n::localized_error;
 use crate::markdown::{InlineSpan, parse_title};
 
 /// The task states a fast list shows: everything still open.
@@ -723,23 +724,20 @@ impl TaskListViewModel {
             return;
         };
         let Some(task) = controller.get(id) else {
-            self.error = Some(DomainError::NotFound(id).to_string());
+            self.error = Some(localized_error(&DomainError::NotFound(id)));
             return;
         };
         match task.state {
             State::Inbox | State::Active => {}
             State::Waiting => {
-                self.error = Some(DomainError::AlreadyWaiting.to_string());
+                self.error = Some(localized_error(&DomainError::AlreadyWaiting));
                 return;
             }
             State::Done | State::Dropped => {
-                self.error = Some(
-                    DomainError::InvalidTransition {
-                        action: "delegate",
-                        state: task.state,
-                    }
-                    .to_string(),
-                );
+                self.error = Some(localized_error(&DomainError::InvalidTransition {
+                    action: "delegate",
+                    state: task.state,
+                }));
                 return;
             }
         }
@@ -1629,7 +1627,7 @@ impl Default for ManagementViewModel {
 /// persistence-wrapped generic message.
 fn create_failure(entity: &str, error: &DomainError) -> String {
     match error {
-        DomainError::DuplicateName { .. } => error.to_string(),
+        DomainError::DuplicateName { .. } => localized_error(error),
         _ => format!("could not create the {entity}: {error}"),
     }
 }

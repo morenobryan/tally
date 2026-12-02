@@ -3,6 +3,9 @@
 use std::fmt::Display;
 use std::sync::OnceLock;
 
+mod errors;
+pub(crate) use errors::localized_error;
+
 /// The interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lang {
@@ -47,6 +50,11 @@ pub(crate) fn t(en: &'static str) -> &'static str {
 /// Translates `template` then fills each `{}` in order with `args`.
 pub(crate) fn tf(template: &'static str, args: &[&dyn Display]) -> String {
     fill(t(template), args)
+}
+
+/// Same as `tf` but for an explicit language.
+pub(crate) fn tf_in(language: Lang, template: &'static str, args: &[&dyn Display]) -> String {
+    fill(t_in(language, template), args)
 }
 
 /// Picks the singular or plural English form, translated, and fills `{}` with `count`.
@@ -181,7 +189,138 @@ pub(crate) fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
 ///
 /// Keep it sorted by English key in plain byte order of `&str` (so `{` sorts after letters),
 /// with no duplicate keys: `t_in` binary-searches it and a test enforces this.
-pub(crate) static PT_BR: &[(&str, &str)] = &[("{} task", "{} tarefa"), ("{} tasks", "{} tarefas")];
+pub(crate) static PT_BR: &[(&str, &str)] = &[
+    (
+        "\"{}\" is not a #RRGGBB colour",
+        "\"{}\" não é uma cor #RRGGBB",
+    ),
+    (
+        "\"{}\" is not a tabler:<slug> icon",
+        "\"{}\" não é um ícone tabler:<slug>",
+    ),
+    (
+        "WIP cap {} is outside 1..=32",
+        "o limite de WIP {} está fora de 1..=32",
+    ),
+    (
+        "a block cannot be shrunk below the work already planned into it",
+        "um bloco não pode ficar menor que o trabalho já planejado nele",
+    ),
+    (
+        "a block must start before it ends and end by the end of the day",
+        "um bloco deve começar antes de terminar e acabar até o fim do dia",
+    ),
+    (
+        "a block with planned tasks cannot be deleted",
+        "um bloco com tarefas planejadas não pode ser excluído",
+    ),
+    (
+        "a block's kind cannot exclude work already planned into it",
+        "o tipo de um bloco não pode excluir o trabalho já planejado nele",
+    ),
+    ("a name is required", "o nome é obrigatório"),
+    (
+        "a section requires a project",
+        "uma seção precisa de um projeto",
+    ),
+    (
+        "a task title is required",
+        "o título da tarefa é obrigatório",
+    ),
+    (
+        "a {} with that name already exists",
+        "já existe {} com esse nome",
+    ),
+    (
+        "blocks on the same date cannot overlap",
+        "blocos na mesma data não podem se sobrepor",
+    ),
+    (
+        "cannot snooze a started task: complete or drop it first",
+        "não é possível adiar uma tarefa iniciada: conclua ou descarte primeiro",
+    ),
+    (
+        "cannot start another task: {} already started, cap is {}",
+        "não é possível iniciar outra tarefa: iniciadas {}, limite {}",
+    ),
+    (
+        "cannot {} a task in the {} state",
+        "não é possível {} uma tarefa no estado {}",
+    ),
+    (
+        "chase date {} is before today",
+        "a data de cobrança {} é anterior a hoje",
+    ),
+    (
+        "could not persist the change: {}",
+        "não foi possível salvar a alteração: {}",
+    ),
+    (
+        "could not work out tomorrow's local snooze time",
+        "não foi possível calcular o horário local de adiamento para amanhã",
+    ),
+    (
+        "due date {} is after the deadline {}",
+        "o vencimento {} é posterior ao prazo final {}",
+    ),
+    (
+        "name is {} graphemes; the maximum is {}",
+        "o nome tem {} caracteres; o máximo é {}",
+    ),
+    ("no block with id {}", "nenhum bloco com o id {}"),
+    ("no folder with id {}", "nenhuma pasta com o id {}"),
+    ("no held item with id {}", "nenhum item retido com o id {}"),
+    ("no person with id {}", "nenhuma pessoa com o id {}"),
+    ("no project with id {}", "nenhum projeto com o id {}"),
+    ("no section with id {}", "nenhuma seção com o id {}"),
+    ("no task with id {}", "nenhuma tarefa com o id {}"),
+    (
+        "notes are {} graphemes; the maximum is {}",
+        "as notas têm {} caracteres; o máximo é {}",
+    ),
+    (
+        "only unplanned, unfinished tasks can be held",
+        "só tarefas não planejadas e não concluídas podem ser retidas",
+    ),
+    (
+        "project and section names cannot contain spaces",
+        "nomes de projetos e seções não podem conter espaços",
+    ),
+    (
+        "snooze time {} is not in the future",
+        "o horário de adiamento {} não está no futuro",
+    ),
+    ("that project is archived", "esse projeto está arquivado"),
+    (
+        "that section belongs to another project",
+        "essa seção pertence a outro projeto",
+    ),
+    (
+        "that task is already waiting on someone",
+        "essa tarefa já está aguardando alguém",
+    ),
+    (
+        "that task is not waiting",
+        "essa tarefa não está aguardando",
+    ),
+    (
+        "the day plan changed; recompute the proposal",
+        "o plano do dia mudou; recalcule a proposta",
+    ),
+    ("the held lane is full", "a faixa de urgentes está cheia"),
+    ("there is nothing to redo", "não há nada para refazer"),
+    ("there is nothing to undo", "não há nada para desfazer"),
+    (
+        "title is {} graphemes; the maximum is {}",
+        "o título tem {} caracteres; o máximo é {}",
+    ),
+    (
+        "waiting tasks keep their chase date",
+        "tarefas aguardando mantêm a data de cobrança",
+    ),
+    ("{} task", "{} tarefa"),
+    ("{} tasks", "{} tarefas"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -315,7 +454,7 @@ mod tests {
                 .filter(|word| !word.is_empty())
                 .collect();
             let aliased = words.windows(2).any(|pair| {
-                pair[1] == "as" && ["t", "tf", "tn", "t_in", "tn_in"].contains(&pair[0])
+                pair[1] == "as" && ["t", "tf", "tn", "t_in", "tf_in", "tn_in"].contains(&pair[0])
             });
             if aliased {
                 out.push(format!("{}: alias of a translation function", index + 1));
@@ -377,6 +516,7 @@ mod tests {
                 ("tf", 0, 1),
                 ("tn", 0, 2),
                 ("t_in", 1, 1),
+                ("tf_in", 1, 1),
                 ("tn_in", 2, 2),
             ] {
                 let (found, bad) = calls(&source, name, skip, literals);

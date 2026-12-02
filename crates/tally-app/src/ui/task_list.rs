@@ -4,6 +4,7 @@
 //! handed to [`TaskListViewModel`](crate::view_model::TaskListViewModel); the
 //! model decides what happens and dispatches through the controller.
 
+use crate::i18n::localized_error;
 use crate::ui::markdown::{TextLook, styled_inline};
 use std::rc::Rc;
 
@@ -529,7 +530,7 @@ impl TaskListView {
                 .and_then(|controller| {
                     controller
                         .dispatch(command)
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| localized_error(&error))
                 })
         });
         match result {
@@ -708,7 +709,7 @@ impl TaskListView {
             for command in commands {
                 controller
                     .dispatch(command)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| localized_error(&error))?;
             }
             Ok(())
         });
@@ -1703,7 +1704,7 @@ impl TaskListView {
             Some(Err(DomainError::SnoozeWaiting)) => {
                 // R18: the exact wording tells the person why the chase date
                 // wins over snoozing, without the generic command prefix.
-                self.notice = Some(DomainError::SnoozeWaiting.to_string());
+                self.notice = Some(localized_error(&DomainError::SnoozeWaiting));
                 cx.notify();
             }
             Some(Err(error)) => {
@@ -1844,7 +1845,7 @@ impl TaskListView {
                     Ok(())
                 }
                 Err(error) => {
-                    let message = error.to_string();
+                    let message = localized_error(&error);
                     app.management.error = Some(message.clone());
                     Err(message)
                 }
@@ -2377,7 +2378,7 @@ pub(crate) fn apply_drop<S: TaskSink>(
     controller
         .dispatch(command)
         .map(|_| true)
-        .map_err(|error| error.to_string())
+        .map_err(|error| localized_error(&error))
 }
 
 /// A section heading: icon, name, and a hairline baseline.
