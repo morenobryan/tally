@@ -46,7 +46,15 @@ cargo build --release --locked -p tally-app
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp target/release/tally-app "$bundle/Contents/MacOS/tally-app"
-cp "assets/icons/$icon.icns" "$bundle/Contents/Resources/$icon.icns"
+
+# Compile the layered Icon Composer document into Assets.car for macOS 26+ and
+# an .icns fallback for older systems. The partial plist supplies both keys.
+xcrun actool "assets/icons/$icon.icon" \
+    --compile "$bundle/Contents/Resources" \
+    --platform macosx \
+    --minimum-deployment-target 13.0 \
+    --app-icon "$icon" \
+    --output-partial-info-plist "$bundle/Contents/Resources/icon-partial.plist"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -62,6 +70,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>
     <string>tally-app</string>
     <key>CFBundleIconFile</key>
+    <string>$icon</string>
+    <key>CFBundleIconName</key>
     <string>$icon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
@@ -80,6 +90,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+rm -f "$bundle/Contents/Resources/icon-partial.plist"
 
 codesign --force --sign - "$bundle" >/dev/null
 

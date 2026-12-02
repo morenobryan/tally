@@ -69,9 +69,10 @@ clear appearance is left to the system rather than hand-authored.
 
 **Dev icon.** Same layout and layers, with the sage slash replaced by amber
 `#E8A33D` and the existing amber corner band (path `M924 100 L924 300 L724 100
-Z`) retained in Default and Dark. The band and slash are hidden in Tinted so
-the dev mark is still a clean monochrome. The dev background is graphite in
-both Default and Dark, so a dev build is distinguishable at a glance.
+Z`) retained in Default and Dark. The band is hidden in Tinted; the slash stays
+white so the mark survives tinting. The dev background is graphite in both
+Default and Dark with cream strokes, so a dev build is distinguishable at a
+glance.
 
 ## Packaging
 
