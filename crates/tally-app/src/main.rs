@@ -21,7 +21,7 @@
 mod app;
 mod details;
 mod drag;
-#[allow(
+#[expect(
     dead_code,
     reason = "string conversion call sites arrive in the following pt-BR tasks; remove with the last one"
 )]

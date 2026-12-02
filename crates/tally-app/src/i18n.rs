@@ -28,7 +28,7 @@ pub(crate) fn lang_for(tag: Option<&str>) -> Lang {
 /// Sets the process language once; later calls are ignored.
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "callers hand over the platform's owned tag; the signature is the task's interface"
+    reason = "the launch path hands over an owned tag"
 )]
 pub(crate) fn init(tag: Option<String>) {
     let _ = LANG.set(lang_for(tag.as_deref()));
@@ -259,37 +259,84 @@ mod tests {
         None
     }
 
-    /// Literal arguments of calls to the identifier `name` in `source`.
-    fn calls(source: &str, name: &str, skip: usize, literals: usize) -> Vec<String> {
+    /// Key literals of calls to the identifier `name` in `source`, plus a `line: text` entry for
+    /// every call whose key argument is not a plain `"..."` literal (a variable, a constant,
+    /// `concat!`, a raw string, ...), since the catalog scan could not see through those.
+    fn calls(source: &str, name: &str, skip: usize, literals: usize) -> (Vec<String>, Vec<String>) {
         let mut found = Vec::new();
+        let mut violations = Vec::new();
         let pattern = format!("{name}(");
         for (at, _) in source.match_indices(&pattern) {
             let before = source[..at].chars().next_back();
             if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                 continue;
             }
+            let line = source[..at].matches('\n').count() + 1;
             let mut rest = &source[at + pattern.len()..];
+            let mut ok = true;
             for _ in 0..skip {
                 let Some((_, after)) = rest.split_once(',') else {
+                    ok = false;
                     break;
                 };
                 rest = after;
             }
             for index in 0..literals {
+                if !ok {
+                    break;
+                }
                 if index > 0 {
                     let Some(after) = rest.trim_start().strip_prefix(',') else {
+                        ok = false;
                         break;
                     };
                     rest = after;
                 }
                 let Some((text, after)) = literal(rest) else {
+                    ok = false;
                     break;
                 };
                 found.push(text);
                 rest = after;
             }
+            if !ok {
+                violations.push(format!("{line}: {name}( needs plain string-literal keys"));
+            }
         }
-        found
+        (found, violations)
+    }
+
+    /// `use ... t as x` style aliases of the translation functions, as `line: text` entries.
+    fn aliases(source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let words: Vec<&str> = line
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|word| !word.is_empty())
+                .collect();
+            let aliased = words.windows(2).any(|pair| {
+                pair[1] == "as" && ["t", "tf", "tn", "t_in", "tn_in"].contains(&pair[0])
+            });
+            if aliased {
+                out.push(format!("{}: alias of a translation function", index + 1));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scanner_rejects_non_literal_keys_and_aliases() {
+        let (_, bad) = calls("fn f() { t(name); }", "t", 0, 1);
+        assert_eq!(bad.len(), 1);
+        for source in ["t(CONST)", "t(r\"raw\")", "t(concat!(\"a\", \"b\"))"] {
+            assert_eq!(calls(source, "t", 0, 1).1.len(), 1, "{source}");
+        }
+        assert_eq!(calls("tn_in(l, 2, x, \"b\")", "tn_in", 2, 2).1.len(), 1);
+        let (keys, bad) = calls("tn_in(l, n, \"a\", \"b\")", "tn_in", 2, 2);
+        assert_eq!((keys, bad.len()), (vec!["a".into(), "b".into()], 0));
+        assert_eq!(calls("x.set(1); at(2)", "t", 0, 1).1.len(), 0);
+        assert_eq!(aliases("use crate::i18n::{t as tr};").len(), 1);
+        assert_eq!(aliases("use crate::i18n::t;").len(), 0);
     }
 
     fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -312,25 +359,41 @@ mod tests {
         );
         let mut used = BTreeSet::new();
         let mut needed = BTreeSet::new();
+        let mut violations = Vec::new();
         for path in files {
             let source = std::fs::read_to_string(&path).unwrap();
-            let is_self = path.ends_with("i18n.rs");
-            let (code, tests) = if is_self {
-                source.split_once("#[cfg(test)]").unwrap()
-            } else {
-                (source.as_str(), "")
-            };
-            for (name, literals) in [("t", 1), ("tf", 1), ("tn", 2)] {
-                let found = calls(code, name, 0, literals);
+            let shown = path.display();
+            if path.ends_with("i18n.rs") {
+                // The implementation itself passes variables through; only this file's own
+                // tests count, and only to keep entries in use until real call sites exist.
+                let (_, tests) = source.split_once("#[cfg(test)]").unwrap();
+                for (name, skip, literals) in [("t_in", 1, 1), ("tn_in", 2, 2)] {
+                    used.extend(calls(tests, name, skip, literals).0);
+                }
+                continue;
+            }
+            for (name, skip, literals) in [
+                ("t", 0, 1),
+                ("tf", 0, 1),
+                ("tn", 0, 2),
+                ("t_in", 1, 1),
+                ("tn_in", 2, 2),
+            ] {
+                let (found, bad) = calls(&source, name, skip, literals);
                 needed.extend(found.iter().cloned());
                 used.extend(found);
+                violations.extend(bad.into_iter().map(|bad| format!("{shown}:{bad}")));
             }
-            // The real call sites of the plural entries arrive in later tasks; until then
-            // this file's own tests are allowed to keep entries in use (usage only).
-            for (name, skip, literals) in [("t_in", 1, 1), ("tn_in", 2, 2)] {
-                used.extend(calls(tests, name, skip, literals));
-            }
+            violations.extend(
+                aliases(&source)
+                    .into_iter()
+                    .map(|bad| format!("{shown}:{bad}")),
+            );
         }
+        assert!(
+            violations.is_empty(),
+            "unscannable i18n calls: {violations:#?}"
+        );
         let keys: Vec<&str> = PT_BR.iter().map(|&(key, _)| key).collect();
         assert!(
             keys.windows(2).all(|pair| pair[0] < pair[1]),

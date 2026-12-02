@@ -6,7 +6,6 @@ use objc2_foundation::NSLocale;
 #[must_use]
 pub fn preferred_language() -> Option<String> {
     NSLocale::preferredLanguages()
-        .iter()
-        .next()
+        .firstObject()
         .map(|language| language.to_string())
 }
