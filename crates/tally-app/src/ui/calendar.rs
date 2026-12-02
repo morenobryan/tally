@@ -8,7 +8,7 @@ use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*, px};
 use jiff::ToSpan as _;
 use tally_core::BlockKind;
 
-use crate::i18n::{lang, month_day_short, t, tn, weekday_short};
+use crate::i18n::{lang, t, tn, weekday_short};
 use crate::ui::day::planning_hint;
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, short_date};
 use crate::view_model::{CALENDAR_FOOTER_HINTS, CalendarDay, CalendarViewModel};
@@ -121,7 +121,7 @@ fn day_column(
                         } else {
                             theme.muted
                         })
-                        .child(month_day_short(lang(), day.date)),
+                        .child(tally_platform::locale::format_month_day(day.date)),
                 ),
         );
     let mut bars = div()

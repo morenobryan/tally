@@ -87,7 +87,7 @@ single task-list window and registers the capture hotkey.
 Tally follows the first preferred macOS language at launch: Portuguese uses
 Brazilian Portuguese, and other languages use English. Relaunch Tally after
 changing the preference. Capture syntax remains English, including `~tomorrow`;
-the date fields also accept English date words and `YYYY-MM-DD`.
+the date fields also accept English date words, the macOS regional date format, and `YYYY-MM-DD`.
 
 ## Design and appearance
 
@@ -671,7 +671,7 @@ closes the modal without saving, as do **Cancel** and **Esc**.
 | --- | --- |
 | Title | Opens focused with everything selected. Up to 500 graphemes. |
 | Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. There is no mouse drag-selection. |
-| Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
+| Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Dates display in the macOS regional format. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
 | Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
 | Priority | **P1**–**P4** chips. |

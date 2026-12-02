@@ -4624,7 +4624,9 @@ fn meta_line(
     today: LocalDate,
 ) -> String {
     let label = priority_label(task.priority);
-    let mut meta = match (task.due_on, task.deadline_on) {
+    let due_on = task.due_on.map(crate::i18n::numeric_date);
+    let deadline_on = task.deadline_on.map(crate::i18n::numeric_date);
+    let mut meta = match (due_on, deadline_on) {
         (Some(due), Some(deadline)) => tf("{} · due {} · by {}", &[&label, &due, &deadline]),
         (Some(due), None) => tf("{} · due {}", &[&label, &due]),
         (None, Some(deadline)) => tf("{} · by {}", &[&label, &deadline]),

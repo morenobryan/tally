@@ -135,7 +135,7 @@ impl TaskListView {
     }
 
     #[cfg(test)]
-    pub(crate) fn details_open(&self) -> bool {
+    pub(crate) const fn details_open(&self) -> bool {
         self.details.is_some()
     }
 
@@ -1549,7 +1549,7 @@ impl TaskListView {
                 &entity,
             ))
             .child(sidebar_resize_handle(theme, &entity))
-            .child(main)
+            .child(dim_drag_surface(main, cx.has_active_drag()))
             .child(drag_strip());
         undo_actions(root, can_undo, can_redo, cx)
     }
@@ -1998,6 +1998,27 @@ fn save_sidebar_width(width: f32) {
     }
 }
 
+/// Dims the content while leaving sidebar drop targets interactive and visible.
+fn dim_drag_surface(content: impl IntoElement, dragging: bool) -> impl IntoElement {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(content)
+        .when(dragging, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(gpui::rgba(0x00_00_00_77)),
+            )
+        })
+}
+
 fn sidebar_resize_handle(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoElement {
     let entity = entity.clone();
     div()
@@ -2087,14 +2108,15 @@ impl Render for TaskListView {
                     &entity,
                 ))
                 .child(sidebar_resize_handle(theme, &entity))
-                .child(
+                .child(dim_drag_surface(
                     div()
                         .flex()
                         .flex_1()
                         .min_w_0()
                         .pt(px(TITLE_STRIP))
                         .child(content),
-                )
+                    cx.has_active_drag(),
+                ))
                 .child(drag_strip());
             let root = undo_actions(root, can_undo, can_redo, cx);
             return self.with_shortcuts(root, theme, cx);
@@ -2152,25 +2174,7 @@ impl Render for TaskListView {
                 &entity,
             ))
             .child(sidebar_resize_handle(theme, &entity))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(main)
-                    .when(cx.has_active_drag(), |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .bg(gpui::rgba(0x00_00_00_77)),
-                        )
-                    }),
-            )
+            .child(dim_drag_surface(main, cx.has_active_drag()))
             .child(drag_strip());
         root = undo_actions(root, can_undo, can_redo, cx);
         if let Some(modal) = management {
@@ -2263,7 +2267,7 @@ fn delegate_picker_element<S: TaskSink>(
     let picker = view_model.delegate_picker.as_ref()?;
     let matches = view_model.delegate_matches(controller);
     let selected = picker.selected();
-    let chase_on = default_chase_date(controller.today());
+    let chase_on = crate::i18n::numeric_date(default_chase_date(controller.today()));
     let title = tf("Person: {} · chase {}", &[&picker.query(), &chase_on]);
     let window_start = selected
         .saturating_sub(4)
@@ -2319,6 +2323,7 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
     let click_entity = entity.clone();
     div()
         .id("task-composer")
+        .text_size(px(12.0))
         .flex()
         .items_center()
         .gap(px(10.0))
@@ -2331,7 +2336,7 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             click_entity.update(cx, |this, cx| this.focus_composer(window, cx));
         })
-        .child(div().text_size(px(15.0)).text_color(theme.faint).child("+"))
+        .child(div().text_size(px(13.0)).text_color(theme.faint).child("+"))
         .child(TextField {
             view: entity,
             placeholder: t("New task…").into(),
@@ -2417,6 +2422,7 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
     };
     let count = slots.len();
     let query = view_model.query.clone();
+    let composer_entity = entity.clone();
     let mut main = div()
         .flex()
         .flex_col()
@@ -2432,8 +2438,7 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
             project_header,
             entity.clone(),
         ))
-        .child(search_bar(theme, &query, search_focused, entity.clone()))
-        .child(composer_row(theme, entity.clone(), composer_focused));
+        .child(search_bar(theme, &query, search_focused, entity.clone()));
     if let Some(picker) = delegate_picker {
         main = main.child(picker);
     }
@@ -2473,7 +2478,8 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
             .flex_1(),
         );
     }
-    main.child(footer(theme))
+    main.child(composer_row(theme, composer_entity, composer_focused))
+        .child(footer(theme))
 }
 
 /// One visual row of the list: a task or a section heading.

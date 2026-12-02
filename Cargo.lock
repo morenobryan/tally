@@ -5940,6 +5940,7 @@ name = "tally-platform"
 version = "0.1.0"
 dependencies = [
  "global-hotkey",
+ "jiff",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

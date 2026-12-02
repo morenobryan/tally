@@ -16,11 +16,11 @@ use gpui::{
 use jiff::ToSpan as _;
 use tally_core::{
     Command, Controller, LocalDate, Person, PersonId, Priority, Project, ProjectId, Section,
-    SectionId, State, Task, TaskSink, default_chase_date, parse_date_input,
+    SectionId, State, Task, TaskSink, default_chase_date,
 };
 
 use crate::details::DetailsDraft;
-use crate::i18n::{t, tf};
+use crate::i18n::{numeric_date, parse_date, t, tf};
 use crate::markdown::{parse_notes, parse_title};
 use crate::ui::controls::{primary_button, quiet_button};
 use crate::ui::markdown::{TextLook, notes_view, styled_inline};
@@ -78,6 +78,8 @@ pub(crate) struct DetailsEditor {
     pub(crate) error: Option<String>,
     /// Date field whose calendar dropdown is open.
     calendar: Option<DetailsField>,
+    selected_due: Option<LocalDate>,
+    selected_deadline: Option<LocalDate>,
     /// Number of months browsed from the parsed input.
     calendar_offset: i32,
     /// Vertical scroll of the notes area, in pixels.
@@ -119,6 +121,8 @@ impl DetailsEditor {
             focus: DetailsField::Title,
             error: None,
             calendar: None,
+            selected_due: task.due_on,
+            selected_deadline: task.deadline_on,
             calendar_offset: 0,
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
@@ -162,8 +166,13 @@ impl DetailsEditor {
     }
 
     pub(crate) fn choose_date(&mut self, date: LocalDate) {
+        match self.focus {
+            DetailsField::Due => self.selected_due = Some(date),
+            DetailsField::Deadline => self.selected_deadline = Some(date),
+            _ => return,
+        }
         let state = self.active_state_mut();
-        state.text = date.to_string();
+        state.text = numeric_date(date);
         state.move_to_end();
         self.calendar = None;
     }
@@ -175,6 +184,8 @@ impl DetailsEditor {
         draft.notes.clone_from(&self.notes.text);
         draft.due.clone_from(&self.due.text);
         draft.deadline.clone_from(&self.deadline.text);
+        draft.original_due = self.selected_due;
+        draft.original_deadline = self.selected_deadline;
         draft.project = self.project;
         draft.section = self.section;
         draft.priority = self.priority;
@@ -857,7 +868,14 @@ fn date_calendar(
     today: LocalDate,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
-    let selected = parse_date_input(&editor.active_state().text, today);
+    let selected_date = match editor.focus {
+        DetailsField::Due => editor.selected_due,
+        DetailsField::Deadline => editor.selected_deadline,
+        _ => None,
+    };
+    let selected = selected_date
+        .filter(|date| numeric_date(*date) == editor.active_state().text.trim())
+        .or_else(|| parse_date(&editor.active_state().text, today));
     let base = selected.unwrap_or(today);
     let first = base.with().day(1).build().unwrap_or(today);
     let month = first.saturating_add(editor.calendar_offset.months());
@@ -919,7 +937,7 @@ fn date_calendar(
                         })
                         .child("‹"),
                 )
-                .child(format!("{}-{:02}", month.year(), month.month()))
+                .child(tally_platform::locale::format_month_year(month))
                 .child(
                     div()
                         .id("date-next")
@@ -1139,7 +1157,7 @@ fn picker_panel<S: TaskSink>(
 
     let title = match picker {
         Picker::Person { .. } => {
-            let chase_on = default_chase_date(controller.today());
+            let chase_on = numeric_date(default_chase_date(controller.today()));
             tf("Person: {} · chase {}", &[&picker.query(), &chase_on])
         }
         Picker::Project { .. } => tf("Project: {}", &[&picker.query()]),
@@ -1216,7 +1234,7 @@ fn picker_row(
 
 /// Formats an optional date as its ISO string, or empty when unset.
 fn format_date(date: Option<LocalDate>) -> String {
-    date.map_or_else(String::new, |date| date.to_string())
+    date.map_or_else(String::new, numeric_date)
 }
 
 fn overlay() -> gpui::Div {
@@ -1492,7 +1510,7 @@ mod tests {
         assert_eq!(editor.calendar, Some(DetailsField::Deadline));
         editor.choose_date(date(2026, 12, 18));
         assert!(editor.calendar.is_none());
-        assert_eq!(editor.draft().deadline, "2026-12-18");
+        assert_eq!(editor.draft().deadline, numeric_date(date(2026, 12, 18)));
     }
 
     #[test]
@@ -1501,8 +1519,8 @@ mod tests {
         let mut editor = DetailsEditor::from_task(&task);
         editor.focus_field(DetailsField::Deadline);
         editor.choose_date(date(2027, 1, 3));
-        assert_eq!(editor.draft().deadline, "2027-01-03");
-        assert!(editor.draft().due.is_empty());
+        assert_eq!(editor.draft().deadline, numeric_date(date(2027, 1, 3)));
+        assert_eq!(editor.draft().due, "");
     }
 
     #[test]

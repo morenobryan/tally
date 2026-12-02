@@ -2722,7 +2722,7 @@ mod tests {
         let view = list.downcast::<TaskListView>().unwrap();
         cx.update(|cx| {
             view.update(cx, |view, window, cx| view.open_details(id, window, cx))
-                .unwrap()
+                .unwrap();
         });
         let mut visual = gpui::VisualTestContext::from_window(list, &cx);
         let inside = gpui::point(gpui::px(512.0), gpui::px(150.0));
@@ -2747,7 +2747,7 @@ mod tests {
         let view = list.downcast::<TaskListView>().unwrap();
         cx.update(|cx| {
             view.update(cx, |view, window, cx| view.open_details(id, window, cx))
-                .unwrap()
+                .unwrap();
         });
         for state in [
             TaskListView::details_title_state
@@ -2762,7 +2762,7 @@ mod tests {
                     let state = state(view);
                     assert_eq!(state.selection, 0..state.text.len());
                 })
-                .unwrap()
+                .unwrap();
             });
             cx.simulate_keystrokes(list, "right alt-left");
             cx.update(|cx| {
@@ -2771,7 +2771,7 @@ mod tests {
                     assert!(state.selection.is_empty());
                     assert!(state.selection.start < state.text.len());
                 })
-                .unwrap()
+                .unwrap();
             });
             cx.simulate_keystrokes(list, "alt-shift-right");
             cx.update(|cx| {
@@ -2782,7 +2782,7 @@ mod tests {
                         "Option-Shift-Right selects a word"
                     );
                 })
-                .unwrap()
+                .unwrap();
             });
             cx.simulate_keystrokes(list, "tab");
         }

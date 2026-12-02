@@ -42,6 +42,16 @@ pub(crate) fn lang() -> Lang {
     LANG.get().copied().unwrap_or(Lang::En)
 }
 
+/// Formats a civil date using macOS regional settings.
+pub(crate) fn numeric_date(date: jiff::civil::Date) -> String {
+    tally_platform::locale::format_date(date)
+}
+
+/// Parses natural-language and ISO dates as well as the macOS short-date format.
+pub(crate) fn parse_date(input: &str, today: jiff::civil::Date) -> Option<jiff::civil::Date> {
+    tally_core::parse_date_input(input, today).or_else(|| tally_platform::locale::parse_date(input))
+}
+
 /// Translates a fixed English string.
 pub(crate) fn t(en: &'static str) -> &'static str {
     t_in(lang(), en)
@@ -116,6 +126,7 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 const EN_WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -125,6 +136,7 @@ const EN_WEEKDAYS: [&str; 7] = [
     "Saturday",
     "Sunday",
 ];
+#[cfg_attr(not(test), allow(dead_code))]
 const PT_WEEKDAYS: [&str; 7] = [
     "segunda-feira",
     "terça-feira",
@@ -134,6 +146,7 @@ const PT_WEEKDAYS: [&str; 7] = [
     "sábado",
     "domingo",
 ];
+#[cfg_attr(not(test), allow(dead_code))]
 const EN_MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -148,6 +161,7 @@ const EN_MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
+#[cfg_attr(not(test), allow(dead_code))]
 const PT_MONTHS: [&str; 12] = [
     "janeiro",
     "fevereiro",
@@ -162,22 +176,27 @@ const PT_MONTHS: [&str; 12] = [
     "novembro",
     "dezembro",
 ];
+#[cfg_attr(not(test), allow(dead_code))]
 const EN_MONTHS_SHORT: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+#[cfg_attr(not(test), allow(dead_code))]
 const PT_MONTHS_SHORT: [&str; 12] = [
     "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
 ];
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn name(names: &'static [&'static str], index: usize) -> &'static str {
     names.get(index).copied().unwrap_or_default()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn month_index(date: jiff::civil::Date) -> usize {
     usize::try_from(date.month() - 1).unwrap_or_default()
 }
 
 /// "3 Dec" / "3 dez".
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
     let months = match lang {
         Lang::En => &EN_MONTHS_SHORT,
@@ -187,6 +206,7 @@ pub(crate) fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
 }
 
 /// "Tuesday, 3 December" / "terça-feira, 3 de dezembro".
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
     let weekday = usize::try_from(date.weekday().to_monday_zero_offset()).unwrap_or_default();
     let (weekdays, months, joiner) = match lang {
@@ -215,6 +235,7 @@ pub(crate) fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'stat
 }
 
 /// "Dec 3" / "3 dez": the calendar column heading.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
     match lang {
         Lang::En => format!(

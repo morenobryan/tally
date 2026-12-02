@@ -153,7 +153,10 @@ fn context_line<S: TaskSink>(task: &Task, controller: &Controller<S>) -> String 
 }
 
 fn date_line(task: &Task) -> String {
-    match (task.due_on, task.deadline_on) {
+    match (
+        task.due_on.map(crate::i18n::numeric_date),
+        task.deadline_on.map(crate::i18n::numeric_date),
+    ) {
         (Some(due), Some(deadline)) => tf("due {} · by {}", &[&due, &deadline]),
         (Some(due), None) => tf("due {}", &[&due]),
         (None, Some(deadline)) => tf("by {}", &[&deadline]),
@@ -187,7 +190,7 @@ fn picker_panel<S: TaskSink>(
     let selected = picker.selected();
     let title = match picker {
         Picker::Person { .. } => {
-            let chase_on = default_chase_date(controller.today());
+            let chase_on = crate::i18n::numeric_date(default_chase_date(controller.today()));
             tf("Person: {} · chase {}", &[&picker.query(), &chase_on])
         }
         Picker::Project { .. } => tf("Project: {}", &[&picker.query()]),
