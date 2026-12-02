@@ -1,6 +1,7 @@
 //! The pure model behind dragging a task onto a sidebar project: which rows
 //! accept a drop and which command a drop dispatches.
 
+use crate::i18n::tf;
 use crate::markdown::InlineSpan;
 use crate::view_model::SidebarKind;
 use tally_core::{Command, ProjectId, Task, TaskId};
@@ -52,7 +53,10 @@ pub(crate) fn drop_command(task: Option<&Task>, target: DropTarget) -> Option<Co
 /// The notice after a drop on Inbox removed a task from `previous_project`. Inbox lists only `State::Inbox` tasks, so an
 /// active task leaves its project view without appearing in Inbox.
 pub(crate) fn inbox_drop_notice(previous_project: &str) -> String {
-    format!("Removed from {previous_project}; still open under All")
+    tf(
+        "Removed from {}; still open under All",
+        &[&previous_project],
+    )
 }
 
 #[cfg(test)]

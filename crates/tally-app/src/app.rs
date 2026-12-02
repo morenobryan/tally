@@ -157,10 +157,23 @@ impl StartupError {
                 t("Restore the database from a backup and relaunch Tally."),
             ),
             StoreError::DuplicateName { entity } => Self::new(
-                tf(
-                    "Tally could not save the {}: that name is already in use.",
-                    &[entity],
-                ),
+                match *entity {
+                    "folder" => t("Tally could not save the folder: that name is already in use.")
+                        .to_owned(),
+                    "person" => t("Tally could not save the person: that name is already in use.")
+                        .to_owned(),
+                    "project" => {
+                        t("Tally could not save the project: that name is already in use.")
+                            .to_owned()
+                    }
+                    "section" => {
+                        t("Tally could not save the section: that name is already in use.")
+                            .to_owned()
+                    }
+                    other => {
+                        format!("Tally could not save the {other}: that name is already in use.")
+                    }
+                },
                 t("Choose a different name and try again."),
             ),
             StoreError::SectionProjectMismatch => Self::new(

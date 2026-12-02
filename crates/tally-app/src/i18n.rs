@@ -272,7 +272,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
-    ("Quit Tally", "Sair do Tally"),
+    ("Quit Tally", "Encerrar Tally"),
     (
         "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
         "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
@@ -289,6 +289,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Reload Tally. If the problem persists, restore the database from a backup.",
         "Recarregue o Tally. Se o problema continuar, restaure o banco de dados a partir de um backup.",
+    ),
+    (
+        "Removed from {}; still open under All",
+        "Removida de {}; continua aberta em Todas",
     ),
     ("Rename…", "Renomear…"),
     (
@@ -372,8 +376,20 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "O Tally não conseguiu salvar uma tarefa: {}.",
     ),
     (
-        "Tally could not save the {}: that name is already in use.",
-        "O Tally não conseguiu salvar o(a) {}: esse nome já está em uso.",
+        "Tally could not save the folder: that name is already in use.",
+        "O Tally não conseguiu salvar a pasta: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the person: that name is already in use.",
+        "O Tally não conseguiu salvar a pessoa: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the project: that name is already in use.",
+        "O Tally não conseguiu salvar o projeto: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the section: that name is already in use.",
+        "O Tally não conseguiu salvar a seção: esse nome já está em uso.",
     ),
     ("Tally could not start", "O Tally não conseguiu iniciar"),
     (
@@ -388,7 +404,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Tally is already running for this database.",
         "O Tally já está em execução para este banco de dados.",
     ),
-    ("Tally is quitting", "O Tally está fechando"),
+    ("Tally is quitting", "O Tally está encerrando"),
     (
         "Tally refused to back up the vault: {}.",
         "O Tally se recusou a fazer backup do cofre: {}.",
@@ -597,7 +613,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "tarefas aguardando mantêm a data de cobrança",
     ),
     ("x drop", "x descartar"),
-    ("{} due", "{} vencendo"),
+    ("{} due", "{} a cobrar"),
     ("{} open task", "{} tarefa aberta"),
     ("{} open tasks", "{} tarefas abertas"),
     ("{} task", "{} tarefa"),
