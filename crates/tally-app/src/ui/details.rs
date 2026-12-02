@@ -277,13 +277,14 @@ impl DetailsEditor {
         let Some(layout) = layout.as_ref() else {
             return;
         };
-        let caret = text_area_position_for(layout, self.notes.selection.end);
+        let caret = text_area_position_for(layout, self.notes.caret());
         let target = point(
             caret.x,
             caret.y - self.notes_scroll + layout.line_height * delta,
         );
         let index = text_area_index_at(layout, target, self.notes_scroll);
         self.notes.selection = index..index;
+        self.notes.reversed = false;
     }
 
     /// Adjusts the notes scroll so the caret stays inside the viewport.
@@ -292,7 +293,7 @@ impl DetailsEditor {
         let Some(layout) = layout.as_ref() else {
             return;
         };
-        let caret = text_area_position_for(layout, self.notes.selection.end);
+        let caret = text_area_position_for(layout, self.notes.caret());
         let top = caret.y - self.notes_scroll;
         let bottom = top + layout.line_height;
         if top < layout.bounds.top() {

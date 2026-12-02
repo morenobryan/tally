@@ -2714,6 +2714,59 @@ mod tests {
     }
 
     #[test]
+    fn details_fields_receive_modified_arrow_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut task = Task::new("alpha beta", ts(1)).unwrap();
+        task.notes = Some("alpha beta".into());
+        task.due_on = Some(date(2026, 12, 18));
+        task.deadline_on = Some(date(2026, 12, 19));
+        let id = task.id;
+        let (mut cx, list) = list_shell_with(stored_controller_with(&dir, vec![task]));
+        let view = list.downcast::<TaskListView>().unwrap();
+        cx.update(|cx| {
+            view.update(cx, |view, window, cx| view.open_details(id, window, cx))
+                .unwrap()
+        });
+        for state in [
+            TaskListView::details_title_state
+                as fn(&TaskListView) -> &crate::ui::text_field::TextFieldState,
+            TaskListView::details_notes_state,
+            TaskListView::details_due_state,
+            TaskListView::details_deadline_state,
+        ] {
+            cx.simulate_keystrokes(list, "cmd-right cmd-shift-left");
+            cx.update(|cx| {
+                view.update(cx, |view, _, _| {
+                    let state = state(view);
+                    assert_eq!(state.selection, 0..state.text.len());
+                })
+                .unwrap()
+            });
+            cx.simulate_keystrokes(list, "right alt-left");
+            cx.update(|cx| {
+                view.update(cx, |view, _, _| {
+                    let state = state(view);
+                    assert!(state.selection.is_empty());
+                    assert!(state.selection.start < state.text.len());
+                })
+                .unwrap()
+            });
+            cx.simulate_keystrokes(list, "alt-shift-right");
+            cx.update(|cx| {
+                view.update(cx, |view, _, _| {
+                    let state = state(view);
+                    assert!(
+                        !state.selection.is_empty(),
+                        "Option-Shift-Right selects a word"
+                    );
+                })
+                .unwrap()
+            });
+            cx.simulate_keystrokes(list, "tab");
+        }
+    }
+
+    #[test]
     fn undo_shortcut_restores_rows_and_triage_and_names_the_entry() {
         let dir = tempfile::tempdir().unwrap();
         let mut controller = stored_controller(&dir);

@@ -9,10 +9,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, GlobalElementId, IntoElement, KeyDownEvent, LayoutId, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, point, px,
-    relative, size,
+    App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, point, px, relative, size,
 };
 
 use crate::ui::theme::Theme;
@@ -142,7 +142,7 @@ impl TextFieldState {
         self.reversed = false;
     }
 
-    const fn caret(&self) -> usize {
+    pub(crate) const fn caret(&self) -> usize {
         if self.reversed {
             self.selection.start
         } else {
@@ -193,6 +193,20 @@ impl TextFieldState {
 
     pub(crate) fn move_boundary(&mut self, end: bool, extend: bool) {
         self.move_caret(if end { self.text.len() } else { 0 }, extend);
+    }
+
+    fn move_line_boundary(&mut self, end: bool, extend: bool) {
+        let caret = self.caret();
+        let target = if end {
+            self.text[caret..]
+                .find('\n')
+                .map_or(self.text.len(), |offset| caret + offset)
+        } else {
+            self.text[..caret]
+                .rfind('\n')
+                .map_or(0, |offset| offset + 1)
+        };
+        self.move_caret(target, extend);
     }
 
     fn move_word(&mut self, right: bool, extend: bool) {
@@ -260,7 +274,12 @@ pub(crate) fn handle_edit_key(
                 }
             }
             "left" | "right" | "up" | "down" => {
-                state.move_boundary(matches!(key, "right" | "down"), modifiers.shift);
+                let end = matches!(key, "right" | "down");
+                if multiline && matches!(key, "left" | "right") {
+                    state.move_line_boundary(end, modifiers.shift);
+                } else {
+                    state.move_boundary(end, modifiers.shift);
+                }
             }
             _ => return false,
         }
@@ -321,7 +340,7 @@ impl<E: TextFieldHost> IntoElement for TextField<E> {
 
 impl<E: TextFieldHost> Element for TextField<E> {
     type RequestLayoutState = ();
-    type PrepaintState = Option<gpui::ShapedLine>;
+    type PrepaintState = (gpui::ShapedLine, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -348,7 +367,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
@@ -395,11 +414,10 @@ impl<E: TextFieldHost> Element for TextField<E> {
             vec![run]
         };
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        Some(
-            window
-                .text_system()
-                .shape_line(text, font_size, &runs, None),
-        )
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &runs, None);
+        (line, window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -421,25 +439,62 @@ impl<E: TextFieldHost> Element for TextField<E> {
                 cx,
             );
         }
-        let Some(line) = prepaint.take() else {
-            return;
-        };
-        let (selection, composing) = {
+        let (line, hitbox) = prepaint;
+        if active {
+            let hitbox = hitbox.clone();
+            let line = line.clone();
+            let view = self.view.clone();
+            let focus = focus.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                window.focus(&focus);
+                view.update(cx, |host, cx| {
+                    let state = host.text_field_state_mut();
+                    if state.marked.is_some() {
+                        return;
+                    }
+                    let caret = line.x_for_index(state.caret());
+                    let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
+                    let index = if state.text.is_empty() {
+                        0
+                    } else {
+                        line.closest_index_for_x(event.position.x - bounds.left() + offset)
+                            .min(state.text.len())
+                    };
+                    state.move_caret(index, event.modifiers.shift);
+                    cx.notify();
+                });
+            });
+        }
+        let (selection, caret_index, composing) = {
             let state = (self.state)(self.view.read(cx));
-            (state.selection.clone(), state.marked.is_some())
+            (
+                state.selection.clone(),
+                state.caret(),
+                state.marked.is_some(),
+            )
         };
-        let caret = line.x_for_index(selection.end);
+        let caret = line.x_for_index(caret_index);
         let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
         let origin = point(bounds.left() - offset, bounds.top());
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if active && focus.is_focused(window) && !selection.is_empty() {
                 let start = line.x_for_index(selection.start);
+                let end = line.x_for_index(selection.end);
                 window.paint_quad(gpui::fill(
                     Bounds::new(
-                        point(origin.x + start.min(caret), origin.y),
-                        size((caret - start).abs(), bounds.size.height),
+                        point(origin.x + start.min(end), origin.y),
+                        size((end - start).abs(), bounds.size.height),
                     ),
-                    self.theme.selected,
+                    gpui::Rgba {
+                        a: 0.4,
+                        ..self.theme.accent
+                    },
                 ));
             }
             if let Err(error) = line.paint(origin, window.line_height(), window, cx) {
@@ -515,7 +570,7 @@ impl<E: TextFieldHost> IntoElement for TextArea<E> {
 
 impl<E: TextFieldHost> Element for TextArea<E> {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -599,15 +654,20 @@ impl<E: TextFieldHost> Element for TextArea<E> {
             line_height,
             bounds,
         });
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the area paints selection, text, and caret together"
+    )]
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -626,12 +686,91 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 cx,
             );
         }
+        if active {
+            let hitbox = prepaint.clone();
+            let layout = Rc::clone(&self.layout);
+            let view = self.view.clone();
+            let focus = focus.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                let Some(index) = layout
+                    .borrow()
+                    .as_ref()
+                    .map(|layout| text_area_index_at(layout, event.position, scroll))
+                else {
+                    return;
+                };
+                window.focus(&focus);
+                view.update(cx, |host, cx| {
+                    let state = host.text_field_state_mut();
+                    if state.marked.is_none() {
+                        state.move_caret(index.min(state.text.len()), event.modifiers.shift);
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let layout_guard = self.layout.borrow();
         let Some(layout) = layout_guard.as_ref() else {
             return;
         };
         let line_height = layout.line_height;
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if active && focus.is_focused(window) && !selection.is_empty() {
+                let start = text_area_position_for(layout, selection.start);
+                let end = text_area_position_for(layout, selection.end);
+                let start_y = start.y - scroll;
+                let end_y = end.y - scroll;
+                if start_y == end_y {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                } else {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(start.x, start_y),
+                            size(bounds.right() - start.x, line_height),
+                        ),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                    let mut middle_y = start_y + line_height;
+                    while middle_y < end_y {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(
+                                point(bounds.left(), middle_y),
+                                size(bounds.size.width, line_height),
+                            ),
+                            gpui::Rgba {
+                                a: 0.4,
+                                ..theme.accent
+                            },
+                        ));
+                        middle_y += line_height;
+                    }
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(bounds.left(), end_y),
+                            size(end.x - bounds.left(), line_height),
+                        ),
+                        gpui::Rgba {
+                            a: 0.4,
+                            ..theme.accent
+                        },
+                    ));
+                }
+            }
             let mut y = -scroll;
             for line in &layout.lines {
                 let origin = point(bounds.left(), bounds.top() + y);
@@ -646,44 +785,6 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                     eprintln!("tally: could not paint the text area: {error}");
                 }
                 y += line.size(line_height).height;
-            }
-            if active && focus.is_focused(window) && !selection.is_empty() {
-                let start = text_area_position_for(layout, selection.start);
-                let end = text_area_position_for(layout, selection.end);
-                let start_y = start.y - scroll;
-                let end_y = end.y - scroll;
-                if start_y == end_y {
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(point(start.x, start_y), size(end.x - start.x, line_height)),
-                        theme.selected,
-                    ));
-                } else {
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(
-                            point(start.x, start_y),
-                            size(bounds.right() - start.x, line_height),
-                        ),
-                        theme.selected,
-                    ));
-                    let mut middle_y = start_y + line_height;
-                    while middle_y < end_y {
-                        window.paint_quad(gpui::fill(
-                            Bounds::new(
-                                point(bounds.left(), middle_y),
-                                size(bounds.size.width, line_height),
-                            ),
-                            theme.selected,
-                        ));
-                        middle_y += line_height;
-                    }
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(
-                            point(bounds.left(), end_y),
-                            size(end.x - bounds.left(), line_height),
-                        ),
-                        theme.selected,
-                    ));
-                }
             }
             if active && focus.is_focused(window) && selection.is_empty() && !composing {
                 let caret = text_area_position_for(layout, selection.end);
@@ -823,17 +924,22 @@ pub(crate) fn marked_range(state: &TextFieldState) -> Option<Range<usize>> {
         .map(|range| state.range_to_utf16(range))
 }
 
-/// Converts a UTF-16 range to UTF-8 for `replace_committed`.
-pub(crate) fn negotiated_range(
-    state: &TextFieldState,
-    range: Option<Range<usize>>,
-) -> Option<Range<usize>> {
-    range.map(|range| state.range_from_utf16(range))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_arrows_use_visual_line_boundaries_in_multiline_text() {
+        let mut state = TextFieldState {
+            text: "first line\nsecond line".into(),
+            ..Default::default()
+        };
+        state.move_to_end();
+        state.move_line_boundary(false, true);
+        assert_eq!(&state.text[state.selection.clone()], "second line");
+        state.move_boundary(false, true);
+        assert_eq!(state.selection, 0..state.text.len());
+    }
 
     #[test]
     fn word_selection_can_reverse_and_contract() {

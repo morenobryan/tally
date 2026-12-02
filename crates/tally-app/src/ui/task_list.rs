@@ -803,6 +803,9 @@ impl TaskListView {
             if editor.active_state().text != old_text {
                 editor.reset_calendar_month();
             }
+            if handled && multiline {
+                editor.scroll_notes_to_caret();
+            }
             handled
         });
         if handled {
@@ -2871,7 +2874,7 @@ impl EntityInputHandler for TaskListView {
         _cx: &mut Context<'_, Self>,
     ) -> Option<String> {
         let state = self.text_field_state();
-        *adjusted_range = Some(text_field::selected_range(state).range);
+        *adjusted_range = Some(range_utf16.clone());
         Some(text_field::text_in_range(state, range_utf16))
     }
 
@@ -2915,9 +2918,8 @@ impl EntityInputHandler for TaskListView {
             }
             return;
         }
-        let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
-            .replace_committed(range, new_text);
+            .replace_committed(range_utf16, new_text);
         self.clear_details_error();
         if let Some(editor) = self.details.as_mut() {
             editor.reset_calendar_month();
@@ -2947,9 +2949,8 @@ impl EntityInputHandler for TaskListView {
             cx.notify();
             return;
         }
-        let range = text_field::negotiated_range(self.text_field_state(), range_utf16);
         self.text_field_state_mut()
-            .replace_marked(range, new_text, new_selected_range_utf16);
+            .replace_marked(range_utf16, new_text, new_selected_range_utf16);
         self.clear_details_error();
         if let Some(editor) = self.details.as_mut() {
             editor.reset_calendar_month();
