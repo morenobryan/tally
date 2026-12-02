@@ -14,6 +14,7 @@ use super::task_list::TaskListView;
 use super::theme::{SIDEBAR_WIDTH, TITLE_STRIP, Theme};
 use crate::app::AppMode;
 use crate::drag::{DraggedTask, drop_target};
+use crate::i18n::{t, tf};
 use crate::view_model::{SidebarItem, SidebarKind, ViewFilter};
 
 /// Height of every sidebar row, in points.
@@ -141,7 +142,7 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
                         } else {
                             theme.text
                         })
-                        .child("Day"),
+                        .child(t("Day")),
                 ),
         )
         .child(
@@ -166,13 +167,18 @@ fn actions(theme: Theme, entity: &Entity<TaskListView>) -> impl IntoElement {
         .child(action(
             theme,
             "sidebar-add-project",
-            "+ Project",
+            t("+ Project"),
             move |cx| projects.update(cx, TaskListView::open_projects),
         ))
-        .child(action(theme, "sidebar-add-folder", "+ Folder", move |cx| {
-            folders.update(cx, TaskListView::open_folders);
-        }))
-        .child(action(theme, "sidebar-people", "People", move |cx| {
+        .child(action(
+            theme,
+            "sidebar-add-folder",
+            t("+ Folder"),
+            move |cx| {
+                folders.update(cx, TaskListView::open_folders);
+            },
+        ))
+        .child(action(theme, "sidebar-people", t("People"), move |cx| {
             people.update(cx, TaskListView::open_people);
         }))
 }
@@ -347,7 +353,7 @@ fn sidebar_row(
                         div()
                             .text_size(px(10.0))
                             .text_color(theme.danger)
-                            .child(format!("{due} due")),
+                            .child(tf("{} due", &[&due])),
                     )
                 })
                 .child(

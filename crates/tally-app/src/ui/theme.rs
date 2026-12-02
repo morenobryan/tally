@@ -7,6 +7,8 @@
 
 use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px, rgb};
 
+use crate::i18n::t;
+
 /// The serif used for titles: a warm old-style face bundled with macOS.
 pub(crate) const SERIF: &str = "Iowan Old Style";
 /// The bundled sans used for every piece of content.
@@ -154,11 +156,11 @@ impl ThemeMode {
     }
 
     /// The menu label for this mode.
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::System => "Follow System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => t("Follow System"),
+            Self::Light => t("Light"),
+            Self::Dark => t("Dark"),
         }
     }
 

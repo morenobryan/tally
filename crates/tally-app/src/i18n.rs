@@ -198,10 +198,260 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "\"{}\" is not a tabler:<slug> icon",
         "\"{}\" não é um ícone tabler:<slug>",
     ),
+    ("+ Folder", "+ Pasta"),
+    ("+ New task", "+ Nova tarefa"),
+    ("+ Project", "+ Projeto"),
+    (
+        "A backup was asked to overwrite the live database or one of its files.",
+        "Um backup foi solicitado para sobrescrever o banco de dados em uso ou um dos arquivos dele.",
+    ),
+    (
+        "A database key exists, but the database file is missing.",
+        "Existe uma chave de banco de dados, mas o arquivo do banco não foi encontrado.",
+    ),
+    (
+        "A task row contains a value this version cannot read ({}).",
+        "Uma linha de tarefa contém um valor que esta versão não consegue ler ({}).",
+    ),
+    ("Add section…", "Adicionar seção…"),
+    ("All tasks", "Todas as tarefas"),
+    ("Appearance", "Aparência"),
+    ("Archive…", "Arquivar…"),
+    ("Back Up Vault", "Fazer backup do cofre"),
+    ("Capture…", "Capturar…"),
+    ("Change icon…", "Alterar ícone…"),
+    (
+        "Check that your home folder is writable and has room for the database.",
+        "Verifique se a sua pasta pessoal permite gravação e tem espaço para o banco de dados.",
+    ),
+    (
+        "Check that ~/Library/Application Support/Tally is readable and writable, then relaunch Tally.",
+        "Verifique se ~/Library/Application Support/Tally pode ser lida e gravada e abra o Tally de novo.",
+    ),
+    (
+        "Choose a different backup folder and try again.",
+        "Escolha outra pasta de backup e tente de novo.",
+    ),
+    (
+        "Choose a different name and try again.",
+        "Escolha outro nome e tente de novo.",
+    ),
+    ("Colour", "Cor"),
+    ("Complete", "Concluir"),
+    ("Dark", "Escuro"),
+    ("Day", "Dia"),
+    ("Drop", "Descartar"),
+    ("Due today", "Vence hoje"),
+    ("Follow System", "Seguir o sistema"),
+    ("Inbox", "Entrada"),
+    (
+        "Install a Tally build that links SQLCipher. Tally refuses to store tasks in plaintext.",
+        "Instale uma versão do Tally com SQLCipher. O Tally se recusa a guardar tarefas em texto simples.",
+    ),
+    ("Keyboard Shortcuts", "Atalhos de teclado"),
+    ("Light", "Claro"),
+    (
+        "Move the file aside and relaunch Tally to create a new vault.",
+        "Mova o arquivo para outro lugar e abra o Tally de novo para criar um cofre novo.",
+    ),
+    (
+        "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
+        "Mova o arquivo em texto simples para outro lugar e restaure o cofre criptografado e a chave correspondente a partir de um backup, ou abra o Tally de novo para criar um cofre novo.",
+    ),
+    ("New task…", "Nova tarefa…"),
+    ("No matches.", "Nenhum resultado."),
+    ("No open tasks", "Nenhuma tarefa aberta"),
+    ("Nothing matches", "Nada encontrado"),
+    ("Nothing open", "Nada em aberto"),
+    ("Open details…", "Abrir detalhes…"),
+    ("People", "Pessoas"),
+    ("Person: {} · chase {}", "Pessoa: {} · cobrar em {}"),
+    (
+        "Press ⌥Space anywhere, or type a task below.",
+        "Pressione ⌥Space em qualquer lugar ou digite uma tarefa abaixo.",
+    ),
+    ("Priority", "Prioridade"),
+    ("Project", "Projeto"),
+    ("Quit Tally", "Sair do Tally"),
+    (
+        "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
+        "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
+    ),
+    ("Redo", "Refazer"),
+    (
+        "Relaunch Tally to finish updating the database.",
+        "Abra o Tally de novo para concluir a atualização do banco de dados.",
+    ),
+    (
+        "Reload Tally and choose a section inside the task's project. If the problem persists, restore the database from a backup.",
+        "Recarregue o Tally e escolha uma seção dentro do projeto da tarefa. Se o problema continuar, restaure o banco de dados a partir de um backup.",
+    ),
+    (
+        "Reload Tally. If the problem persists, restore the database from a backup.",
+        "Recarregue o Tally. Se o problema continuar, restaure o banco de dados a partir de um backup.",
+    ),
+    ("Rename…", "Renomear…"),
+    (
+        "Restore the database from a backup and relaunch Tally.",
+        "Restaure o banco de dados a partir de um backup e abra o Tally de novo.",
+    ),
+    (
+        "Restore the database from a backup. If the problem persists, report it with the column name above.",
+        "Restaure o banco de dados a partir de um backup. Se o problema continuar, relate-o com o nome da coluna acima.",
+    ),
+    (
+        "Restore the database from an earlier backup instead of continuing with a damaged vault.",
+        "Restaure o banco de dados a partir de um backup anterior em vez de continuar com um cofre danificado.",
+    ),
+    (
+        "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data.",
+        "Restaure o item db-key do chaveiro (serviço dev.tally) a partir de um backup. Se você restaurou o tally.db de um backup, restaure também o item do chaveiro. O Tally não cria um banco de dados novo sobre dados existentes.",
+    ),
+    (
+        "Restore the matching encrypted database from a backup. If you are certain the first launch was interrupted and no tasks were ever saved, quit Tally and remove the orphaned db-key item (service dev.tally) to retry first setup. Tally will not quietly replace missing data.",
+        "Restaure o banco de dados criptografado correspondente a partir de um backup. Se você tem certeza de que a primeira abertura foi interrompida e nenhuma tarefa chegou a ser salva, feche o Tally e remova o item db-key órfão (serviço dev.tally) para repetir a configuração inicial. O Tally não substitui dados ausentes em silêncio.",
+    ),
+    (
+        "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
+        "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
+    ),
+    ("Search tasks…", "Buscar tarefas…"),
+    (
+        "Set the HOME environment variable and relaunch Tally.",
+        "Defina a variável de ambiente HOME e abra o Tally de novo.",
+    ),
+    ("Show Calendar", "Mostrar calendário"),
+    ("Show Day", "Mostrar Dia"),
+    ("Show Focus", "Mostrar Foco"),
+    ("Show List", "Mostrar lista"),
+    ("Show Overview", "Mostrar visão geral"),
+    ("Show Waiting", "Mostrar Aguardando"),
+    ("Snooze to tomorrow", "Adiar para amanhã"),
+    (
+        "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+        "Mude para a cópia do Tally em execução ou feche-a com Command-Q antes de abrir outra. Não apague o arquivo de bloqueio do cofre.",
+    ),
+    (
+        "Tally could not create {}: {}",
+        "O Tally não conseguiu criar {}: {}",
+    ),
+    (
+        "Tally could not find your home folder",
+        "O Tally não encontrou a sua pasta pessoal",
+    ),
+    (
+        "Tally could not find your home folder.",
+        "O Tally não encontrou a sua pasta pessoal.",
+    ),
+    (
+        "Tally could not open its database: {}",
+        "O Tally não conseguiu abrir o banco de dados: {}",
+    ),
+    (
+        "Tally could not open its database: {}.",
+        "O Tally não conseguiu abrir o banco de dados: {}.",
+    ),
+    (
+        "Tally could not read its database key from the keychain: {}",
+        "O Tally não conseguiu ler a chave do banco de dados no chaveiro: {}",
+    ),
+    (
+        "Tally could not read its database: {}",
+        "O Tally não conseguiu ler o banco de dados: {}",
+    ),
+    (
+        "Tally could not read its day plan: {}.",
+        "O Tally não conseguiu ler o plano do dia: {}.",
+    ),
+    (
+        "Tally could not run a backup: {}.",
+        "O Tally não conseguiu fazer o backup: {}.",
+    ),
+    (
+        "Tally could not save a task: {}.",
+        "O Tally não conseguiu salvar uma tarefa: {}.",
+    ),
+    (
+        "Tally could not save the {}: that name is already in use.",
+        "O Tally não conseguiu salvar o(a) {}: esse nome já está em uso.",
+    ),
+    ("Tally could not start", "O Tally não conseguiu iniciar"),
+    (
+        "Tally found a file that is not a Tally vault: {}.",
+        "O Tally encontrou um arquivo que não é um cofre do Tally: {}.",
+    ),
+    (
+        "Tally found a plaintext SQLite database where its encrypted vault belongs.",
+        "O Tally encontrou um banco SQLite em texto simples onde deveria estar o cofre criptografado.",
+    ),
+    (
+        "Tally is already running for this database.",
+        "O Tally já está em execução para este banco de dados.",
+    ),
+    ("Tally is quitting", "O Tally está fechando"),
+    (
+        "Tally refused to back up the vault: {}.",
+        "O Tally se recusou a fazer backup do cofre: {}.",
+    ),
+    (
+        "Tally — startup problem",
+        "Tally — problema na inicialização",
+    ),
+    (
+        "The backup destination could not be resolved to a regular file.",
+        "O destino do backup não pôde ser resolvido para um arquivo comum.",
+    ),
+    (
+        "The database key does not unlock the task database.",
+        "A chave do banco de dados não abre o banco de dados de tarefas.",
+    ),
+    (
+        "The database was busy, so Tally did not copy it.",
+        "O banco de dados estava ocupado, então o Tally não o copiou.",
+    ),
+    (
+        "The database was written by a newer Tally (schema {}; this build supports {}).",
+        "O banco de dados foi gravado por um Tally mais novo (esquema {}; esta versão aceita {}).",
+    ),
+    (
+        "The task database exists, but its key is missing from your keychain.",
+        "O banco de dados de tarefas existe, mas a chave dele não está no seu chaveiro.",
+    ),
+    (
+        "This Tally session opened the vault read-only, so it cannot back it up.",
+        "Esta sessão do Tally abriu o cofre somente para leitura, então não consegue fazer backup dele.",
+    ),
+    (
+        "This copy of Tally cannot encrypt its database.",
+        "Esta cópia do Tally não consegue criptografar o banco de dados.",
+    ),
+    ("Today", "Hoje"),
+    (
+        "Try Tally → Back Up Vault again.",
+        "Tente Tally → Fazer backup do cofre de novo.",
+    ),
+    (
+        "Try a shorter search, or clear it with esc.",
+        "Tente uma busca mais curta ou limpe-a com esc.",
+    ),
+    (
+        "Try the backup again once any reader, such as the MCP server, or writer has finished.",
+        "Tente o backup de novo depois que qualquer leitor, como o servidor MCP, ou gravador terminar.",
+    ),
+    ("Undo", "Desfazer"),
+    (
+        "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
+        "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
+    ),
+    (
+        "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
+        "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
+    ),
     (
         "WIP cap {} is outside 1..=32",
         "o limite de WIP {} está fora de 1..=32",
     ),
+    ("Waiting", "Aguardando"),
     (
         "a block cannot be shrunk below the work already planned into it",
         "um bloco não pode ficar menor que o trabalho já planejado nele",
@@ -231,6 +481,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "a {} with that name already exists",
         "já existe {} com esse nome",
     ),
+    ("backed up to {}", "backup salvo em {}"),
     (
         "blocks on the same date cannot overlap",
         "blocos na mesma data não podem se sobrepor",
@@ -241,7 +492,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     (
         "cannot start another task: {} already started, cap is {}",
-        "não é possível iniciar outra tarefa: iniciadas {}, limite {}",
+        "não é possível iniciar outra tarefa: {} já iniciadas, limite de {}",
     ),
     (
         "cannot {} a task in the {} state",
@@ -252,9 +503,28 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "a data de cobrança {} é anterior a hoje",
     ),
     (
+        "could not back up: {}",
+        "não foi possível fazer o backup: {}",
+    ),
+    (
+        "could not capture the task: {}",
+        "não foi possível capturar a tarefa: {}",
+    ),
+    (
+        "could not create today's template blocks: {}",
+        "não foi possível criar os blocos do modelo de hoje: {}",
+    ),
+    ("could not create {}: {}", "não foi possível criar {}: {}"),
+    (
         "could not persist the change: {}",
         "não foi possível salvar a alteração: {}",
     ),
+    ("could not redo: {}", "não foi possível refazer: {}"),
+    (
+        "could not snooze the task: {}",
+        "não foi possível adiar a tarefa: {}",
+    ),
+    ("could not undo: {}", "não foi possível desfazer: {}"),
     (
         "could not work out tomorrow's local snooze time",
         "não foi possível calcular o horário local de adiamento para amanhã",
@@ -263,6 +533,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "due date {} is after the deadline {}",
         "o vencimento {} é posterior ao prazo final {}",
     ),
+    ("esc clears", "esc limpa"),
+    ("j / k or ↑ ↓ move", "j / k ou ↑ ↓ mover"),
     (
         "name is {} graphemes; the maximum is {}",
         "o nome tem {} caracteres; o máximo é {}",
@@ -274,6 +546,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("no project with id {}", "nenhum projeto com o id {}"),
     ("no section with id {}", "nenhuma seção com o id {}"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
+    ("none", "nenhuma"),
     (
         "notes are {} graphemes; the maximum is {}",
         "as notas têm {} caracteres; o máximo é {}",
@@ -286,10 +559,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "project and section names cannot contain spaces",
         "nomes de projetos e seções não podem conter espaços",
     ),
+    ("redid: {}", "refeito: {}"),
+    ("s snooze", "s adiar"),
     (
         "snooze time {} is not in the future",
         "o horário de adiamento {} não está no futuro",
     ),
+    ("space start", "espaço iniciar"),
+    ("tab triage", "tab triagem"),
     ("that project is archived", "esse projeto está arquivado"),
     (
         "that section belongs to another project",
@@ -314,12 +591,19 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "title is {} graphemes; the maximum is {}",
         "o título tem {} caracteres; o máximo é {}",
     ),
+    ("undid: {}", "desfeito: {}"),
     (
         "waiting tasks keep their chase date",
         "tarefas aguardando mantêm a data de cobrança",
     ),
+    ("x drop", "x descartar"),
+    ("{} due", "{} vencendo"),
+    ("{} open task", "{} tarefa aberta"),
+    ("{} open tasks", "{} tarefas abertas"),
     ("{} task", "{} tarefa"),
     ("{} tasks", "{} tarefas"),
+    ("↵ complete", "↵ concluir"),
+    ("⌘K search", "⌘K buscar"),
 ];
 
 #[cfg(test)]
@@ -514,7 +798,7 @@ mod tests {
             for (name, skip, literals) in [
                 ("t", 0, 1),
                 ("tf", 0, 1),
-                ("tn", 0, 2),
+                ("tn", 1, 2),
                 ("t_in", 1, 1),
                 ("tf_in", 1, 1),
                 ("tn_in", 2, 2),

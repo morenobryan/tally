@@ -21,10 +21,6 @@
 mod app;
 mod details;
 mod drag;
-#[expect(
-    dead_code,
-    reason = "string conversion call sites arrive in the following pt-BR tasks; remove with the last one"
-)]
 mod i18n;
 mod markdown;
 mod startup;

@@ -30,6 +30,7 @@ use tally_platform::hotkey::{
 use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, VaultLock};
 
+use crate::i18n::{localized_error, t, tf};
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView, ThemeMode};
 use crate::view_model::{
@@ -60,56 +61,67 @@ impl StartupError {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one flat arm per StoreError variant keeps the match exhaustive and easy to audit"
+    )]
     fn from_store(error: &StoreError) -> Self {
         match error {
             StoreError::AlreadyRunning => Self::new(
-                "Tally is already running for this database.",
-                "Switch to the running copy of Tally, or quit it with Command-Q before \
-                 launching another copy. Do not delete the vault lock file.",
+                t("Tally is already running for this database."),
+                t(
+                    "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+                ),
             ),
             StoreError::KeyMissing => Self::new(
-                "The task database exists, but its key is missing from your keychain.",
-                "Restore the db-key keychain item (service dev.tally) from a backup. If \
-                 you restored tally.db from a backup, restore its keychain item too. \
-                 Tally will not create a new database over existing data.",
+                t("The task database exists, but its key is missing from your keychain."),
+                t(
+                    "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data.",
+                ),
             ),
             StoreError::DanglingKey => Self::new(
-                "A database key exists, but the database file is missing.",
-                "Restore the matching encrypted database from a backup. If you are \
-                 certain the first launch was interrupted and no tasks were ever saved, \
-                 quit Tally and remove the orphaned db-key item (service dev.tally) to \
-                 retry first setup. Tally will not quietly replace missing data.",
+                t("A database key exists, but the database file is missing."),
+                t(
+                    "Restore the matching encrypted database from a backup. If you are certain the first launch was interrupted and no tasks were ever saved, quit Tally and remove the orphaned db-key item (service dev.tally) to retry first setup. Tally will not quietly replace missing data.",
+                ),
             ),
             StoreError::BadKey => Self::new(
-                "The database key does not unlock the task database.",
-                "Restore the matching keychain item from a backup. If you no longer have \
-                 it, the encrypted data cannot be recovered.",
+                t("The database key does not unlock the task database."),
+                t(
+                    "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
+                ),
             ),
             StoreError::SchemaTooNew { found, supported } => Self::new(
-                format!(
-                    "The database was written by a newer Tally (schema {found}; this \
-                     build supports {supported})."
+                tf(
+                    "The database was written by a newer Tally (schema {}; this build supports {}).",
+                    &[found, supported],
                 ),
-                "Update Tally to a version that understands this database, or restore an \
-                 older database backup. Do not let an older build write to it.",
+                t(
+                    "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
+                ),
             ),
             StoreError::NotAVault => Self::new(
-                format!("Tally found a file that is not a Tally vault: {error}."),
-                "Move the file aside and relaunch Tally to create a new vault.",
+                tf(
+                    "Tally found a file that is not a Tally vault: {}.",
+                    &[error],
+                ),
+                t("Move the file aside and relaunch Tally to create a new vault."),
             ),
             StoreError::SchemaTooOld { .. } => Self::new(
-                format!("Tally could not open its database: {error}."),
-                "Relaunch Tally to finish updating the database.",
+                tf("Tally could not open its database: {}.", &[error]),
+                t("Relaunch Tally to finish updating the database."),
             ),
             StoreError::NotEncrypted => Self::new(
-                "This copy of Tally cannot encrypt its database.",
-                "Install a Tally build that links SQLCipher. Tally refuses to store tasks \
-                 in plaintext.",
+                t("This copy of Tally cannot encrypt its database."),
+                t(
+                    "Install a Tally build that links SQLCipher. Tally refuses to store tasks in plaintext.",
+                ),
             ),
             StoreError::PlaintextDatabase => Self::new(
-                "Tally found a plaintext SQLite database where its encrypted vault belongs.",
-                "Move the plaintext file aside and restore the encrypted vault and its \
-                 matching key from a backup, or relaunch Tally to create a new vault.",
+                t("Tally found a plaintext SQLite database where its encrypted vault belongs."),
+                t(
+                    "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
+                ),
             ),
             StoreError::NoBackupSource
             | StoreError::BackupTargetIsLive
@@ -117,40 +129,53 @@ impl StartupError {
             | StoreError::BackupBusy
             | StoreError::BackupUnhealthy { .. } => Self::backup_error(error),
             StoreError::Corrupt { column } => Self::new(
-                format!("A task row contains a value this version cannot read ({column})."),
-                "Restore the database from a backup. If the problem persists, report it \
-                 with the column name above.",
+                tf(
+                    "A task row contains a value this version cannot read ({}).",
+                    &[column],
+                ),
+                t(
+                    "Restore the database from a backup. If the problem persists, report it with the column name above.",
+                ),
             ),
             StoreError::Keychain(_) => Self::new(
-                format!("Tally could not read its database key from the keychain: {error}"),
-                "Unlock your login keychain, allow Tally to use the db-key item (service \
-                 dev.tally), and relaunch Tally.",
+                tf(
+                    "Tally could not read its database key from the keychain: {}",
+                    &[error],
+                ),
+                t(
+                    "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
+                ),
             ),
             StoreError::Io(_) | StoreError::Sqlite(_) => Self::new(
-                format!("Tally could not open its database: {error}"),
-                "Check that ~/Library/Application Support/Tally is readable and writable, \
-                 then relaunch Tally.",
+                tf("Tally could not open its database: {}", &[error]),
+                t(
+                    "Check that ~/Library/Application Support/Tally is readable and writable, then relaunch Tally.",
+                ),
             ),
             StoreError::NotFound { .. } => Self::new(
-                format!("Tally could not read its database: {error}"),
-                "Restore the database from a backup and relaunch Tally.",
+                tf("Tally could not read its database: {}", &[error]),
+                t("Restore the database from a backup and relaunch Tally."),
             ),
             StoreError::DuplicateName { entity } => Self::new(
-                format!("Tally could not save the {entity}: that name is already in use."),
-                "Choose a different name and try again.",
+                tf(
+                    "Tally could not save the {}: that name is already in use.",
+                    &[entity],
+                ),
+                t("Choose a different name and try again."),
             ),
             StoreError::SectionProjectMismatch => Self::new(
-                format!("Tally could not save a task: {error}."),
-                "Reload Tally and choose a section inside the task's project. If the \
-                 problem persists, restore the database from a backup.",
+                tf("Tally could not save a task: {}.", &[error]),
+                t(
+                    "Reload Tally and choose a section inside the task's project. If the problem persists, restore the database from a backup.",
+                ),
             ),
             StoreError::InvalidBlockTime
             | StoreError::BlockOverlap
             | StoreError::BlockNotEmpty
             | StoreError::BlockOrderRequiresBlock
             | StoreError::BlockOrderConflict => Self::new(
-                format!("Tally could not read its day plan: {error}."),
-                "Reload Tally. If the problem persists, restore the database from a backup.",
+                tf("Tally could not read its day plan: {}.", &[error]),
+                t("Reload Tally. If the problem persists, restore the database from a backup."),
             ),
         }
     }
@@ -162,31 +187,34 @@ impl StartupError {
     fn backup_error(error: &StoreError) -> Self {
         match error {
             StoreError::NoBackupSource => Self::new(
-                "This Tally session opened the vault read-only, so it cannot back it up.",
-                "Quit and relaunch Tally to open the vault for writing, then try the \
-                 backup again.",
+                t("This Tally session opened the vault read-only, so it cannot back it up."),
+                t(
+                    "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
+                ),
             ),
             StoreError::BackupTargetIsLive => Self::new(
-                "A backup was asked to overwrite the live database or one of its files.",
-                "Choose a different backup folder and try again.",
+                t("A backup was asked to overwrite the live database or one of its files."),
+                t("Choose a different backup folder and try again."),
             ),
             StoreError::BackupInvalidTarget => Self::new(
-                "The backup destination could not be resolved to a regular file.",
-                "Choose a different backup folder and try again.",
+                t("The backup destination could not be resolved to a regular file."),
+                t("Choose a different backup folder and try again."),
             ),
             StoreError::BackupBusy => Self::new(
-                "The database was busy, so Tally did not copy it.",
-                "Try the backup again once any reader, such as the MCP server, or writer \
-                 has finished.",
+                t("The database was busy, so Tally did not copy it."),
+                t(
+                    "Try the backup again once any reader, such as the MCP server, or writer has finished.",
+                ),
             ),
             StoreError::BackupUnhealthy { .. } => Self::new(
-                format!("Tally refused to back up the vault: {error}."),
-                "Restore the database from an earlier backup instead of continuing with a \
-                 damaged vault.",
+                tf("Tally refused to back up the vault: {}.", &[error]),
+                t(
+                    "Restore the database from an earlier backup instead of continuing with a damaged vault.",
+                ),
             ),
             other => Self::new(
-                format!("Tally could not run a backup: {other}."),
-                "Try Tally → Back Up Vault again.",
+                tf("Tally could not run a backup: {}.", &[other]),
+                t("Try Tally → Back Up Vault again."),
             ),
         }
     }
@@ -389,7 +417,7 @@ impl TallyApp {
         let controller = self
             .controller
             .as_mut()
-            .ok_or_else(|| "Tally is quitting".to_owned())?;
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
         capture_into(
             controller,
             &mut self.view_model,
@@ -458,12 +486,12 @@ impl TallyApp {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(format!("undid: {}", outcome.label));
+                self.notice = Some(tf("undid: {}", &[&outcome.label]));
                 self.refresh_all_screens();
                 true
             }
             Err(error) => {
-                self.notice = Some(format!("could not undo: {error}"));
+                self.notice = Some(tf("could not undo: {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -478,12 +506,12 @@ impl TallyApp {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(format!("redid: {}", outcome.label));
+                self.notice = Some(tf("redid: {}", &[&outcome.label]));
                 self.refresh_all_screens();
                 true
             }
             Err(error) => {
-                self.notice = Some(format!("could not redo: {error}"));
+                self.notice = Some(tf("could not redo: {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -529,9 +557,9 @@ impl TallyApp {
         let controller = self
             .controller
             .as_ref()
-            .ok_or_else(|| "Tally is quitting".to_owned())?;
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
         ensure_private_directory(directory)
-            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+            .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
         sweep_stale_backup_temps(directory);
         let destination = next_backup_path(directory, now);
         controller
@@ -826,8 +854,10 @@ impl TallyApp {
             // journal-suppressed empty-day path the Day view uses; a pinned
             // Day view still does not move to today.
             if let Err(error) = controller.materialise_day(today) {
-                self.template_notice =
-                    Some(format!("could not create today's template blocks: {error}"));
+                self.template_notice = Some(tf(
+                    "could not create today's template blocks: {}",
+                    &[&localized_error(&error)],
+                ));
             }
         }
         // Only a Day view opened on today follows the clock. A view pinned to
@@ -921,7 +951,12 @@ fn materialise_day<S: TaskSink>(
     controller
         .materialise_template(today, template_for(templates, today.weekday()))
         .map(|_| true)
-        .map_err(|error| format!("could not create today's template blocks: {error}"))
+        .map_err(|error| {
+            tf(
+                "could not create today's template blocks: {}",
+                &[&localized_error(&error)],
+            )
+        })
 }
 
 /// Captures through any controller and refreshes every visible screen.
@@ -939,7 +974,12 @@ fn capture_into<S: TaskSink>(
 ) -> Result<(), String> {
     controller
         .dispatch(Command::Capture(text.to_owned()))
-        .map_err(|error| format!("could not capture the task: {error}"))?;
+        .map_err(|error| {
+            tf(
+                "could not capture the task: {}",
+                &[&localized_error(&error)],
+            )
+        })?;
     view_model.refresh(controller, controller.now());
     waiting.refresh(controller, controller.today());
     match mode {
@@ -958,16 +998,19 @@ fn capture_into<S: TaskSink>(
 fn database_path() -> Result<PathBuf, StartupError> {
     let home = std::env::var_os("HOME").ok_or_else(|| {
         StartupError::new(
-            "Tally could not find your home folder.",
-            "Set the HOME environment variable and relaunch Tally.",
+            t("Tally could not find your home folder."),
+            t("Set the HOME environment variable and relaunch Tally."),
         )
     })?;
     let home = PathBuf::from(home);
     let directory = tally_platform::support_directory(&home);
     std::fs::create_dir_all(&directory).map_err(|error| {
         StartupError::new(
-            format!("Tally could not create {}: {error}", directory.display()),
-            "Check that your home folder is writable and has room for the database.",
+            tf(
+                "Tally could not create {}: {}",
+                &[&directory.display(), &error],
+            ),
+            t("Check that your home folder is writable and has room for the database."),
         )
     })?;
     Ok(tally_platform::vault_path(&home))
@@ -1003,10 +1046,10 @@ fn save_theme_mode(mode: ThemeMode) {
 /// Resolves `~/Library/Application Support/Tally/Backups`, creating it private.
 fn backups_directory() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
-        .ok_or_else(|| "Tally could not find your home folder".to_owned())?;
+        .ok_or_else(|| t("Tally could not find your home folder").to_owned())?;
     let directory = tally_platform::backup_directory(Path::new(&home));
     ensure_private_directory(&directory)
-        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+        .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
     Ok(directory)
 }
 
@@ -1070,8 +1113,8 @@ fn sweep_stale_backup_temps(directory: &Path) {
 /// The one notice both backup outcomes post.
 fn backup_notice(result: Result<PathBuf, String>) -> String {
     match result {
-        Ok(path) => format!("backed up to {}", path.display()),
-        Err(error) => format!("could not back up: {error}"),
+        Ok(path) => tf("backed up to {}", &[&path.display()]),
+        Err(error) => tf("could not back up: {}", &[&error]),
     }
 }
 
@@ -4083,21 +4126,21 @@ fn install_menu(cx: &mut App, live: bool) {
             KeyBinding::new("cmd-shift-z", Redo, None),
         ]);
         items.extend([
-            MenuItem::action("Undo", Undo),
-            MenuItem::action("Redo", Redo),
+            MenuItem::action(t("Undo"), Undo),
+            MenuItem::action(t("Redo"), Redo),
             MenuItem::separator(),
-            MenuItem::action("Show List", ShowList),
-            MenuItem::action("Show Day", ShowDay),
-            MenuItem::action("Show Calendar", ShowCalendar),
-            MenuItem::action("Show Focus", ShowFocus),
-            MenuItem::action("Show Overview", ShowOverview),
-            MenuItem::action("Show Waiting", ShowWaiting),
-            MenuItem::action("Capture…", Capture),
-            MenuItem::action("Back Up Vault", BackUpVault),
-            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+            MenuItem::action(t("Show List"), ShowList),
+            MenuItem::action(t("Show Day"), ShowDay),
+            MenuItem::action(t("Show Calendar"), ShowCalendar),
+            MenuItem::action(t("Show Focus"), ShowFocus),
+            MenuItem::action(t("Show Overview"), ShowOverview),
+            MenuItem::action(t("Show Waiting"), ShowWaiting),
+            MenuItem::action(t("Capture…"), Capture),
+            MenuItem::action(t("Back Up Vault"), BackUpVault),
+            MenuItem::action(t("Keyboard Shortcuts"), ShowShortcuts),
             MenuItem::separator(),
             MenuItem::submenu(Menu {
-                name: "Appearance".into(),
+                name: t("Appearance").into(),
                 items: vec![
                     MenuItem::action(ThemeMode::System.label(), ThemeSystem),
                     MenuItem::action(ThemeMode::Light.label(), ThemeLight),
@@ -4107,7 +4150,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::separator(),
         ]);
     }
-    items.push(MenuItem::action("Quit Tally", Quit));
+    items.push(MenuItem::action(t("Quit Tally"), Quit));
     cx.set_menus(vec![Menu {
         name: "Tally".into(),
         items,
@@ -4209,7 +4252,7 @@ pub(crate) fn run_startup_error(error: StartupError) {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Tally — startup problem".into()),
+                    title: Some(t("Tally — startup problem").into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -4247,7 +4290,7 @@ impl Render for StartupErrorView {
                     .font_family(crate::ui::theme::SERIF)
                     .text_size(px(28.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Tally could not start"),
+                    .child(t("Tally could not start")),
             )
             .child(div().text_lg().child(message))
             .child(div().text_sm().text_color(theme.muted).child(recovery))
