@@ -14,6 +14,7 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::i18n::{localized_error, t, tf};
 use crate::markdown::{InlineSpan, parse_title};
 
 /// The task states a fast list shows: everything still open.
@@ -485,28 +486,28 @@ impl TaskListViewModel {
         };
         sidebar.push(fixed(
             SidebarKind::Inbox,
-            "Inbox",
+            t("Inbox"),
             self.inbox_count,
             0,
             Some("tabler:inbox".to_owned()),
         ));
         sidebar.push(fixed(
             SidebarKind::Today,
-            "Today",
+            t("Today"),
             today_count,
             0,
             Some("tabler:sun".to_owned()),
         ));
         sidebar.push(fixed(
             SidebarKind::Waiting,
-            "Waiting",
+            t("Waiting"),
             waiting_count,
             waiting_due,
             Some("tabler:hourglass".to_owned()),
         ));
         sidebar.push(fixed(
             SidebarKind::All,
-            "All",
+            t("All"),
             all_count,
             0,
             Some("tabler:list-check".to_owned()),
@@ -540,7 +541,7 @@ impl TaskListViewModel {
         if let Some(unfiled) = by_folder.remove(&None)
             && !unfiled.is_empty()
         {
-            sidebar.push(fixed(SidebarKind::Heading, "Projects", 0, 0, None));
+            sidebar.push(fixed(SidebarKind::Heading, t("Projects"), 0, 0, None));
             for project in unfiled {
                 sidebar.push(project_item(
                     theme_icon(meta, project.id),
@@ -719,32 +720,29 @@ impl TaskListViewModel {
     pub(crate) fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
         self.error = None;
         let Some(id) = self.selected else {
-            self.error = Some("select a task first".to_owned());
+            self.error = Some(t("select a task first").to_owned());
             return;
         };
         let Some(task) = controller.get(id) else {
-            self.error = Some(DomainError::NotFound(id).to_string());
+            self.error = Some(localized_error(&DomainError::NotFound(id)));
             return;
         };
         match task.state {
             State::Inbox | State::Active => {}
             State::Waiting => {
-                self.error = Some(DomainError::AlreadyWaiting.to_string());
+                self.error = Some(localized_error(&DomainError::AlreadyWaiting));
                 return;
             }
             State::Done | State::Dropped => {
-                self.error = Some(
-                    DomainError::InvalidTransition {
-                        action: "delegate",
-                        state: task.state,
-                    }
-                    .to_string(),
-                );
+                self.error = Some(localized_error(&DomainError::InvalidTransition {
+                    action: "delegate",
+                    state: task.state,
+                }));
                 return;
             }
         }
         if controller.persons().is_empty() {
-            self.error = Some("add someone in People".to_owned());
+            self.error = Some(t("add someone in People").to_owned());
             return;
         }
         self.delegate_picker = Some(Picker::person());
@@ -824,7 +822,10 @@ impl TaskListViewModel {
                         true
                     }
                     Err(error) => {
-                        self.error = Some(format!("could not delegate the task: {error}"));
+                        self.error = Some(tf(
+                            "could not delegate the task: {}",
+                            &[&localized_error(&error)],
+                        ));
                         false
                     }
                 }
@@ -927,7 +928,10 @@ impl TaskListViewModel {
                 true
             }
             Err(error) => {
-                self.error = Some(format!("could not change the WIP cap: {error}"));
+                self.error = Some(tf(
+                    "could not change the WIP cap: {}",
+                    &[&localized_error(&error)],
+                ));
                 false
             }
         }
@@ -994,7 +998,10 @@ impl TaskListViewModel {
                 Some(ViewAction::Complete(id))
             }
             Err(error) => {
-                self.error = Some(format!("could not complete the task: {error}"));
+                self.error = Some(tf(
+                    "could not complete the task: {}",
+                    &[&localized_error(&error)],
+                ));
                 None
             }
         }
@@ -1010,7 +1017,10 @@ impl TaskListViewModel {
                 Some(ViewAction::Drop(id))
             }
             Err(error) => {
-                self.error = Some(format!("could not drop the task: {error}"));
+                self.error = Some(tf(
+                    "could not drop the task: {}",
+                    &[&localized_error(&error)],
+                ));
                 None
             }
         }
@@ -1028,7 +1038,10 @@ impl TaskListViewModel {
                 Some(ViewAction::Start(id))
             }
             Err(error) => {
-                self.error = Some(format!("could not start the task: {error}"));
+                self.error = Some(tf(
+                    "could not start the task: {}",
+                    &[&localized_error(&error)],
+                ));
                 None
             }
         }
@@ -1424,7 +1437,10 @@ impl ManagementViewModel {
                     Ok(())
                 }
                 Err(error) => {
-                    let message = format!("could not rename the project: {error}");
+                    let message = tf(
+                        "could not rename the project: {}",
+                        &[&localized_error(&error)],
+                    );
                     self.error = Some(message.clone());
                     Err(message)
                 }
@@ -1442,7 +1458,10 @@ impl ManagementViewModel {
                     Ok(())
                 }
                 Err(error) => {
-                    let message = format!("could not rename the folder: {error}");
+                    let message = tf(
+                        "could not rename the folder: {}",
+                        &[&localized_error(&error)],
+                    );
                     self.error = Some(message.clone());
                     Err(message)
                 }
@@ -1450,7 +1469,7 @@ impl ManagementViewModel {
         }
         let (entity, command) = match self.mode {
             ManagementMode::Closed => {
-                return Err("no management panel is open".to_owned());
+                return Err(t("no management panel is open").to_owned());
             }
             ManagementMode::People => (
                 "person",
@@ -1473,7 +1492,7 @@ impl ManagementViewModel {
                         name: self.input.clone(),
                     },
                 ),
-                None => return Err("choose a project for the section".to_owned()),
+                None => return Err(t("choose a project for the section").to_owned()),
             },
             ManagementMode::Projects => match self.target {
                 Some(project) => (
@@ -1499,7 +1518,13 @@ impl ManagementViewModel {
                     Change::PersonCreated(id) => ManagementCreated::Person(id),
                     Change::FolderCreated(id) => ManagementCreated::Folder(id),
                     _ => {
-                        let message = format!("unexpected change while creating a {entity}");
+                        let message = match entity {
+                            "person" => t("unexpected change while creating a person"),
+                            "folder" => t("unexpected change while creating a folder"),
+                            "section" => t("unexpected change while creating a section"),
+                            _ => t("unexpected change while creating a project"),
+                        }
+                        .to_owned();
                         self.error = Some(message.clone());
                         return Err(message);
                     }
@@ -1536,7 +1561,7 @@ impl ManagementViewModel {
         controller: &mut Controller<S>,
     ) -> Result<(), String> {
         let Some(confirm) = self.confirm else {
-            return Err("no project is waiting to be archived".to_owned());
+            return Err(t("no project is waiting to be archived").to_owned());
         };
         match controller.dispatch(Command::ArchiveProject(confirm.project)) {
             Ok(_) => {
@@ -1545,7 +1570,10 @@ impl ManagementViewModel {
                 Ok(())
             }
             Err(error) => {
-                let message = format!("could not archive the project: {error}");
+                let message = tf(
+                    "could not archive the project: {}",
+                    &[&localized_error(&error)],
+                );
                 self.error = Some(message.clone());
                 Err(message)
             }
@@ -1628,9 +1656,16 @@ impl Default for ManagementViewModel {
 /// Formats a refused create without hiding a domain duplicate behind a
 /// persistence-wrapped generic message.
 fn create_failure(entity: &str, error: &DomainError) -> String {
-    match error {
-        DomainError::DuplicateName { .. } => error.to_string(),
-        _ => format!("could not create the {entity}: {error}"),
+    if let DomainError::DuplicateName { .. } = error {
+        localized_error(error)
+    } else {
+        let detail = localized_error(error);
+        match entity {
+            "person" => tf("could not create the person: {}", &[&detail]),
+            "folder" => tf("could not create the folder: {}", &[&detail]),
+            "section" => tf("could not create the section: {}", &[&detail]),
+            _ => tf("could not create the project: {}", &[&detail]),
+        }
     }
 }
 
@@ -1902,17 +1937,17 @@ impl TriageViewModel {
         }
         match key {
             TriageKey::Accept => {
-                self.apply(controller, "could not accept the task", Command::Accept)
+                self.apply(controller, t("could not accept the task"), Command::Accept)
             }
-            TriageKey::Drop => self.apply(controller, "could not drop the task", Command::Drop),
+            TriageKey::Drop => self.apply(controller, t("could not drop the task"), Command::Drop),
             TriageKey::Snooze => self.current.map(TriageAction::Snooze),
             TriageKey::DueToday => self.apply(
                 controller,
-                "could not set the due date",
+                t("could not set the due date"),
                 Command::SetDueToday,
             ),
             TriageKey::Priority(priority) => {
-                self.apply(controller, "could not set the priority", |id| {
+                self.apply(controller, t("could not set the priority"), |id| {
                     Command::SetPriority { id, priority }
                 })
             }
@@ -2009,7 +2044,7 @@ impl TriageViewModel {
                 Some(TriageAction::Changed)
             }
             Err(error) => {
-                self.error = Some(format!("{message}: {error}"));
+                self.error = Some(format!("{message}: {}", localized_error(&error)));
                 None
             }
         }
@@ -2022,7 +2057,7 @@ impl TriageViewModel {
         let id = self.current?;
         let task = controller.get(id)?;
         if task.project_id.is_none() {
-            self.error = Some("pick a project first".to_owned());
+            self.error = Some(t("pick a project first").to_owned());
             return None;
         }
         self.picker = Some(Picker::section());
@@ -2035,7 +2070,7 @@ impl TriageViewModel {
     ) -> Option<TriageAction> {
         self.current?;
         if controller.persons().is_empty() {
-            self.error = Some("add someone in People".to_owned());
+            self.error = Some(t("add someone in People").to_owned());
             return None;
         }
         self.picker = Some(Picker::person());
@@ -2114,7 +2149,10 @@ impl TriageViewModel {
                         Some(TriageAction::Changed)
                     }
                     Err(error) => {
-                        self.error = Some(format!("could not assign the project: {error}"));
+                        self.error = Some(tf(
+                            "could not assign the project: {}",
+                            &[&localized_error(&error)],
+                        ));
                         None
                     }
                 }
@@ -2123,7 +2161,7 @@ impl TriageViewModel {
                 let chosen = {
                     let project = controller.get(id).and_then(|task| task.project_id);
                     let Some(project) = project else {
-                        self.error = Some("pick a project first".to_owned());
+                        self.error = Some(t("pick a project first").to_owned());
                         self.picker = None;
                         return None;
                     };
@@ -2142,7 +2180,10 @@ impl TriageViewModel {
                         Some(TriageAction::Changed)
                     }
                     Err(error) => {
-                        self.error = Some(format!("could not assign the section: {error}"));
+                        self.error = Some(tf(
+                            "could not assign the section: {}",
+                            &[&localized_error(&error)],
+                        ));
                         None
                     }
                 }
@@ -2165,7 +2206,10 @@ impl TriageViewModel {
                         Some(TriageAction::Changed)
                     }
                     Err(error) => {
-                        self.error = Some(format!("could not delegate the task: {error}"));
+                        self.error = Some(tf(
+                            "could not delegate the task: {}",
+                            &[&localized_error(&error)],
+                        ));
                         None
                     }
                 }
@@ -2855,7 +2899,7 @@ fn focus_sections<S: TaskSink>(
     if let Some(tasks) = grouped.remove(&None) {
         sections.push(FocusSection {
             section: None,
-            name: "No section".to_owned(),
+            name: t("No section").to_owned(),
             tasks,
         });
     }
@@ -3298,7 +3342,10 @@ impl WaitingViewModel {
                 match controller.dispatch(Command::ResumeWaiting(id)) {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
-                        self.error = Some(format!("could not resume the task: {error}"));
+                        self.error = Some(tf(
+                            "could not resume the task: {}",
+                            &[&localized_error(&error)],
+                        ));
                     }
                 }
                 WaitingAction::Changed
@@ -3310,7 +3357,10 @@ impl WaitingViewModel {
                 match controller.dispatch(Command::PushChase { id, chase_on: None }) {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
-                        self.error = Some(format!("could not push the chase: {error}"));
+                        self.error = Some(tf(
+                            "could not push the chase: {}",
+                            &[&localized_error(&error)],
+                        ));
                     }
                 }
                 WaitingAction::Changed
@@ -3673,13 +3723,13 @@ impl HeldRow {
         cost: HeldCost,
     ) -> Self {
         let action_label = match proposed_action {
-            ProposedAction::Swap => "swap",
-            ProposedAction::Defer => "defer",
+            ProposedAction::Swap => t("swap"),
+            ProposedAction::Defer => t("defer"),
         };
         let detail_label = match cost {
-            HeldCost::NoFit => "no swap fits — defer".to_owned(),
-            HeldCost::FitsFree => "fits without displacing".to_owned(),
-            HeldCost::Displaces(minutes) => format!("displaces {minutes} min"),
+            HeldCost::NoFit => t("no swap fits — defer").to_owned(),
+            HeldCost::FitsFree => t("fits without displacing").to_owned(),
+            HeldCost::Displaces(minutes) => tf("displaces {} min", &[&minutes]),
         };
         Self {
             id,
@@ -3806,7 +3856,12 @@ impl DayViewModel {
             controller.materialise_day(date).map(|_| true)
         };
         self.refresh(controller);
-        outcome.map_err(|error| format!("could not create {date}'s template blocks: {error}"))
+        outcome.map_err(|error| {
+            tf(
+                "could not create {}'s template blocks: {}",
+                &[&date, &localized_error(&error)],
+            )
+        })
     }
 
     /// Rebuilds the proposal and cached timeline for the open date.
@@ -3904,7 +3959,7 @@ impl DayViewModel {
             .map(|item| {
                 let title = controller
                     .get(item.task_id)
-                    .map_or_else(|| "Missing task".to_owned(), |task| task.title);
+                    .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
                 let cost = match controller.hold_preview(item.id) {
                     None => HeldCost::NoFit,
                     Some(preview) if preview.freed_min == 0 => HeldCost::FitsFree,
@@ -3952,7 +4007,7 @@ impl DayViewModel {
                     | DayKey::ResolveDismiss
             )
         {
-            self.notice = Some("past dates are read-only; nothing was changed".to_owned());
+            self.notice = Some(t("past dates are read-only; nothing was changed").to_owned());
             return None;
         }
         match key {
@@ -3997,14 +4052,14 @@ impl DayViewModel {
             DayKey::ResolveDismiss => self.resolve_held(HeldResolution::Dismiss, controller),
             DayKey::AcceptAll => self.apply(
                 controller,
-                "could not accept the plan",
+                t("could not accept the plan"),
                 Command::AcceptPlan { date: self.date },
             ),
             DayKey::AcceptBlock => {
                 let block = self.selected_block?;
                 self.apply(
                     controller,
-                    "could not accept the block",
+                    t("could not accept the block"),
                     Command::AcceptBlock(block),
                 )
             }
@@ -4027,7 +4082,7 @@ impl DayViewModel {
                 let block = self.selected_block?;
                 self.apply(
                     controller,
-                    "could not delete the block",
+                    t("could not delete the block"),
                     Command::DeleteBlock(block),
                 )
             }
@@ -4097,7 +4152,7 @@ impl DayViewModel {
         let task = self.selected_task?;
         self.apply(
             controller,
-            "could not unplan the task",
+            t("could not unplan the task"),
             Command::UnplanTask(task),
         )
     }
@@ -4170,7 +4225,7 @@ impl DayViewModel {
             return None;
         }
         let Some(preview) = controller.hold_preview(id) else {
-            self.notice = Some("no swap fits today; defer instead".to_owned());
+            self.notice = Some(t("no swap fits today; defer instead").to_owned());
             return None;
         };
         self.held_preview_rows = preview
@@ -4179,7 +4234,7 @@ impl DayViewModel {
             .map(|(task_id, minutes)| {
                 let title = controller
                     .get(*task_id)
-                    .map_or_else(|| "Missing task".to_owned(), |task| task.title);
+                    .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
                 HeldPreviewRow {
                     task_id: *task_id,
                     title_spans: parse_title(&title),
@@ -4222,7 +4277,15 @@ impl DayViewModel {
                     ..
                 } = change
                 {
-                    notice = Some(message.to_owned());
+                    notice = Some(
+                        match message {
+                            "no compatible block today or tomorrow; left unplanned" => {
+                                t("no compatible block today or tomorrow; left unplanned")
+                            }
+                            _ => message,
+                        }
+                        .to_owned(),
+                    );
                 }
                 self.refresh(controller);
                 self.notice = notice;
@@ -4230,7 +4293,10 @@ impl DayViewModel {
             }
             Err(error) => {
                 self.clear_held_preview();
-                self.notice = Some(format!("could not resolve the held item: {error}"));
+                self.notice = Some(tf(
+                    "could not resolve the held item: {}",
+                    &[&localized_error(&error)],
+                ));
                 None
             }
         }
@@ -4248,7 +4314,7 @@ impl DayViewModel {
                 Some(DayAction::Changed)
             }
             Err(error) => {
-                self.notice = Some(format!("{message}: {error}"));
+                self.notice = Some(format!("{message}: {}", localized_error(&error)));
                 None
             }
         }
@@ -4261,7 +4327,7 @@ impl DayViewModel {
         const NEW_BLOCK_MINUTES: u16 = 60;
         let blocks: Vec<Block> = controller.blocks(self.date).into_iter().cloned().collect();
         let Some((start_min, end_min)) = find_slot(&blocks, NEW_BLOCK_MINUTES, self.date) else {
-            self.notice = Some("no free 60-minute slot left today".to_owned());
+            self.notice = Some(t("no free 60-minute slot left today").to_owned());
             return None;
         };
         let created = controller.dispatch(Command::CreateBlock {
@@ -4284,7 +4350,10 @@ impl DayViewModel {
                 Some(DayAction::Changed)
             }
             Err(error) => {
-                self.notice = Some(format!("could not create the block: {error}"));
+                self.notice = Some(tf(
+                    "could not create the block: {}",
+                    &[&localized_error(&error)],
+                ));
                 None
             }
         }
@@ -4308,7 +4377,7 @@ impl DayViewModel {
         };
         self.apply(
             controller,
-            "could not change the block kind",
+            t("could not change the block kind"),
             Command::SetBlockKind { block, kind },
         )
     }
@@ -4330,7 +4399,7 @@ impl DayViewModel {
         };
         self.apply(
             controller,
-            "could not change the block flexibility",
+            t("could not change the block flexibility"),
             Command::SetBlockFlexibility { block, flexibility },
         )
     }
@@ -4421,7 +4490,7 @@ fn item_from_proposal<S: TaskSink>(
 ) -> DayItemRow {
     let title = controller
         .get(item.task_id)
-        .map_or_else(|| "Missing task".to_owned(), |task| task.title);
+        .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
     DayItemRow {
         task_id: item.task_id,
         title_spans: parse_title(&title),
@@ -4446,18 +4515,18 @@ fn clock_time(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
-const fn block_kind_label(kind: BlockKind) -> &'static str {
+fn block_kind_label(kind: BlockKind) -> &'static str {
     match kind {
-        BlockKind::Deep => "Deep",
-        BlockKind::Reactive => "Reactive",
-        BlockKind::Admin => "Admin",
+        BlockKind::Deep => t("Deep"),
+        BlockKind::Reactive => t("Reactive"),
+        BlockKind::Admin => t("Admin"),
     }
 }
 
-const fn flexibility_label(flexibility: Flexibility) -> &'static str {
+fn flexibility_label(flexibility: Flexibility) -> &'static str {
     match flexibility {
-        Flexibility::Committed => "Committed",
-        Flexibility::Flexible => "Flexible",
+        Flexibility::Committed => t("Committed"),
+        Flexibility::Flexible => t("Flexible"),
     }
 }
 
@@ -4550,9 +4619,9 @@ fn meta_line(
 ) -> String {
     let label = priority_label(task.priority);
     let mut meta = match (task.due_on, task.deadline_on) {
-        (Some(due), Some(deadline)) => format!("{label} · due {due} · by {deadline}"),
-        (Some(due), None) => format!("{label} · due {due}"),
-        (None, Some(deadline)) => format!("{label} · by {deadline}"),
+        (Some(due), Some(deadline)) => tf("{} · due {} · by {}", &[&label, &due, &deadline]),
+        (Some(due), None) => tf("{} · due {}", &[&label, &due]),
+        (None, Some(deadline)) => tf("{} · by {}", &[&label, &deadline]),
         (None, None) => label.to_owned(),
     };
     if let Some(project) = project {
@@ -4569,8 +4638,8 @@ fn meta_line(
             meta.push_str(person);
         }
         match task.chase_on {
-            Some(chase_on) if chase_on < today => meta.push_str(" · chase overdue"),
-            Some(chase_on) if chase_on == today => meta.push_str(" · chase today"),
+            Some(chase_on) if chase_on < today => meta.push_str(t(" · chase overdue")),
+            Some(chase_on) if chase_on == today => meta.push_str(t(" · chase today")),
             _ => {}
         }
     }
@@ -4579,6 +4648,17 @@ fn meta_line(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidebar_and_held_labels_have_portuguese_translations() {
+        use crate::i18n::{Lang, t_in};
+
+        assert_eq!(t_in(Lang::PtBr, "Projects"), "Projetos");
+        assert_eq!(t_in(Lang::PtBr, "No section"), "Sem seção");
+        assert_eq!(
+            t_in(Lang::PtBr, "no swap fits — defer"),
+            "nenhuma troca cabe — adie"
+        );
+    }
     use super::*;
     use tally_core::test_support::{
         FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,

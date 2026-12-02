@@ -7,6 +7,8 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::i18n::{localized_error, t, tf};
+
 /// A task's editable fields as the details modal holds them before Save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DetailsDraft {
@@ -42,7 +44,7 @@ impl DetailsDraft {
             .zip(deadline_on)
             .is_some_and(|(due, deadline)| due > deadline)
         {
-            return Err("the due date is after the deadline".to_owned());
+            return Err(t("the due date is after the deadline").to_owned());
         }
         Ok(Command::EditTask {
             id: self.id,
@@ -75,15 +77,14 @@ impl DetailsDraft {
     fn text(&self) -> Result<(String, Option<String>), String> {
         let title = self.title.trim();
         if title.is_empty() {
-            return Err(DomainError::EmptyTitle.to_string());
+            return Err(localized_error(&DomainError::EmptyTitle));
         }
         let graphemes = title.graphemes(true).count();
         if graphemes > MAX_TITLE_GRAPHEMES {
-            return Err(DomainError::TitleTooLong {
+            return Err(localized_error(&DomainError::TitleTooLong {
                 graphemes,
                 max: MAX_TITLE_GRAPHEMES,
-            }
-            .to_string());
+            }));
         }
 
         let notes = self.notes.trim();
@@ -92,11 +93,10 @@ impl DetailsDraft {
         } else {
             let graphemes = notes.graphemes(true).count();
             if graphemes > MAX_NOTES_GRAPHEMES {
-                return Err(DomainError::NotesTooLong {
+                return Err(localized_error(&DomainError::NotesTooLong {
                     graphemes,
                     max: MAX_NOTES_GRAPHEMES,
-                }
-                .to_string());
+                }));
             }
             Some(notes.to_owned())
         };
@@ -111,7 +111,7 @@ fn parse_optional_date(input: &str, today: LocalDate) -> Result<Option<LocalDate
     }
     parse_date_input(input, today)
         .map(Some)
-        .ok_or_else(|| format!("“{input}” is not a date"))
+        .ok_or_else(|| tf("“{}” is not a date", &[&input]))
 }
 
 fn format_date(date: Option<LocalDate>) -> String {

@@ -21,18 +21,21 @@
 mod app;
 mod details;
 mod drag;
+mod i18n;
 mod markdown;
 mod startup;
 mod ui;
 mod view_model;
 
 fn main() {
+    i18n::init(tally_platform::locale::preferred_language());
     let started = std::time::Instant::now();
     match app::TallyApp::load(started) {
         Ok(tally) => app::run(tally),
         Err(error) => {
-            eprintln!("tally: {error}");
-            eprintln!("tally: {}", error.recovery);
+            for line in error.diagnostic.lines() {
+                eprintln!("tally: {line}");
+            }
             app::run_startup_error(error);
         }
     }

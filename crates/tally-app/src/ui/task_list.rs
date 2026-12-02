@@ -4,6 +4,7 @@
 //! handed to [`TaskListViewModel`](crate::view_model::TaskListViewModel); the
 //! model decides what happens and dispatches through the controller.
 
+use crate::i18n::{localized_error, t, tf, tn};
 use crate::ui::markdown::{TextLook, styled_inline};
 use std::rc::Rc;
 
@@ -525,11 +526,11 @@ impl TaskListView {
         let result = self.app.update(cx, |app, _| {
             app.controller
                 .as_mut()
-                .ok_or_else(|| "Tally is quitting".to_owned())
+                .ok_or_else(|| t("Tally is quitting").to_owned())
                 .and_then(|controller| {
                     controller
                         .dispatch(command)
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| localized_error(&error))
                 })
         });
         match result {
@@ -703,12 +704,12 @@ impl TaskListView {
 
         let result = self.app.update(cx, |app, _| {
             let Some(controller) = app.controller.as_mut() else {
-                return Err("Tally is quitting".to_owned());
+                return Err(t("Tally is quitting").to_owned());
             };
             for command in commands {
                 controller
                     .dispatch(command)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| localized_error(&error))?;
             }
             Ok(())
         });
@@ -968,7 +969,7 @@ impl TaskListView {
             let result = app
                 .controller
                 .as_mut()
-                .ok_or_else(|| "Tally is quitting".to_owned())
+                .ok_or_else(|| t("Tally is quitting").to_owned())
                 .and_then(|controller| apply_drop(controller, dragged.id, target));
             match result {
                 Ok(true) => {
@@ -1568,7 +1569,7 @@ impl TaskListView {
             || {
                 div()
                     .text_sm()
-                    .child("Tally is quitting")
+                    .child(t("Tally is quitting"))
                     .into_any_element()
             },
             |controller| {
@@ -1703,11 +1704,14 @@ impl TaskListView {
             Some(Err(DomainError::SnoozeWaiting)) => {
                 // R18: the exact wording tells the person why the chase date
                 // wins over snoozing, without the generic command prefix.
-                self.notice = Some(DomainError::SnoozeWaiting.to_string());
+                self.notice = Some(localized_error(&DomainError::SnoozeWaiting));
                 cx.notify();
             }
             Some(Err(error)) => {
-                self.notice = Some(format!("could not snooze the task: {error}"));
+                self.notice = Some(tf(
+                    "could not snooze the task: {}",
+                    &[&localized_error(&error)],
+                ));
                 cx.notify();
             }
             None => {}
@@ -1824,7 +1828,7 @@ impl TaskListView {
     pub(crate) fn manage_edit(&mut self, edit: ManagementEdit, cx: &mut Context<'_, Self>) {
         let result = self.app.update(cx, |app, _| {
             let Some(controller) = app.controller.as_mut() else {
-                return Err("Tally is quitting".to_owned());
+                return Err(t("Tally is quitting").to_owned());
             };
             let command = match edit {
                 ManagementEdit::SetIcon { target, icon } => Command::SetIcon { target, icon },
@@ -1844,7 +1848,7 @@ impl TaskListView {
                     Ok(())
                 }
                 Err(error) => {
-                    let message = error.to_string();
+                    let message = localized_error(&error);
                     app.management.error = Some(message.clone());
                     Err(message)
                 }
@@ -1970,7 +1974,7 @@ impl Render for TaskListView {
                 || {
                     div()
                         .text_sm()
-                        .child("Tally is quitting")
+                        .child(t("Tally is quitting"))
                         .into_any_element()
                 },
                 |_| day_screen(theme, &app.day, app.notice.as_deref()).into_any_element(),
@@ -2146,7 +2150,7 @@ fn delegate_picker_element<S: TaskSink>(
     let matches = view_model.delegate_matches(controller);
     let selected = picker.selected();
     let chase_on = default_chase_date(controller.today());
-    let title = format!("Person: {} · chase {chase_on}", picker.query());
+    let title = tf("Person: {} · chase {}", &[&picker.query(), &chase_on]);
     let window_start = selected
         .saturating_sub(4)
         .min(matches.len().saturating_sub(8));
@@ -2173,7 +2177,7 @@ fn delegate_picker_element<S: TaskSink>(
                 .py_2()
                 .text_sm()
                 .text_color(theme.muted)
-                .child("No matches.")
+                .child(t("No matches."))
                 .into_any_element(),
         );
     }
@@ -2216,7 +2220,7 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
         .child(div().text_size(px(15.0)).text_color(theme.faint).child("+"))
         .child(TextField {
             view: entity,
-            placeholder: "New task…".into(),
+            placeholder: t("New task…").into(),
             theme,
             state: TaskListView::composer_state,
             active: focused,
@@ -2240,7 +2244,7 @@ fn new_task_button(theme: Theme, entity: Entity<TaskListView>) -> impl IntoEleme
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.focus_composer(window, cx));
         })
-        .child("+ New task")
+        .child(t("+ New task"))
 }
 
 /// A transparent strip over the top of the window that drags it, like a title
@@ -2377,7 +2381,7 @@ pub(crate) fn apply_drop<S: TaskSink>(
     controller
         .dispatch(command)
         .map(|_| true)
-        .map_err(|error| error.to_string())
+        .map_err(|error| localized_error(&error))
 }
 
 /// A section heading: icon, name, and a hairline baseline.
@@ -2553,9 +2557,8 @@ fn header(
     entity: Entity<TaskListView>,
 ) -> impl IntoElement {
     let summary = match count {
-        0 => "No open tasks".to_owned(),
-        1 => "1 open task".to_owned(),
-        count => format!("{count} open tasks"),
+        0 => t("No open tasks").to_owned(),
+        count => tn(count as u64, "{} open task", "{} open tasks"),
     };
     let title = project.map_or_else(
         || screen_title(theme, filter_title(filter)).into_any_element(),
@@ -2618,13 +2621,13 @@ fn header(
 }
 
 /// The filter's name, used as the list title when no project is open.
-const fn filter_title(filter: ViewFilter) -> &'static str {
+fn filter_title(filter: ViewFilter) -> &'static str {
     match filter {
-        ViewFilter::All => "All tasks",
-        ViewFilter::Inbox => "Inbox",
-        ViewFilter::Today => "Today",
-        ViewFilter::Waiting => "Waiting",
-        ViewFilter::Project(_) => "Project",
+        ViewFilter::All => t("All tasks"),
+        ViewFilter::Inbox => t("Inbox"),
+        ViewFilter::Today => t("Today"),
+        ViewFilter::Waiting => t("Waiting"),
+        ViewFilter::Project(_) => t("Project"),
     }
 }
 
@@ -2708,7 +2711,7 @@ fn step_button(
 /// A quiet search line: no band, just a hairline that warms while focused.
 fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
     let (placeholder, color) = if query.is_empty() {
-        ("Search tasks…".to_owned(), theme.muted)
+        (t("Search tasks…").to_owned(), theme.muted)
     } else {
         (query.to_owned(), theme.text)
     };
@@ -2741,7 +2744,7 @@ fn search_bar(theme: Theme, query: &str, focused: bool) -> impl IntoElement {
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.muted)
-                    .child("esc clears"),
+                    .child(t("esc clears")),
             )
         })
 }
@@ -2759,13 +2762,13 @@ fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
 fn empty_state(theme: Theme, searching: bool) -> impl IntoElement {
     let (title, hint) = if searching {
         (
-            "Nothing matches",
-            "Try a shorter search, or clear it with esc.",
+            t("Nothing matches"),
+            t("Try a shorter search, or clear it with esc."),
         )
     } else {
         (
-            "Nothing open",
-            "Press ⌥Space anywhere, or type a task below.",
+            t("Nothing open"),
+            t("Press ⌥Space anywhere, or type a task below."),
         )
     };
     div()
@@ -2803,13 +2806,13 @@ fn footer(theme: Theme) -> impl IntoElement {
         .border_color(theme.border)
         .text_size(px(11.0))
         .text_color(theme.faint)
-        .child("j / k or ↑ ↓ move")
-        .child("space start")
-        .child("↵ complete")
-        .child("s snooze")
-        .child("x drop")
-        .child("tab triage")
-        .child("⌘K search")
+        .child(t("j / k or ↑ ↓ move"))
+        .child(t("space start"))
+        .child(t("↵ complete"))
+        .child(t("s snooze"))
+        .child(t("x drop"))
+        .child(t("tab triage"))
+        .child(t("⌘K search"))
 }
 
 #[cfg(test)]
@@ -3023,7 +3026,7 @@ fn project_menu(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) 
         })
         .child(menu_item(
             theme,
-            "Rename…",
+            t("Rename…"),
             entity.clone(),
             move |this, cx| {
                 this.project_menu = None;
@@ -3034,7 +3037,7 @@ fn project_menu(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) 
         ))
         .child(menu_item(
             theme,
-            "Change icon…",
+            t("Change icon…"),
             entity.clone(),
             move |this, cx| {
                 this.project_menu = None;
@@ -3050,23 +3053,28 @@ fn project_menu(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) 
                 .gap(px(4.0))
                 .px(px(8.0))
                 .py(px(5.0))
-                .child(label(theme, "Colour")),
+                .child(label(theme, t("Colour"))),
         )
         .child(colour_row(theme, menu, entity.clone()))
         .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
         .child(menu_item(
             theme,
-            "Add section…",
+            t("Add section…"),
             entity.clone(),
             move |this, cx| {
                 this.project_menu = None;
                 this.open_section(project, cx);
             },
         ))
-        .child(menu_item(theme, "Archive…", entity, move |this, cx| {
-            this.project_menu = None;
-            this.request_archive(project, cx);
-        }));
+        .child(menu_item(
+            theme,
+            t("Archive…"),
+            entity,
+            move |this, cx| {
+                this.project_menu = None;
+                this.request_archive(project, cx);
+            },
+        ));
     div()
         .absolute()
         .top_0()
@@ -3143,7 +3151,7 @@ fn colour_row(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) ->
                     );
                 });
             })
-            .child("none"),
+            .child(t("none")),
     )
 }
 
@@ -3180,6 +3188,10 @@ pub(crate) struct TaskMenu {
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the entity is cloned into several callbacks"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one builder keeps the menu's items and separators visibly in order"
 )]
 fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> AnyElement {
     let task = menu.task;
@@ -3231,14 +3243,19 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
                 .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     open.update(cx, |this, cx| this.open_details(task, window, cx));
                 })
-                .child("Open details…"),
+                .child(t("Open details…")),
         )
         .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
-        .child(menu_item(theme, "Complete", complete, move |this, cx| {
-            this.task_menu = None;
-            this.act_on_task(task, Command::Complete(task), cx);
-        }))
-        .child(menu_item(theme, "Due today", due, move |this, cx| {
+        .child(menu_item(
+            theme,
+            t("Complete"),
+            complete,
+            move |this, cx| {
+                this.task_menu = None;
+                this.act_on_task(task, Command::Complete(task), cx);
+            },
+        ))
+        .child(menu_item(theme, t("Due today"), due, move |this, cx| {
             this.task_menu = None;
             this.act_on_task(task, Command::SetDueToday(task), cx);
         }))
@@ -3249,20 +3266,20 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
                 .gap(px(4.0))
                 .px(px(8.0))
                 .py(px(4.0))
-                .child(label(theme, "Priority")),
+                .child(label(theme, t("Priority"))),
         )
         .child(priority_row(theme, task, entity))
         .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border))
         .child(menu_item(
             theme,
-            "Snooze to tomorrow",
+            t("Snooze to tomorrow"),
             snooze,
             move |this, cx| {
                 this.task_menu = None;
                 this.act_on_task(task, Command::SnoozeTomorrow(task), cx);
             },
         ))
-        .child(menu_item(theme, "Drop", drop_it, move |this, cx| {
+        .child(menu_item(theme, t("Drop"), drop_it, move |this, cx| {
             this.task_menu = None;
             this.act_on_task(task, Command::Drop(task), cx);
         }));

@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, ClickEvent, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 
+use crate::i18n::t;
 use crate::ui::theme::{SERIF, Theme, label};
 
 /// One group of shortcuts.
@@ -11,102 +12,104 @@ pub(crate) struct Group {
     /// Where the shortcuts apply.
     pub(crate) scope: &'static str,
     /// Key label and action, in reading order.
-    pub(crate) rows: &'static [(&'static str, &'static str)],
+    pub(crate) rows: Vec<(&'static str, &'static str)>,
 }
 
-/// The reference shown by `?`. Display only: dispatch lives in the handlers.
-pub(crate) const SHORTCUTS: &[Group] = &[
-    Group {
-        scope: "Global",
-        rows: &[
-            ("⌘1", "task list"),
-            ("⌘2", "day plan"),
-            ("⌘3", "week calendar"),
-            ("⌘4", "project focus"),
-            ("⌘5", "overview"),
-            ("⌘6", "waiting"),
-            ("⌥Space", "capture anywhere"),
-            ("⇧⌘N", "capture window"),
-            ("⌘Z", "undo"),
-            ("⇧⌘Z", "redo"),
-            ("⇧⌘B", "back up vault"),
-            ("?", "this reference"),
-        ],
-    },
-    Group {
-        scope: "List",
-        rows: &[
-            ("j / ↓", "next task"),
-            ("k / ↑", "previous task"),
-            ("↵", "complete"),
-            ("space", "start"),
-            ("s", "snooze"),
-            ("x", "drop"),
-            ("d", "delegate"),
-            ("n", "new task"),
-            ("tab", "triage"),
-            ("⌘K", "search"),
-            ("esc", "clear search"),
-        ],
-    },
-    Group {
-        scope: "Day",
-        rows: &[
-            ("a", "accept all"),
-            ("↵", "accept block"),
-            ("[ ]", "previous / next block"),
-            ("j / k", "move task"),
-            ("u", "unplan"),
-            ("t", "block kind"),
-            ("c", "commit"),
-            ("n", "new block"),
-            ("d", "delete block"),
-            ("h", "held lane"),
-            ("esc", "list"),
-        ],
-    },
-    Group {
-        scope: "Triage",
-        rows: &[
-            ("↵", "accept"),
-            ("x", "drop"),
-            ("n", "snooze"),
-            ("t", "due today"),
-            ("1–4", "priority"),
-            ("p", "project"),
-            ("s", "section"),
-            ("d", "delegate"),
-            ("↑ / ↓", "move"),
-            ("esc", "back"),
-            ("tab", "list"),
-        ],
-    },
-    Group {
-        scope: "Calendar",
-        rows: &[
-            ("h / l", "previous / next week"),
-            ("j / k", "previous / next day"),
-            ("↵", "open day"),
-            ("t", "today"),
-            ("esc", "list"),
-        ],
-    },
-    Group {
-        scope: "Focus, Overview, Waiting",
-        rows: &[
-            ("p", "project picker (focus)"),
-            ("↵", "open (focus / overview)"),
-            ("r", "resume (waiting)"),
-            ("p", "chase +2 working days"),
-            ("esc", "list"),
-        ],
-    },
-];
+/// The reference shown by `?`, translated. Display only: dispatch lives in the handlers.
+pub(crate) fn shortcuts() -> Vec<Group> {
+    vec![
+        Group {
+            scope: t("Global"),
+            rows: vec![
+                ("⌘1", t("task list")),
+                ("⌘2", t("day plan")),
+                ("⌘3", t("week calendar")),
+                ("⌘4", t("project focus")),
+                ("⌘5", t("overview")),
+                ("⌘6", t("waiting")),
+                ("⌥Space", t("capture anywhere")),
+                ("⇧⌘N", t("capture window")),
+                ("⌘Z", t("undo")),
+                ("⇧⌘Z", t("redo")),
+                ("⇧⌘B", t("back up vault")),
+                ("?", t("this reference")),
+            ],
+        },
+        Group {
+            scope: t("List"),
+            rows: vec![
+                ("j / ↓", t("next task")),
+                ("k / ↑", t("previous task")),
+                ("↵", t("complete")),
+                ("space", t("start")),
+                ("s", t("snooze")),
+                ("x", t("drop")),
+                ("d", t("delegate")),
+                ("n", t("new task")),
+                ("tab", t("triage")),
+                ("⌘K", t("search")),
+                ("esc", t("clear search")),
+            ],
+        },
+        Group {
+            scope: t("Day"),
+            rows: vec![
+                ("a", t("accept all")),
+                ("↵", t("accept block")),
+                ("[ ]", t("previous / next block")),
+                ("j / k", t("move task")),
+                ("u", t("unplan")),
+                ("t", t("block kind")),
+                ("c", t("commit")),
+                ("n", t("new block")),
+                ("d", t("delete block")),
+                ("h", t("held lane")),
+                ("esc", t("list")),
+            ],
+        },
+        Group {
+            scope: t("Triage"),
+            rows: vec![
+                ("↵", t("accept")),
+                ("x", t("drop")),
+                ("n", t("snooze")),
+                ("t", t("due today")),
+                ("1–4", t("priority")),
+                ("p", t("project")),
+                ("s", t("section")),
+                ("d", t("delegate")),
+                ("↑ / ↓", t("move")),
+                ("esc", t("back")),
+                ("tab", t("list")),
+            ],
+        },
+        Group {
+            scope: t("Calendar"),
+            rows: vec![
+                ("h / l", t("previous / next week")),
+                ("j / k", t("previous / next day")),
+                ("↵", t("open day")),
+                ("t", t("today")),
+                ("esc", t("list")),
+            ],
+        },
+        Group {
+            scope: t("Focus, Overview, Waiting"),
+            rows: vec![
+                ("p", t("project picker (focus)")),
+                ("↵", t("open (focus / overview)")),
+                ("r", t("resume (waiting)")),
+                ("p", t("chase +2 working days")),
+                ("esc", t("list")),
+            ],
+        },
+    ]
+}
 
 /// Renders the shortcut sheet over the window.
 pub(crate) fn sheet(theme: Theme, close: impl Fn(&mut gpui::App) + 'static + Clone) -> AnyElement {
     let mut grid = div().flex().flex_wrap().gap(px(24.0));
-    for group in SHORTCUTS {
+    for group in shortcuts() {
         let mut rows = div().flex().flex_col().gap(px(4.0));
         for (keys, action) in group.rows {
             rows = rows.child(
@@ -120,13 +123,13 @@ pub(crate) fn sheet(theme: Theme, close: impl Fn(&mut gpui::App) + 'static + Clo
                             .font_family(SERIF)
                             .text_size(px(12.0))
                             .text_color(theme.text)
-                            .child((*keys).to_owned()),
+                            .child(keys.to_owned()),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.muted)
-                            .child((*action).to_owned()),
+                            .child(action.to_owned()),
                     ),
             );
         }
@@ -177,13 +180,13 @@ pub(crate) fn sheet(theme: Theme, close: impl Fn(&mut gpui::App) + 'static + Clo
                             div()
                                 .font_family(SERIF)
                                 .text_size(px(26.0))
-                                .child("Keyboard"),
+                                .child(t("Keyboard")),
                         )
                         .child(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(theme.faint)
-                                .child("? or esc to close"),
+                                .child(t("? or esc to close")),
                         ),
                 )
                 .child(

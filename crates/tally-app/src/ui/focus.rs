@@ -4,6 +4,8 @@
 //! Every label and row comes from [`FocusViewModel`]'s refresh cache. The
 //! screen never scans the controller.
 
+use crate::i18n::{t, tf};
+use crate::ui::day::{planning_explanation, planning_hint};
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
@@ -36,8 +38,8 @@ pub(crate) fn focus_screen(
 
 fn header(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
     let (kicker, title) = focus.project_name.as_ref().map_or_else(
-        || ("No project selected".to_owned(), "Focus".to_owned()),
-        |name| ("Focus".to_owned(), name.clone()),
+        || (t("No project selected").to_owned(), t("Focus").to_owned()),
+        |name| (t("Focus").to_owned(), name.clone()),
     );
     div()
         .flex()
@@ -58,7 +60,7 @@ fn header(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         )
         .child(meta(
             theme,
-            format!("WIP {} / {}", focus.wip.0, focus.wip.1),
+            tf("WIP {} / {}", &[&focus.wip.0, &focus.wip.1]),
         ))
 }
 
@@ -75,13 +77,13 @@ fn prompt(theme: Theme) -> impl IntoElement {
                 .font_family(crate::ui::theme::SERIF)
                 .text_size(px(22.0))
                 .text_color(theme.muted)
-                .child("Choose a project to focus on"),
+                .child(t("Choose a project to focus on")),
         )
         .child(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.faint)
-                .child("Press p, or select a project in the list first."),
+                .child(t("Press p, or select a project in the list first.")),
         )
 }
 
@@ -109,7 +111,7 @@ fn picker_panel(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(label(theme, "Project"))
+                .child(label(theme, t("Project")))
                 .child(
                     div()
                         .flex_1()
@@ -120,7 +122,7 @@ fn picker_panel(
                         .border_color(theme.accent)
                         .text_size(px(12.0))
                         .child(if query.is_empty() {
-                            "type to filter".to_owned()
+                            t("type to filter").to_owned()
                         } else {
                             query.to_owned()
                         }),
@@ -139,7 +141,7 @@ fn picker_panel(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No active project matches."),
+                .child(t("No active project matches.")),
         );
     } else {
         for (index, row) in focus.picker_rows.iter().enumerate() {
@@ -187,7 +189,7 @@ fn block_card(theme: Theme, block: Option<&FocusBlock>) -> impl IntoElement {
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
-        .child(label(theme, "Now / next"));
+        .child(label(theme, t("Now / next")));
     match block {
         Some(block) => {
             card = card.child(
@@ -227,7 +229,7 @@ fn block_card(theme: Theme, block: Option<&FocusBlock>) -> impl IntoElement {
                 div()
                     .text_size(px(12.0))
                     .text_color(theme.muted)
-                    .child("No block left today."),
+                    .child(t("No block left today.")),
             );
         }
     }
@@ -246,13 +248,13 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
         .rounded(px(8.0))
         .border_1()
         .border_color(theme.border)
-        .child(label(theme, "Next priorities"));
+        .child(label(theme, t("Next priorities")));
     if next.is_empty() {
         panel = panel.child(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("Nothing proposed for this project today."),
+                .child(t("Nothing proposed for this project today.")),
         );
     } else {
         for (index, item) in next.iter().enumerate() {
@@ -298,7 +300,7 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
                         .pl(px(22.0))
                         .text_size(px(11.0))
                         .text_color(theme.faint)
-                        .child(item.explanation.clone()),
+                        .child(planning_explanation(&item.explanation)),
                 );
             }
         }
@@ -320,7 +322,7 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
             div()
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No planned work yet."),
+                .child(t("No planned work yet.")),
         );
     } else {
         for (section_index, section) in sections.iter().enumerate() {
@@ -374,8 +376,14 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
 }
 
 fn footer(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
+    let picker_hints = [
+        t("type filter"),
+        t("↑↓ move"),
+        t("↵ select"),
+        t("esc close"),
+    ];
     let hints: &[&str] = if focus.picker.is_some() {
-        &FOCUS_PICKER_HINTS
+        &picker_hints
     } else {
         &FOCUS_FOOTER_HINTS
     };
@@ -390,10 +398,8 @@ fn footer(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         .border_color(theme.border)
         .text_size(px(11.0))
         .text_color(theme.faint)
-        .children(hints.iter().map(|hint| (*hint).to_owned()))
+        .children(hints.iter().map(|hint| planning_hint(hint)))
 }
-
-const FOCUS_PICKER_HINTS: [&str; 4] = ["type filter", "↑↓ move", "↵ select", "esc close"];
 
 fn minutes(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
@@ -407,17 +413,17 @@ const fn kind_color(theme: Theme, kind: BlockKind) -> Rgba {
     }
 }
 
-const fn kind_label(kind: BlockKind) -> &'static str {
+fn kind_label(kind: BlockKind) -> &'static str {
     match kind {
-        BlockKind::Deep => "Deep",
-        BlockKind::Reactive => "Reactive",
-        BlockKind::Admin => "Admin",
+        BlockKind::Deep => t("Deep"),
+        BlockKind::Reactive => t("Reactive"),
+        BlockKind::Admin => t("Admin"),
     }
 }
 
-const fn flex_label(flexibility: Flexibility) -> &'static str {
+fn flex_label(flexibility: Flexibility) -> &'static str {
     match flexibility {
-        Flexibility::Committed => "Committed",
-        Flexibility::Flexible => "Flexible",
+        Flexibility::Committed => t("Committed"),
+        Flexibility::Flexible => t("Flexible"),
     }
 }

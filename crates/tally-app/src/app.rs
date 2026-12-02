@@ -30,6 +30,7 @@ use tally_platform::hotkey::{
 use tally_platform::{FrontmostApp, MacKeychain};
 use tally_store::{StoreError, TaskStore, VaultLock};
 
+use crate::i18n::{localized_error, t, tf};
 use crate::startup::{StartupTrace, WindowSetupPhases, record_prewarm};
 use crate::ui::{CaptureEvent, CaptureOverlayView, TaskListView, ThemeMode};
 use crate::view_model::{
@@ -50,107 +51,202 @@ pub(crate) struct StartupError {
     pub(crate) message: String,
     /// What the person can do about it.
     pub(crate) recovery: String,
+    pub(crate) diagnostic: String,
 }
 
 impl StartupError {
     fn new(message: impl Into<String>, recovery: impl Into<String>) -> Self {
+        let message = message.into();
+        let recovery = recovery.into();
         Self {
-            message: message.into(),
-            recovery: recovery.into(),
+            diagnostic: format!("{message}\n{recovery}"),
+            message,
+            recovery,
         }
     }
 
     fn from_store(error: &StoreError) -> Self {
+        Self::from_store_in(crate::i18n::lang(), error)
+    }
+
+    fn from_store_in(language: crate::i18n::Lang, error: &StoreError) -> Self {
+        let mut result = Self::format_store_in(language, error);
+        result.diagnostic = Self::format_store_in(crate::i18n::Lang::En, error).diagnostic;
+        result
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one flat arm per StoreError variant keeps the match exhaustive and easy to audit"
+    )]
+    fn format_store_in(language: crate::i18n::Lang, error: &StoreError) -> Self {
         match error {
             StoreError::AlreadyRunning => Self::new(
-                "Tally is already running for this database.",
-                "Switch to the running copy of Tally, or quit it with Command-Q before \
-                 launching another copy. Do not delete the vault lock file.",
+                crate::i18n::t_in(language, "Tally is already running for this database."),
+                crate::i18n::t_in(
+                    language,
+                    "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+                ),
             ),
             StoreError::KeyMissing => Self::new(
-                "The task database exists, but its key is missing from your keychain.",
-                "Restore the db-key keychain item (service dev.tally) from a backup. If \
-                 you restored tally.db from a backup, restore its keychain item too. \
-                 Tally will not create a new database over existing data.",
+                crate::i18n::t_in(
+                    language,
+                    "The task database exists, but its key is missing from your keychain.",
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data.",
+                ),
             ),
             StoreError::DanglingKey => Self::new(
-                "A database key exists, but the database file is missing.",
-                "Restore the matching encrypted database from a backup. If you are \
-                 certain the first launch was interrupted and no tasks were ever saved, \
-                 quit Tally and remove the orphaned db-key item (service dev.tally) to \
-                 retry first setup. Tally will not quietly replace missing data.",
+                crate::i18n::t_in(
+                    language,
+                    "A database key exists, but the database file is missing.",
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the matching encrypted database from a backup. If you are certain the first launch was interrupted and no tasks were ever saved, quit Tally and remove the orphaned db-key item (service dev.tally) to retry first setup. Tally will not quietly replace missing data.",
+                ),
             ),
             StoreError::BadKey => Self::new(
-                "The database key does not unlock the task database.",
-                "Restore the matching keychain item from a backup. If you no longer have \
-                 it, the encrypted data cannot be recovered.",
+                crate::i18n::t_in(
+                    language,
+                    "The database key does not unlock the task database.",
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
+                ),
             ),
             StoreError::SchemaTooNew { found, supported } => Self::new(
-                format!(
-                    "The database was written by a newer Tally (schema {found}; this \
-                     build supports {supported})."
+                crate::i18n::tf_in(
+                    language,
+                    "The database was written by a newer Tally (schema {}; this build supports {}).",
+                    &[found, supported],
                 ),
-                "Update Tally to a version that understands this database, or restore an \
-                 older database backup. Do not let an older build write to it.",
+                crate::i18n::t_in(
+                    language,
+                    "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
+                ),
             ),
             StoreError::NotAVault => Self::new(
-                format!("Tally found a file that is not a Tally vault: {error}."),
-                "Move the file aside and relaunch Tally to create a new vault.",
+                crate::i18n::tf_in(
+                    language,
+                    "Tally found a file that is not a Tally vault: {}.",
+                    &[error],
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Move the file aside and relaunch Tally to create a new vault.",
+                ),
             ),
             StoreError::SchemaTooOld { .. } => Self::new(
-                format!("Tally could not open its database: {error}."),
-                "Relaunch Tally to finish updating the database.",
+                crate::i18n::tf_in(language, "Tally could not open its database: {}.", &[error]),
+                crate::i18n::t_in(language, "Relaunch Tally to finish updating the database."),
             ),
             StoreError::NotEncrypted => Self::new(
-                "This copy of Tally cannot encrypt its database.",
-                "Install a Tally build that links SQLCipher. Tally refuses to store tasks \
-                 in plaintext.",
+                crate::i18n::t_in(language, "This copy of Tally cannot encrypt its database."),
+                crate::i18n::t_in(
+                    language,
+                    "Install a Tally build that links SQLCipher. Tally refuses to store tasks in plaintext.",
+                ),
             ),
             StoreError::PlaintextDatabase => Self::new(
-                "Tally found a plaintext SQLite database where its encrypted vault belongs.",
-                "Move the plaintext file aside and restore the encrypted vault and its \
-                 matching key from a backup, or relaunch Tally to create a new vault.",
+                crate::i18n::t_in(
+                    language,
+                    "Tally found a plaintext SQLite database where its encrypted vault belongs.",
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
+                ),
             ),
             StoreError::NoBackupSource
             | StoreError::BackupTargetIsLive
             | StoreError::BackupInvalidTarget
             | StoreError::BackupBusy
-            | StoreError::BackupUnhealthy { .. } => Self::backup_error(error),
+            | StoreError::BackupUnhealthy { .. } => Self::backup_error(language, error),
             StoreError::Corrupt { column } => Self::new(
-                format!("A task row contains a value this version cannot read ({column})."),
-                "Restore the database from a backup. If the problem persists, report it \
-                 with the column name above.",
+                crate::i18n::tf_in(
+                    language,
+                    "A task row contains a value this version cannot read ({}).",
+                    &[column],
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the database from a backup. If the problem persists, report it with the column name above.",
+                ),
             ),
             StoreError::Keychain(_) => Self::new(
-                format!("Tally could not read its database key from the keychain: {error}"),
-                "Unlock your login keychain, allow Tally to use the db-key item (service \
-                 dev.tally), and relaunch Tally.",
+                crate::i18n::tf_in(
+                    language,
+                    "Tally could not read its database key from the keychain: {}",
+                    &[error],
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
+                ),
             ),
             StoreError::Io(_) | StoreError::Sqlite(_) => Self::new(
-                format!("Tally could not open its database: {error}"),
-                "Check that ~/Library/Application Support/Tally is readable and writable, \
-                 then relaunch Tally.",
+                crate::i18n::tf_in(language, "Tally could not open its database: {}", &[error]),
+                crate::i18n::t_in(
+                    language,
+                    "Check that ~/Library/Application Support/Tally is readable and writable, then relaunch Tally.",
+                ),
             ),
             StoreError::NotFound { .. } => Self::new(
-                format!("Tally could not read its database: {error}"),
-                "Restore the database from a backup and relaunch Tally.",
+                crate::i18n::tf_in(language, "Tally could not read its database: {}", &[error]),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the database from a backup and relaunch Tally.",
+                ),
             ),
             StoreError::DuplicateName { entity } => Self::new(
-                format!("Tally could not save the {entity}: that name is already in use."),
-                "Choose a different name and try again.",
+                match *entity {
+                    "folder" => crate::i18n::t_in(
+                        language,
+                        "Tally could not save the folder: that name is already in use.",
+                    )
+                    .to_owned(),
+                    "person" => crate::i18n::t_in(
+                        language,
+                        "Tally could not save the person: that name is already in use.",
+                    )
+                    .to_owned(),
+                    "project" => crate::i18n::t_in(
+                        language,
+                        "Tally could not save the project: that name is already in use.",
+                    )
+                    .to_owned(),
+                    "section" => crate::i18n::t_in(
+                        language,
+                        "Tally could not save the section: that name is already in use.",
+                    )
+                    .to_owned(),
+                    other => {
+                        format!("Tally could not save the {other}: that name is already in use.")
+                    }
+                },
+                crate::i18n::t_in(language, "Choose a different name and try again."),
             ),
             StoreError::SectionProjectMismatch => Self::new(
-                format!("Tally could not save a task: {error}."),
-                "Reload Tally and choose a section inside the task's project. If the \
-                 problem persists, restore the database from a backup.",
+                crate::i18n::tf_in(language, "Tally could not save a task: {}.", &[error]),
+                crate::i18n::t_in(
+                    language,
+                    "Reload Tally and choose a section inside the task's project. If the problem persists, restore the database from a backup.",
+                ),
             ),
             StoreError::InvalidBlockTime
             | StoreError::BlockOverlap
             | StoreError::BlockNotEmpty
             | StoreError::BlockOrderRequiresBlock
             | StoreError::BlockOrderConflict => Self::new(
-                format!("Tally could not read its day plan: {error}."),
-                "Reload Tally. If the problem persists, restore the database from a backup.",
+                crate::i18n::tf_in(language, "Tally could not read its day plan: {}.", &[error]),
+                crate::i18n::t_in(
+                    language,
+                    "Reload Tally. If the problem persists, restore the database from a backup.",
+                ),
             ),
         }
     }
@@ -159,34 +255,53 @@ impl StartupError {
 impl StartupError {
     /// Describes a backup refusal truthfully; these are menu-time errors that
     /// only reach the startup window in unusual reopens.
-    fn backup_error(error: &StoreError) -> Self {
+    fn backup_error(language: crate::i18n::Lang, error: &StoreError) -> Self {
         match error {
             StoreError::NoBackupSource => Self::new(
-                "This Tally session opened the vault read-only, so it cannot back it up.",
-                "Quit and relaunch Tally to open the vault for writing, then try the \
-                 backup again.",
+                crate::i18n::t_in(
+                    language,
+                    "This Tally session opened the vault read-only, so it cannot back it up.",
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
+                ),
             ),
             StoreError::BackupTargetIsLive => Self::new(
-                "A backup was asked to overwrite the live database or one of its files.",
-                "Choose a different backup folder and try again.",
+                crate::i18n::t_in(
+                    language,
+                    "A backup was asked to overwrite the live database or one of its files.",
+                ),
+                crate::i18n::t_in(language, "Choose a different backup folder and try again."),
             ),
             StoreError::BackupInvalidTarget => Self::new(
-                "The backup destination could not be resolved to a regular file.",
-                "Choose a different backup folder and try again.",
+                crate::i18n::t_in(
+                    language,
+                    "The backup destination could not be resolved to a regular file.",
+                ),
+                crate::i18n::t_in(language, "Choose a different backup folder and try again."),
             ),
             StoreError::BackupBusy => Self::new(
-                "The database was busy, so Tally did not copy it.",
-                "Try the backup again once any reader, such as the MCP server, or writer \
-                 has finished.",
+                crate::i18n::t_in(language, "The database was busy, so Tally did not copy it."),
+                crate::i18n::t_in(
+                    language,
+                    "Try the backup again once any reader, such as the MCP server, or writer has finished.",
+                ),
             ),
             StoreError::BackupUnhealthy { .. } => Self::new(
-                format!("Tally refused to back up the vault: {error}."),
-                "Restore the database from an earlier backup instead of continuing with a \
-                 damaged vault.",
+                crate::i18n::tf_in(
+                    language,
+                    "Tally refused to back up the vault: {}.",
+                    &[error],
+                ),
+                crate::i18n::t_in(
+                    language,
+                    "Restore the database from an earlier backup instead of continuing with a damaged vault.",
+                ),
             ),
             other => Self::new(
-                format!("Tally could not run a backup: {other}."),
-                "Try Tally → Back Up Vault again.",
+                crate::i18n::tf_in(language, "Tally could not run a backup: {}.", &[other]),
+                crate::i18n::t_in(language, "Try Tally → Back Up Vault again."),
             ),
         }
     }
@@ -351,11 +466,14 @@ impl TallyApp {
         // can defer into the new morning blocks. A partial failure leaves the
         // blocks already created.
         let template_started = Instant::now();
-        let template_notice = materialise_day(&mut controller, &templates).err();
+        let template_notice = materialise_day(&mut controller, &templates)
+            .err()
+            .map(|error| {
+                let (diagnostic, notice) = template_failure_in(crate::i18n::lang(), &error);
+                eprintln!("tally: {diagnostic}");
+                notice
+            });
         trace.template_ms = template_started.elapsed().as_millis();
-        if let Some(notice) = &template_notice {
-            eprintln!("tally: {notice}");
-        }
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -389,7 +507,7 @@ impl TallyApp {
         let controller = self
             .controller
             .as_mut()
-            .ok_or_else(|| "Tally is quitting".to_owned())?;
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
         capture_into(
             controller,
             &mut self.view_model,
@@ -458,12 +576,12 @@ impl TallyApp {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(format!("undid: {}", outcome.label));
+                self.notice = Some(crate::i18n::journal_notice("undid: {}", &outcome.label));
                 self.refresh_all_screens();
                 true
             }
             Err(error) => {
-                self.notice = Some(format!("could not undo: {error}"));
+                self.notice = Some(tf("could not undo: {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -478,12 +596,12 @@ impl TallyApp {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(format!("redid: {}", outcome.label));
+                self.notice = Some(crate::i18n::journal_notice("redid: {}", &outcome.label));
                 self.refresh_all_screens();
                 true
             }
             Err(error) => {
-                self.notice = Some(format!("could not redo: {error}"));
+                self.notice = Some(tf("could not redo: {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -529,9 +647,9 @@ impl TallyApp {
         let controller = self
             .controller
             .as_ref()
-            .ok_or_else(|| "Tally is quitting".to_owned())?;
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
         ensure_private_directory(directory)
-            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+            .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
         sweep_stale_backup_temps(directory);
         let destination = next_backup_path(directory, now);
         controller
@@ -826,8 +944,10 @@ impl TallyApp {
             // journal-suppressed empty-day path the Day view uses; a pinned
             // Day view still does not move to today.
             if let Err(error) = controller.materialise_day(today) {
-                self.template_notice =
-                    Some(format!("could not create today's template blocks: {error}"));
+                self.template_notice = Some(tf(
+                    "could not create today's template blocks: {}",
+                    &[&localized_error(&error)],
+                ));
             }
         }
         // Only a Day view opened on today follows the clock. A view pinned to
@@ -913,7 +1033,7 @@ fn template_for(templates: &[(Weekday, Vec<TemplateBlock>)], weekday: Weekday) -
 fn materialise_day<S: TaskSink>(
     controller: &mut Controller<S>,
     templates: &[(Weekday, Vec<TemplateBlock>)],
-) -> Result<bool, String> {
+) -> Result<bool, tally_core::DomainError> {
     let today = controller.today();
     if !controller.blocks(today).is_empty() {
         return Ok(false);
@@ -921,7 +1041,20 @@ fn materialise_day<S: TaskSink>(
     controller
         .materialise_template(today, template_for(templates, today.weekday()))
         .map(|_| true)
-        .map_err(|error| format!("could not create today's template blocks: {error}"))
+}
+
+fn template_failure_in(
+    language: crate::i18n::Lang,
+    error: &tally_core::DomainError,
+) -> (String, String) {
+    (
+        format!("could not create today's template blocks: {error}"),
+        crate::i18n::tf_in(
+            language,
+            "could not create today's template blocks: {}",
+            &[&crate::i18n::localized_error_in(language, error)],
+        ),
+    )
 }
 
 /// Captures through any controller and refreshes every visible screen.
@@ -939,7 +1072,12 @@ fn capture_into<S: TaskSink>(
 ) -> Result<(), String> {
     controller
         .dispatch(Command::Capture(text.to_owned()))
-        .map_err(|error| format!("could not capture the task: {error}"))?;
+        .map_err(|error| {
+            tf(
+                "could not capture the task: {}",
+                &[&localized_error(&error)],
+            )
+        })?;
     view_model.refresh(controller, controller.now());
     waiting.refresh(controller, controller.today());
     match mode {
@@ -956,21 +1094,50 @@ fn capture_into<S: TaskSink>(
 
 /// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
 fn database_path() -> Result<PathBuf, StartupError> {
-    let home = std::env::var_os("HOME").ok_or_else(|| {
-        StartupError::new(
-            "Tally could not find your home folder.",
-            "Set the HOME environment variable and relaunch Tally.",
-        )
-    })?;
+    let home = std::env::var_os("HOME").ok_or_else(|| database_home_error(crate::i18n::lang()))?;
     let home = PathBuf::from(home);
     let directory = tally_platform::support_directory(&home);
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        StartupError::new(
-            format!("Tally could not create {}: {error}", directory.display()),
-            "Check that your home folder is writable and has room for the database.",
-        )
-    })?;
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| database_directory_error(crate::i18n::lang(), &directory, &error))?;
     Ok(tally_platform::vault_path(&home))
+}
+
+fn database_home_error(language: crate::i18n::Lang) -> StartupError {
+    let format = |language| {
+        StartupError::new(
+            crate::i18n::t_in(language, "Tally could not find your home folder."),
+            crate::i18n::t_in(
+                language,
+                "Set the HOME environment variable and relaunch Tally.",
+            ),
+        )
+    };
+    let mut result = format(language);
+    result.diagnostic = format(crate::i18n::Lang::En).diagnostic;
+    result
+}
+
+fn database_directory_error(
+    language: crate::i18n::Lang,
+    directory: &Path,
+    error: &std::io::Error,
+) -> StartupError {
+    let format = |language| {
+        StartupError::new(
+            crate::i18n::tf_in(
+                language,
+                "Tally could not create {}: {}",
+                &[&directory.display(), error],
+            ),
+            crate::i18n::t_in(
+                language,
+                "Check that your home folder is writable and has room for the database.",
+            ),
+        )
+    };
+    let mut result = format(language);
+    result.diagnostic = format(crate::i18n::Lang::En).diagnostic;
+    result
 }
 
 /// Resolves `~/Library/Application Support/Tally/appearance`, Tally's one-word
@@ -1003,10 +1170,10 @@ fn save_theme_mode(mode: ThemeMode) {
 /// Resolves `~/Library/Application Support/Tally/Backups`, creating it private.
 fn backups_directory() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
-        .ok_or_else(|| "Tally could not find your home folder".to_owned())?;
+        .ok_or_else(|| t("Tally could not find your home folder").to_owned())?;
     let directory = tally_platform::backup_directory(Path::new(&home));
     ensure_private_directory(&directory)
-        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+        .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
     Ok(directory)
 }
 
@@ -1070,8 +1237,8 @@ fn sweep_stale_backup_temps(directory: &Path) {
 /// The one notice both backup outcomes post.
 fn backup_notice(result: Result<PathBuf, String>) -> String {
     match result {
-        Ok(path) => format!("backed up to {}", path.display()),
-        Err(error) => format!("could not back up: {error}"),
+        Ok(path) => tf("backed up to {}", &[&path.display()]),
+        Err(error) => tf("could not back up: {}", &[&error]),
     }
 }
 
@@ -1135,6 +1302,72 @@ mod tests {
         Kind, LocalDate, Person, Priority, Project, ProjectId, ProposedAction, State, Task, TaskId,
         TemplateBlock, Timestamp, WipCap, default_template,
     };
+
+    #[test]
+    fn diagnostics_remain_english_while_user_messages_are_portuguese() {
+        let error =
+            StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::AlreadyRunning);
+        assert_eq!(
+            error.diagnostic,
+            "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        );
+        assert_ne!(error.message, "Tally is already running for this database.");
+        assert_ne!(
+            error.recovery,
+            "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        );
+        let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::KeyMissing);
+        assert_eq!(
+            error.diagnostic,
+            "The task database exists, but its key is missing from your keychain.\nRestore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data."
+        );
+        assert_ne!(
+            error.message,
+            "The task database exists, but its key is missing from your keychain."
+        );
+        assert_ne!(
+            error.recovery,
+            "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data."
+        );
+        let template_error = tally_core::DomainError::EmptyTitle;
+        let (diagnostic, notice) = template_failure_in(crate::i18n::Lang::PtBr, &template_error);
+        assert_eq!(
+            diagnostic,
+            "could not create today's template blocks: a task title is required"
+        );
+        assert_ne!(notice, diagnostic);
+    }
+
+    #[test]
+    fn database_path_failures_keep_english_recovery_in_diagnostics() {
+        let home = database_home_error(crate::i18n::Lang::PtBr);
+        assert_eq!(
+            home.diagnostic,
+            "Tally could not find your home folder.\nSet the HOME environment variable and relaunch Tally."
+        );
+        assert_ne!(
+            home.recovery,
+            "Set the HOME environment variable and relaunch Tally."
+        );
+
+        let io = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let directory =
+            database_directory_error(crate::i18n::Lang::PtBr, Path::new("/example"), &io);
+        assert!(
+            directory
+                .diagnostic
+                .starts_with("Tally could not create /example: ")
+        );
+        assert!(
+            directory.diagnostic.ends_with(
+                "\nCheck that your home folder is writable and has room for the database."
+            )
+        );
+        assert_ne!(
+            directory.recovery,
+            "Check that your home folder is writable and has room for the database."
+        );
+    }
 
     /// A clock a test can move while the controller holds a shared handle.
     #[derive(Debug, Clone)]
@@ -2006,7 +2239,7 @@ mod tests {
         let notice = materialise_day(&mut controller, &templates).unwrap_err();
 
         assert_eq!(controller.blocks(day).len(), 1);
-        assert!(notice.contains("template blocks"), "unexpected: {notice}");
+        assert_eq!(notice, tally_core::DomainError::BlocksOverlap);
     }
 
     #[test]
@@ -4083,21 +4316,21 @@ fn install_menu(cx: &mut App, live: bool) {
             KeyBinding::new("cmd-shift-z", Redo, None),
         ]);
         items.extend([
-            MenuItem::action("Undo", Undo),
-            MenuItem::action("Redo", Redo),
+            MenuItem::action(t("Undo"), Undo),
+            MenuItem::action(t("Redo"), Redo),
             MenuItem::separator(),
-            MenuItem::action("Show List", ShowList),
-            MenuItem::action("Show Day", ShowDay),
-            MenuItem::action("Show Calendar", ShowCalendar),
-            MenuItem::action("Show Focus", ShowFocus),
-            MenuItem::action("Show Overview", ShowOverview),
-            MenuItem::action("Show Waiting", ShowWaiting),
-            MenuItem::action("Capture…", Capture),
-            MenuItem::action("Back Up Vault", BackUpVault),
-            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+            MenuItem::action(t("Show List"), ShowList),
+            MenuItem::action(t("Show Day"), ShowDay),
+            MenuItem::action(t("Show Calendar"), ShowCalendar),
+            MenuItem::action(t("Show Focus"), ShowFocus),
+            MenuItem::action(t("Show Overview"), ShowOverview),
+            MenuItem::action(t("Show Waiting"), ShowWaiting),
+            MenuItem::action(t("Capture…"), Capture),
+            MenuItem::action(t("Back Up Vault"), BackUpVault),
+            MenuItem::action(t("Keyboard Shortcuts"), ShowShortcuts),
             MenuItem::separator(),
             MenuItem::submenu(Menu {
-                name: "Appearance".into(),
+                name: t("Appearance").into(),
                 items: vec![
                     MenuItem::action(ThemeMode::System.label(), ThemeSystem),
                     MenuItem::action(ThemeMode::Light.label(), ThemeLight),
@@ -4107,7 +4340,7 @@ fn install_menu(cx: &mut App, live: bool) {
             MenuItem::separator(),
         ]);
     }
-    items.push(MenuItem::action("Quit Tally", Quit));
+    items.push(MenuItem::action(t("Quit Tally"), Quit));
     cx.set_menus(vec![Menu {
         name: "Tally".into(),
         items,
@@ -4209,7 +4442,7 @@ pub(crate) fn run_startup_error(error: StartupError) {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Tally — startup problem".into()),
+                    title: Some(t("Tally — startup problem").into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -4247,7 +4480,7 @@ impl Render for StartupErrorView {
                     .font_family(crate::ui::theme::SERIF)
                     .text_size(px(28.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Tally could not start"),
+                    .child(t("Tally could not start")),
             )
             .child(div().text_lg().child(message))
             .child(div().text_sm().text_color(theme.muted).child(recovery))

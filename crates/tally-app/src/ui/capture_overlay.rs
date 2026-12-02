@@ -21,6 +21,7 @@ use tally_platform::{FrontmostApp, native_key_is_repeat};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::app::{Redo, TallyApp, Undo};
+use crate::i18n::t;
 use crate::ui::theme::Theme;
 /// Messages the overlay and the hotkey listener send to the window manager
 /// task in [`app`](crate::app).
@@ -444,18 +445,18 @@ impl Render for CaptureOverlayView {
                         div()
                             .text_size(px(10.0))
                             .text_color(theme.muted)
-                            .child("CAPTURE"),
+                            .child(t("CAPTURE")),
                     )
                     .child(
                         div()
                             .text_size(px(10.0))
                             .text_color(theme.faint)
-                            .child("↵ add · esc cancel"),
+                            .child(t("↵ add · esc cancel")),
                     ),
             )
             .child(CaptureField {
                 view: cx.entity(),
-                placeholder: "What needs doing?".into(),
+                placeholder: t("What needs doing?").into(),
                 theme,
             });
 

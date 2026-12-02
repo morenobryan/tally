@@ -5942,6 +5942,7 @@ dependencies = [
  "global-hotkey",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "security-framework 2.11.1",
  "tally-store",
 ]

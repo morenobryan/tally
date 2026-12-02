@@ -82,6 +82,13 @@ A debug build works too, but use the release binary for
 On first launch Tally creates its database and a random 256-bit key. It opens a
 single task-list window and registers the capture hotkey.
 
+## Language
+
+Tally follows the first preferred macOS language at launch: Portuguese uses
+Brazilian Portuguese, and other languages use English. Relaunch Tally after
+changing the preference. Capture syntax remains English, including `~tomorrow`;
+the date fields also accept English date words and `YYYY-MM-DD`.
+
 ## Design and appearance
 
 Tally uses one visual system, **Paper & Ink**: a warm paper canvas, ink serif

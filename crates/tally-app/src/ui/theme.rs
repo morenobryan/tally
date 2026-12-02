@@ -7,6 +7,8 @@
 
 use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px, rgb};
 
+use crate::i18n::t;
+
 /// The serif used for titles: a warm old-style face bundled with macOS.
 pub(crate) const SERIF: &str = "Iowan Old Style";
 /// The bundled sans used for every piece of content.
@@ -154,11 +156,11 @@ impl ThemeMode {
     }
 
     /// The menu label for this mode.
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::System => "Follow System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => t("Follow System"),
+            Self::Light => t("Light"),
+            Self::Dark => t("Dark"),
         }
     }
 
@@ -221,7 +223,7 @@ pub(crate) fn meta(theme: Theme, text: impl Into<SharedString>) -> impl IntoElem
 
 /// Formats a date compactly: `30 Nov`.
 pub(crate) fn short_date(date: tally_core::LocalDate) -> String {
-    date.strftime("%-d %b").to_string()
+    crate::i18n::short_date(crate::i18n::lang(), date)
 }
 
 /// Parses a stored `#RRGGBB` colour.
@@ -235,7 +237,7 @@ pub(crate) fn parse_hex(value: &str) -> Option<Rgba> {
 
 /// Formats a date the way the interface speaks it: `Monday, 1 December`.
 pub(crate) fn long_date(date: tally_core::LocalDate) -> String {
-    date.strftime("%A, %-d %B").to_string()
+    crate::i18n::long_date(crate::i18n::lang(), date)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use gpui::{
 };
 use tally_core::{Controller, Folder, IconTarget, Project, ProjectId, TaskSink};
 
+use crate::i18n::{t, tf};
 use crate::ui::controls::{primary_button, quiet_button};
 use crate::ui::icons;
 use crate::ui::task_list::{ManagementEdit, TaskListView};
@@ -69,7 +70,7 @@ fn confirm_modal<S: TaskSink>(
         .projects()
         .into_iter()
         .find(|known| known.id == project)
-        .map_or_else(|| "this project".to_owned(), |known| known.name.clone());
+        .map_or_else(|| t("this project").to_owned(), |known| known.name.clone());
     let archive = entity.clone();
     let cancel = entity.clone();
     overlay()
@@ -85,10 +86,10 @@ fn confirm_modal<S: TaskSink>(
                 .border_color(theme.border)
                 .bg(theme.surface)
                 .text_color(theme.text)
-                .child(section_title(theme, format!("Archive {name}?")))
+                .child(section_title(theme, tf("Archive {}?", &[&name])))
                 .child(meta(
                     theme,
-                    "Its tasks stay visible under All. You cannot unarchive it.",
+                    t("Its tasks stay visible under All. You cannot unarchive it."),
                 ))
                 .child(
                     div()
@@ -96,13 +97,18 @@ fn confirm_modal<S: TaskSink>(
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
-                        .child(quiet_button(theme, "archive-cancel", "Cancel", move |cx| {
-                            cancel.update(cx, TaskListView::cancel_management);
-                        }))
+                        .child(quiet_button(
+                            theme,
+                            "archive-cancel",
+                            t("Cancel"),
+                            move |cx| {
+                                cancel.update(cx, TaskListView::cancel_management);
+                            },
+                        ))
                         .child(primary_button(
                             theme,
                             "archive-confirm",
-                            "Archive",
+                            t("Archive"),
                             move |cx| {
                                 archive.update(cx, TaskListView::confirm_management_archive);
                             },
@@ -129,22 +135,22 @@ fn tabs(theme: Theme, mode: ManagementMode, entity: &Entity<TaskListView>) -> im
     let mut row = div().flex().items_center().gap(px(14.0));
     for (index, (label, target, active)) in [
         (
-            "Folders",
+            t("Folders"),
             ManagementMode::Folders,
             matches!(mode, ManagementMode::Folders),
         ),
         (
-            "Projects",
+            t("Projects"),
             ManagementMode::Projects,
             matches!(mode, ManagementMode::Projects | ManagementMode::Sections),
         ),
         (
-            "Sections",
+            t("Sections"),
             ManagementMode::Sections,
             matches!(mode, ManagementMode::Sections),
         ),
         (
-            "People",
+            t("People"),
             ManagementMode::People,
             matches!(mode, ManagementMode::People),
         ),
@@ -196,12 +202,12 @@ fn folders_body<S: TaskSink>(
         .child(section_title(
             theme,
             if management.renaming.is_some() {
-                "Rename folder"
+                t("Rename folder")
             } else {
-                "Folders"
+                t("Folders")
             },
         ))
-        .child(input_row(theme, management, "New folder name"));
+        .child(input_row(theme, management, t("New folder name")));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -230,7 +236,7 @@ fn folders_body<S: TaskSink>(
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger)
-                        .child("Delete this folder? Its projects move to unfiled."),
+                        .child(t("Delete this folder? Its projects move to unfiled.")),
                 )
                 .child(
                     div()
@@ -241,7 +247,7 @@ fn folders_body<S: TaskSink>(
                         .child(quiet_button(
                             theme,
                             "folder-delete-cancel",
-                            "Cancel",
+                            t("Cancel"),
                             move |cx| {
                                 cancel.update(cx, |this, cx| {
                                     this.edit_management(cx, |panel| {
@@ -253,7 +259,7 @@ fn folders_body<S: TaskSink>(
                         .child(primary_button(
                             theme,
                             "folder-delete",
-                            "Delete",
+                            t("Delete"),
                             move |cx| {
                                 delete.update(cx, |this, cx| {
                                     this.edit_management(cx, |panel| panel.folder_confirm = None);
@@ -264,7 +270,7 @@ fn folders_body<S: TaskSink>(
                 ),
         );
     }
-    body.child(actions(theme, management, entity, "Create"))
+    body.child(actions(theme, management, entity, t("Create")))
         .into_any_element()
 }
 
@@ -276,7 +282,7 @@ fn folder_rows(theme: Theme, folders: &[Folder], entity: &Entity<TaskListView>) 
                 .py(px(8.0))
                 .text_size(px(12.0))
                 .text_color(theme.faint)
-                .child("No folders yet. Type a name above.")
+                .child(t("No folders yet. Type a name above."))
                 .into_any_element(),
         ];
     }
@@ -377,18 +383,18 @@ fn projects_body<S: TaskSink>(
         .child(section_title(
             theme,
             if management.renaming_project.is_some() {
-                "Rename project"
+                t("Rename project")
             } else {
-                "Projects"
+                t("Projects")
             },
         ))
         .child(input_row(
             theme,
             management,
             if management.renaming_project.is_some() {
-                "Project name"
+                t("Project name")
             } else {
-                "New project name"
+                t("New project name")
             },
         ));
     if let Some(message) = management.error.as_deref() {
@@ -413,7 +419,7 @@ fn projects_body<S: TaskSink>(
     if let Some(project) = management.folder_picker {
         body = body.child(folder_chooser(theme, controller, project, entity));
     }
-    body.child(actions(theme, management, entity, "Create"))
+    body.child(actions(theme, management, entity, t("Create")))
         .into_any_element()
 }
 
@@ -429,7 +435,7 @@ fn project_row(
     let folder = controller.project_folder(id);
     let folder_name = folder
         .and_then(|wanted| controller.folders().iter().find(|f| f.id == wanted))
-        .map_or_else(|| "No folder".to_owned(), |folder| folder.name.clone());
+        .map_or_else(|| t("No folder").to_owned(), |folder| folder.name.clone());
     let picker = entity.clone();
     let section = entity.clone();
     let rename_entity = entity.clone();
@@ -505,9 +511,9 @@ fn folder_chooser<S: TaskSink>(
         .p(px(8.0))
         .rounded(px(6.0))
         .bg(theme.background)
-        .child(label(theme, "File under"));
+        .child(label(theme, t("File under")));
     let none_entity = entity.clone();
-    list = list.child(chooser_row(theme, "No folder", 0, move |cx| {
+    list = list.child(chooser_row(theme, t("No folder"), 0, move |cx| {
         none_entity.update(cx, |this, cx| {
             this.edit_management(cx, ManagementViewModel::close_folder_picker);
             this.manage_edit(
@@ -565,7 +571,7 @@ fn sections_body<S: TaskSink>(
     entity: &Entity<TaskListView>,
 ) -> AnyElement {
     let mut body = div().flex().flex_col().gap(px(14.0));
-    body = body.child(section_title(theme, "Sections"));
+    body = body.child(section_title(theme, t("Sections")));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -602,7 +608,7 @@ fn sections_body<S: TaskSink>(
                     .child(row_action(
                         theme,
                         ("section-add", project_index),
-                        "+ Section",
+                        t("+ Section"),
                         move |cx| {
                             add.update(cx, |this, cx| this.open_section(project_id, cx));
                         },
@@ -648,11 +654,9 @@ fn people_body<S: TaskSink>(
     entity: &Entity<TaskListView>,
 ) -> AnyElement {
     let mut body = div().flex().flex_col().gap(px(12.0));
-    body = body.child(section_title(theme, "People")).child(input_row(
-        theme,
-        management,
-        "New person name",
-    ));
+    body = body
+        .child(section_title(theme, t("People")))
+        .child(input_row(theme, management, t("New person name")));
     if let Some(message) = management.error.as_deref() {
         body = body.child(error_banner(theme, message));
     }
@@ -683,7 +687,7 @@ fn people_body<S: TaskSink>(
             .overflow_y_scroll()
             .children(rows),
     )
-    .child(actions(theme, management, entity, "Create"))
+    .child(actions(theme, management, entity, t("Create")))
     .into_any_element()
 }
 
@@ -732,9 +736,9 @@ fn actions(
                 .text_size(px(11.0))
                 .text_color(theme.faint)
                 .child(if renaming {
-                    "↵ rename · esc cancel".to_owned()
+                    t("↵ rename · esc cancel").to_owned()
                 } else {
-                    "↵ create · esc close".to_owned()
+                    t("↵ create · esc close").to_owned()
                 }),
         )
         .child(
@@ -745,7 +749,7 @@ fn actions(
                 .child(quiet_button(
                     theme,
                     "management-cancel",
-                    "Cancel",
+                    t("Cancel"),
                     move |cx| {
                         cancel.update(cx, TaskListView::cancel_management);
                     },
@@ -753,7 +757,7 @@ fn actions(
                 .child(primary_button(
                     theme,
                     "management-create",
-                    if renaming { "Rename" } else { label },
+                    if renaming { t("Rename") } else { label },
                     move |cx| submit.update(cx, TaskListView::submit_management),
                 )),
         )
@@ -810,23 +814,28 @@ fn icon_picker_modal(
                 .p(px(12.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No icons match."),
+                .child(t("No icons match.")),
         );
     }
 
     let mut chips = div().flex().flex_wrap().items_center().gap(px(4.0));
     let all_entity = entity.clone();
-    chips = chips.child(chip(theme, "All", picker.category.is_none(), move |cx| {
-        all_entity.update(cx, |this, cx| {
-            this.edit_management(cx, |panel| panel.set_icon_category(None));
-        });
-    }));
+    chips = chips.child(chip(
+        theme,
+        t("All"),
+        picker.category.is_none(),
+        move |cx| {
+            all_entity.update(cx, |this, cx| {
+                this.edit_management(cx, |panel| panel.set_icon_category(None));
+            });
+        },
+    ));
     for category in icons::categories().iter().take(14) {
         let name = *category;
         let entity = entity.clone();
         chips = chips.child(chip(
             theme,
-            name,
+            category_caption_in(crate::i18n::lang(), name),
             picker.category.as_deref() == Some(name),
             move |cx| {
                 entity.update(cx, |this, cx| {
@@ -860,9 +869,9 @@ fn icon_picker_modal(
                         div()
                             .font_family(SERIF)
                             .text_size(px(22.0))
-                            .child("Choose an icon"),
+                            .child(t("Choose an icon")),
                     )
-                    .child(meta(theme, format!("{} icons", icons::all().len()))),
+                    .child(meta(theme, tf("{} icons", &[&icons::all().len()]))),
             )
             .child(
                 div()
@@ -885,12 +894,12 @@ fn icon_picker_modal(
                                 theme.text
                             })
                             .child(if picker.query.is_empty() {
-                                "Search icons…".to_owned()
+                                t("Search icons…").to_owned()
                             } else {
                                 format!("{}▌", picker.query)
                             }),
                     )
-                    .child(quiet_button(theme, "icon-clear", "No icon", move |cx| {
+                    .child(quiet_button(theme, "icon-clear", t("No icon"), move |cx| {
                         let entity = clear_entity.clone();
                         entity.update(cx, |this, cx| {
                             if let Some(target) = this.icon_target(cx) {
@@ -922,15 +931,35 @@ fn icon_picker_modal(
                         div()
                             .text_size(px(11.0))
                             .text_color(theme.faint)
-                            .child("type to filter · arrows move · ↵ assign · esc close"),
+                            .child(t("type to filter · arrows move · ↵ assign · esc close")),
                     )
-                    .child(quiet_button(theme, "icon-close", "Close", move |cx| {
+                    .child(quiet_button(theme, "icon-close", t("Close"), move |cx| {
                         close_entity.update(cx, |this, cx| {
                             this.edit_management(cx, ManagementViewModel::close_icon_picker);
                         });
                     })),
             ),
     )
+}
+
+fn category_caption_in(language: crate::i18n::Lang, category: &'static str) -> &'static str {
+    match category {
+        "Animals" => crate::i18n::t_in(language, "Animals"),
+        "Arrows" => crate::i18n::t_in(language, "Arrows"),
+        "Badges" => crate::i18n::t_in(language, "Badges"),
+        "Brand" => crate::i18n::t_in(language, "Brand"),
+        "Buildings" => crate::i18n::t_in(language, "Buildings"),
+        "Charts" => crate::i18n::t_in(language, "Charts"),
+        "Communication" => crate::i18n::t_in(language, "Communication"),
+        "Computers" => crate::i18n::t_in(language, "Computers"),
+        "Currencies" => crate::i18n::t_in(language, "Currencies"),
+        "Database" => crate::i18n::t_in(language, "Database"),
+        "Design" => crate::i18n::t_in(language, "Design"),
+        "Development" => crate::i18n::t_in(language, "Development"),
+        "Devices" => crate::i18n::t_in(language, "Devices"),
+        "Document" => crate::i18n::t_in(language, "Document"),
+        _ => category,
+    }
 }
 
 /// Assigns `icon` and remembers it in the recents row.
@@ -1063,4 +1092,24 @@ fn error_banner(theme: Theme, message: &str) -> impl IntoElement {
         .bg(theme.danger_background)
         .text_color(theme.danger)
         .child(message.to_owned())
+}
+
+#[cfg(test)]
+mod category_tests {
+    use crate::i18n::Lang;
+    #[test]
+    fn picker_categories_have_translated_captions_and_original_filter_keys() {
+        use crate::ui::icons;
+        for &category in icons::categories().iter().take(14) {
+            assert_ne!(
+                super::category_caption_in(Lang::PtBr, category),
+                category,
+                "{category}"
+            );
+            assert_eq!(super::category_caption_in(Lang::En, category), category);
+            let results = icons::search("", Some(category), 5);
+            assert!(!results.is_empty(), "{category}");
+            assert!(results.iter().all(|icon| icon.category == category));
+        }
+    }
 }

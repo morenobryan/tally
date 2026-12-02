@@ -19,6 +19,7 @@ use tally_core::{
 };
 
 use crate::details::DetailsDraft;
+use crate::i18n::{t, tf};
 use crate::markdown::{parse_notes, parse_title};
 use crate::ui::controls::{primary_button, quiet_button};
 use crate::ui::markdown::{TextLook, notes_view, styled_inline};
@@ -273,7 +274,7 @@ impl DetailsEditor {
     /// Opens the section picker, or reports that a project is needed first.
     pub(crate) fn open_section_picker(&mut self) -> Result<(), &'static str> {
         if self.project.is_none() {
-            return Err("pick a project first");
+            return Err(t("pick a project first"));
         }
         self.open_picker(Picker::section());
         Ok(())
@@ -285,7 +286,7 @@ impl DetailsEditor {
         controller: &Controller<S>,
     ) -> Result<(), &'static str> {
         if controller.persons().is_empty() {
-            return Err("add someone in People");
+            return Err(t("add someone in People"));
         }
         self.open_picker(Picker::person());
         Ok(())
@@ -504,13 +505,13 @@ pub(crate) fn details_modal<S: TaskSink>(
             .border_color(theme.border)
             .bg(theme.surface)
             .text_color(theme.text)
-            .child(section_title(theme, "Task details"))
-            .child(label(theme, "Title"))
+            .child(section_title(theme, t("Task details")))
+            .child(label(theme, t("Title")))
             .child(if title_active {
                 field_box(theme, true)
                     .child(TextField {
                         view: entity.clone(),
-                        placeholder: "Task title".into(),
+                        placeholder: t("Task title").into(),
                         theme,
                         state: TaskListView::details_title_state,
                         active: true,
@@ -530,7 +531,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                     .child(if spans.is_empty() {
                         div()
                             .text_color(theme.muted)
-                            .child("Task title")
+                            .child(t("Task title"))
                             .into_any_element()
                     } else {
                         div()
@@ -540,12 +541,12 @@ pub(crate) fn details_modal<S: TaskSink>(
                     })
                     .into_any_element()
             })
-            .child(label(theme, "Notes"))
+            .child(label(theme, t("Notes")))
             .child(if notes_active {
                 field_box(theme, true)
                     .child(TextArea {
                         view: entity.clone(),
-                        placeholder: "Notes".into(),
+                        placeholder: t("Notes").into(),
                         theme,
                         state: TaskListView::details_notes_state,
                         active: true,
@@ -573,7 +574,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .child(if text.trim().is_empty() {
                                 div()
                                     .text_color(theme.muted)
-                                    .child("Notes")
+                                    .child(t("Notes"))
                                     .into_any_element()
                             } else {
                                 notes_view("details-notes", &parse_notes(text), theme)
@@ -592,10 +593,10 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .flex_col()
                             .flex_1()
                             .gap(px(6.0))
-                            .child(label(theme, "Due"))
+                            .child(label(theme, t("Due")))
                             .child(field_box(theme, due_active).child(TextField {
                                 view: entity.clone(),
-                                placeholder: "due…".into(),
+                                placeholder: t("due…").into(),
                                 theme,
                                 state: TaskListView::details_due_state,
                                 active: due_active,
@@ -607,17 +608,17 @@ pub(crate) fn details_modal<S: TaskSink>(
                             .flex_col()
                             .flex_1()
                             .gap(px(6.0))
-                            .child(label(theme, "Deadline"))
+                            .child(label(theme, t("Deadline")))
                             .child(field_box(theme, deadline_active).child(TextField {
                                 view: entity.clone(),
-                                placeholder: "by…".into(),
+                                placeholder: t("by…").into(),
                                 theme,
                                 state: TaskListView::details_deadline_state,
                                 active: deadline_active,
                             })),
                     ),
             )
-            .child(label(theme, "Project"))
+            .child(label(theme, t("Project")))
             .child(metadata_button(
                 theme,
                 "details-project",
@@ -626,7 +627,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                     project_entity.update(cx, TaskListView::open_details_project_picker);
                 },
             ))
-            .child(label(theme, "Section"))
+            .child(label(theme, t("Section")))
             .child(metadata_button(
                 theme,
                 "details-section",
@@ -635,9 +636,9 @@ pub(crate) fn details_modal<S: TaskSink>(
                     section_entity.update(cx, TaskListView::open_details_section_picker);
                 },
             ))
-            .child(label(theme, "Person"))
+            .child(label(theme, t("Person")))
             .child(person_control(theme, editor, controller, entity))
-            .child(label(theme, "Priority"))
+            .child(label(theme, t("Priority")))
             .child(priority_chips(theme, editor, entity))
             .when_some(editor.picker(), |this, picker| {
                 this.child(picker_panel(theme, editor, picker, controller, entity))
@@ -651,12 +652,22 @@ pub(crate) fn details_modal<S: TaskSink>(
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(quiet_button(theme, "details-cancel", "Cancel", move |cx| {
-                        cancel.update(cx, TaskListView::close_details);
-                    }))
-                    .child(primary_button(theme, "details-save", "Save", move |cx| {
-                        save.update(cx, TaskListView::save_details);
-                    })),
+                    .child(quiet_button(
+                        theme,
+                        "details-cancel",
+                        t("Cancel"),
+                        move |cx| {
+                            cancel.update(cx, TaskListView::close_details);
+                        },
+                    ))
+                    .child(primary_button(
+                        theme,
+                        "details-save",
+                        t("Save"),
+                        move |cx| {
+                            save.update(cx, TaskListView::save_details);
+                        },
+                    )),
             ),
     )
 }
@@ -699,7 +710,10 @@ fn project_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>
     editor
         .project
         .and_then(|id| controller.projects().into_iter().find(|p| p.id == id))
-        .map_or_else(|| "No project".to_owned(), |project| project.name.clone())
+        .map_or_else(
+            || t("No project").to_owned(),
+            |project| project.name.clone(),
+        )
 }
 
 /// The current section name, or `No section`.
@@ -707,7 +721,10 @@ fn section_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>
     editor
         .section
         .and_then(|id| controller.sections().into_iter().find(|s| s.id == id))
-        .map_or_else(|| "No section".to_owned(), |section| section.name.clone())
+        .map_or_else(
+            || t("No section").to_owned(),
+            |section| section.name.clone(),
+        )
 }
 
 /// The Person control: a button for Inbox/Active, read-only for the rest.
@@ -728,7 +745,7 @@ fn person_control<S: TaskSink>(
             metadata_button(
                 theme,
                 "details-person",
-                assignee.unwrap_or_else(|| "Delegate…".to_owned()),
+                assignee.unwrap_or_else(|| t("Delegate…").to_owned()),
                 move |cx| {
                     entity.update(cx, TaskListView::open_details_person_picker);
                 },
@@ -806,45 +823,41 @@ fn picker_panel<S: TaskSink>(
 ) -> impl IntoElement {
     let selected = picker.selected();
 
-    let (kind, labels): (&str, Vec<String>) = match picker {
+    let labels: Vec<String> = match picker {
         Picker::Project { .. } => {
-            let mut labels = vec!["No project".to_owned()];
+            let mut labels = vec![t("No project").to_owned()];
             labels.extend(
                 editor
                     .project_matches(controller)
                     .into_iter()
                     .map(|project| project.name.clone()),
             );
-            ("Project", labels)
+            labels
         }
         Picker::Section { .. } => {
-            let mut labels = vec!["No section".to_owned()];
+            let mut labels = vec![t("No section").to_owned()];
             labels.extend(
                 editor
                     .section_matches(controller)
                     .into_iter()
                     .map(|section| section.name.clone()),
             );
-            ("Section", labels)
+            labels
         }
-        Picker::Person { .. } => (
-            "Person",
-            editor
-                .person_matches(controller)
-                .into_iter()
-                .map(|person| person.name.clone())
-                .collect(),
-        ),
+        Picker::Person { .. } => editor
+            .person_matches(controller)
+            .into_iter()
+            .map(|person| person.name.clone())
+            .collect(),
     };
 
     let title = match picker {
         Picker::Person { .. } => {
             let chase_on = default_chase_date(controller.today());
-            format!("Person: {} · chase {chase_on}", picker.query())
+            tf("Person: {} · chase {}", &[&picker.query(), &chase_on])
         }
-        Picker::Project { .. } | Picker::Section { .. } => {
-            format!("{kind}: {}", picker.query())
-        }
+        Picker::Project { .. } => tf("Project: {}", &[&picker.query()]),
+        Picker::Section { .. } => tf("Section: {}", &[&picker.query()]),
     };
 
     let window_start = selected
@@ -866,7 +879,7 @@ fn picker_panel<S: TaskSink>(
                 .py(px(6.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No matches.")
+                .child(t("No matches."))
                 .into_any_element(),
         );
     }
