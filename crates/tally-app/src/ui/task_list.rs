@@ -23,7 +23,7 @@ use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::drag::{DraggedTask, DropTarget, drop_command};
 use crate::ui::day::day_screen;
 use crate::ui::details::{DetailsAction, DetailsEditor, DetailsField, details_modal};
-use crate::ui::drag_preview::DragPreview;
+use crate::ui::drag_preview::draggable_task;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
@@ -2429,7 +2429,7 @@ fn row_element(
     } else {
         theme.text
     };
-    div()
+    let base = div()
         .id(("task-row", index))
         .flex()
         .items_center()
@@ -2449,19 +2449,8 @@ fn row_element(
                 window.focus(&this.focus);
                 cx.notify();
             });
-        })
-        .on_drag(
-            DraggedTask {
-                id,
-                title_spans: row.title_spans.clone(),
-            },
-            move |dragged, _offset, _window, cx| {
-                cx.new(|_| DragPreview {
-                    title_spans: dragged.title_spans.clone(),
-                    theme,
-                })
-            },
-        )
+        });
+    draggable_task(base, id, &row.title_spans, theme)
         .on_mouse_down(
             MouseButton::Right,
             move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {

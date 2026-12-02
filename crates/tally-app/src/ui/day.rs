@@ -4,6 +4,7 @@
 //! timeline. Rendering walks that cache; it never scans the controller or
 //! clones a task during a frame.
 
+use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::SwapPreview;
@@ -185,53 +186,57 @@ fn block_card(
 }
 
 fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> impl IntoElement {
-    let mut row = div()
-        .id(("day-item", index))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .py(px(4.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .when(selected, |this| this.bg(theme.hover))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .w(px(2.0))
-                        .h(px(14.0))
-                        .rounded_full()
-                        .when(item.proposed, |this| this.bg(theme.accent))
-                        .when(!item.proposed, |this| this.bg(theme.faint))
-                        .when(selected, |this| this.bg(theme.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .child(styled_inline(
-                            &item.title_spans,
-                            TextLook::title(theme, theme.text),
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.muted)
-                        .child(format!("{} min", item.minutes)),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(theme.faint)
-                        .child(if item.proposed { "proposed" } else { "planned" }),
-                ),
-        );
+    let mut row = draggable_task(
+        div().id(("day-item", index)),
+        item.task_id,
+        &item.title_spans,
+        theme,
+    )
+    .flex()
+    .flex_col()
+    .gap(px(2.0))
+    .py(px(4.0))
+    .px(px(8.0))
+    .rounded(px(5.0))
+    .when(selected, |this| this.bg(theme.hover))
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w(px(2.0))
+                    .h(px(14.0))
+                    .rounded_full()
+                    .when(item.proposed, |this| this.bg(theme.accent))
+                    .when(!item.proposed, |this| this.bg(theme.faint))
+                    .when(selected, |this| this.bg(theme.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .child(styled_inline(
+                        &item.title_spans,
+                        TextLook::title(theme, theme.text),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.muted)
+                    .child(format!("{} min", item.minutes)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.faint)
+                    .child(if item.proposed { "proposed" } else { "planned" }),
+            ),
+    );
     if !item.explanation.is_empty() {
         row = row.child(
             div()
@@ -290,44 +295,48 @@ fn unplanned_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
 }
 
 fn unplanned_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElement {
-    div()
-        .id(("day-unplanned-row", index))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(18.0))
-        .py(px(10.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .child(styled_inline(
-                            &item.title_spans,
-                            TextLook::title(theme, theme.text),
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.muted)
-                        .child(format!("{} min", item.minutes)),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.muted)
-                .child(item.explanation.clone()),
-        )
+    draggable_task(
+        div().id(("day-unplanned-row", index)),
+        item.task_id,
+        &item.title_spans,
+        theme,
+    )
+    .flex()
+    .flex_col()
+    .gap(px(2.0))
+    .px(px(18.0))
+    .py(px(10.0))
+    .border_b_1()
+    .border_color(theme.border)
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .child(styled_inline(
+                        &item.title_spans,
+                        TextLook::title(theme, theme.text),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.muted)
+                    .child(format!("{} min", item.minutes)),
+            ),
+    )
+    .child(
+        div()
+            .text_size(px(11.0))
+            .text_color(theme.muted)
+            .child(item.explanation.clone()),
+    )
 }
 
 fn held_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
@@ -413,7 +422,7 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
                 .text_color(theme.muted)
                 .child(cost),
         );
-    for row in &day.held_preview_rows {
+    for (index, row) in day.held_preview_rows.iter().enumerate() {
         let next = row
             .next_fit
             .and_then(|id| {
@@ -425,20 +434,25 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
             })
             .unwrap_or_else(|| "no fit".to_owned());
         panel = panel.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(div().text_size(px(12.5)).truncate().child(styled_inline(
-                    &row.title_spans,
-                    TextLook::title(theme, theme.text),
-                )))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.muted)
-                        .child(format!("{} min → {next}", row.minutes)),
-                ),
+            draggable_task(
+                div().id(("day-held-preview", index)),
+                row.task_id,
+                &row.title_spans,
+                theme,
+            )
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(div().text_size(px(12.5)).truncate().child(styled_inline(
+                &row.title_spans,
+                TextLook::title(theme, theme.text),
+            )))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.muted)
+                    .child(format!("{} min → {next}", row.minutes)),
+            ),
         );
     }
     panel.child(
@@ -450,48 +464,52 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
 }
 
 fn held_row(theme: Theme, row: &HeldRow, index: usize, selected: bool) -> impl IntoElement {
-    div()
-        .id(("day-held-row", index))
-        .mx(px(14.0))
-        .mb(px(8.0))
-        .p(px(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
-        .when(selected, |this| this.bg(theme.selected))
-        .when(!selected, |this| this.bg(theme.surface))
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .child(styled_inline(
-                            &row.title_spans,
-                            TextLook::title(theme, theme.text),
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme.muted)
-                        .child(row.action_label),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.muted)
-                .child(row.detail_label.clone()),
-        )
+    draggable_task(
+        div().id(("day-held-row", index)),
+        row.task_id,
+        &row.title_spans,
+        theme,
+    )
+    .mx(px(14.0))
+    .mb(px(8.0))
+    .p(px(12.0))
+    .rounded(px(8.0))
+    .border_1()
+    .border_color(if selected { theme.accent } else { theme.border })
+    .when(selected, |this| this.bg(theme.selected))
+    .when(!selected, |this| this.bg(theme.surface))
+    .flex()
+    .flex_col()
+    .gap(px(3.0))
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .child(styled_inline(
+                        &row.title_spans,
+                        TextLook::title(theme, theme.text),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.muted)
+                    .child(row.action_label),
+            ),
+    )
+    .child(
+        div()
+            .text_size(px(11.0))
+            .text_color(theme.muted)
+            .child(row.detail_label.clone()),
+    )
 }
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
