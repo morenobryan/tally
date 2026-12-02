@@ -3,6 +3,7 @@
 //! Rows and headers come from [`WaitingViewModel`]'s refresh cache; rendering
 //! never scans the controller.
 
+use crate::i18n::{t, tf};
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
@@ -34,12 +35,12 @@ pub(crate) fn waiting_screen(
                     .flex_col()
                     .flex_1()
                     .gap(px(4.0))
-                    .child(label(theme, "Delegated"))
-                    .child(screen_title(theme, "Waiting")),
+                    .child(label(theme, t("Delegated")))
+                    .child(screen_title(theme, t("Waiting"))),
             )
             .child(meta(
                 theme,
-                format!("{} waiting · {due} due", waiting.rows.len()),
+                tf("{} waiting · {} due", &[&waiting.rows.len(), &due]),
             )),
     );
     let mut list = div()
@@ -57,7 +58,7 @@ pub(crate) fn waiting_screen(
                 .py(px(24.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No waiting work."),
+                .child(t("No waiting work.")),
         );
     } else {
         let mut previous_person: Option<&str> = None;
@@ -108,7 +109,7 @@ fn person_header(theme: Theme, person: &str, count: u32) -> impl IntoElement {
             div()
                 .text_size(px(10.5))
                 .text_color(theme.faint)
-                .child(format!("{count} waiting")),
+                .child(tf("{} waiting", &[&count])),
         )
 }
 
@@ -121,11 +122,11 @@ fn waiting_row(
     selected: bool,
 ) -> impl IntoElement {
     let (chase, chase_color) = row.chase_on.map_or_else(
-        || ("no chase date".to_owned(), theme.muted),
+        || (t("no chase date").to_owned(), theme.muted),
         |chase_on| match chase_on.cmp(&today) {
-            std::cmp::Ordering::Less => (format!("chase {chase_on} · overdue"), theme.danger),
-            std::cmp::Ordering::Equal => ("chase today".to_owned(), theme.text),
-            std::cmp::Ordering::Greater => (format!("chase {chase_on}"), theme.muted),
+            std::cmp::Ordering::Less => (tf("chase {} · overdue", &[&chase_on]), theme.danger),
+            std::cmp::Ordering::Equal => (t("chase today").to_owned(), theme.text),
+            std::cmp::Ordering::Greater => (tf("chase {}", &[&chase_on]), theme.muted),
         },
     );
     draggable_task(
@@ -173,7 +174,7 @@ fn waiting_row(
             .w(px(90.0))
             .text_size(px(11.0))
             .text_color(theme.muted)
-            .child(format!("{}d waiting", row.days_waiting)),
+            .child(tf("{}d waiting", &[&row.days_waiting])),
     )
     .child(
         div()

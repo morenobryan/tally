@@ -4,6 +4,7 @@
 //! timeline. Rendering walks that cache; it never scans the controller or
 //! clones a task during a frame.
 
+use crate::i18n::{t, tf};
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -48,11 +49,7 @@ pub(crate) fn day_screen(
 }
 
 fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
-    let held = match day.held_count {
-        0 => "Held 0".to_owned(),
-        1 => "Held 1".to_owned(),
-        count => format!("Held {count}"),
-    };
+    let held = tf("Held {}", &[&day.held_count]);
     div()
         .flex()
         .items_end()
@@ -67,7 +64,7 @@ fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .flex_col()
                 .gap(px(4.0))
                 .child(label(theme, long_date(day.date)))
-                .child(screen_title(theme, "Day")),
+                .child(screen_title(theme, t("Day"))),
         )
         .child(
             div()
@@ -95,7 +92,7 @@ fn header(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                         })
                         .child(held),
                 )
-                .child(meta(theme, format!("WIP {} / {}", day.wip.0, day.wip.1))),
+                .child(meta(theme, tf("WIP {} / {}", &[&day.wip.0, &day.wip.1]))),
         )
 }
 
@@ -117,7 +114,7 @@ fn timeline(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .p(px(20.0))
                 .text_size(px(12.5))
                 .text_color(theme.muted)
-                .child("No blocks today. Press n to add the afternoon block."),
+                .child(t("No blocks today. Press n to add the afternoon block.")),
         );
     } else {
         let selected = day.selected_block;
@@ -173,7 +170,7 @@ fn block_card(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("Nothing planned or proposed."),
+                .child(t("Nothing planned or proposed.")),
         );
     } else {
         for (item_index, item) in block.items.iter().enumerate() {
@@ -234,7 +231,11 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> im
                 div()
                     .text_size(px(10.0))
                     .text_color(theme.faint)
-                    .child(if item.proposed { "proposed" } else { "planned" }),
+                    .child(if item.proposed {
+                        t("proposed")
+                    } else {
+                        t("planned")
+                    }),
             ),
     );
     if !item.explanation.is_empty() {
@@ -269,7 +270,7 @@ fn unplanned_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .px(px(18.0))
                 .pt(px(18.0))
                 .pb(px(12.0))
-                .child(label(theme, "Not planned"))
+                .child(label(theme, t("Not planned")))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -284,7 +285,7 @@ fn unplanned_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .pb(px(12.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("Every candidate fits today."),
+                .child(t("Every candidate fits today.")),
         );
     } else {
         for (index, item) in day.timeline.unplanned.iter().enumerate() {
@@ -359,7 +360,7 @@ fn held_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .px(px(18.0))
                 .pt(px(18.0))
                 .pb(px(12.0))
-                .child(label(theme, "Held"))
+                .child(label(theme, t("Held")))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -373,7 +374,7 @@ fn held_column(theme: Theme, day: &DayViewModel) -> impl IntoElement {
                 .px(px(18.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("Nothing held. Urgent arrivals wait here."),
+                .child(t("Nothing held. Urgent arrivals wait here.")),
         );
     } else {
         for (index, row) in day.held.iter().enumerate() {
@@ -397,11 +398,14 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
         .blocks
         .iter()
         .find(|block| block.id == preview.block_id)
-        .map_or_else(|| "an open block".to_owned(), |block| block.label.clone());
+        .map_or_else(
+            || t("an open block").to_owned(),
+            |block| block.label.clone(),
+        );
     let cost = if preview.freed_min > 0 {
-        format!("Frees {} min", preview.freed_min)
+        tf("Frees {} min", &[&preview.freed_min])
     } else {
-        "fits without displacing".to_owned()
+        t("fits without displacing").to_owned()
     };
     let mut panel = div()
         .mx(px(14.0))
@@ -415,7 +419,7 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(section_title(theme, format!("Swap into {target}")))
+        .child(section_title(theme, tf("Swap into {}", &[&target])))
         .child(
             div()
                 .text_size(px(11.5))
@@ -432,7 +436,7 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
                     .find(|block| block.id == id)
                     .map(|block| block.label.clone())
             })
-            .unwrap_or_else(|| "no fit".to_owned());
+            .unwrap_or_else(|| t("no fit").to_owned());
         panel = panel.child(
             draggable_task(
                 div().id(("day-held-preview", index)),
@@ -459,7 +463,7 @@ fn held_preview_box(theme: Theme, day: &DayViewModel, preview: &SwapPreview) -> 
         div()
             .text_size(px(10.5))
             .text_color(theme.muted)
-            .child("s confirm swap · esc cancel"),
+            .child(t("s confirm swap · esc cancel")),
     )
 }
 

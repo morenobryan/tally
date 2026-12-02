@@ -4,6 +4,7 @@
 
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 
+use crate::i18n::{t, tf};
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title};
 use crate::view_model::{OVERVIEW_FOOTER_HINTS, OverviewViewModel, ProjectRow};
 
@@ -31,12 +32,12 @@ pub(crate) fn overview_screen(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(label(theme, "All projects"))
-                        .child(screen_title(theme, "Overview")),
+                        .child(label(theme, t("All projects")))
+                        .child(screen_title(theme, t("Overview"))),
                 )
                 .child(meta(
                     theme,
-                    format!("WIP {} / {}", overview.wip.0, overview.wip.1),
+                    tf("WIP {} / {}", &[&overview.wip.0, &overview.wip.1]),
                 )),
         )
         .child(summary(theme, overview));
@@ -57,7 +58,7 @@ pub(crate) fn overview_screen(
                 .py(px(24.0))
                 .text_size(px(12.0))
                 .text_color(theme.muted)
-                .child("No active projects."),
+                .child(t("No active projects.")),
         );
     } else {
         for (index, row) in overview.rows.iter().enumerate() {
@@ -99,12 +100,14 @@ fn summary(theme: Theme, overview: &OverviewViewModel) -> impl IntoElement {
                 .flex()
                 .items_baseline()
                 .gap(px(8.0))
-                .child(label(theme, "This week"))
-                .child(div().text_color(theme.text).child(format!(
+                .child(label(theme, t("This week")))
+                .child(div().text_color(theme.text).child(tf(
                     "{} min committed · {} min flexible · {} blocks",
-                    overview.week.committed_min,
-                    overview.week.flexible_min,
-                    overview.week.block_count
+                    &[
+                        &overview.week.committed_min,
+                        &overview.week.flexible_min,
+                        &overview.week.block_count,
+                    ],
                 ))),
         )
         .child(
@@ -112,7 +115,7 @@ fn summary(theme: Theme, overview: &OverviewViewModel) -> impl IntoElement {
                 .flex()
                 .items_baseline()
                 .gap(px(8.0))
-                .child(label(theme, "Unscheduled"))
+                .child(label(theme, t("Unscheduled")))
                 .child(
                     div()
                         .text_color(theme.text)
@@ -131,10 +134,10 @@ fn table_header(theme: Theme) -> impl IntoElement {
         .border_color(theme.border)
         .text_size(px(9.5))
         .text_color(theme.faint)
-        .child(div().flex_1().child("PROJECT"))
-        .child(div().w(px(56.0)).child("OPEN"))
-        .child(div().w(px(64.0)).child("OVERDUE"))
-        .child(div().w(px(64.0)).child("WAITING"))
+        .child(div().flex_1().child(t("Project").to_uppercase()))
+        .child(div().w(px(56.0)).child(t("Open").to_uppercase()))
+        .child(div().w(px(64.0)).child(t("Overdue").to_uppercase()))
+        .child(div().w(px(64.0)).child(t("Waiting").to_uppercase()))
 }
 
 fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> impl IntoElement {

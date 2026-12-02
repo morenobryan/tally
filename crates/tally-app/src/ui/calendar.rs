@@ -6,9 +6,9 @@
 
 use gpui::{IntoElement, ParentElement, Rgba, Styled, div, prelude::*, px};
 use jiff::ToSpan as _;
-use jiff::civil::Weekday;
-use tally_core::{BlockKind, LocalDate};
+use tally_core::BlockKind;
 
+use crate::i18n::{lang, month_day_short, t, weekday_short};
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, short_date};
 use crate::view_model::{CALENDAR_FOOTER_HINTS, CalendarDay, CalendarViewModel};
 
@@ -34,9 +34,9 @@ pub(crate) fn calendar_screen(theme: Theme, calendar: &CalendarViewModel) -> imp
                         theme,
                         format!("{} – {}", short_date(calendar.week_start), short_date(last)),
                     ))
-                    .child(screen_title(theme, "Calendar")),
+                    .child(screen_title(theme, t("Calendar"))),
             )
-            .child(meta(theme, "read-only · move blocks in Day")),
+            .child(meta(theme, t("read-only · move blocks in Day"))),
     );
     let mut week = div()
         .flex()
@@ -105,7 +105,7 @@ fn day_column(
                             div()
                                 .text_size(px(9.5))
                                 .text_color(theme.muted)
-                                .child(weekday_label(day.date).to_uppercase()),
+                                .child(weekday_short(lang(), day.date.weekday()).to_uppercase()),
                         )
                         .when(day.is_today, |this| {
                             this.child(div().size(px(5.0)).rounded_full().bg(theme.accent))
@@ -120,11 +120,7 @@ fn day_column(
                         } else {
                             theme.muted
                         })
-                        .child(format!(
-                            "{} {}",
-                            month_label(day.date.month()),
-                            day.date.day()
-                        )),
+                        .child(month_day_short(lang(), day.date)),
                 ),
         );
     let mut bars = div()
@@ -142,7 +138,7 @@ fn day_column(
                 .px(px(4.0))
                 .text_size(px(11.0))
                 .text_color(theme.faint)
-                .child("No blocks"),
+                .child(t("No blocks")),
         );
     } else {
         for (bar_index, block) in day.blocks.iter().enumerate() {
@@ -207,35 +203,6 @@ fn block_bar(
                 .text_color(theme.muted)
                 .child(minutes(block.start_min)),
         )
-}
-
-fn weekday_label(date: LocalDate) -> &'static str {
-    match date.weekday() {
-        Weekday::Monday => "Mon",
-        Weekday::Tuesday => "Tue",
-        Weekday::Wednesday => "Wed",
-        Weekday::Thursday => "Thu",
-        Weekday::Friday => "Fri",
-        Weekday::Saturday => "Sat",
-        Weekday::Sunday => "Sun",
-    }
-}
-
-const fn month_label(month: i8) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
-    }
 }
 
 fn minutes(minute: u16) -> String {
