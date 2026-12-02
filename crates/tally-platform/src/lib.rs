@@ -14,6 +14,7 @@ pub mod frontmost;
 pub mod hotkey;
 mod keyboard;
 pub mod keychain;
+pub mod locale;
 pub mod paths;
 
 pub use frontmost::FrontmostApp;

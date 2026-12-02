@@ -221,7 +221,7 @@ pub(crate) fn meta(theme: Theme, text: impl Into<SharedString>) -> impl IntoElem
 
 /// Formats a date compactly: `30 Nov`.
 pub(crate) fn short_date(date: tally_core::LocalDate) -> String {
-    date.strftime("%-d %b").to_string()
+    crate::i18n::short_date(crate::i18n::lang(), date)
 }
 
 /// Parses a stored `#RRGGBB` colour.
@@ -235,7 +235,7 @@ pub(crate) fn parse_hex(value: &str) -> Option<Rgba> {
 
 /// Formats a date the way the interface speaks it: `Monday, 1 December`.
 pub(crate) fn long_date(date: tally_core::LocalDate) -> String {
-    date.strftime("%A, %-d %B").to_string()
+    crate::i18n::long_date(crate::i18n::lang(), date)
 }
 
 #[cfg(test)]

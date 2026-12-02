@@ -21,12 +21,18 @@
 mod app;
 mod details;
 mod drag;
+#[allow(
+    dead_code,
+    reason = "string conversion call sites arrive in the following pt-BR tasks; remove with the last one"
+)]
+mod i18n;
 mod markdown;
 mod startup;
 mod ui;
 mod view_model;
 
 fn main() {
+    i18n::init(tally_platform::locale::preferred_language());
     let started = std::time::Instant::now();
     match app::TallyApp::load(started) {
         Ok(tally) => app::run(tally),
