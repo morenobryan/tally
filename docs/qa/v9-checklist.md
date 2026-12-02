@@ -32,7 +32,9 @@ very long markdown title such as ``**bold** *italic* `code` ...`` (100+ characte
 
 ## Pointer behaviour
 14. List: a click selects. Day/Focus/Waiting: a click does nothing and doesn't start a drag.
-15. A short wiggle during a click does not start a drag.
+15. A click with no pointer movement selects the row and starts no drag. A
+    wiggle past about 2pt starts a drag, and releasing on the same row selects
+    it, with no project change and no notice.
 16. With a modal (task details, icon picker) or a menu open, no drag starts.
 
 ## Preview

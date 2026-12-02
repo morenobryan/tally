@@ -101,8 +101,6 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
         .pl(px(8.0))
         .pr(px(10.0))
         .rounded(px(5.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| {
@@ -264,6 +262,8 @@ fn sidebar_row(
         .pl(px(f32::from(depth).mul_add(INDENT, 8.0)))
         .pr(px(10.0))
         .rounded(px(5.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| {
