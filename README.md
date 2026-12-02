@@ -92,7 +92,7 @@ the date fields also accept English date words and `YYYY-MM-DD`.
 ## Design and appearance
 
 Tally uses one visual system, **Paper & Ink**: a warm paper canvas, ink serif
-titles (`.New York`), system sans for content, hairline structure, and a single
+titles (Newsreader), Instrument Sans for content, hairline structure, and a single
 sage accent. Colour is punctuation — the selection rule, priority dots, errors —
 not decoration. The window has no system title bar: the sidebar and content run
 to the top edge and the traffic lights sit on the sidebar, so the chrome blends

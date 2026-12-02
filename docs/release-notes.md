@@ -69,6 +69,11 @@ launch-to-interactive measurement also remains unrun (see
   languages. Capture syntax and date input words remain English; user data is
   unchanged. No schema change. The [QA checklist](qa/v10-checklist.md) is a
   pending manual pass.
+- **v11 — Newsreader and Instrument Sans.** Titles and the wordmark use
+  Newsreader; body text, labels, and controls use Instrument Sans. Both faces
+  are bundled under the SIL Open Font License. The app icon follows macOS
+  Light, Dark, Tinted, and Clear appearances on macOS 26 or later, with a
+  static fallback on older systems. No schema change.
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
