@@ -49,6 +49,12 @@ pub(crate) fn drop_command(task: Option<&Task>, target: DropTarget) -> Option<Co
     })
 }
 
+/// The notice after a drop on Inbox removed a task from `previous_project`. Inbox lists only `State::Inbox` tasks, so an
+/// active task leaves its project view without appearing in Inbox.
+pub(crate) fn inbox_drop_notice(previous_project: &str) -> String {
+    format!("Removed from {previous_project}; still open under All")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +126,14 @@ mod tests {
         assert_eq!(
             drop_command(None, DropTarget::Project(ProjectId::new())),
             None
+        );
+    }
+
+    #[test]
+    fn inbox_notice_names_the_previous_project() {
+        assert_eq!(
+            inbox_drop_notice("Home"),
+            "Removed from Home; still open under All"
         );
     }
 }

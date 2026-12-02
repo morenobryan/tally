@@ -640,11 +640,13 @@ previews), Focus (next items and section tasks), and Waiting. Only sidebar
 them; Today, Waiting, All, folders and headings do not. A pill with the
 task's title follows the pointer. Dropping on a project sets the task's
 project; dropping on **Inbox** removes the project but does **not** send the
-task back to triage, so its status is unchanged. Changing the project clears
+task back to triage, so its status is unchanged; an active task leaves the
+project view without appearing in Inbox, and a notice ("Removed from <project>;
+still open under All") says where it went. Changing the project clears
 the task's section, and one undo (`⌘Z`) restores both. Dropping a task on its
 current project does nothing. A refused drop, such as onto an archived
-project, shows a notice and changes nothing. A click still selects or opens
-the row; only a drag starts a drop.
+project, shows a notice and changes nothing. A click on a list row still
+selects it; dragging never fires a click.
 
 ### Task details
 

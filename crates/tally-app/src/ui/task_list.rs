@@ -20,7 +20,7 @@ use tally_core::{
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
-use crate::drag::{DraggedTask, DropTarget, drop_command};
+use crate::drag::{DraggedTask, DropTarget, drop_command, inbox_drop_notice};
 use crate::ui::day::day_screen;
 use crate::ui::details::{DetailsAction, DetailsEditor, DetailsField, details_modal};
 use crate::ui::drag_preview::draggable_task;
@@ -955,18 +955,32 @@ impl TaskListView {
         cx: &mut Context<'_, Self>,
     ) {
         self.clear_app_notice(cx);
-        let result = self.app.update(cx, |app, _| {
+        self.notice = None;
+        self.app.update(cx, |app, _| {
+            let previous = app.controller.as_ref().and_then(|controller| {
+                let project = controller.get(dragged.id)?.project_id?;
+                controller
+                    .projects()
+                    .into_iter()
+                    .find(|candidate| candidate.id == project)
+                    .map(|found| found.name.clone())
+            });
             let result = app
                 .controller
                 .as_mut()
                 .ok_or_else(|| "Tally is quitting".to_owned())
                 .and_then(|controller| apply_drop(controller, dragged.id, target));
-            if result == Ok(true) {
-                app.refresh_all_screens();
+            match result {
+                Ok(true) => {
+                    app.refresh_all_screens();
+                    if target == DropTarget::Inbox {
+                        app.notice = previous.as_deref().map(inbox_drop_notice);
+                    }
+                }
+                Ok(false) => {}
+                Err(message) => app.notice = Some(message),
             }
-            result
         });
-        self.notice = result.err();
         cx.notify();
     }
 
@@ -2429,6 +2443,7 @@ fn row_element(
     } else {
         theme.text
     };
+    let drop_entity = entity.clone();
     let base = div()
         .id(("task-row", index))
         .flex()
@@ -2451,6 +2466,17 @@ fn row_element(
             });
         });
     draggable_task(base, id, &row.title_spans, theme)
+        .on_drop::<DraggedTask>(move |dragged, window: &mut Window, cx: &mut App| {
+            // A click whose pointer moved past GPUI's drag threshold becomes a
+            // drag, so a drop back on the source row stands in for the click.
+            if dragged.id == id {
+                drop_entity.update(cx, |this, cx| {
+                    this.select(id, cx);
+                    window.focus(&this.focus);
+                    cx.notify();
+                });
+            }
+        })
         .on_mouse_down(
             MouseButton::Right,
             move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {

@@ -27,12 +27,14 @@ very long markdown title such as ``**bold** *italic* `code` ...`` (100+ characte
 11. Drop onto a stale archived project (archive it while the sidebar still
     shows it, or from another window): the notice shows the refusal and the
     task is unchanged.
+12. On Day, drop onto a stale archived project: the notice appears.
+13. Drop an active filed task on Inbox: the 'Removed from …' notice appears.
 
 ## Pointer behaviour
-12. A click on a row still selects it (list) or opens it (Day, Focus, Waiting).
-13. A short wiggle during a click does not start a drag.
-14. With a modal (task details, icon picker) or a menu open, no drag starts.
+14. List: a click selects. Day/Focus/Waiting: a click does nothing and doesn't start a drag.
+15. A short wiggle during a click does not start a drag.
+16. With a modal (task details, icon picker) or a menu open, no drag starts.
 
 ## Preview
-15. The pill under the pointer shows the title with markdown styling and
+17. The pill under the pointer shows the title with markdown styling and
     truncates a long title to one line.

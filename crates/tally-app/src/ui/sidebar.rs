@@ -101,6 +101,8 @@ fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Statef
         .pl(px(8.0))
         .pr(px(10.0))
         .rounded(px(5.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| {
@@ -276,10 +278,12 @@ fn sidebar_row(
         })
         .when_some(drop_target(kind), |this, target| {
             let drop_entity = entity.clone();
-            this.drag_over::<DraggedTask>(move |style, _, _, _| style.bg(theme.selected))
-                .on_drop::<DraggedTask>(move |dragged, _: &mut Window, cx: &mut App| {
-                    drop_entity.update(cx, |this, cx| this.drop_task(dragged, target, cx));
-                })
+            this.drag_over::<DraggedTask>(move |style, _, _, _| {
+                style.bg(theme.selected).border_color(theme.accent)
+            })
+            .on_drop::<DraggedTask>(move |dragged, _: &mut Window, cx: &mut App| {
+                drop_entity.update(cx, |this, cx| this.drop_task(dragged, target, cx));
+            })
         })
         .when(matches!(kind, SidebarKind::Project(_)), |this| {
             let menu_entity = entity.clone();
