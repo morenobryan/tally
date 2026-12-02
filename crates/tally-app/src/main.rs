@@ -20,6 +20,7 @@
 
 mod app;
 mod details;
+mod drag;
 mod markdown;
 mod startup;
 mod ui;
