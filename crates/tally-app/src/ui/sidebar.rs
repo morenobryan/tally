@@ -29,6 +29,7 @@ pub(crate) fn sidebar(
     filter: ViewFilter,
     mode: AppMode,
     width: f32,
+    dragging: bool,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     let mut tree = Vec::new();
@@ -50,12 +51,15 @@ pub(crate) fn sidebar(
                     .mt(px(8.0))
                     .mb(px(10.0))
                     .bg(theme.border)
+                    .when(dragging, |this| this.opacity(0.35))
                     .into_any_element(),
             );
         }
         let active = mode == AppMode::List && item.kind.filter() == Some(filter);
         let waiting = mode == AppMode::Waiting && item.kind == SidebarKind::Waiting;
-        tree.push(sidebar_row(theme, item, index, active || waiting, entity).into_any_element());
+        tree.push(
+            sidebar_row(theme, item, index, active || waiting, dragging, entity).into_any_element(),
+        );
     }
     div()
         .id("tally-sidebar")
@@ -65,13 +69,18 @@ pub(crate) fn sidebar(
         .max_w(gpui::relative(0.55))
         .h_full()
         .flex_shrink_0()
-        .bg(theme.panel)
+        .bg(if dragging {
+            theme.panel.blend(gpui::rgba(0x00_00_00_66))
+        } else {
+            theme.panel
+        })
         .pb(px(12.0))
         .overflow_y_scroll()
         .child(
             div().relative().h(px(TITLE_STRIP)).flex_shrink_0().child(
                 div()
                     .absolute()
+                    .when(dragging, |this| this.opacity(0.35))
                     .top(px(14.0))
                     .left(px(88.0))
                     .h(px(12.0))
@@ -84,17 +93,27 @@ pub(crate) fn sidebar(
                     .child("Tally"),
             ),
         )
-        .child(day_row(theme, mode, entity))
+        .child(day_row(theme, mode, dragging, entity))
         .children(tree)
-        .child(actions(theme, entity))
+        .child(
+            div()
+                .when(dragging, |this| this.opacity(0.35))
+                .child(actions(theme, entity)),
+        )
 }
 
 /// The Day screen row, above the list filters.
-fn day_row(theme: Theme, mode: AppMode, entity: &Entity<TaskListView>) -> Stateful<gpui::Div> {
+fn day_row(
+    theme: Theme,
+    mode: AppMode,
+    dragging: bool,
+    entity: &Entity<TaskListView>,
+) -> Stateful<gpui::Div> {
     let active = mode == AppMode::Day;
     let entity = entity.clone();
     div()
         .id("sidebar-day")
+        .when(dragging, |this| this.opacity(0.35))
         .flex()
         .items_center()
         .justify_between()
@@ -215,11 +234,13 @@ fn sidebar_row(
     item: &SidebarItem,
     index: usize,
     active: bool,
+    dragging: bool,
     entity: &Entity<TaskListView>,
 ) -> Stateful<gpui::Div> {
     if item.kind == SidebarKind::Heading {
         return div()
             .id(("sidebar-heading", index))
+            .when(dragging, |this| this.opacity(0.35))
             .px(px(18.0))
             .pt(px(18.0))
             .pb(px(5.0))
@@ -272,6 +293,13 @@ fn sidebar_row(
         .rounded(px(5.0))
         .border_1()
         .border_color(gpui::transparent_black())
+        .when(dragging && drop_target(kind).is_none(), |this| {
+            this.opacity(0.35)
+        })
+        .when(dragging && drop_target(kind).is_some(), |this| {
+            this.bg(if active { theme.selected } else { theme.panel })
+                .border_color(theme.border)
+        })
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| {

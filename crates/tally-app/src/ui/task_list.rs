@@ -134,6 +134,11 @@ impl TaskListView {
         view
     }
 
+    #[cfg(test)]
+    pub(crate) fn details_open(&self) -> bool {
+        self.details.is_some()
+    }
+
     /// Whether a text editor in this window owns the keyboard.
     ///
     /// Undo/redo are document commands for Tally, not text editing; they must
@@ -1540,6 +1545,7 @@ impl TaskListView {
                 view_filter,
                 app.mode,
                 self.sidebar_width,
+                cx.has_active_drag(),
                 &entity,
             ))
             .child(sidebar_resize_handle(theme, &entity))
@@ -2000,10 +2006,8 @@ fn sidebar_resize_handle(theme: Theme, entity: &Entity<TaskListView>) -> impl In
         .h_full()
         .flex_shrink_0()
         .cursor_col_resize()
-        .bg(theme.panel)
-        .border_l_1()
-        .border_color(theme.border)
-        .hover(move |this| this.bg(theme.accent))
+        .bg(theme.background)
+        .hover(move |this| this.bg(theme.border))
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             entity.update(cx, |view, cx| view.begin_sidebar_resize(event, window, cx));
         })
@@ -2079,6 +2083,7 @@ impl Render for TaskListView {
                     view_filter,
                     app.mode,
                     self.sidebar_width,
+                    cx.has_active_drag(),
                     &entity,
                 ))
                 .child(sidebar_resize_handle(theme, &entity))
@@ -2143,10 +2148,29 @@ impl Render for TaskListView {
                 view_filter,
                 app.mode,
                 self.sidebar_width,
+                cx.has_active_drag(),
                 &entity,
             ))
             .child(sidebar_resize_handle(theme, &entity))
-            .child(main)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(main)
+                    .when(cx.has_active_drag(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .bg(gpui::rgba(0x00_00_00_77)),
+                        )
+                    }),
+            )
             .child(drag_strip());
         root = undo_actions(root, can_undo, can_redo, cx);
         if let Some(modal) = management {

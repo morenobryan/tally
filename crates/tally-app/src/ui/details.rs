@@ -539,195 +539,202 @@ pub(crate) fn details_modal<S: TaskSink>(
     let error = editor.error.clone();
     let save = entity.clone();
     let cancel = entity.clone();
+    let backdrop = entity.clone();
     let project_entity = entity.clone();
     let section_entity = entity.clone();
 
-    overlay().child(
-        div()
-            .id("details-modal")
-            .w(px(560.0))
-            .max_w(relative(0.95))
-            .max_h(relative(0.95))
-            .overflow_y_scroll()
-            .shadow_xl()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .p(px(22.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .text_color(theme.text)
-            .child(section_title(theme, t("Task details")))
-            .child(label(theme, t("Title")))
-            .child(if title_active {
-                field_box(theme, true)
-                    .child(TextField {
-                        view: entity.clone(),
-                        placeholder: t("Task title").into(),
-                        theme,
-                        state: TaskListView::details_title_state,
-                        active: true,
-                    })
-                    .into_any_element()
-            } else {
-                let spans = parse_title(&editor.title_state().text);
-                let title_entity = entity.clone();
-                field_box(theme, false)
-                    .id("details-title-rendered")
-                    .cursor_text()
-                    .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        title_entity.update(cx, |view, cx| {
-                            view.focus_details_field(DetailsField::Title, cx);
-                        });
-                    })
-                    .child(if spans.is_empty() {
-                        div()
-                            .text_color(theme.muted)
-                            .child(t("Task title"))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .truncate()
-                            .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
-                            .into_any_element()
-                    })
-                    .into_any_element()
-            })
-            .child(label(theme, t("Notes")))
-            .child(if notes_active {
-                field_box(theme, true)
-                    .child(TextArea {
-                        view: entity.clone(),
-                        placeholder: t("Notes").into(),
-                        theme,
-                        state: TaskListView::details_notes_state,
-                        active: true,
-                        height: line_height * 5.0,
-                        scroll: editor.notes_scroll(),
-                        layout: editor.notes_layout(),
-                    })
-                    .into_any_element()
-            } else {
-                let text = &editor.notes_state().text;
-                let notes_entity = entity.clone();
-                field_box(theme, false)
-                    .id("details-notes-rendered")
-                    .cursor_text()
-                    .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        notes_entity.update(cx, |view, cx| {
-                            view.focus_details_field(DetailsField::Notes, cx);
-                        });
-                    })
-                    .child(
-                        div()
-                            .id("details-notes-scroll")
-                            .h(line_height * 5.0)
-                            .overflow_y_scroll()
-                            .child(if text.trim().is_empty() {
-                                div()
-                                    .text_color(theme.muted)
-                                    .child(t("Notes"))
-                                    .into_any_element()
-                            } else {
-                                notes_view("details-notes", &parse_notes(text), theme)
-                            }),
-                    )
-                    .into_any_element()
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(10.0))
-                    .child(date_control(
-                        theme,
-                        editor,
-                        controller.today(),
-                        entity,
-                        DetailsField::Due,
-                    ))
-                    .child(date_control(
-                        theme,
-                        editor,
-                        controller.today(),
-                        entity,
-                        DetailsField::Deadline,
-                    )),
-            )
-            .child(label(theme, t("Project")))
-            .child(dropdown(
-                theme,
-                metadata_button(
+    overlay()
+        .id("details-backdrop")
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            backdrop.update(cx, TaskListView::close_details);
+        })
+        .child(
+            div()
+                .id("details-modal")
+                .on_click(|_: &ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
+                .w(px(560.0))
+                .max_w(relative(0.95))
+                .max_h(relative(0.95))
+                .overflow_y_scroll()
+                .shadow_xl()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .p(px(22.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_color(theme.text)
+                .child(section_title(theme, t("Task details")))
+                .child(label(theme, t("Title")))
+                .child(if title_active {
+                    field_box(theme, true)
+                        .child(TextField {
+                            view: entity.clone(),
+                            placeholder: t("Task title").into(),
+                            theme,
+                            state: TaskListView::details_title_state,
+                            active: true,
+                        })
+                        .into_any_element()
+                } else {
+                    let spans = parse_title(&editor.title_state().text);
+                    let title_entity = entity.clone();
+                    field_box(theme, false)
+                        .id("details-title-rendered")
+                        .cursor_text()
+                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            title_entity.update(cx, |view, cx| {
+                                view.focus_details_field(DetailsField::Title, cx);
+                            });
+                        })
+                        .child(if spans.is_empty() {
+                            div()
+                                .text_color(theme.muted)
+                                .child(t("Task title"))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .truncate()
+                                .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
+                                .into_any_element()
+                        })
+                        .into_any_element()
+                })
+                .child(label(theme, t("Notes")))
+                .child(if notes_active {
+                    field_box(theme, true)
+                        .child(TextArea {
+                            view: entity.clone(),
+                            placeholder: t("Notes").into(),
+                            theme,
+                            state: TaskListView::details_notes_state,
+                            active: true,
+                            height: line_height * 5.0,
+                            scroll: editor.notes_scroll(),
+                            layout: editor.notes_layout(),
+                        })
+                        .into_any_element()
+                } else {
+                    let text = &editor.notes_state().text;
+                    let notes_entity = entity.clone();
+                    field_box(theme, false)
+                        .id("details-notes-rendered")
+                        .cursor_text()
+                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            notes_entity.update(cx, |view, cx| {
+                                view.focus_details_field(DetailsField::Notes, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .id("details-notes-scroll")
+                                .h(line_height * 5.0)
+                                .overflow_y_scroll()
+                                .child(if text.trim().is_empty() {
+                                    div()
+                                        .text_color(theme.muted)
+                                        .child(t("Notes"))
+                                        .into_any_element()
+                                } else {
+                                    notes_view("details-notes", &parse_notes(text), theme)
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .child(date_control(
+                            theme,
+                            editor,
+                            controller.today(),
+                            entity,
+                            DetailsField::Due,
+                        ))
+                        .child(date_control(
+                            theme,
+                            editor,
+                            controller.today(),
+                            entity,
+                            DetailsField::Deadline,
+                        )),
+                )
+                .child(label(theme, t("Project")))
+                .child(dropdown(
                     theme,
-                    "details-project",
-                    project_label(editor, controller),
+                    metadata_button(
+                        theme,
+                        "details-project",
+                        project_label(editor, controller),
+                        matches!(editor.picker(), Some(Picker::Project { .. })),
+                        move |cx| {
+                            project_entity.update(cx, TaskListView::open_details_project_picker);
+                        },
+                    ),
                     matches!(editor.picker(), Some(Picker::Project { .. })),
-                    move |cx| {
-                        project_entity.update(cx, TaskListView::open_details_project_picker);
-                    },
-                ),
-                matches!(editor.picker(), Some(Picker::Project { .. })),
-                editor,
-                controller,
-                entity,
-            ))
-            .child(label(theme, t("Section")))
-            .child(dropdown(
-                theme,
-                metadata_button(
+                    editor,
+                    controller,
+                    entity,
+                ))
+                .child(label(theme, t("Section")))
+                .child(dropdown(
                     theme,
-                    "details-section",
-                    section_label(editor, controller),
+                    metadata_button(
+                        theme,
+                        "details-section",
+                        section_label(editor, controller),
+                        matches!(editor.picker(), Some(Picker::Section { .. })),
+                        move |cx| {
+                            section_entity.update(cx, TaskListView::open_details_section_picker);
+                        },
+                    ),
                     matches!(editor.picker(), Some(Picker::Section { .. })),
-                    move |cx| {
-                        section_entity.update(cx, TaskListView::open_details_section_picker);
-                    },
+                    editor,
+                    controller,
+                    entity,
+                ))
+                .child(label(theme, t("Person")))
+                .child(dropdown(
+                    theme,
+                    person_control(theme, editor, controller, entity),
+                    matches!(editor.picker(), Some(Picker::Person { .. })),
+                    editor,
+                    controller,
+                    entity,
+                ))
+                .child(label(theme, t("Priority")))
+                .child(priority_chips(theme, editor, entity))
+                .when_some(error.as_deref(), |this, message| {
+                    this.child(error_banner(theme, message))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(quiet_button(
+                            theme,
+                            "details-cancel",
+                            t("Cancel"),
+                            move |cx| {
+                                cancel.update(cx, TaskListView::close_details);
+                            },
+                        ))
+                        .child(primary_button(
+                            theme,
+                            "details-save",
+                            t("Save"),
+                            move |cx| {
+                                save.update(cx, TaskListView::save_details);
+                            },
+                        )),
                 ),
-                matches!(editor.picker(), Some(Picker::Section { .. })),
-                editor,
-                controller,
-                entity,
-            ))
-            .child(label(theme, t("Person")))
-            .child(dropdown(
-                theme,
-                person_control(theme, editor, controller, entity),
-                matches!(editor.picker(), Some(Picker::Person { .. })),
-                editor,
-                controller,
-                entity,
-            ))
-            .child(label(theme, t("Priority")))
-            .child(priority_chips(theme, editor, entity))
-            .when_some(error.as_deref(), |this, message| {
-                this.child(error_banner(theme, message))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(quiet_button(
-                        theme,
-                        "details-cancel",
-                        t("Cancel"),
-                        move |cx| {
-                            cancel.update(cx, TaskListView::close_details);
-                        },
-                    ))
-                    .child(primary_button(
-                        theme,
-                        "details-save",
-                        t("Save"),
-                        move |cx| {
-                            save.update(cx, TaskListView::save_details);
-                        },
-                    )),
-            ),
-    )
+        )
 }
 
 fn date_control(

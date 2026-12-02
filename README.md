@@ -665,7 +665,7 @@ selects it; dragging never fires a click.
 
 Right-click a task and choose **Open details…** (the first menu item) to edit it
 in an in-window modal, 560 px wide over a dimmed backdrop. Clicking the backdrop
-does nothing; close the modal with **Cancel** or **Esc**.
+closes the modal without saving, as do **Cancel** and **Esc**.
 
 | Field | Behavior |
 | --- | --- |

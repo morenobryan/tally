@@ -2714,6 +2714,28 @@ mod tests {
     }
 
     #[test]
+    fn details_backdrop_closes_but_clicking_inside_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let id = task.id;
+        let (cx, list) = list_shell_with(stored_controller_with(&dir, vec![task]));
+        let view = list.downcast::<TaskListView>().unwrap();
+        cx.update(|cx| {
+            view.update(cx, |view, window, cx| view.open_details(id, window, cx))
+                .unwrap()
+        });
+        let mut visual = gpui::VisualTestContext::from_window(list, &cx);
+        let inside = gpui::point(gpui::px(512.0), gpui::px(150.0));
+        visual.simulate_mouse_move(inside, None, gpui::Modifiers::none());
+        visual.simulate_click(inside, gpui::Modifiers::none());
+        assert!(cx.update(|cx| view.update(cx, |view, _, _| view.details_open()).unwrap()));
+        let outside = gpui::point(gpui::px(20.0), gpui::px(150.0));
+        visual.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+        visual.simulate_click(outside, gpui::Modifiers::none());
+        assert!(!cx.update(|cx| view.update(cx, |view, _, _| view.details_open()).unwrap()));
+    }
+
+    #[test]
     fn details_fields_receive_modified_arrow_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut task = Task::new("alpha beta", ts(1)).unwrap();
