@@ -33,7 +33,9 @@ fn main() {
     match app::TallyApp::load(started) {
         Ok(tally) => app::run(tally),
         Err(error) => {
-            eprintln!("tally: {}", error.diagnostic);
+            for line in error.diagnostic.lines() {
+                eprintln!("tally: {line}");
+            }
             app::run_startup_error(error);
         }
     }

@@ -57,10 +57,11 @@ pub(crate) struct StartupError {
 impl StartupError {
     fn new(message: impl Into<String>, recovery: impl Into<String>) -> Self {
         let message = message.into();
+        let recovery = recovery.into();
         Self {
-            diagnostic: message.clone(),
+            diagnostic: format!("{message}\n{recovery}"),
             message,
-            recovery: recovery.into(),
+            recovery,
         }
     }
 
@@ -68,12 +69,18 @@ impl StartupError {
         Self::from_store_in(crate::i18n::lang(), error)
     }
 
+    fn from_store_in(language: crate::i18n::Lang, error: &StoreError) -> Self {
+        let mut result = Self::format_store_in(language, error);
+        result.diagnostic = Self::format_store_in(crate::i18n::Lang::En, error).diagnostic;
+        result
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one flat arm per StoreError variant keeps the match exhaustive and easy to audit"
     )]
-    fn from_store_in(language: crate::i18n::Lang, error: &StoreError) -> Self {
-        let mut result = match error {
+    fn format_store_in(language: crate::i18n::Lang, error: &StoreError) -> Self {
+        match error {
             StoreError::AlreadyRunning => Self::new(
                 crate::i18n::t_in(language, "Tally is already running for this database."),
                 crate::i18n::t_in(
@@ -241,9 +248,7 @@ impl StartupError {
                     "Reload Tally. If the problem persists, restore the database from a backup.",
                 ),
             ),
-        };
-        result.diagnostic = format!("could not start: {error}");
-        result
+        }
     }
 }
 
@@ -1089,28 +1094,50 @@ fn capture_into<S: TaskSink>(
 
 /// Returns `~/Library/Application Support/Tally/tally.db`, creating the folder.
 fn database_path() -> Result<PathBuf, StartupError> {
-    let home = std::env::var_os("HOME").ok_or_else(|| {
-        let mut failure = StartupError::new(
-            t("Tally could not find your home folder."),
-            t("Set the HOME environment variable and relaunch Tally."),
-        );
-        "Tally could not find your home folder.".clone_into(&mut failure.diagnostic);
-        failure
-    })?;
+    let home = std::env::var_os("HOME").ok_or_else(|| database_home_error(crate::i18n::lang()))?;
     let home = PathBuf::from(home);
     let directory = tally_platform::support_directory(&home);
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        let mut failure = StartupError::new(
-            tf(
-                "Tally could not create {}: {}",
-                &[&directory.display(), &error],
-            ),
-            t("Check that your home folder is writable and has room for the database."),
-        );
-        failure.diagnostic = format!("Tally could not create {}: {error}", directory.display());
-        failure
-    })?;
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| database_directory_error(crate::i18n::lang(), &directory, &error))?;
     Ok(tally_platform::vault_path(&home))
+}
+
+fn database_home_error(language: crate::i18n::Lang) -> StartupError {
+    let format = |language| {
+        StartupError::new(
+            crate::i18n::t_in(language, "Tally could not find your home folder."),
+            crate::i18n::t_in(
+                language,
+                "Set the HOME environment variable and relaunch Tally.",
+            ),
+        )
+    };
+    let mut result = format(language);
+    result.diagnostic = format(crate::i18n::Lang::En).diagnostic;
+    result
+}
+
+fn database_directory_error(
+    language: crate::i18n::Lang,
+    directory: &Path,
+    error: &std::io::Error,
+) -> StartupError {
+    let format = |language| {
+        StartupError::new(
+            crate::i18n::tf_in(
+                language,
+                "Tally could not create {}: {}",
+                &[&directory.display(), error],
+            ),
+            crate::i18n::t_in(
+                language,
+                "Check that your home folder is writable and has room for the database.",
+            ),
+        )
+    };
+    let mut result = format(language);
+    result.diagnostic = format(crate::i18n::Lang::En).diagnostic;
+    result
 }
 
 /// Resolves `~/Library/Application Support/Tally/appearance`, Tally's one-word
@@ -1280,8 +1307,28 @@ mod tests {
     fn diagnostics_remain_english_while_user_messages_are_portuguese() {
         let error =
             StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::AlreadyRunning);
+        assert_eq!(
+            error.diagnostic,
+            "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        );
         assert_ne!(error.message, "Tally is already running for this database.");
-        assert!(error.diagnostic.contains("already"));
+        assert_ne!(
+            error.recovery,
+            "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        );
+        let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::KeyMissing);
+        assert_eq!(
+            error.diagnostic,
+            "The task database exists, but its key is missing from your keychain.\nRestore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data."
+        );
+        assert_ne!(
+            error.message,
+            "The task database exists, but its key is missing from your keychain."
+        );
+        assert_ne!(
+            error.recovery,
+            "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data."
+        );
         let template_error = tally_core::DomainError::EmptyTitle;
         let (diagnostic, notice) = template_failure_in(crate::i18n::Lang::PtBr, &template_error);
         assert_eq!(
@@ -1289,6 +1336,37 @@ mod tests {
             "could not create today's template blocks: a task title is required"
         );
         assert_ne!(notice, diagnostic);
+    }
+
+    #[test]
+    fn database_path_failures_keep_english_recovery_in_diagnostics() {
+        let home = database_home_error(crate::i18n::Lang::PtBr);
+        assert_eq!(
+            home.diagnostic,
+            "Tally could not find your home folder.\nSet the HOME environment variable and relaunch Tally."
+        );
+        assert_ne!(
+            home.recovery,
+            "Set the HOME environment variable and relaunch Tally."
+        );
+
+        let io = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let directory =
+            database_directory_error(crate::i18n::Lang::PtBr, Path::new("/example"), &io);
+        assert!(
+            directory
+                .diagnostic
+                .starts_with("Tally could not create /example: ")
+        );
+        assert!(
+            directory.diagnostic.ends_with(
+                "\nCheck that your home folder is writable and has room for the database."
+            )
+        );
+        assert_ne!(
+            directory.recovery,
+            "Check that your home folder is writable and has room for the database."
+        );
     }
 
     /// A clock a test can move while the controller holds a shared handle.
