@@ -20,8 +20,10 @@ use tally_core::{
 use tally_platform::native_key_is_repeat;
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
+use crate::drag::{DraggedTask, DropTarget, drop_command, inbox_drop_notice};
 use crate::ui::day::day_screen;
 use crate::ui::details::{DetailsAction, DetailsEditor, DetailsField, details_modal};
+use crate::ui::drag_preview::draggable_task;
 use crate::ui::management::management_modal;
 use crate::ui::sidebar::sidebar;
 use crate::ui::text_field::{self, TextField, TextFieldHost, TextFieldState};
@@ -939,6 +941,46 @@ impl TaskListView {
             }
             editor.error = None;
         }
+        cx.notify();
+    }
+
+    /// Files a dragged task into the drop target and refreshes every screen.
+    ///
+    /// A refusal (such as an archived project) is shown in the notice; a drop
+    /// where the task already lives does nothing.
+    pub(crate) fn drop_task(
+        &mut self,
+        dragged: &DraggedTask,
+        target: DropTarget,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_app_notice(cx);
+        self.notice = None;
+        self.app.update(cx, |app, _| {
+            let previous = app.controller.as_ref().and_then(|controller| {
+                let project = controller.get(dragged.id)?.project_id?;
+                controller
+                    .projects()
+                    .into_iter()
+                    .find(|candidate| candidate.id == project)
+                    .map(|found| found.name.clone())
+            });
+            let result = app
+                .controller
+                .as_mut()
+                .ok_or_else(|| "Tally is quitting".to_owned())
+                .and_then(|controller| apply_drop(controller, dragged.id, target));
+            match result {
+                Ok(true) => {
+                    app.refresh_all_screens();
+                    if target == DropTarget::Inbox {
+                        app.notice = previous.as_deref().map(inbox_drop_notice);
+                    }
+                }
+                Ok(false) => {}
+                Err(message) => app.notice = Some(message),
+            }
+        });
         cx.notify();
     }
 
@@ -2322,6 +2364,22 @@ enum Slot {
     Task(usize),
 }
 
+/// Applies a drop to `controller`: `Ok(true)` when a command ran, `Ok(false)` for a
+/// no-op, `Err(message)` when the command was refused.
+pub(crate) fn apply_drop<S: TaskSink>(
+    controller: &mut tally_core::Controller<S>,
+    id: TaskId,
+    target: DropTarget,
+) -> Result<bool, String> {
+    let Some(command) = drop_command(controller.get(id).as_ref(), target) else {
+        return Ok(false);
+    };
+    controller
+        .dispatch(command)
+        .map(|_| true)
+        .map_err(|error| error.to_string())
+}
+
 /// A section heading: icon, name, and a hairline baseline.
 ///
 /// Clicking the heading opens the icon picker for that section.
@@ -2385,7 +2443,8 @@ fn row_element(
     } else {
         theme.text
     };
-    div()
+    let drop_entity = entity.clone();
+    let base = div()
         .id(("task-row", index))
         .flex()
         .items_center()
@@ -2405,6 +2464,18 @@ fn row_element(
                 window.focus(&this.focus);
                 cx.notify();
             });
+        });
+    draggable_task(base, id, &row.title_spans, theme)
+        .on_drop::<DraggedTask>(move |dragged, window: &mut Window, cx: &mut App| {
+            // A click whose pointer moved past GPUI's drag threshold becomes a
+            // drag, so a drop back on the source row stands in for the click.
+            if dragged.id == id {
+                drop_entity.update(cx, |this, cx| {
+                    this.select(id, cx);
+                    window.focus(&this.focus);
+                    cx.notify();
+                });
+            }
         })
         .on_mouse_down(
             MouseButton::Right,
@@ -3252,4 +3323,95 @@ fn priority_row(theme: Theme, task: TaskId, entity: Entity<TaskListView>) -> imp
         );
     }
     row
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use tally_core::test_support::{FixedClock, MemSink, controller_with, date};
+    use tally_core::{Change, Controller, SectionId};
+
+    /// A controller with projects A and B, a section A1 in A, and one task filed in A / A1.
+    fn seeded() -> (Controller<MemSink>, TaskId, ProjectId, ProjectId, SectionId) {
+        let mut controller = controller_with(Vec::new(), FixedClock::at(date(2026, 12, 1)));
+        let mut project = |name: &str| {
+            let Change::ProjectCreated(id) = controller
+                .dispatch(Command::CreateProject { name: name.into() })
+                .expect("project creates")
+            else {
+                unreachable!("CreateProject returns ProjectCreated");
+            };
+            id
+        };
+        let a = project("A");
+        let b = project("B");
+        let Change::SectionCreated(section) = controller
+            .dispatch(Command::CreateSection {
+                project: a,
+                name: "A1".into(),
+            })
+            .expect("section creates")
+        else {
+            unreachable!("CreateSection returns SectionCreated");
+        };
+        let Change::Captured(task) = controller
+            .dispatch(Command::Capture("Write report".into()))
+            .expect("task captures")
+        else {
+            unreachable!("Capture returns Captured");
+        };
+        controller
+            .dispatch(Command::AssignProject {
+                id: task,
+                project: Some(a),
+            })
+            .expect("assigns project");
+        controller
+            .dispatch(Command::AssignSection {
+                id: task,
+                section: Some(section),
+            })
+            .expect("assigns section");
+        (controller, task, a, b, section)
+    }
+
+    #[test]
+    fn drop_files_the_task_and_one_undo_restores_project_and_section() {
+        let (mut controller, id, a, b, section) = seeded();
+        assert_eq!(
+            apply_drop(&mut controller, id, DropTarget::Project(b)),
+            Ok(true)
+        );
+        let moved = controller.get(id).expect("task exists");
+        assert_eq!(moved.project_id, Some(b));
+        assert_eq!(moved.section_id, None);
+
+        controller.undo().expect("one undo");
+        let restored = controller.get(id).expect("task exists");
+        assert_eq!(restored.project_id, Some(a));
+        assert_eq!(restored.section_id, Some(section));
+    }
+
+    #[test]
+    fn drop_on_an_archived_project_is_refused_and_changes_nothing() {
+        let (mut controller, id, a, b, section) = seeded();
+        controller
+            .dispatch(Command::ArchiveProject(b))
+            .expect("archives");
+        assert!(apply_drop(&mut controller, id, DropTarget::Project(b)).is_err());
+        let task = controller.get(id).expect("task exists");
+        assert_eq!(task.project_id, Some(a));
+        assert_eq!(task.section_id, Some(section));
+    }
+
+    #[test]
+    fn no_op_drop_writes_no_undo_entry() {
+        let (mut controller, id, a, _b, _section) = seeded();
+        let before = controller.sink().undo_entries(100).len();
+        assert_eq!(
+            apply_drop(&mut controller, id, DropTarget::Project(a)),
+            Ok(false)
+        );
+        assert_eq!(controller.sink().undo_entries(100).len(), before);
+    }
 }

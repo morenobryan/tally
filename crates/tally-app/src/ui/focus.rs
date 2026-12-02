@@ -4,6 +4,7 @@
 //! Every label and row comes from [`FocusViewModel`]'s refresh cache. The
 //! screen never scans the controller.
 
+use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::{BlockKind, Flexibility};
@@ -256,36 +257,40 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
     } else {
         for (index, item) in next.iter().enumerate() {
             panel = panel.child(
-                div()
-                    .id(("focus-next", index))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .py(px(3.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .font_family(crate::ui::theme::SERIF)
-                                    .text_size(px(14.0))
-                                    .text_color(theme.accent)
-                                    .child(format!("{}", index + 1)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.0))
-                                    .child(styled_inline(
-                                        &item.title_spans,
-                                        TextLook::title(theme, theme.text),
-                                    )),
-                            ),
-                    ),
+                draggable_task(
+                    div().id(("focus-next", index)),
+                    item.task_id,
+                    &item.title_spans,
+                    theme,
+                )
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .py(px(3.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .font_family(crate::ui::theme::SERIF)
+                                .text_size(px(14.0))
+                                .text_color(theme.accent)
+                                .child(format!("{}", index + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .child(styled_inline(
+                                    &item.title_spans,
+                                    TextLook::title(theme, theme.text),
+                                )),
+                        ),
+                ),
             );
             if !item.explanation.is_empty() {
                 panel = panel.child(
@@ -344,18 +349,22 @@ fn section_column(theme: Theme, sections: &[FocusSection]) -> impl IntoElement {
                 );
             for (index, task) in section.tasks.iter().enumerate() {
                 card = card.child(
-                    div()
-                        .id((
+                    draggable_task(
+                        div().id((
                             "focus-section-task",
                             section_index.saturating_mul(100).saturating_add(index),
-                        ))
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(theme.text)
-                        .child(styled_inline(
-                            &task.title_spans,
-                            TextLook::title(theme, theme.text),
                         )),
+                        task.task_id,
+                        &task.title_spans,
+                        theme,
+                    )
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme.text)
+                    .child(styled_inline(
+                        &task.title_spans,
+                        TextLook::title(theme, theme.text),
+                    )),
                 );
             }
             column = column.child(card);

@@ -13,6 +13,7 @@ use super::icons::icon;
 use super::task_list::TaskListView;
 use super::theme::{SIDEBAR_WIDTH, TITLE_STRIP, Theme};
 use crate::app::AppMode;
+use crate::drag::{DraggedTask, drop_target};
 use crate::view_model::{SidebarItem, SidebarKind, ViewFilter};
 
 /// Height of every sidebar row, in points.
@@ -261,6 +262,8 @@ fn sidebar_row(
         .pl(px(f32::from(depth).mul_add(INDENT, 8.0)))
         .pr(px(10.0))
         .rounded(px(5.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .when(active, |this| this.bg(theme.selected))
         .when(!active, |this| {
@@ -272,6 +275,15 @@ fn sidebar_row(
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 click_entity.update(cx, |this, cx| this.select_sidebar(kind, cx));
             }
+        })
+        .when_some(drop_target(kind), |this, target| {
+            let drop_entity = entity.clone();
+            this.drag_over::<DraggedTask>(move |style, _, _, _| {
+                style.bg(theme.selected).border_color(theme.accent)
+            })
+            .on_drop::<DraggedTask>(move |dragged, _: &mut Window, cx: &mut App| {
+                drop_entity.update(cx, |this, cx| this.drop_task(dragged, target, cx));
+            })
         })
         .when(matches!(kind, SidebarKind::Project(_)), |this| {
             let menu_entity = entity.clone();

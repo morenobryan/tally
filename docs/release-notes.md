@@ -56,6 +56,13 @@ launch-to-interactive measurement also remains unrun (see
   the browser and leaves the modal rendered. Stored text is unchanged, and
   capture treats `~~` as strikethrough, not a due date. No schema change. See
   the [QA checklist](qa/v8-checklist.md).
+- **v9 — Drag to file.** Drag a task row onto a sidebar project or **Inbox** to
+  file it. Rows drag from the list, Day (planned, unplanned, held rows and held
+  previews), Focus, and Waiting; only Project and Inbox rows accept a drop. A
+  drop on Inbox removes the project but does not send the task back to triage.
+  Changing the project clears the section, and one undo restores both. A
+  refusal, such as an archived project, appears in the notice. No schema change.
+  See the [QA checklist](qa/v9-checklist.md).
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights

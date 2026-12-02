@@ -3,6 +3,7 @@
 //! Rows and headers come from [`WaitingViewModel`]'s refresh cache; rendering
 //! never scans the controller.
 
+use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::LocalDate;
@@ -127,54 +128,58 @@ fn waiting_row(
             std::cmp::Ordering::Greater => (format!("chase {chase_on}"), theme.muted),
         },
     );
-    div()
-        .id(("waiting-row", index))
-        .flex()
-        .items_center()
-        .gap(px(16.0))
-        .h(px(40.0))
-        .pl(px(8.0))
-        .pr(px(2.0))
-        .rounded(px(5.0))
-        .when(selected, |this| this.bg(theme.selected))
-        .when(!selected, |this| {
-            this.hover(move |this| this.bg(theme.hover))
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
-                .text_color(if selected {
-                    theme.selected_text
-                } else {
-                    theme.text
-                })
-                .child(styled_inline(
-                    &row.title_spans,
-                    TextLook::title(
-                        theme,
-                        if selected {
-                            theme.selected_text
-                        } else {
-                            theme.text
-                        },
-                    ),
-                )),
-        )
-        .child(
-            div()
-                .w(px(90.0))
-                .text_size(px(11.0))
-                .text_color(theme.muted)
-                .child(format!("{}d waiting", row.days_waiting)),
-        )
-        .child(
-            div()
-                .w(px(190.0))
-                .text_size(px(11.0))
-                .text_color(chase_color)
-                .child(chase),
-        )
+    draggable_task(
+        div().id(("waiting-row", index)),
+        row.task_id,
+        &row.title_spans,
+        theme,
+    )
+    .flex()
+    .items_center()
+    .gap(px(16.0))
+    .h(px(40.0))
+    .pl(px(8.0))
+    .pr(px(2.0))
+    .rounded(px(5.0))
+    .when(selected, |this| this.bg(theme.selected))
+    .when(!selected, |this| {
+        this.hover(move |this| this.bg(theme.hover))
+    })
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(13.0))
+            .text_color(if selected {
+                theme.selected_text
+            } else {
+                theme.text
+            })
+            .child(styled_inline(
+                &row.title_spans,
+                TextLook::title(
+                    theme,
+                    if selected {
+                        theme.selected_text
+                    } else {
+                        theme.text
+                    },
+                ),
+            )),
+    )
+    .child(
+        div()
+            .w(px(90.0))
+            .text_size(px(11.0))
+            .text_color(theme.muted)
+            .child(format!("{}d waiting", row.days_waiting)),
+    )
+    .child(
+        div()
+            .w(px(190.0))
+            .text_size(px(11.0))
+            .text_color(chase_color)
+            .child(chase),
+    )
 }
