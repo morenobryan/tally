@@ -275,9 +275,15 @@ impl DetailsEditor {
         }
     }
 
-    /// Opens `picker`, replacing any picker already open.
+    /// Toggles a picker, replacing any different picker already open.
     pub(crate) fn open_picker(&mut self, picker: Picker) {
-        self.picker = Some(picker);
+        if self.picker.as_ref().is_some_and(|current| {
+            std::mem::discriminant(current) == std::mem::discriminant(&picker)
+        }) {
+            self.picker = None;
+        } else {
+            self.picker = Some(picker);
+        }
     }
 
     /// Opens the project picker.
@@ -673,6 +679,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                     theme,
                     "details-project",
                     project_label(editor, controller),
+                    matches!(editor.picker(), Some(Picker::Project { .. })),
                     move |cx| {
                         project_entity.update(cx, TaskListView::open_details_project_picker);
                     },
@@ -689,6 +696,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                     theme,
                     "details-section",
                     section_label(editor, controller),
+                    matches!(editor.picker(), Some(Picker::Section { .. })),
                     move |cx| {
                         section_entity.update(cx, TaskListView::open_details_section_picker);
                     },
@@ -873,22 +881,32 @@ fn metadata_button(
     theme: Theme,
     id: &'static str,
     text: String,
+    open: bool,
     action: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)
         .rounded(px(6.0))
         .border_1()
-        .border_color(theme.border)
+        .border_color(if open { theme.accent } else { theme.border })
         .bg(theme.surface)
         .shadow_xs()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
         .px(px(10.0))
         .py(px(7.0))
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(move |this| this.bg(theme.hover))
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
-        .child(text)
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(
+            div()
+                .text_color(theme.muted)
+                .child(if open { "▴" } else { "▾" }),
+        )
 }
 
 /// The current project name, or `No project`.
@@ -932,6 +950,7 @@ fn person_control<S: TaskSink>(
                 theme,
                 "details-person",
                 assignee.unwrap_or_else(|| t("Delegate…").to_owned()),
+                matches!(editor.picker(), Some(Picker::Person { .. })),
                 move |cx| {
                     entity.update(cx, TaskListView::open_details_person_picker);
                 },
@@ -1387,6 +1406,21 @@ mod tests {
         editor.choose_date(date(2027, 1, 3));
         assert_eq!(editor.draft().deadline, "2027-01-03");
         assert!(editor.draft().due.is_empty());
+    }
+
+    #[test]
+    fn clicking_a_picker_again_closes_it_and_another_picker_replaces_it() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_project_picker();
+        editor.picker_char('a');
+        editor.open_project_picker();
+        assert!(editor.picker().is_none());
+        editor.open_project_picker();
+        editor.open_picker(Picker::person());
+        assert!(matches!(editor.picker(), Some(Picker::Person { .. })));
+        editor.open_picker(Picker::person());
+        assert!(editor.picker().is_none());
     }
 
     #[test]
