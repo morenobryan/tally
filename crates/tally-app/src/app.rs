@@ -4031,32 +4031,34 @@ fn activate_existing_list(cx: &mut App) -> bool {
     })
 }
 
-/// Registers the bundled Inter faces before any window shapes text.
+/// Registers the bundled Newsreader and Instrument Sans faces before any
+/// window shapes text.
 ///
 /// GPUI resolves families through the platform text system; adding the faces at
-/// launch makes "Inter" available exactly like a system family.
+/// launch makes "Newsreader" and "Instrument Sans" available exactly like
+/// system families.
 fn install_fonts(cx: &App) {
     use std::borrow::Cow;
     let fonts = vec![
         Cow::Borrowed(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/fonts/Inter-Regular.ttf"
+            "/../../assets/fonts/Newsreader.ttf"
         )) as &'static [u8]),
         Cow::Borrowed(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/fonts/Inter-Medium.ttf"
+            "/../../assets/fonts/Newsreader-Italic.ttf"
         )) as &'static [u8]),
         Cow::Borrowed(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/fonts/Inter-SemiBold.ttf"
+            "/../../assets/fonts/InstrumentSans.ttf"
         )) as &'static [u8]),
         Cow::Borrowed(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/fonts/Inter-Bold.ttf"
+            "/../../assets/fonts/InstrumentSans-Italic.ttf"
         )) as &'static [u8]),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
-        eprintln!("tally: could not load the bundled Inter faces: {error}");
+        eprintln!("tally: could not load the bundled faces: {error}");
     }
 }
 

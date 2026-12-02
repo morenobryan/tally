@@ -9,14 +9,14 @@ use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px
 
 use crate::i18n::t;
 
-/// The serif used for titles: a warm old-style face bundled with macOS.
-pub(crate) const SERIF: &str = "Iowan Old Style";
+/// The serif used for titles and the wordmark: Newsreader, bundled.
+pub(crate) const SERIF: &str = "Newsreader";
 /// The bundled sans used for every piece of content.
-pub(crate) const SANS: &str = "Inter";
+pub(crate) const SANS: &str = "Instrument Sans";
 /// Monospace family for inline code.
 pub(crate) const MONO: &str = "Menlo";
-/// The display serif used only for the wordmark: high-contrast and elegant.
-pub(crate) const WORDMARK: &str = "Baskerville";
+/// The display serif used only for the wordmark.
+pub(crate) const WORDMARK: &str = "Newsreader";
 
 /// Height of a task row, in points.
 pub(crate) const ROW_HEIGHT: f32 = 44.0;
