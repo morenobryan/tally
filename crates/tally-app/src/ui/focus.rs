@@ -5,6 +5,7 @@
 //! screen never scans the controller.
 
 use crate::i18n::{t, tf};
+use crate::ui::day::{planning_explanation, planning_hint};
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
@@ -299,7 +300,7 @@ fn next_panel(theme: Theme, next: &[FocusItem]) -> impl IntoElement {
                         .pl(px(22.0))
                         .text_size(px(11.0))
                         .text_color(theme.faint)
-                        .child(item.explanation.clone()),
+                        .child(planning_explanation(&item.explanation)),
                 );
             }
         }
@@ -397,7 +398,7 @@ fn footer(theme: Theme, focus: &FocusViewModel) -> impl IntoElement {
         .border_color(theme.border)
         .text_size(px(11.0))
         .text_color(theme.faint)
-        .children(hints.iter().map(|hint| (*hint).to_owned()))
+        .children(hints.iter().map(|hint| planning_hint(hint)))
 }
 
 fn minutes(minute: u16) -> String {

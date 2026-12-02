@@ -618,6 +618,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("WIP {} / {}", "WIP {} / {}"),
     ("Waiting", "Aguardando"),
     ("What needs doing?", "O que precisa ser feito?"),
+    ("[ ] block", "[ ] bloco"),
+    ("a accept all", "a aceitar tudo"),
     (
         "a block cannot be shrunk below the work already planned into it",
         "um bloco não pode ficar menor que o trabalho já planejado nele",
@@ -662,6 +664,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("by {}", "prazo {}"),
     ("by…", "prazo…"),
+    ("c commit", "c confirmar"),
     (
         "cannot snooze a started task: complete or drop it first",
         "não é possível adiar uma tarefa iniciada: conclua ou descarte primeiro",
@@ -715,10 +718,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível calcular o horário local de adiamento para amanhã",
     ),
     ("d delegate", "d delegar"),
+    ("d delete", "d excluir"),
     ("day plan", "plano do dia"),
+    ("deadline overdue", "prazo atrasado"),
+    ("deadline today", "prazo hoje"),
     ("delegate", "delegar"),
     ("delete block", "excluir bloco"),
     ("drop", "descartar"),
+    ("due date passed", "data vencida"),
     (
         "due date {} is after the deadline {}",
         "o vencimento {} é posterior ao prazo final {}",
@@ -730,12 +737,22 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("esc back", "esc voltar"),
     ("esc clears", "esc limpa"),
     ("esc close", "esc fechar"),
+    ("esc list", "esc lista"),
+    ("f defer", "f adiar"),
     ("fits without displacing", "cabe sem deslocar nada"),
+    ("h held", "h urgentes"),
+    ("h l week", "h l semana"),
     ("held lane", "faixa de urgentes"),
     ("j / k or ↑ ↓ move", "j / k ou ↑ ↓ mover"),
+    ("j k day", "j k dia"),
+    ("j k move", "j k mover"),
+    ("j k project", "j k projeto"),
+    ("j k task", "j k tarefa"),
+    ("j k waiting work", "j k tarefas aguardando"),
     ("list", "lista"),
     ("move", "mover"),
     ("move task", "mover tarefa"),
+    ("n new block", "n novo bloco"),
     ("n snooze", "n adiar"),
     (
         "name is {} graphemes; the maximum is {}",
@@ -766,6 +783,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("open (focus / overview)", "abrir (foco / visão geral)"),
     ("open day", "abrir dia"),
     ("overview", "visão geral"),
+    ("p chase +2wd", "p cobrar em +2 dias úteis"),
     ("p project", "p projeto"),
     ("pick a project first", "escolha um projeto primeiro"),
     ("planned", "planejada"),
@@ -782,6 +800,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("project focus", "foco do projeto"),
     ("project picker (focus)", "seletor de projeto (foco)"),
     ("proposed", "proposta"),
+    ("r resume", "r retomar"),
+    ("read-only", "somente leitura"),
     (
         "read-only · move blocks in Day",
         "somente leitura · mova blocos em Dia",
@@ -795,6 +815,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("s section", "s seção"),
     ("s snooze", "s adiar"),
+    ("s swap", "s trocar"),
     ("search", "buscar"),
     ("section", "seção"),
     ("snooze", "adiar"),
@@ -802,9 +823,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "snooze time {} is not in the future",
         "o horário de adiamento {} não está no futuro",
     ),
+    ("snoozed less than a day ago", "adiada há menos de um dia"),
+    ("snoozed over a day ago", "adiada há mais de um dia"),
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
     ("t due today", "t vence hoje"),
+    ("t kind", "t tipo"),
+    ("t today", "t hoje"),
     ("tab list", "tab lista"),
     ("tab triage", "tab triagem"),
     ("task list", "lista de tarefas"),
@@ -846,6 +871,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "type to filter · arrows move · ↵ assign · esc close",
         "digite para filtrar · setas movem · ↵ atribuir · esc fechar",
     ),
+    ("u unplan", "u desplanejar"),
     ("undid: {}", "desfeito: {}"),
     ("undo", "desfazer"),
     ("unplan", "desplanejar"),
@@ -855,29 +881,52 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "tarefas aguardando mantêm a data de cobrança",
     ),
     ("week calendar", "calendário da semana"),
+    ("x dismiss", "x dispensar"),
     ("x drop", "x descartar"),
+    ("{} block", "{} bloco"),
+    ("{} blocks", "{} blocos"),
+    ("{} day active", "ativa há {} dia"),
+    ("{} day project idle", "projeto parado há {} dia"),
+    ("{} day until deadline", "prazo em {} dia"),
+    ("{} day until due", "vence em {} dia"),
+    ("{} days active", "ativa há {} dias"),
+    ("{} days project idle", "projeto parado há {} dias"),
+    ("{} days until deadline", "prazo em {} dias"),
+    ("{} days until due", "vence em {} dias"),
     ("{} due", "{} a cobrar"),
     ("{} icons", "{} ícones"),
+    (
+        "{} min committed · {} min flexible · {} block",
+        "{} min comprometidos · {} min flexíveis · {} bloco",
+    ),
     (
         "{} min committed · {} min flexible · {} blocks",
         "{} min comprometidos · {} min flexíveis · {} blocos",
     ),
+    ("{} open", "{} abertas"),
     ("{} open task", "{} tarefa aberta"),
     ("{} open tasks", "{} tarefas abertas"),
     ("{} remaining", "{} para triar"),
     ("{} task", "{} tarefa"),
+    ("{} task remaining", "{} tarefa para triar"),
     ("{} tasks", "{} tarefas"),
+    ("{} tasks remaining", "{} tarefas para triar"),
     ("{} waiting", "{} aguardando"),
     ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
     ("{}d waiting", "{}d aguardando"),
     ("“{}” is not a date", "“{}” não é uma data"),
     ("↑↓ move", "↑↓ mover"),
     ("↵ accept", "↵ aceitar"),
+    ("↵ accept block", "↵ aceitar bloco"),
     ("↵ add · esc cancel", "↵ adicionar · esc cancelar"),
     ("↵ complete", "↵ concluir"),
     ("↵ create · esc close", "↵ criar · esc fechar"),
+    ("↵ day", "↵ dia"),
+    ("↵ focus", "↵ foco"),
+    ("↵ open day", "↵ abrir dia"),
     ("↵ rename · esc cancel", "↵ renomear · esc cancelar"),
     ("↵ select", "↵ selecionar"),
+    ("⌘1 list", "⌘1 lista"),
     ("⌘K search", "⌘K buscar"),
 ];
 
@@ -919,6 +968,40 @@ mod tests {
         assert_eq!(
             [pt(0), pt(1), pt(2)],
             ["0 tarefa", "1 tarefa", "2 tarefas"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn planning_counts_follow_language_plural_rules() {
+        let blocks = |lang, n| tn_in(lang, n, "{} block", "{} blocks");
+        assert_eq!(
+            [
+                blocks(Lang::En, 0),
+                blocks(Lang::En, 1),
+                blocks(Lang::En, 2)
+            ],
+            ["0 blocks", "1 block", "2 blocks"]
+        );
+        assert_eq!(
+            [
+                blocks(Lang::PtBr, 0),
+                blocks(Lang::PtBr, 1),
+                blocks(Lang::PtBr, 2)
+            ],
+            ["0 bloco", "1 bloco", "2 blocos"]
+        );
+    }
+
+    #[test]
+    fn planning_carryover_translations_cover_counts_and_hints() {
+        assert_eq!(t_in(Lang::PtBr, "h l week"), "h l semana");
+        assert_eq!(
+            tn_in(Lang::PtBr, 1, "{} task remaining", "{} tasks remaining"),
+            "1 tarefa para triar"
+        );
+        assert_eq!(
+            tn_in(Lang::PtBr, 2, "{} task remaining", "{} tasks remaining"),
+            "2 tarefas para triar"
         );
     }
 

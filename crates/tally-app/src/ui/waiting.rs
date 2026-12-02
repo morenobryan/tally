@@ -4,6 +4,7 @@
 //! never scans the controller.
 
 use crate::i18n::{t, tf};
+use crate::ui::day::planning_hint;
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
@@ -89,7 +90,7 @@ pub(crate) fn waiting_screen(
             .border_color(theme.border)
             .text_size(px(11.0))
             .text_color(theme.faint)
-            .children(WAITING_FOOTER_HINTS.map(str::to_owned)),
+            .children(WAITING_FOOTER_HINTS.map(planning_hint)),
     )
 }
 

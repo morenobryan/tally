@@ -4,7 +4,7 @@
 //! controller, so a frame never rebuilds the full list. All decisions live in
 //! [`TriageViewModel`](crate::view_model::TriageViewModel).
 
-use crate::i18n::{t, tf};
+use crate::i18n::{Lang, lang, t, tf, tn};
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
 use tally_core::{Controller, Task, TaskSink, default_chase_date};
@@ -47,6 +47,9 @@ pub(crate) fn triage_screen<S: TaskSink>(
 fn header(theme: Theme, remaining: u32) -> impl IntoElement {
     let summary = match remaining {
         0 => t("Inbox empty").to_owned(),
+        count if lang() == Lang::PtBr => {
+            tn(count.into(), "{} task remaining", "{} tasks remaining")
+        }
         count => tf("{} remaining", &[&count]),
     };
     div()

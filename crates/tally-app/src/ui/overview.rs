@@ -4,7 +4,8 @@
 
 use gpui::{IntoElement, ParentElement, ScrollHandle, Styled, div, prelude::*, px};
 
-use crate::i18n::{t, tf};
+use crate::i18n::{Lang, lang, t, tf};
+use crate::ui::day::planning_hint;
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title};
 use crate::view_model::{OVERVIEW_FOOTER_HINTS, OverviewViewModel, ProjectRow};
 
@@ -82,7 +83,7 @@ pub(crate) fn overview_screen(
             .border_color(theme.border)
             .text_size(px(11.0))
             .text_color(theme.faint)
-            .children(OVERVIEW_FOOTER_HINTS.map(str::to_owned)),
+            .children(OVERVIEW_FOOTER_HINTS.map(planning_hint)),
     )
 }
 
@@ -101,14 +102,7 @@ fn summary(theme: Theme, overview: &OverviewViewModel) -> impl IntoElement {
                 .items_baseline()
                 .gap(px(8.0))
                 .child(label(theme, t("This week")))
-                .child(div().text_color(theme.text).child(tf(
-                    "{} min committed · {} min flexible · {} blocks",
-                    &[
-                        &overview.week.committed_min,
-                        &overview.week.flexible_min,
-                        &overview.week.block_count,
-                    ],
-                ))),
+                .child(div().text_color(theme.text).child(week_summary(overview))),
         )
         .child(
             div()
@@ -137,7 +131,12 @@ fn table_header(theme: Theme) -> impl IntoElement {
         .child(div().flex_1().child(t("Project").to_uppercase()))
         .child(div().w(px(56.0)).child(t("Open").to_uppercase()))
         .child(div().w(px(64.0)).child(t("Overdue").to_uppercase()))
-        .child(div().w(px(64.0)).child(t("Waiting").to_uppercase()))
+        .child(
+            div()
+                .w(px(100.0))
+                .flex_shrink_0()
+                .child(t("Waiting").to_uppercase()),
+        )
 }
 
 fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> impl IntoElement {
@@ -185,7 +184,8 @@ fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> 
         )
         .child(
             div()
-                .w(px(64.0))
+                .w(px(100.0))
+                .flex_shrink_0()
                 .text_color(if row.waiting > 0 {
                     theme.text
                 } else {
@@ -193,4 +193,18 @@ fn project_row(theme: Theme, row: &ProjectRow, index: usize, selected: bool) -> 
                 })
                 .child(row.waiting.to_string()),
         )
+}
+
+fn week_summary(overview: &OverviewViewModel) -> String {
+    let args: &[&dyn std::fmt::Display] = &[
+        &overview.week.committed_min,
+        &overview.week.flexible_min,
+        &overview.week.block_count,
+    ];
+    let count = overview.week.block_count;
+    if count == 1 || (lang() == Lang::PtBr && count == 0) {
+        tf("{} min committed · {} min flexible · {} block", args)
+    } else {
+        tf("{} min committed · {} min flexible · {} blocks", args)
+    }
 }

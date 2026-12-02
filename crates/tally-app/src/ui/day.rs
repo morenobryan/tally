@@ -4,7 +4,7 @@
 //! timeline. Rendering walks that cache; it never scans the controller or
 //! clones a task during a frame.
 
-use crate::i18n::{t, tf};
+use crate::i18n::{Lang, lang, t, tf, tn};
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -244,7 +244,7 @@ fn item_row(theme: Theme, item: &DayItemRow, index: usize, selected: bool) -> im
                 .pl(px(12.0))
                 .text_size(px(11.5))
                 .text_color(theme.muted)
-                .child(item.explanation.clone()),
+                .child(planning_explanation(&item.explanation)),
         );
     }
     row
@@ -336,7 +336,7 @@ fn unplanned_row(theme: Theme, item: &DayItemRow, index: usize) -> impl IntoElem
         div()
             .text_size(px(11.0))
             .text_color(theme.muted)
-            .child(item.explanation.clone()),
+            .child(planning_explanation(&item.explanation)),
     )
 }
 
@@ -544,7 +544,94 @@ fn footer(theme: Theme, day: &DayViewModel) -> impl IntoElement {
         .text_size(px(10.5))
         .text_color(theme.faint);
     for hint in hints {
-        bar = bar.child((*hint).to_owned());
+        bar = bar.child(planning_hint(hint));
     }
     bar
+}
+
+/// Translates the fixed planning footer vocabulary, preserving unknown hints.
+pub(crate) fn planning_hint(hint: &'static str) -> &'static str {
+    match hint {
+        "h l week" => t("h l week"),
+        "j k day" => t("j k day"),
+        "↵ open day" => t("↵ open day"),
+        "t today" => t("t today"),
+        "esc list" => t("esc list"),
+        "read-only" => t("read-only"),
+        "p project" => t("p project"),
+        "↵ day" => t("↵ day"),
+        "j k project" => t("j k project"),
+        "↵ focus" => t("↵ focus"),
+        "j k waiting work" => t("j k waiting work"),
+        "r resume" => t("r resume"),
+        "p chase +2wd" => t("p chase +2wd"),
+        "a accept all" => t("a accept all"),
+        "↵ accept block" => t("↵ accept block"),
+        "[ ] block" => t("[ ] block"),
+        "j k task" => t("j k task"),
+        "u unplan" => t("u unplan"),
+        "t kind" => t("t kind"),
+        "c commit" => t("c commit"),
+        "n new block" => t("n new block"),
+        "d delete" => t("d delete"),
+        "h held" => t("h held"),
+        "⌘1 list" => t("⌘1 list"),
+        "j k move" => t("j k move"),
+        "s swap" => t("s swap"),
+        "f defer" => t("f defer"),
+        "x dismiss" => t("x dismiss"),
+        "esc close" => t("esc close"),
+        _ => hint,
+    }
+}
+
+/// Localizes planner-generated explanations without changing the underlying data.
+pub(crate) fn planning_explanation(text: &str) -> String {
+    text.split(" · ")
+        .map(|part| {
+            let fixed = match part {
+                "deadline overdue" => Some(t("deadline overdue")),
+                "deadline today" => Some(t("deadline today")),
+                "due today" => Some(t("due today")),
+                "due date passed" => Some(t("due date passed")),
+                "project focus" => Some(t("project focus")),
+                "snoozed less than a day ago" => Some(t("snoozed less than a day ago")),
+                "snoozed over a day ago" => Some(t("snoozed over a day ago")),
+                _ => None,
+            };
+            if let Some(value) = fixed {
+                return value.to_owned();
+            }
+            for prefix in [
+                "deadline in ",
+                "due in ",
+                "project idle for ",
+                "active for ",
+            ] {
+                if let Some(n) = part
+                    .strip_prefix(prefix)
+                    .and_then(|s| s.strip_suffix(" days").or_else(|| s.strip_suffix(" day")))
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    // Preserve the planner's exact English text.
+                    return if lang() == Lang::En {
+                        part.to_owned()
+                    } else {
+                        match prefix {
+                            "deadline in " => {
+                                tn(n, "{} day until deadline", "{} days until deadline")
+                            }
+                            "due in " => tn(n, "{} day until due", "{} days until due"),
+                            "project idle for " => {
+                                tn(n, "{} day project idle", "{} days project idle")
+                            }
+                            _ => tn(n, "{} day active", "{} days active"),
+                        }
+                    };
+                }
+            }
+            part.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
