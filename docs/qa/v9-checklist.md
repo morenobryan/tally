@@ -1,0 +1,38 @@
+# v9 QA checklist
+
+Use the real HOME so the login keychain is available. Create a few projects
+(one with sections), a task in a section, a task in the inbox, and a task with a
+very long markdown title such as ``**bold** *italic* `code` ...`` (100+ characters).
+
+## Dragging from each screen
+1. List: drag a task onto a project; it moves there. Drag one onto Inbox.
+2. Day: repeat for a planned row, an unplanned row, a held row, and a held
+   preview.
+3. Focus: repeat for a next item and a section task.
+4. Waiting: repeat for a delegated task.
+5. Dropping on Inbox removes the project; the task is not sent back to triage
+   and its status is unchanged.
+
+## Drop targets
+6. While dragging, only Project and Inbox sidebar rows highlight.
+7. Today, Waiting, All, folder, and heading rows never highlight and ignore a
+   drop.
+8. Dropping onto the task's current project does nothing (no undo entry).
+
+## Sections and undo
+9. Drop a sectioned task on another project: it loses its section.
+10. One undo (`⌘Z`) restores both the project and the section.
+
+## Refusals
+11. Drop onto a stale archived project (archive it while the sidebar still
+    shows it, or from another window): the notice shows the refusal and the
+    task is unchanged.
+
+## Pointer behaviour
+12. A click on a row still selects it (list) or opens it (Day, Focus, Waiting).
+13. A short wiggle during a click does not start a drag.
+14. With a modal (task details, icon picker) or a menu open, no drag starts.
+
+## Preview
+15. The pill under the pointer shows the title with markdown styling and
+    truncates a long title to one line.

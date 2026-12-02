@@ -631,6 +631,21 @@ fully usable, including local **Capture…**. Free the shortcut in the other app
 and relaunch to restore the global hotkey; v2a has no hotkey-remapping UI.
 The Carbon hotkey does not require Accessibility permission.
 
+#### Drag to file
+
+Drag a task row onto a project or **Inbox** in the sidebar to file it. Rows are
+draggable on the list, the Day (planned, unplanned, held rows and held
+previews), Focus (next items and section tasks), and Waiting. Only sidebar
+**Project** and **Inbox** rows accept a drop and highlight while a task is over
+them; Today, Waiting, All, folders and headings do not. A pill with the
+task's title follows the pointer. Dropping on a project sets the task's
+project; dropping on **Inbox** removes the project but does **not** send the
+task back to triage, so its status is unchanged. Changing the project clears
+the task's section, and one undo (`⌘Z`) restores both. Dropping a task on its
+current project does nothing. A refused drop, such as onto an archived
+project, shows a notice and changes nothing. A click still selects or opens
+the row; only a drag starts a drop.
+
 ### Task details
 
 Right-click a task and choose **Open details…** (the first menu item) to edit it
@@ -1229,7 +1244,8 @@ Deliberately **not** in Tally:
 - Drag-and-drop on the calendar or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
-- Drag reordering or drag scheduling.
+- Drag reordering or drag scheduling. Drag *filing* (dropping a task on a
+  sidebar project or Inbox) is supported.
 - Write tools, an app-hosted Unix socket, and in-app diagnostics screens; the
   v4 MCP server is read-only and cannot change tasks.
 
