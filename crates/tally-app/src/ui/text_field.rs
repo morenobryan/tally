@@ -7,6 +7,8 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
@@ -489,8 +491,9 @@ impl<E: TextFieldHost> Element for TextField<E> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.view.read(cx).field_focus();
-        let active = self.active;
+        let host = self.view.read(cx);
+        let focus = host.field_focus();
+        let active = self.active && host.text_field_active();
         if active {
             window.handle_input(
                 &focus,
@@ -499,11 +502,13 @@ impl<E: TextFieldHost> Element for TextField<E> {
             );
         }
         let (line, hitbox) = prepaint;
-        if active {
+        if self.active {
             let hitbox = hitbox.clone();
+            let blur_hitbox = hitbox.clone();
             let line = line.clone();
             let view = self.view.clone();
             let focus = focus.clone();
+            let blur_focus = focus.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
@@ -513,6 +518,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
                 }
                 window.focus(&focus);
                 view.update(cx, |host, cx| {
+                    host.set_text_field_active(true);
                     let state = host.text_field_state_mut();
                     if state.marked.is_some() {
                         return;
@@ -528,6 +534,19 @@ impl<E: TextFieldHost> Element for TextField<E> {
                     state.move_caret(index, event.modifiers.shift);
                     cx.notify();
                 });
+            });
+            let hitbox = blur_hitbox;
+            let view = self.view.clone();
+            let focus = blur_focus;
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                view.update(cx, |host, _cx| host.set_text_field_active(false));
+                window.focus(&focus);
             });
         }
         let (selection, caret_index, composing) = {
@@ -560,13 +579,18 @@ impl<E: TextFieldHost> Element for TextField<E> {
                 eprintln!("tally: could not paint the field: {error}");
             }
             if active && focus.is_focused(window) && selection.is_empty() && !composing {
-                window.paint_quad(gpui::fill(
-                    Bounds::new(
-                        point(origin.x + caret, origin.y),
-                        size(px(2.0), bounds.size.height),
-                    ),
-                    self.theme.accent,
-                ));
+                static BLINK_EPOCH: OnceLock<Instant> = OnceLock::new();
+                let elapsed = BLINK_EPOCH.get_or_init(Instant::now).elapsed();
+                if elapsed.as_millis() % 1000 < 560 {
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(origin.x + caret, origin.y),
+                            size(px(2.0), bounds.size.height),
+                        ),
+                        self.theme.accent,
+                    ));
+                }
+                window.request_animation_frame();
             }
         });
     }
@@ -580,6 +604,10 @@ pub(crate) trait TextFieldHost: EntityInputHandler {
     fn text_field_state_mut(&mut self) -> &mut TextFieldState;
     /// The handle that receives keyboard focus for this field.
     fn field_focus(&self) -> gpui::FocusHandle;
+    /// Whether this field owns text input rather than merely the view focus.
+    fn text_field_active(&self) -> bool;
+    /// Updates whether a text field owns text input.
+    fn set_text_field_active(&mut self, active: bool);
 }
 
 /// The laid-out geometry a [`TextArea`] shares with its owning view.
@@ -730,8 +758,9 @@ impl<E: TextFieldHost> Element for TextArea<E> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.view.read(cx).field_focus();
-        let active = self.active;
+        let host = self.view.read(cx);
+        let focus = host.field_focus();
+        let active = self.active && host.text_field_active();
         let scroll = self.scroll;
         let theme = self.theme;
         let (selection, composing) = {
@@ -745,11 +774,13 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 cx,
             );
         }
-        if active {
+        if self.active {
             let hitbox = prepaint.clone();
+            let blur_hitbox = hitbox.clone();
             let layout = Rc::clone(&self.layout);
             let view = self.view.clone();
             let focus = focus.clone();
+            let blur_focus = focus.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
@@ -766,12 +797,26 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 };
                 window.focus(&focus);
                 view.update(cx, |host, cx| {
+                    host.set_text_field_active(true);
                     let state = host.text_field_state_mut();
                     if state.marked.is_none() {
                         state.move_caret(index.min(state.text.len()), event.modifiers.shift);
                         cx.notify();
                     }
                 });
+            });
+            let hitbox = blur_hitbox;
+            let view = self.view.clone();
+            let focus = blur_focus;
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                view.update(cx, |host, _cx| host.set_text_field_active(false));
+                window.focus(&focus);
             });
         }
         let layout_guard = self.layout.borrow();
@@ -846,11 +891,16 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                 y += line.size(line_height).height;
             }
             if active && focus.is_focused(window) && selection.is_empty() && !composing {
-                let caret = text_area_position_for(layout, selection.end);
-                window.paint_quad(gpui::fill(
-                    Bounds::new(point(caret.x, caret.y - scroll), size(px(2.0), line_height)),
-                    theme.accent,
-                ));
+                static BLINK_EPOCH: OnceLock<Instant> = OnceLock::new();
+                let elapsed = BLINK_EPOCH.get_or_init(Instant::now).elapsed();
+                if elapsed.as_millis() % 1000 < 560 {
+                    let caret = text_area_position_for(layout, selection.end);
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(caret.x, caret.y - scroll), size(px(2.0), line_height)),
+                        theme.accent,
+                    ));
+                }
+                window.request_animation_frame();
             }
         });
     }

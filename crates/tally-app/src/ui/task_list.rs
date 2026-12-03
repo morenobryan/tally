@@ -75,6 +75,7 @@ pub(crate) struct TaskListView {
     management_focused: bool,
     search_input: TextFieldState,
     composer_focused: bool,
+    text_field_active: bool,
     shortcuts_open: bool,
     project_menu: Option<ProjectMenu>,
     task_menu: Option<TaskMenu>,
@@ -124,6 +125,7 @@ impl TaskListView {
             management_focused: false,
             search_input: TextFieldState::default(),
             composer_focused: false,
+            text_field_active: false,
             shortcuts_open: false,
             project_menu: None,
             task_menu: None,
@@ -148,8 +150,10 @@ impl TaskListView {
         let app = self.app.read(cx);
         // The search field is only rendered by the list screen, so its focus
         // flag must not gate undo from Day or triage.
-        self.details.is_some()
-            || ((self.search_focused || self.composer_focused) && app.mode == AppMode::List)
+        (self.text_field_active
+            && (self.details.is_some()
+                || ((self.search_focused || self.composer_focused) && app.mode == AppMode::List)
+                || self.management_focused))
             || app.app_text_editor_open()
     }
 
@@ -537,6 +541,7 @@ impl TaskListView {
             .and_then(|controller| controller.get(task));
         if let Some(task) = task {
             self.details = Some(DetailsEditor::from_task(&task));
+            self.text_field_active = true;
         }
         self.task_menu = None;
         self.search_focused = false;
@@ -629,6 +634,7 @@ impl TaskListView {
 
     /// Click handler for a rendered title/notes box: focuses that field raw.
     pub(crate) fn focus_details_field(&mut self, field: DetailsField, cx: &mut Context<'_, Self>) {
+        self.text_field_active = true;
         self.clear_details_error();
         if let Some(editor) = self.details.as_mut() {
             editor.focus_field(field);
@@ -642,6 +648,7 @@ impl TaskListView {
         toggle: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        self.text_field_active = true;
         if let Some(editor) = self.details.as_mut() {
             editor.open_calendar(field, toggle);
             cx.notify();
@@ -855,19 +862,20 @@ impl TaskListView {
             return;
         }
 
-        let handled = self.details.as_mut().is_some_and(|editor| {
-            let old_text = editor.active_state().text.clone();
-            let multiline = editor.focus == DetailsField::Notes;
-            let handled =
-                text_field::handle_edit_key(editor.active_state_mut(), event, cx, multiline);
-            if editor.active_state().text != old_text {
-                editor.reset_calendar_month();
-            }
-            if handled && multiline {
-                editor.scroll_notes_to_caret();
-            }
-            handled
-        });
+        let handled = self.text_field_active
+            && self.details.as_mut().is_some_and(|editor| {
+                let old_text = editor.active_state().text.clone();
+                let multiline = editor.focus == DetailsField::Notes;
+                let handled =
+                    text_field::handle_edit_key(editor.active_state_mut(), event, cx, multiline);
+                if editor.active_state().text != old_text {
+                    editor.reset_calendar_month();
+                }
+                if handled && multiline {
+                    editor.scroll_notes_to_caret();
+                }
+                handled
+            });
         if handled {
             cx.stop_propagation();
             self.clear_details_error();
@@ -1110,6 +1118,7 @@ impl TaskListView {
     /// Focuses the inline composer and keeps the list's focus handle.
     pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.composer_focused = true;
+        self.text_field_active = true;
         window.focus(&self.focus);
         cx.notify();
     }
@@ -1700,7 +1709,10 @@ impl TaskListView {
                 cx.notify();
                 return;
             }
-            Some(ViewAction::FocusSearch) => self.search_focused = true,
+            Some(ViewAction::FocusSearch) => {
+                self.search_focused = true;
+                self.text_field_active = true;
+            }
             Some(ViewAction::ClearSearch) => {
                 self.search_focused = false;
                 self.refresh(cx);
@@ -2877,7 +2889,9 @@ fn search_bar(
     focused: bool,
     entity: Entity<TaskListView>,
 ) -> impl IntoElement {
+    let focus_entity = entity.clone();
     div()
+        .id("task-search-bar")
         .flex()
         .items_center()
         .gap(px(10.0))
@@ -2886,6 +2900,15 @@ fn search_bar(
         .pb(px(8.0))
         .border_b_1()
         .border_color(if focused { theme.accent } else { theme.border })
+        .cursor_text()
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            focus_entity.update(cx, |this, cx| {
+                this.search_focused = true;
+                this.text_field_active = true;
+                window.focus(&this.focus);
+                cx.notify();
+            });
+        })
         .child(
             div()
                 .text_size(px(10.0))
@@ -2898,7 +2921,7 @@ fn search_bar(
             placeholder: t("Search tasks…").into(),
             theme,
             state: TaskListView::search_state,
-            active: focused,
+            active: true,
         }))
         .when(focused, |this| {
             this.child(
@@ -3065,6 +3088,18 @@ impl TextFieldHost for TaskListView {
 
     fn field_focus(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    fn text_field_active(&self) -> bool {
+        self.text_field_active
+    }
+
+    fn set_text_field_active(&mut self, active: bool) {
+        self.text_field_active = active;
+        if !active {
+            self.search_focused = false;
+            self.composer_focused = false;
+        }
     }
 }
 
