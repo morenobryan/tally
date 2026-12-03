@@ -167,6 +167,45 @@ impl TextFieldState {
         }
     }
 
+    pub(crate) fn select_click(
+        &mut self,
+        index: usize,
+        count: usize,
+        extend: bool,
+        multiline: bool,
+    ) {
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let index = index.min(self.text.len());
+        if count >= 3 {
+            if multiline {
+                let start = self.text[..index].rfind('\n').map_or(0, |i| i + 1);
+                let end = self.text[index..]
+                    .find('\n')
+                    .map_or(self.text.len(), |i| index + i + 1);
+                self.selection = start..end;
+                self.reversed = false;
+            } else {
+                self.select_all();
+            }
+        } else if count == 2 && !self.text.is_empty() {
+            let probe = if index == self.text.len() {
+                self.text.char_indices().next_back().map_or(0, |(i, _)| i)
+            } else {
+                index
+            };
+            if let Some((start, segment)) = self
+                .text
+                .split_word_bound_indices()
+                .find(|(start, segment)| *start <= probe && probe < *start + segment.len())
+            {
+                self.selection = start..start + segment.len();
+                self.reversed = false;
+            }
+        } else {
+            self.move_caret(index, extend);
+        }
+    }
+
     pub(crate) fn move_left(&mut self, extend: bool) {
         let caret = self.caret();
         let target = if !extend && !self.selection.is_empty() {
@@ -531,7 +570,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
                         line.closest_index_for_x(event.position.x - bounds.left() + offset)
                             .min(state.text.len())
                     };
-                    state.move_caret(index, event.modifiers.shift);
+                    state.select_click(index, event.click_count, event.modifiers.shift, false);
                     cx.notify();
                 });
             });
@@ -800,7 +839,7 @@ impl<E: TextFieldHost> Element for TextArea<E> {
                     host.set_text_field_active(true);
                     let state = host.text_field_state_mut();
                     if state.marked.is_none() {
-                        state.move_caret(index.min(state.text.len()), event.modifiers.shift);
+                        state.select_click(index, event.click_count, event.modifiers.shift, true);
                         cx.notify();
                     }
                 });
@@ -1035,6 +1074,20 @@ pub(crate) fn marked_range(state: &TextFieldState) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multi_click_selects_unicode_words_and_paragraphs() {
+        use super::TextFieldState;
+        let mut state = TextFieldState {
+            text: "café time\nnext line".into(),
+            ..Default::default()
+        };
+        state.select_click(2, 2, false, true);
+        assert_eq!(&state.text[state.selection.clone()], "café");
+        state.select_click(2, 3, false, true);
+        assert_eq!(&state.text[state.selection.clone()], "café time\n");
+        state.select_click(12, 3, false, false);
+        assert_eq!(state.selection, 0..state.text.len());
+    }
     use super::*;
 
     #[test]
