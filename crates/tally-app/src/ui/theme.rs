@@ -74,13 +74,13 @@ impl Theme {
         let dark = self.background.r < 0.5;
         vec![
             BoxShadow {
-                color: hsla(0.08, 0.24, 0.08, if dark { 0.58 } else { 0.24 }),
-                offset: point(px(0.0), px(3.0)),
-                blur_radius: px(8.0),
+                color: hsla(0.08, 0.24, 0.08, if dark { 0.24 } else { 0.065 }),
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(4.0),
                 spread_radius: px(0.0),
             },
             BoxShadow {
-                color: hsla(0.1, 0.35, 0.96, if dark { 0.08 } else { 0.72 }),
+                color: hsla(0.1, 0.35, 0.96, if dark { 0.035 } else { 0.30 }),
                 offset: point(px(0.0), px(-1.0)),
                 blur_radius: px(0.0),
                 spread_radius: px(0.0),
@@ -93,13 +93,13 @@ impl Theme {
         let dark = self.background.r < 0.5;
         vec![
             BoxShadow {
-                color: hsla(0.08, 0.24, 0.06, if dark { 0.72 } else { 0.30 }),
-                offset: point(px(0.0), px(9.0)),
-                blur_radius: px(22.0),
+                color: hsla(0.08, 0.24, 0.06, if dark { 0.34 } else { 0.11 }),
+                offset: point(px(0.0), px(5.0)),
+                blur_radius: px(12.0),
                 spread_radius: px(-2.0),
             },
             BoxShadow {
-                color: hsla(0.1, 0.35, 0.96, if dark { 0.07 } else { 0.68 }),
+                color: hsla(0.1, 0.35, 0.96, if dark { 0.03 } else { 0.28 }),
                 offset: point(px(0.0), px(-1.0)),
                 blur_radius: px(0.0),
                 spread_radius: px(0.0),
@@ -110,12 +110,20 @@ impl Theme {
     /// A directional shadow that lifts the sidebar from the work area.
     pub(crate) fn sidebar_shadow(self) -> Vec<BoxShadow> {
         let dark = self.background.r < 0.5;
-        vec![BoxShadow {
-            color: hsla(0.08, 0.2, 0.06, if dark { 0.58 } else { 0.20 }),
-            offset: point(px(3.0), px(0.0)),
-            blur_radius: px(10.0),
-            spread_radius: px(0.0),
-        }]
+        vec![
+            BoxShadow {
+                color: hsla(0.08, 0.2, 0.06, if dark { 0.22 } else { 0.065 }),
+                offset: point(px(2.0), px(0.0)),
+                blur_radius: px(5.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: hsla(0.1, 0.35, 0.96, if dark { 0.025 } else { 0.25 }),
+                offset: point(px(-1.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+            },
+        ]
     }
 
     /// Warm paper with ink text.
@@ -235,22 +243,22 @@ impl ThemeMode {
     }
 }
 
-/// A screen title: serif, semibold, one size above everything else.
+/// A screen title: a large, bold serif that leads the visual hierarchy.
 pub(crate) fn screen_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(34.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(38.0))
+        .font_weight(FontWeight::BOLD)
         .text_color(theme.text)
         .child(text.into())
 }
 
-/// A project or card title: serif, smaller than a screen title.
+/// A project or card title: bold serif, clearly distinct from body text.
 pub(crate) fn section_title(theme: Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .font_family(SERIF)
-        .text_size(px(21.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(25.0))
+        .font_weight(FontWeight::BOLD)
         .text_color(theme.text)
         .child(text.into())
 }

@@ -210,9 +210,13 @@ impl TextFieldState {
     }
 
     fn move_word(&mut self, right: bool, extend: bool) {
+        self.move_caret(self.word_boundary(right), extend);
+    }
+
+    fn word_boundary(&self, right: bool) -> usize {
         use unicode_segmentation::UnicodeSegmentation as _;
         let caret = self.caret();
-        let target = if right {
+        if right {
             self.text[caret..]
                 .split_word_bound_indices()
                 .find(|(_, word)| word.chars().any(char::is_alphanumeric))
@@ -223,8 +227,57 @@ impl TextFieldState {
                 .rev()
                 .find(|(_, word)| word.chars().any(char::is_alphanumeric))
                 .map_or(0, |(i, _)| i)
+        }
+    }
+
+    fn delete_word(&mut self, right: bool) {
+        if !self.selection.is_empty() {
+            self.backspace();
+            return;
+        }
+        let caret = self.caret();
+        let boundary = self.word_boundary(right);
+        let range = if right {
+            caret..boundary
+        } else {
+            boundary..caret
         };
-        self.move_caret(target, extend);
+        self.delete_range(range);
+    }
+
+    fn delete_to_line_boundary(&mut self, end: bool, multiline: bool) {
+        if !self.selection.is_empty() {
+            self.backspace();
+            return;
+        }
+        let caret = self.caret();
+        let boundary = if !multiline {
+            if end { self.text.len() } else { 0 }
+        } else if end {
+            self.text[caret..]
+                .find('\n')
+                .map_or(self.text.len(), |offset| caret + offset)
+        } else {
+            self.text[..caret]
+                .rfind('\n')
+                .map_or(0, |offset| offset + 1)
+        };
+        let range = if end {
+            caret..boundary
+        } else {
+            boundary..caret
+        };
+        self.delete_range(range);
+    }
+
+    fn delete_range(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.text.replace_range(range.clone(), "");
+        self.selection = range.start..range.start;
+        self.marked = None;
+        self.reversed = false;
     }
 
     pub(crate) const fn select_all(&mut self) {
@@ -252,6 +305,8 @@ pub(crate) fn handle_edit_key(
     }
     if modifiers.platform {
         match key {
+            "backspace" => state.delete_to_line_boundary(false, multiline),
+            "delete" => state.delete_to_line_boundary(true, multiline),
             "a" => state.select_all(),
             "c" | "x" => {
                 let selected = state.text.get(state.selection.clone()).unwrap_or_default();
@@ -283,6 +338,10 @@ pub(crate) fn handle_edit_key(
             }
             _ => return false,
         }
+        return true;
+    }
+    if modifiers.alt && matches!(key, "backspace" | "delete") {
+        state.delete_word(key == "delete");
         return true;
     }
     if modifiers.alt && matches!(key, "left" | "right") {

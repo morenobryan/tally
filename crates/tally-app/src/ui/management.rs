@@ -49,7 +49,7 @@ pub(crate) fn management_modal<S: TaskSink>(
                 .max_w(relative(0.95))
                 .max_h(relative(0.95))
                 .overflow_y_scroll()
-                .shadow_xl()
+                .shadow(theme.floating_shadow())
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
@@ -86,7 +86,7 @@ fn confirm_modal<S: TaskSink>(
                 .max_w(relative(0.95))
                 .max_h(relative(0.95))
                 .overflow_y_scroll()
-                .shadow_xl()
+                .shadow(theme.floating_shadow())
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
@@ -854,7 +854,7 @@ fn icon_picker_modal(
             .max_w(relative(0.95))
             .max_h(relative(0.95))
             .overflow_y_scroll()
-            .shadow_xl()
+            .shadow(theme.floating_shadow())
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -872,7 +872,8 @@ fn icon_picker_modal(
                     .child(
                         div()
                             .font_family(SERIF)
-                            .text_size(px(22.0))
+                            .text_size(px(25.0))
+                            .font_weight(gpui::FontWeight::BOLD)
                             .child(t("Choose an icon")),
                     )
                     .child(meta(theme, tf("{} icons", &[&icons::all().len()]))),
