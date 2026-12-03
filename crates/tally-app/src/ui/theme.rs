@@ -5,7 +5,10 @@
 //! reserved for selection, priority, and errors — the interface is carried by
 //! whitespace, weight, and hairlines.
 
-use gpui::{FontWeight, Rgba, SharedString, WindowAppearance, div, prelude::*, px, rgb};
+use gpui::{
+    BoxShadow, FontWeight, Rgba, SharedString, WindowAppearance, div, hsla, point, prelude::*, px,
+    rgb,
+};
 
 use crate::i18n::t;
 
@@ -66,13 +69,62 @@ pub(crate) struct Theme {
 }
 
 impl Theme {
+    /// A small ambient shadow and a fine upper highlight for raised controls.
+    pub(crate) fn raised_shadow(self) -> Vec<BoxShadow> {
+        let dark = self.background.r < 0.5;
+        vec![
+            BoxShadow {
+                color: hsla(0.08, 0.24, 0.08, if dark { 0.58 } else { 0.24 }),
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: hsla(0.1, 0.35, 0.96, if dark { 0.08 } else { 0.72 }),
+                offset: point(px(0.0), px(-1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+            },
+        ]
+    }
+
+    /// A wider shadow and upper edge for floating menus and popovers.
+    pub(crate) fn floating_shadow(self) -> Vec<BoxShadow> {
+        let dark = self.background.r < 0.5;
+        vec![
+            BoxShadow {
+                color: hsla(0.08, 0.24, 0.06, if dark { 0.72 } else { 0.30 }),
+                offset: point(px(0.0), px(9.0)),
+                blur_radius: px(22.0),
+                spread_radius: px(-2.0),
+            },
+            BoxShadow {
+                color: hsla(0.1, 0.35, 0.96, if dark { 0.07 } else { 0.68 }),
+                offset: point(px(0.0), px(-1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+            },
+        ]
+    }
+
+    /// A directional shadow that lifts the sidebar from the work area.
+    pub(crate) fn sidebar_shadow(self) -> Vec<BoxShadow> {
+        let dark = self.background.r < 0.5;
+        vec![BoxShadow {
+            color: hsla(0.08, 0.2, 0.06, if dark { 0.58 } else { 0.20 }),
+            offset: point(px(3.0), px(0.0)),
+            blur_radius: px(10.0),
+            spread_radius: px(0.0),
+        }]
+    }
+
     /// Warm paper with ink text.
     pub(crate) fn light() -> Self {
         Self {
-            background: rgb(0xF7_F3_EC),
-            panel: rgb(0xF1_EB_DF),
-            surface: rgb(0xFB_F8_F1),
-            border: rgb(0xE2_DA_CA),
+            background: rgb(0xF1_EC_E2),
+            panel: rgb(0xE9_E1_D4),
+            surface: rgb(0xFC_FA_F5),
+            border: rgb(0xD8_CE_BC),
             text: rgb(0x1D_1B_18),
             muted: rgb(0x6E_6A_63),
             faint: rgb(0xA3_9C_90),
@@ -94,9 +146,9 @@ impl Theme {
     pub(crate) fn dark() -> Self {
         Self {
             background: rgb(0x17_16_14),
-            panel: rgb(0x1C_1B_18),
-            surface: rgb(0x22_1F_1C),
-            border: rgb(0x2E_2A_24),
+            panel: rgb(0x20_1E_1A),
+            surface: rgb(0x29_26_21),
+            border: rgb(0x3A_35_2D),
             text: rgb(0xEF_EA_E2),
             muted: rgb(0xA3_9B_8F),
             faint: rgb(0x6E_67_5C),

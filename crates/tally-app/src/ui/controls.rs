@@ -40,7 +40,7 @@ pub(crate) fn primary_button(
         .text_size(px(12.0))
         .text_color(theme.background)
         .bg(theme.text)
-        .shadow_sm()
+        .shadow(theme.raised_shadow())
         .cursor_pointer()
         .opacity(0.94)
         .hover(move |this| this.opacity(1.0))
