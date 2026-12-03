@@ -541,7 +541,7 @@ impl<E: TextFieldHost> Element for TextField<E> {
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
-                    || hitbox.is_hovered(window)
+                    || hitbox.bounds.contains(&event.position)
                 {
                     return;
                 }
@@ -811,7 +811,7 @@ impl<E: TextFieldHost> Element for TextArea<E> {
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
-                    || hitbox.is_hovered(window)
+                    || hitbox.bounds.contains(&event.position)
                 {
                     return;
                 }
