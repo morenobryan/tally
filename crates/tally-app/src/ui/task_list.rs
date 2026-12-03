@@ -2921,7 +2921,7 @@ fn search_bar(
             placeholder: t("Search tasks…").into(),
             theme,
             state: TaskListView::search_state,
-            active: true,
+            active: focused,
         }))
         .when(focused, |this| {
             this.child(

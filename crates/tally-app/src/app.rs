@@ -2714,6 +2714,25 @@ mod tests {
     }
 
     #[test]
+    fn repeated_clicks_in_composer_keep_text_input_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cx, list) = list_shell_with(stored_controller_with(&dir, vec![]));
+        let view = list.downcast::<TaskListView>().unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(list, &cx);
+        let inside = gpui::point(gpui::px(400.0), gpui::px(660.0));
+        visual.simulate_mouse_move(inside, None, gpui::Modifiers::none());
+        visual.simulate_click(inside, gpui::Modifiers::none());
+        visual.simulate_click(inside, gpui::Modifiers::none());
+        visual.simulate_input("hello");
+        cx.update(|cx| {
+            view.update(cx, |view, _, _| {
+                assert_eq!(view.composer_state().text, "hello")
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
     fn details_backdrop_closes_but_clicking_inside_does_not() {
         let dir = tempfile::tempdir().unwrap();
         let task = Task::new("draft", ts(1)).unwrap();
