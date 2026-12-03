@@ -10,8 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div,
-    point, prelude::*, px, relative, rgba,
+    AnyElement, App, ClickEvent, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, ScrollHandle, Styled, Window, canvas, div, point,
+    prelude::*, px, relative, rgba,
 };
 use jiff::ToSpan as _;
 use tally_core::{
@@ -86,6 +87,10 @@ pub(crate) struct DetailsEditor {
     notes_scroll: Pixels,
     /// The laid-out notes geometry, refreshed by the [`TextArea`] every frame.
     notes_layout: Rc<RefCell<Option<TextAreaLayout>>>,
+    /// Scroll position for the whole modal content column.
+    modal_scroll: ScrollHandle,
+    /// Grab offset while dragging the modal's visible scrollbar thumb.
+    scrollbar_drag_offset: Rc<RefCell<Option<Pixels>>>,
 }
 
 impl DetailsEditor {
@@ -126,6 +131,8 @@ impl DetailsEditor {
             calendar_offset: 0,
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
+            modal_scroll: ScrollHandle::new(),
+            scrollbar_drag_offset: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -245,6 +252,14 @@ impl DetailsEditor {
     /// Returns the notes area's vertical scroll.
     pub(crate) const fn notes_scroll(&self) -> Pixels {
         self.notes_scroll
+    }
+
+    pub(crate) fn modal_scroll(&self) -> ScrollHandle {
+        self.modal_scroll.clone()
+    }
+
+    pub(crate) fn scrollbar_drag_offset(&self) -> Rc<RefCell<Option<Pixels>>> {
+        Rc::clone(&self.scrollbar_drag_offset)
     }
 
     /// Whether the active field is safe to save: no composing (marked) text.
@@ -543,139 +558,143 @@ pub(crate) fn details_modal<S: TaskSink>(
     editor: &DetailsEditor,
     controller: &Controller<S>,
     line_height: Pixels,
+    window_width: Pixels,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
     let title_active = editor.focus == DetailsField::Title;
     let notes_active = editor.focus == DetailsField::Notes;
     let error = editor.error.clone();
+    let wide_layout = window_width >= px(900.0);
+    let compact_layout = window_width < px(520.0);
     let save = entity.clone();
     let cancel = entity.clone();
     let backdrop = entity.clone();
     let project_entity = entity.clone();
     let section_entity = entity.clone();
+    let modal_scroll = editor.modal_scroll();
 
-    overlay()
-        .id("details-backdrop")
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            backdrop.update(cx, TaskListView::close_details);
-        })
-        .child(
-            div()
-                .id("details-modal")
-                .on_click(|_: &ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
-                .w(px(560.0))
-                .max_w(relative(0.95))
-                .max_h(relative(0.95))
-                .overflow_y_scroll()
-                .shadow(theme.floating_shadow())
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .p(px(22.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_color(theme.text)
-                .child(section_title(theme, t("Task details")))
-                .child(label(theme, t("Title")))
-                .child(if title_active {
-                    field_box(theme, true)
-                        .child(TextField {
-                            view: entity.clone(),
-                            placeholder: t("Task title").into(),
-                            theme,
-                            state: TaskListView::details_title_state,
-                            active: true,
-                        })
-                        .into_any_element()
-                } else {
-                    let spans = parse_title(&editor.title_state().text);
-                    let title_entity = entity.clone();
-                    field_box(theme, false)
-                        .id("details-title-rendered")
-                        .cursor_text()
-                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            title_entity.update(cx, |view, cx| {
-                                view.focus_details_field(DetailsField::Title, cx);
-                            });
-                        })
-                        .child(if spans.is_empty() {
-                            div()
-                                .text_color(theme.muted)
-                                .child(t("Task title"))
-                                .into_any_element()
-                        } else {
-                            div()
-                                .truncate()
-                                .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
-                                .into_any_element()
-                        })
-                        .into_any_element()
-                })
-                .child(label(theme, t("Notes")))
-                .child(if notes_active {
-                    field_box(theme, true)
-                        .child(TextArea {
-                            view: entity.clone(),
-                            placeholder: t("Notes").into(),
-                            theme,
-                            state: TaskListView::details_notes_state,
-                            active: true,
-                            height: line_height * 5.0,
-                            scroll: editor.notes_scroll(),
-                            layout: editor.notes_layout(),
-                        })
-                        .into_any_element()
-                } else {
-                    let text = &editor.notes_state().text;
-                    let notes_entity = entity.clone();
-                    field_box(theme, false)
-                        .id("details-notes-rendered")
-                        .cursor_text()
-                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            notes_entity.update(cx, |view, cx| {
-                                view.focus_details_field(DetailsField::Notes, cx);
-                            });
-                        })
-                        .child(
-                            div()
-                                .id("details-notes-scroll")
-                                .h(line_height * 5.0)
-                                .overflow_y_scroll()
-                                .child(if text.trim().is_empty() {
-                                    div()
-                                        .text_color(theme.muted)
-                                        .child(t("Notes"))
-                                        .into_any_element()
-                                } else {
-                                    notes_view("details-notes", &parse_notes(text), theme)
-                                }),
-                        )
-                        .into_any_element()
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(10.0))
-                        .child(date_control(
-                            theme,
-                            editor,
-                            controller.today(),
-                            entity,
-                            DetailsField::Due,
-                        ))
-                        .child(date_control(
-                            theme,
-                            editor,
-                            controller.today(),
-                            entity,
-                            DetailsField::Deadline,
-                        )),
-                )
-                .child(label(theme, t("Project")))
-                .child(dropdown(
+    let title_field = if title_active {
+        field_box(theme, true)
+            .child(TextField {
+                view: entity.clone(),
+                placeholder: t("Task title").into(),
+                theme,
+                state: TaskListView::details_title_state,
+                active: true,
+            })
+            .into_any_element()
+    } else {
+        let spans = parse_title(&editor.title_state().text);
+        let title_entity = entity.clone();
+        field_box(theme, false)
+            .id("details-title-rendered")
+            .cursor_text()
+            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                title_entity.update(cx, |view, cx| {
+                    view.focus_details_field(DetailsField::Title, cx);
+                });
+            })
+            .child(if spans.is_empty() {
+                div()
+                    .text_color(theme.muted)
+                    .child(t("Task title"))
+                    .into_any_element()
+            } else {
+                div()
+                    .truncate()
+                    .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
+                    .into_any_element()
+            })
+            .into_any_element()
+    };
+
+    let notes_field = if notes_active {
+        field_box(theme, true)
+            .child(TextArea {
+                view: entity.clone(),
+                placeholder: t("Notes").into(),
+                theme,
+                state: TaskListView::details_notes_state,
+                active: true,
+                height: line_height * 5.0,
+                scroll: editor.notes_scroll(),
+                layout: editor.notes_layout(),
+            })
+            .into_any_element()
+    } else {
+        let text = &editor.notes_state().text;
+        let notes_entity = entity.clone();
+        field_box(theme, false)
+            .id("details-notes-rendered")
+            .cursor_text()
+            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                notes_entity.update(cx, |view, cx| {
+                    view.focus_details_field(DetailsField::Notes, cx);
+                });
+            })
+            .child(
+                div()
+                    .id("details-notes-scroll")
+                    .h(line_height * 5.0)
+                    .overflow_y_scroll()
+                    .child(if text.trim().is_empty() {
+                        div()
+                            .text_color(theme.muted)
+                            .child(t("Notes"))
+                            .into_any_element()
+                    } else {
+                        notes_view("details-notes", &parse_notes(text), theme)
+                    }),
+            )
+            .into_any_element()
+    };
+
+    let task_group = detail_group(
+        theme,
+        t("Task"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(detail_field(theme, t("Title"), title_field))
+            .child(detail_field(theme, t("Notes"), notes_field)),
+    );
+
+    let dates_group = detail_group(
+        theme,
+        t("Dates"),
+        div()
+            .flex()
+            .when(!compact_layout, |this| this.flex_row())
+            .when(compact_layout, |this| this.flex_col())
+            .gap(px(8.0))
+            .child(date_control(
+                theme,
+                editor,
+                controller.today(),
+                entity,
+                DetailsField::Due,
+            ))
+            .child(date_control(
+                theme,
+                editor,
+                controller.today(),
+                entity,
+                DetailsField::Deadline,
+            )),
+    );
+
+    let organization_group = detail_group(
+        theme,
+        t("Organization"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(detail_field(
+                theme,
+                t("Project"),
+                dropdown(
                     theme,
                     metadata_button(
                         theme,
@@ -690,9 +709,12 @@ pub(crate) fn details_modal<S: TaskSink>(
                     editor,
                     controller,
                     entity,
-                ))
-                .child(label(theme, t("Section")))
-                .child(dropdown(
+                ),
+            ))
+            .child(detail_field(
+                theme,
+                t("Section"),
+                dropdown(
                     theme,
                     metadata_button(
                         theme,
@@ -707,27 +729,122 @@ pub(crate) fn details_modal<S: TaskSink>(
                     editor,
                     controller,
                     entity,
-                ))
-                .child(label(theme, t("Person")))
-                .child(dropdown(
+                ),
+            )),
+    );
+
+    let assignment_group = detail_group(
+        theme,
+        t("Assignment"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(detail_field(
+                theme,
+                t("Person"),
+                dropdown(
                     theme,
                     person_control(theme, editor, controller, entity),
                     matches!(editor.picker(), Some(Picker::Person { .. })),
                     editor,
                     controller,
                     entity,
-                ))
-                .child(label(theme, t("Priority")))
-                .child(priority_chips(theme, editor, entity))
+                ),
+            ))
+            .child(detail_field(
+                theme,
+                t("Priority"),
+                priority_chips(theme, editor, entity),
+            )),
+    );
+
+    let columns = div()
+        .flex()
+        .gap(px(14.0))
+        .when(wide_layout, |this| this.flex_row())
+        .when(!wide_layout, |this| this.flex_col())
+        .child(
+            div()
+                .min_w_0()
+                .when(wide_layout, |this| this.flex_1())
+                .child(task_group),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .min_w_0()
+                .when(wide_layout, |this| this.w(px(300.0)).flex_shrink_0())
+                .when(!wide_layout, |this| this.w_full())
+                .child(dates_group)
+                .child(organization_group)
+                .child(assignment_group),
+        );
+
+    let scroll_area = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .id("details-content-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .scrollbar_width(px(12.0))
+                .track_scroll(&modal_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .pr(px(6.0))
+                .child(columns)
                 .when_some(error.as_deref(), |this, message| {
                     this.child(error_banner(theme, message))
-                })
+                }),
+        )
+        .child(modal_scrollbar(
+            theme,
+            &modal_scroll,
+            editor.scrollbar_drag_offset(),
+            entity.clone(),
+        ));
+
+    overlay()
+        .id("details-backdrop")
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            backdrop.update(cx, TaskListView::close_details);
+        })
+        .child(
+            div()
+                .id("details-modal")
+                .on_click(|_: &ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
+                .w(if wide_layout { px(800.0) } else { px(560.0) })
+                .max_w(relative(0.95))
+                .max_h(relative(0.95))
+                .shadow(theme.floating_shadow())
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_hidden()
+                .gap(px(14.0))
+                .p(px(22.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_color(theme.text)
+                .child(section_title(theme, t("Task details")))
+                .child(scroll_area)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .pt(px(12.0))
                         .child(quiet_button(
                             theme,
                             "details-cancel",
@@ -746,6 +863,171 @@ pub(crate) fn details_modal<S: TaskSink>(
                         )),
                 ),
         )
+}
+
+/// A lightly surfaced card for one logical area of task details.
+fn detail_group(
+    theme: Theme,
+    heading: &'static str,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.panel)
+        .child(label(theme, heading))
+        .child(content)
+}
+
+/// A consistent label-and-control pair inside a detail group.
+fn detail_field(
+    theme: Theme,
+    field_label: &'static str,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(label(theme, field_label))
+        .child(control)
+}
+
+/// A visible, draggable scrollbar for the independently scrolling modal body.
+fn modal_scrollbar(
+    theme: Theme,
+    scroll: &ScrollHandle,
+    drag_offset: Rc<RefCell<Option<Pixels>>>,
+    entity: Entity<TaskListView>,
+) -> impl IntoElement {
+    let scroll_for_paint = scroll.clone();
+    let scroll_for_down = scroll.clone();
+    let scroll_for_move = scroll.clone();
+    let drag_for_down = drag_offset.clone();
+    let drag_for_move = drag_offset.clone();
+    let drag_for_up = drag_offset;
+    let entity_for_down = entity.clone();
+    let entity_for_move = entity.clone();
+    let entity_for_up = entity;
+
+    div()
+        .id("details-modal-scrollbar")
+        .absolute()
+        .top_0()
+        .right(px(3.0))
+        .w(px(6.0))
+        .h_full()
+        .cursor_pointer()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    if let Some((thumb_top, thumb_height, _)) =
+                        scrollbar_thumb(&scroll_for_paint, bounds)
+                    {
+                        window.paint_quad(gpui::fill(bounds, theme.border));
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds::new(
+                                point(bounds.left(), bounds.top() + thumb_top),
+                                gpui::size(bounds.size.width, thumb_height),
+                            ),
+                            theme.muted,
+                        ));
+                    }
+
+                    window.on_mouse_event(move |event: &MouseDownEvent, _, _, cx| {
+                        if event.button != MouseButton::Left || !bounds.contains(&event.position) {
+                            return;
+                        }
+                        let Some((thumb_top, thumb_height, scroll_range)) =
+                            scrollbar_thumb(&scroll_for_down, bounds)
+                        else {
+                            return;
+                        };
+                        let pointer = event.position.y - bounds.top() - px(4.0);
+                        let grab = if pointer >= thumb_top && pointer <= thumb_top + thumb_height {
+                            pointer - thumb_top
+                        } else {
+                            thumb_height / 2.0
+                        };
+                        let next_top = (pointer - grab).clamp(px(0.0), scroll_range);
+                        let next_fraction = if scroll_range > px(0.0) {
+                            next_top / scroll_range
+                        } else {
+                            0.0
+                        };
+                        scroll_for_down.set_offset(point(
+                            scroll_for_down.offset().x,
+                            -(scroll_for_down.max_offset().height * next_fraction),
+                        ));
+                        *drag_for_down.borrow_mut() = Some(grab);
+                        cx.stop_propagation();
+                        cx.notify(entity_for_down.entity_id());
+                    });
+
+                    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                        if !event.dragging() {
+                            return;
+                        }
+                        let Some(grab) = *drag_for_move.borrow() else {
+                            return;
+                        };
+                        let Some((_, _, scroll_range)) = scrollbar_thumb(&scroll_for_move, bounds)
+                        else {
+                            return;
+                        };
+                        let next_top = (event.position.y - bounds.top() - px(4.0) - grab)
+                            .clamp(px(0.0), scroll_range);
+                        let next_fraction = if scroll_range > px(0.0) {
+                            next_top / scroll_range
+                        } else {
+                            0.0
+                        };
+                        scroll_for_move.set_offset(point(
+                            scroll_for_move.offset().x,
+                            -(scroll_for_move.max_offset().height * next_fraction),
+                        ));
+                        cx.notify(entity_for_move.entity_id());
+                    });
+
+                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                        if drag_for_up.borrow_mut().take().is_some() {
+                            cx.notify(entity_for_up.entity_id());
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Returns the thumb position, thumb length, and available travel distance.
+fn scrollbar_thumb(
+    scroll: &ScrollHandle,
+    bounds: gpui::Bounds<Pixels>,
+) -> Option<(Pixels, Pixels, Pixels)> {
+    let viewport_height = bounds.size.height;
+    let max_offset = scroll.max_offset().height;
+    if viewport_height <= px(0.0) || max_offset <= px(0.0) {
+        return None;
+    }
+    let track_height = (viewport_height - px(8.0)).max(px(1.0));
+    let content_height = viewport_height + max_offset;
+    let thumb_height = (viewport_height * (viewport_height / content_height))
+        .max(px(28.0))
+        .min(track_height);
+    let scroll_range = (track_height - thumb_height).max(px(0.0));
+    let fraction = (-scroll.offset().y / max_offset).clamp(0.0, 1.0);
+    Some((
+        px(4.0) + scroll_range * fraction,
+        thumb_height,
+        scroll_range,
+    ))
 }
 
 fn date_control(
