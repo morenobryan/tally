@@ -567,7 +567,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                 .max_w(relative(0.95))
                 .max_h(relative(0.95))
                 .overflow_y_scroll()
-                .shadow_xl()
+                .shadow(theme.floating_shadow())
                 .flex()
                 .flex_col()
                 .gap(px(14.0))

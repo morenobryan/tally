@@ -74,6 +74,8 @@ pub(crate) fn sidebar(
         } else {
             theme.panel
         })
+        .border_r_1()
+        .border_color(theme.border)
         .shadow(theme.sidebar_shadow())
         .pb(px(12.0))
         .overflow_y_scroll()
@@ -368,7 +370,14 @@ fn sidebar_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(if matches!(kind, SidebarKind::Project(_)) {
+                            px(13.5)
+                        } else {
+                            px(12.5)
+                        })
+                        .when(matches!(kind, SidebarKind::Project(_)), |this| {
+                            this.font_weight(FontWeight::SEMIBOLD)
+                        })
                         .text_color(text_color)
                         .child(label),
                 ),
