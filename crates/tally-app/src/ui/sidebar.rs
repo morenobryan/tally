@@ -74,6 +74,7 @@ pub(crate) fn sidebar(
         } else {
             theme.panel
         })
+        .shadow(theme.sidebar_shadow())
         .pb(px(12.0))
         .overflow_y_scroll()
         .child(

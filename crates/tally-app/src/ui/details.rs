@@ -920,7 +920,7 @@ fn date_calendar(
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
-        .shadow_sm()
+        .shadow(theme.floating_shadow())
         .p(px(8.0))
         .child(
             div()
@@ -989,7 +989,7 @@ fn metadata_button(
         .border_1()
         .border_color(if open { theme.accent } else { theme.border })
         .bg(theme.surface)
-        .shadow_xs()
+        .shadow(theme.raised_shadow())
         .flex()
         .items_center()
         .justify_between()
@@ -1191,7 +1191,7 @@ fn picker_panel<S: TaskSink>(
         .rounded(px(7.0))
         .border_1()
         .border_color(theme.border)
-        .shadow_md()
+        .shadow(theme.floating_shadow())
         .bg(theme.panel)
         .py(px(8.0))
         .child(

@@ -2355,6 +2355,8 @@ fn new_task_button(theme: Theme, entity: Entity<TaskListView>) -> impl IntoEleme
         .rounded(px(999.0))
         .border_1()
         .border_color(theme.border)
+        .bg(theme.surface)
+        .shadow(theme.raised_shadow())
         .text_size(px(11.5))
         .text_color(theme.text)
         .cursor_pointer()
@@ -2772,6 +2774,10 @@ fn header_action(
         .w(px(24.0))
         .h(px(24.0))
         .rounded(px(5.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .shadow(theme.raised_shadow())
         .cursor_pointer()
         .hover(move |this| this.bg(theme.hover))
         .active(move |this| this.bg(theme.pressed))
@@ -2795,6 +2801,8 @@ fn wip_meter(
         .rounded(px(999.0))
         .border_1()
         .border_color(theme.border)
+        .bg(theme.panel)
+        .shadow(theme.raised_shadow())
         .child(label(theme, "WIP"))
         .child(step_button(theme, "−", -1, entity.clone()))
         .child(
@@ -2824,6 +2832,8 @@ fn step_button(
         .w(px(20.0))
         .h(px(20.0))
         .rounded(px(4.0))
+        .bg(theme.surface)
+        .shadow(theme.raised_shadow())
         .text_size(px(12.0))
         .text_color(theme.muted)
         .cursor_pointer()
@@ -3186,6 +3196,7 @@ fn project_menu(theme: Theme, menu: &ProjectMenu, entity: Entity<TaskListView>) 
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
+        .shadow(theme.floating_shadow())
         .id("project-menu-panel")
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             cx.stop_propagation();
@@ -3381,6 +3392,7 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
+        .shadow(theme.floating_shadow())
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             cx.stop_propagation();
         })
