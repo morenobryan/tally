@@ -652,6 +652,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     let task_group = detail_group(
         theme,
         t("Task"),
+        "tabler:list-check",
         div()
             .flex()
             .flex_col()
@@ -663,6 +664,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     let dates_group = detail_group(
         theme,
         t("Dates"),
+        "tabler:calendar",
         div()
             .flex()
             .when(!compact_layout, |this| this.flex_row())
@@ -687,6 +689,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     let organization_group = detail_group(
         theme,
         t("Organization"),
+        "tabler:folder",
         div()
             .flex()
             .flex_col()
@@ -736,6 +739,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     let assignment_group = detail_group(
         theme,
         t("Assignment"),
+        "tabler:user",
         div()
             .flex()
             .flex_col()
@@ -869,6 +873,7 @@ pub(crate) fn details_modal<S: TaskSink>(
 fn detail_group(
     theme: Theme,
     heading: &'static str,
+    icon_name: &'static str,
     content: impl IntoElement,
 ) -> impl IntoElement {
     div()
@@ -880,7 +885,14 @@ fn detail_group(
         .border_1()
         .border_color(theme.border)
         .bg(theme.panel)
-        .child(label(theme, heading))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(crate::ui::icons::icon(icon_name, 15.0, theme.muted))
+                .child(label(theme, heading)),
+        )
         .child(content)
 }
 
