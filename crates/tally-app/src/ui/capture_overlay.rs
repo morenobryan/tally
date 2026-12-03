@@ -12,10 +12,11 @@ use std::{borrow::Cow, fmt};
 
 use async_channel::Sender;
 use gpui::{
-    App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, GlobalElementId, IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels,
-    Render, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowHandle,
-    div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, GlobalElementId, IntoElement, KeyDownEvent, LayoutId,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, Style, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowHandle, div, fill, point, prelude::*, px,
+    relative, size,
 };
 use tally_platform::{FrontmostApp, native_key_is_repeat};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -616,6 +617,34 @@ impl Element for CaptureField {
         let caret = line.x_for_index(selection.end);
         let offset = (caret + px(2.0) - bounds.size.width).max(px(0.0));
         let origin = point(bounds.left() - offset, bounds.top());
+        let click_line = line.clone();
+        let click_view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !bounds.contains(&event.position)
+            {
+                return;
+            }
+            click_view.update(cx, |view, cx| {
+                if view.state.marked.is_some() {
+                    return;
+                }
+                let mut state = TextFieldState {
+                    text: view.state.text.clone(),
+                    selection: view.state.selection.clone(),
+                    marked: None,
+                    reversed: view.state.reversed,
+                };
+                let index = click_line
+                    .closest_index_for_x(event.position.x - origin.x)
+                    .min(state.text.len());
+                state.select_click(index, event.click_count, event.modifiers.shift, false);
+                view.state.selection = state.selection;
+                view.state.reversed = state.reversed;
+                cx.notify();
+            });
+        });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if focus.is_focused(window) && !selection.is_empty() {
                 let start = line.x_for_index(selection.start);
