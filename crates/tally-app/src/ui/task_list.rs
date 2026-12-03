@@ -2551,7 +2551,7 @@ fn heading_element(
         )
 }
 
-/// Renders one task row. Clicking it selects it; keys still do the work.
+/// Renders one task row. Clicking its body selects it; its leading circle completes it.
 ///
 /// Selection is a wash plus a two-point rule at the window edge, with real
 /// padding between the rule and the check so the row breathes.
@@ -2564,6 +2564,7 @@ fn row_element(
 ) -> gpui::Stateful<gpui::Div> {
     let id = row.id;
     let menu_entity = entity.clone();
+    let complete_entity = entity.clone();
     let title_color = if selected {
         theme.selected_text
     } else {
@@ -2626,11 +2627,29 @@ fn row_element(
         )
         .child(
             div()
-                .size(px(15.0))
+                .id(("task-complete", index))
+                .size(px(24.0))
                 .flex_shrink_0()
                 .rounded_full()
-                .border_1()
-                .border_color(if selected { theme.accent } else { theme.faint }),
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |this| this.bg(theme.hover))
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    complete_entity.update(cx, |this, cx| {
+                        this.act_on_task(id, Command::Complete(id), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .size(px(15.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected { theme.accent } else { theme.faint })
+                        .hover(move |this| this.bg(theme.accent).border_color(theme.accent)),
+                ),
         )
         .child(
             div()
