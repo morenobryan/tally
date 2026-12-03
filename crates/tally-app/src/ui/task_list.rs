@@ -2128,8 +2128,15 @@ impl Render for TaskListView {
                 .as_ref()
                 .zip(app.controller.as_ref())
                 .map(|(editor, controller)| {
-                    details_modal(theme, editor, controller, window.line_height(), &entity)
-                        .into_any_element()
+                    details_modal(
+                        theme,
+                        editor,
+                        controller,
+                        window.line_height(),
+                        window.bounds().size.width,
+                        &entity,
+                    )
+                    .into_any_element()
                 });
         let delegate_picker = app
             .controller
