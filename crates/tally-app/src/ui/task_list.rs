@@ -115,7 +115,7 @@ impl TaskListView {
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
-                view.app.update(cx, TallyApp::check_wakes);
+                view.app.update(cx, crate::app::check_wakes);
             }
         })
         .detach();
@@ -1194,9 +1194,7 @@ impl TaskListView {
             self.act_on_task(task, Command::Complete(task), cx);
             return;
         }
-        let started = self
-            .app
-            .update(cx, |app, _| app.view_model.begin_complete(task));
+        let started = self.app.update(cx, |app, _| app.begin_completion(task));
         if !started {
             return;
         }
@@ -1305,11 +1303,11 @@ impl TaskListView {
         let result = self.app.update(cx, |app, cx| {
             // The composer files into the project on screen; the global
             // capture overlay keeps sending work to the inbox.
-            let project = match app.view_model.view_filter {
-                ViewFilter::Project(project) => Some(project),
-                _ => None,
-            };
-            app.capture(&text, project, cx)
+            let result = app.capture_from_composer(&text);
+            if result.is_ok() {
+                cx.notify();
+            }
+            result
         });
         self.composer.clear();
         self.notice = result.err();
@@ -2262,7 +2260,7 @@ impl Render for TaskListView {
                 trace.record();
             }
         }
-        let theme = app.theme_mode.resolve(window.appearance());
+        let theme = crate::ui::ResolveTheme::resolve(app.theme_mode, window.appearance());
         let (can_undo, can_redo) = self.undo_availability(app, cx);
         if app.mode == AppMode::Triage {
             let root = self.render_triage(app, theme, cx, can_undo, can_redo);
@@ -2398,14 +2396,8 @@ impl Render for TaskListView {
 /// Calendar, Focus, and Overview share the undo/redo notice with the list, Day,
 /// and triage screens; it is app state, not per-screen state. The Waiting screen
 /// also paints its own refusal from the waiting model.
-pub(crate) fn named_screen_notice(app: &TallyApp) -> Option<&str> {
-    app.notice.as_deref().or_else(|| {
-        if app.mode == AppMode::Waiting {
-            app.waiting.error()
-        } else {
-            None
-        }
-    })
+fn named_screen_notice(app: &TallyApp) -> Option<&str> {
+    app.named_screen_notice()
 }
 
 /// Adds Undo/Redo action listeners only while each command is available.

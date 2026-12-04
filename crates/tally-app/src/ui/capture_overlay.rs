@@ -297,10 +297,15 @@ impl CaptureOverlayView {
 
     /// Files through the app controller, then closes only on durable success.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        match self
-            .state
-            .submit(|text| self.app.update(cx, |app, cx| app.capture(text, None, cx)))
-        {
+        match self.state.submit(|text| {
+            self.app.update(cx, |app, cx| {
+                let result = app.capture(text, None);
+                if result.is_ok() {
+                    cx.notify();
+                }
+                result
+            })
+        }) {
             Ok(true) => self.finish(window),
             Ok(false) => {}
             Err(message) => {
@@ -425,7 +430,8 @@ impl EntityInputHandler for CaptureOverlayView {
 
 impl Render for CaptureOverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.app.read(cx).theme_mode.resolve(window.appearance());
+        let theme =
+            crate::ui::ResolveTheme::resolve(self.app.read(cx).theme_mode, window.appearance());
         let (can_undo, can_redo) = {
             let app = self.app.read(cx);
             if self.undo_keys_available() {

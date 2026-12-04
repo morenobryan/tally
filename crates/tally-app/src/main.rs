@@ -16,10 +16,9 @@
     reason = "`Theme` is a 17-colour Copy token set; passing it by value keeps view code free of borrow noise and costs one memcpy"
 )]
 
-//! Tally's desktop shell: a thin GPUI layer over the core view model.
+//! Tally's desktop shell: a thin GPUI layer over `tally-shell`.
 
 mod app;
-mod startup;
 mod ui;
 
 // The view models live in `tally-viewmodel` so other shells can share them;

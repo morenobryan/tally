@@ -10,8 +10,6 @@ use gpui::{
     rgb,
 };
 
-use crate::i18n::t;
-
 /// The serif used for titles and the wordmark: Newsreader, bundled.
 pub(crate) const SERIF: &str = "Newsreader";
 /// The bundled sans used for every piece of content.
@@ -193,52 +191,21 @@ impl Theme {
     }
 }
 
-/// Which scheme the person asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ThemeMode {
-    /// Follow the system appearance.
-    #[default]
-    System,
-    /// Always paper.
-    Light,
-    /// Always lamp.
-    Dark,
+/// The scheme preference; it and its stored spelling live in `tally-shell`.
+pub(crate) use tally_shell::ThemeMode;
+
+/// Turns the shell's scheme preference into GPUI colours.
+pub(crate) trait ResolveTheme {
+    /// Resolves the requested mode against the window's current appearance.
+    fn resolve(self, appearance: WindowAppearance) -> Theme;
 }
 
-impl ThemeMode {
-    /// Resolves the requested mode against the window's current appearance.
-    pub(crate) fn resolve(self, appearance: WindowAppearance) -> Theme {
+impl ResolveTheme for ThemeMode {
+    fn resolve(self, appearance: WindowAppearance) -> Theme {
         match self {
             Self::System => Theme::for_appearance(appearance),
             Self::Light => Theme::light(),
             Self::Dark => Theme::dark(),
-        }
-    }
-
-    /// The menu label for this mode.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::System => t("Follow System"),
-            Self::Light => t("Light"),
-            Self::Dark => t("Dark"),
-        }
-    }
-
-    /// The stored spelling. Stable: it is written to disk.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-
-    /// Parses a stored preference; anything else means "follow the system".
-    pub(crate) fn parse(stored: &str) -> Self {
-        match stored.trim() {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
         }
     }
 }
@@ -302,7 +269,7 @@ pub(crate) fn long_date(date: tally_core::LocalDate) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Theme, ThemeMode};
+    use super::{ResolveTheme as _, Theme, ThemeMode};
     use gpui::{Rgba, WindowAppearance};
 
     fn channel(value: f32) -> f32 {
@@ -362,15 +329,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn stored_modes_round_trip() {
-        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
-            assert_eq!(ThemeMode::parse(mode.as_str()), mode);
-        }
-        assert_eq!(ThemeMode::parse("sepia"), ThemeMode::System);
-        assert_eq!(ThemeMode::parse(""), ThemeMode::System);
     }
 
     #[test]
