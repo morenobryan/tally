@@ -167,6 +167,37 @@ final class ManagementTests: XCTestCase {
         XCTAssertTrue(backend.snapshot.projects.contains { $0.name == "Yard" })
     }
 
+    func testTabSwitchesAndCloseDropPendingRenamesAndChoosers() {
+        // Wave 3 fixed these in ManagementViewModel; the mock follows.
+        let backend = MockManagementBackend.sample()
+        backend.openProjectRename(project: "p-garden")
+        backend.close()
+        XCTAssertNil(backend.snapshot.renamingProject)
+        backend.openFolders()
+        backend.startRename(folder: "f-life")
+        backend.openFolderPicker(project: "p-garden")
+        backend.openProjects()
+        XCTAssertNil(backend.snapshot.renamingFolder)
+        XCTAssertNil(backend.snapshot.folderPicker)
+        XCTAssertEqual(backend.snapshot.input, "")
+        backend.openProjectRename(project: "p-garden")
+        backend.openFolders()
+        XCTAssertNil(backend.snapshot.renamingProject)
+    }
+
+    func testTablerCatalogBacksThePicker() {
+        let catalog = TablerManagementIconCatalog()
+        XCTAssertGreaterThan(catalog.count, 5000)
+        XCTAssertEqual(catalog.categories, catalog.categories.sorted())
+        let results = catalog.search(query: "home", category: nil, limit: 240)
+        XCTAssertEqual(results.first?.name, "home")
+        XCTAssertEqual(results.first?.slug, "tabler:home")
+        XCTAssertTrue(results.allSatisfy { TablerIcons.has($0.name) })
+        let animals = catalog.search(query: "", category: "Animals", limit: 240)
+        XCTAssertFalse(animals.isEmpty)
+        XCTAssertTrue(animals.allSatisfy { $0.category == "Animals" })
+    }
+
     func testProjectsAreActiveAndSortedCaseInsensitively() {
         let backend = MockManagementBackend.sample()
         XCTAssertEqual(backend.snapshot.projects.map(\.name), ["Garden", "Home", "Tally", "Work"])

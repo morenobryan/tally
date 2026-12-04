@@ -32,6 +32,30 @@ did not reach the window, so the click itself was not driven mechanically.
   closing, rename typing appends after the loaded name, icon picker typing, ⌫,
   arrows and ↵ assigning (snapshot traced with `TALLY_GALLERY_TRACE=1`).
 
+## Wave 3: verified on the Rust backend (2026-12-04)
+
+The app now runs the modal over `ManagementAdapter` (apps/macos/App/Sources/Tally/Adapters/)
+on the bridge (`crates/tally-ffi/src/screens/management.rs`), with the real
+Tabler catalog (`TablerManagementIconCatalog`). Evidence:
+
+- Rust: `tally-viewmodel` management tests (bug fixes), `tally-shell`
+  `screens/management_tests.rs` (lists, id-only renames, `ManagementEdit`
+  dispatch and refusals, key side effects, Day/Triage close), `tally-ffi`
+  `screens/management_tests.rs` (every export over a seeded dev vault).
+- Dev runs: `TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300
+  TALLY_DEV_MANAGEMENT=<projects|folders|people|sections|section|rename|archive|icons>
+  TALLY_DEV_APPEARANCE=<light|dark> swift run Tally`, synthetic `CGEvent` keys
+  posted to the process, screenshots light and dark: duplicate refusal
+  ("a project with that name already exists"), ↵ create closes and the list
+  filters to the new project (0 tasks), archive confirmation "Archive
+  Conference-talk?" then ↵ archives, rename loads the name and typing appends,
+  Sections groups by project with uppercase headers, ↵ in Sections refuses
+  silently and esc closes, folder / section / person creation, icon picker
+  with 5525 icons, query "home", →/↓ selection, ↵ assigns and persists.
+- Items below marked *verified on Rust backend* were observed in those runs or
+  exercised through the bridge tests; *(click)* items still have their click
+  only seen rendered, with the backend call covered by the bridge tests.
+
 ## Entry points (owned by other screens, API provided here)
 
 - [x] Sidebar `+ Project` opens the Projects tab with a blank input (`openProjects`).
@@ -42,7 +66,7 @@ did not reach the window, so the click itself was not driven mechanically.
 - [x] Project menu "Rename…" opens the Projects tab with the name loaded (`openProjectRename`).
 - [x] Project menu "Change icon…" and a section header icon open the icon picker directly (`openIconPicker`); the picker shows even when no tab is open.
 - [x] *(click)* Project menu colour row: seven swatches (`#6F8F72 #B4552C #B4832F #42647F #7A5C7E #5F6B78 #A9483A`), the current one ringed in text colour, plus "none"; picking dispatches `SetProjectColor` (`ProjectColourRow` view and `setProjectColor`). The menu itself belongs to the List/Shell screen.
-- [ ] Entering Day or Triage closes the modal (app.rs test). Mode switching is the Shell's; it must call `close()`. Not observable here.
+- [x] Entering Day or Triage closes the modal: `Shell::show_*` and `toggle_triage` call `management.close()` (tests `entering_any_other_screen_closes_the_management_panel`, `entering_day_or_triage_closes_the_panel_and_a_pending_rename`). *verified on Rust backend*; the root should also drop the overlay view.
 
 ## Frame
 
@@ -57,7 +81,7 @@ did not reach the window, so the click itself was not driven mechanically.
 
 - [x] One accent-bordered input on `background`, focused when the panel opens.
 - [x] Typing edits the input; editing clears a stale inline error.
-- [x] A name loaded for renaming keeps the caret at the end, so typing appends (AppKit field editor tweak; see `caretToEnd`).
+- [x] A name loaded for renaming keeps the caret at the end, so typing appends (AppKit field editor tweak; see `caretToEnd`). Wave 3 fix: `caretToEnd` looked only at the key window, so in the app (window not yet key) typing replaced the name; it now searches every window. *verified on Rust backend*
 - [x] Placeholders: "New folder name", "New project name" (or "Project name" while renaming a project), "New person name".
 - [x] ↵ submits; esc closes (see Keys).
 - [x] Modified keys never insert a bare letter: the native field handles ⌘V/⌘A itself; the picker drops ⌘/⌃ chords (`ManagementKeyInput`). Real-keyboard ⌘V not driven.
@@ -82,7 +106,7 @@ did not reach the window, so the click itself was not driven mechanically.
 - [x] Opening the folder chooser closes the icon picker and vice versa.
 - [x] Refusals: "a project with that name already exists", "could not create the project: project and section names cannot contain spaces", empty and too-long names; rename failures are prefixed "could not rename the project: ".
 - [x] Section creation (target set): "a section with that name already exists"; archived project "could not create the section: that project is archived"; input and target stay.
-- [x] Created project: the modal closes and the backend reports `.created(.project(id))` so the list selects it.
+- [x] Created project: the modal closes and the backend reports `.created(.project(id))`; Rust (`Shell::finish_management`) already set the list filter to it. *verified on Rust backend*
 - [~] While a section target is set the Projects tab still reads "Projects" / "New project name" (GPUI behaviour, kept).
 
 ## Sections tab
@@ -100,7 +124,7 @@ did not reach the window, so the click itself was not driven mechanically.
 ## Archive confirmation
 
 - [x] Replaces the panel: 440 pt card, title "Archive {}?" (or "Archive this project?" when unknown), meta "Its tasks stay visible under All. You cannot unarchive it.", buttons Cancel and Archive.
-- [x] ↵ archives (reports `.archived(id)`), esc cancels (reports `.cancelled`), clearing the error.
+- [x] ↵ archives (reports `.archived(id)`), esc cancels (reports `.cancelled`), clearing the error. Archiving the filtered project returns the list to All in Rust. *verified on Rust backend*
 - [~] A refused archive shows its message inside the confirmation ("could not archive the project: …"). GPUI showed it only in the list notice; here the card would otherwise swallow it.
 
 ## Icon picker
@@ -116,7 +140,7 @@ did not reach the window, so the click itself was not driven mechanically.
 - [x] esc closes the picker only (back to the panel, or nothing when opened from a menu).
 - [x] Empty results: "No icons match."
 - [x] Footer "type to filter · arrows move · ↵ assign · esc close" and Close.
-- [ ] Real Tabler catalog: the screen codes against `ManagementIconCatalog`; the gallery uses `MockManagementIconCatalog`. Plugs in when the Shell agent's catalog lands.
+- [x] Real Tabler catalog: `TablerManagementIconCatalog` (IconCatalog.swift) wraps `TablerIcons`; the picker shows "5525 icons" and searches it. *verified on Rust backend*
 - [~] Recents are tracked (snapshot `recents`) but not drawn, as in GPUI.
 
 ## Keys (priority order, from `handle_key`)
@@ -126,9 +150,10 @@ did not reach the window, so the click itself was not driven mechanically.
 - [x] Held (auto-repeat) ↵/esc are ignored.
 - [x] *(click)* Mutations from row actions (`SetIcon`, `SetProjectFolder`, `SetProjectColor`, `MoveFolder`, `DeleteFolder`) show a refusal as the inline error, unprefixed.
 
-## Known GPUI quirks kept in the mock (fix in Rust)
+## GPUI quirks fixed in Rust (wave 3)
 
-- `close()` and `open_projects()` do not clear `renaming_project`; reopening + Project after esc during a project rename still renames.
-- `open_projects()` does not clear `renaming` (folder): clicking the Projects tab during a folder rename leaves it armed, so ↵ there renames the folder.
-- `open_projects()` keeps `folder_picker` and `icon_picker`.
-- Editing the GPUI field (`sync_management_input`) did not clear the error; `type_char` and `backspace` do. `setInput` clears it, matching the view-model tests.
+All fixed in `ManagementViewModel` with tests; the mock follows.
+
+- [x] `close()` clears `renaming_project` (`close_drops_a_pending_project_rename`).
+- [x] `open_projects()` clears both renames, the folder delete confirmation and both choosers (`opening_projects_drops_pending_renames_and_choosers`); `open_folders()` / `open_sections()` also drop a project rename (`every_tab_switch_drops_a_pending_project_rename`), so ↵ on a fresh tab only creates.
+- [x] `set_input` (the native field's edit) clears the error (`set_input_replaces_the_text_and_clears_the_error`).

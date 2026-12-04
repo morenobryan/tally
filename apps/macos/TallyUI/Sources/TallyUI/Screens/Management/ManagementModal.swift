@@ -96,7 +96,11 @@ public struct ManagementModal: View {
     /// (`move_to_end`); SwiftUI's `TextSelection` needs macOS 15, so collapse
     /// the field editor's selection directly.
     private static func caretToEnd() {
-        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText() else { return }
+        // The window need not be key (an app launched in the background, or
+        // the window not yet key on its first frame), so look in every window.
+        let windows = [NSApp.keyWindow].compactMap { $0 } + NSApp.windows
+        guard let editor = windows.lazy.compactMap({ $0.firstResponder as? NSTextView }).first,
+              !editor.hasMarkedText() else { return }
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
     }
 

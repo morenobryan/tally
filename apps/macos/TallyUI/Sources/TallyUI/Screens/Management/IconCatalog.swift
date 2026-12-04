@@ -95,6 +95,26 @@ public struct MockManagementIconCatalog: ManagementIconCatalog {
     }
 }
 
+/// The real catalog: the bundled Tabler set (Shared/Icons/TablerIcons), with
+/// its own `icons::search` ranking. The app hands this to `ManagementModel`.
+public struct TablerManagementIconCatalog: ManagementIconCatalog {
+    public init() {}
+
+    public var count: Int { TablerIcons.all.count }
+
+    public var categories: [String] { TablerIcons.categories }
+
+    public func search(query: String, category: String?, limit: Int) -> [ManagementIconEntry] {
+        TablerIcons.search(query, category: category, limit: limit).map { icon in
+            ManagementIconEntry(
+                name: icon.name,
+                category: icon.category,
+                tags: icon.tags.split(separator: "\n").map(String.init)
+            )
+        }
+    }
+}
+
 /// The chip caption for a catalog category (`category_caption_in`). The filter
 /// key stays the untranslated name; only these 14 are translated.
 public func managementIconCategoryCaption(_ category: String) -> String {
