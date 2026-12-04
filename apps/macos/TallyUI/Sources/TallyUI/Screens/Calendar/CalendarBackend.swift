@@ -30,13 +30,21 @@ public struct CalendarDayModel: Hashable, Sendable {
     /// Non-terminal, unsnoozed tasks due on the date.
     public var openCount: Int
     public var isToday: Bool
+    /// The short weekday in the app language ("Mon" / "seg"), from Rust's
+    /// `weekday_short`; nil formats it locally (mock and gallery).
+    public var weekdayLabel: String?
+    /// The month and day in the system's regional format; nil formats it
+    /// locally.
+    public var monthDayLabel: String?
 
-    public init(date: CalendarDate, blocks: [CalendarBlockModel], blockCount: Int, openCount: Int, isToday: Bool) {
+    public init(date: CalendarDate, blocks: [CalendarBlockModel], blockCount: Int, openCount: Int, isToday: Bool, weekdayLabel: String? = nil, monthDayLabel: String? = nil) {
         self.date = date
         self.blocks = blocks
         self.blockCount = blockCount
         self.openCount = openCount
         self.isToday = isToday
+        self.weekdayLabel = weekdayLabel
+        self.monthDayLabel = monthDayLabel
     }
 }
 
@@ -50,12 +58,16 @@ public struct CalendarSnapshot: Hashable, Sendable {
     public var following: Bool
     /// The day the cursor is on (`selected_date()`).
     public var selectedDate: CalendarDate
+    /// "<start> – <end>" as numeric dates in the app language, from Rust;
+    /// nil formats it locally.
+    public var weekLabel: String?
 
-    public init(weekStart: CalendarDate, days: [CalendarDayModel], following: Bool, selectedDate: CalendarDate) {
+    public init(weekStart: CalendarDate, days: [CalendarDayModel], following: Bool, selectedDate: CalendarDate, weekLabel: String? = nil) {
         self.weekStart = weekStart
         self.days = days
         self.following = following
         self.selectedDate = selectedDate
+        self.weekLabel = weekLabel
     }
 }
 
@@ -96,6 +108,13 @@ public protocol CalendarBackend: AnyObject {
     func refresh()
     /// `handle(key, today)`, refreshing on `.changed` like `App::handle_calendar`.
     func handle(_ key: CalendarKey) -> CalendarAction
+    /// Re-reads the snapshot without rebuilding, after the shell rebuilt the
+    /// week itself (a wake, undo, capture). The mock has nothing to do.
+    func reload()
+}
+
+public extension CalendarBackend {
+    func reload() {}
 }
 
 /// Screen changes the calendar asks the shell for.
@@ -151,6 +170,13 @@ public final class CalendarModel {
 
     public func refresh() {
         backend.refresh()
+        snapshot = backend.snapshot
+    }
+
+    /// Re-reads the backend's snapshot without rebuilding it (after a wake
+    /// tick or another screen's edit rebuilt it in the shell).
+    public func reload() {
+        backend.reload()
         snapshot = backend.snapshot
     }
 

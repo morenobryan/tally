@@ -26,6 +26,10 @@ final class TallyCore {
     private(set) var shell: TallyFFI.ShellSnapshot
     /// Visible list rows (the temporary root shows the count).
     private(set) var listRowCount = 0
+    /// Advances on every `refresh()`, so screens that cache their own
+    /// snapshot (Calendar, Focus, Overview) re-read it after a wake, undo,
+    /// capture or navigation.
+    private(set) var revision = 0
 
     @ObservationIgnored let list: ListAdapter
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
@@ -48,6 +52,7 @@ final class TallyCore {
         shell = session.shellSnapshot()
         list.refresh()
         listRowCount = list.rows.count
+        revision &+= 1
     }
 
     /// Switches screens with the shell's notice rule (⌘1–⌘6, View menu).

@@ -19,6 +19,17 @@ the tests `focus_isolates_the_selected_project_and_never_lists_other_work`,
 SwiftUI: `apps/macos/TallyUI/Sources/TallyUI/Screens/Focus/`.
 Legend: [x] observed working; [ ] not yet, with the reason.
 
+**Re-verified on the Rust backend (wave 3, 2026-12-04):**
+`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300 TALLY_DEV_SCREEN=focus`
+in light and dark, keys posted as synthetic CGEvents to the app's pid (p,
+typed filter, ⌫, ↓, ↵), plus the Rust tests in
+`crates/tally-shell/src/screens/focus.rs` and
+`crates/tally-ffi/src/screens/focus_tests.rs`. Every item below is verified on
+Rust backend unless it says otherwise. ↵ and esc return an outcome that
+`FocusIntegration` applies through `TallyCore.openTodayFromFocus()` and
+`show(.list)`; "the list's project filter wins, else the last choice" is
+tested in `opening_focus_prefers_the_list_project_then_the_last_choice`.
+
 Observed on 2026-12-04 with `TALLY_GALLERY=focus swift run TallyGallery`
 (and `TALLY_GALLERY_FOCUS=prompt`) in light and dark, keys posted as synthetic
 CGEvents (p, k, ⌘Z, ⌫, ↓, ↵, a a a, esc), and `FocusTests` (10 tests). Data
@@ -42,9 +53,8 @@ authority.
 - [x] Section cards: section name (25pt bold serif) and task count (11pt
       faint); one truncated title per planned task (12.5pt); empty column:
       "No planned work yet."; the column scrolls.
-- [x] Titles render through one local function (`focusTitle` in
-      FocusScreen.swift), easy to swap for the List agent's shared
-      inline-markdown view; until then `**bold**` shows its markers.
+- [x] Titles render through the shared `InlineMarkdownText`
+      (Shared/Markdown) from the bridge's `title_spans`; `focusTitle` is gone.
 - [x] Footer hints: "p project · ↵ day · esc list"; with the picker open:
       "type filter · ↑↓ move · ↵ select · esc close".
 - [x] Light and dark appearance (screenshots).
@@ -70,7 +80,11 @@ authority.
 - [x] esc closes the picker only (stays on Focus).
 - [x] The picker owns the keyboard: printable keys filter instead of firing
       shortcuts; Control/Option chords are ignored.
-- [x] Undo/redo are gated while the picker filters. The screen publishes
+- [x] Undo/redo are gated while the picker filters. Verified on Rust
+      backend: `shell_undo` refuses while the picker is open and works once it
+      closes (`undo_is_ignored_while_the_focus_picker_filters` in tally-shell,
+      `the_picker_filters_chooses_and_gates_undo` in tally-ffi); the shell
+      snapshot's `app_text_editor_open` is true meanwhile. The screen publishes
       `focusPickerFiltering` as a focused scene value and
       `snapshot.pickerFiltering`; the shell's Undo/Redo items must disable on
       it. In the gallery a ⌘Z button bound to it stayed at "fired 0" for a
@@ -99,12 +113,17 @@ authority.
 - [x] Opening Focus: the list's project filter wins; otherwise the last picker
       choice is kept.
 - [ ] Drag a Next or section task onto the sidebar to refile
-      (`draggable_task`). Rows are `.draggable` with the task ULID as text and
-      a title preview; the shared drag payload type and the drop side belong
-      to List/Shell (wave 2). Not observed: there is no drop target in the
-      gallery.
-- [ ] Refresh at block boundaries (`needs_refresh` on the 1 s wake). The
-      shell's wake loop must call `FocusModel.refresh()`; wave 2.
-- [ ] Explanations localized (`planning_explanation` in ui/day.rs). Swift
-      shows `FocusItem.explanation` as given; the bridge must send it
-      translated.
+      (`draggable_task`). Rows now carry the shared `TaskList.DraggedTask`
+      payload (`UTType.tallyTask`), which the sidebar's
+      `taskDropDestination` accepts. Not observed end to end: the dev hook
+      shows Focus without the sidebar; it needs the App agent's root.
+- [x] Refresh at block boundaries. Verified on Rust backend:
+      `Shell::check_wakes` rebuilds Focus while it shows when
+      `focus.needs_refresh(now, today)` holds, and its delay is at most 1 s
+      (`a_focus_wake_refreshes_at_the_next_block_boundary`); the bridge also
+      exposes `focus_needs_refresh`. The integration view re-reads on every
+      `TallyCore.revision` change.
+- [x] Explanations localized. Verified on Rust backend: the bridge sends
+      `planning_explanation(...)` (tally_viewmodel::explain), tested in
+      `explanations_arrive_translated_and_empty_stays_empty`; screenshot shows
+      "deadline overdue · P3".

@@ -13,6 +13,19 @@ SwiftUI: `apps/macos/TallyUI/Sources/TallyUI/Screens/Calendar/`.
 Legend: [x] observed working (gallery run, screenshot, synthetic key or
 `swift test`); [ ] not yet, with the reason.
 
+**Re-verified on the Rust backend (wave 3, 2026-12-04):**
+`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300 TALLY_DEV_SCREEN=calendar`
+in light and dark, keys posted as synthetic CGEvents to the app's pid (l, j j,
+t), plus the Rust tests in `crates/tally-shell/src/screens/calendar.rs` and
+`crates/tally-ffi/src/screens/calendar_tests.rs`. Every item below is
+verified on Rust backend unless it says otherwise. Counts, blocks, the week
+label, the weekday and month-day labels come from Rust. ↵ and esc return an
+outcome; `CalendarIntegration` applies it through `TallyCore.openDay(at:)`
+(`show_day_at`: pinned unless today) and `show(.list)`, tested in Rust
+(`calendar_enter_opens_the_selected_date_pinned_and_today_follows`). The dev
+hook keeps showing Calendar after the mode changes, so the switch itself
+waits for the App agent's root.
+
 Observed on 2026-12-04 with `TALLY_GALLERY=calendar swift run TallyGallery`
 in light and dark, keys posted as synthetic CGEvents (j j l ↵, h k t esc), and
 `CalendarTests` (8 tests). Data rows are checked against the faithful mock;
@@ -65,12 +78,16 @@ the Rust tests remain the authority for the real counts.
       that date.
 - [x] Day movement only changes the selection (no rebuild); week movement and
       `t` rebuild the week.
-- [ ] Wake refresh at midnight and after edits elsewhere. The shell's wake
-      loop calls `CalendarModel.refresh()`; it needs the bridge (wave 2). The
-      mock reproduces the re-anchoring (`testFollowingWeekReanchorsAcrossMonday`).
-- [ ] Weekday names follow the app language (Rust `weekday_short`). Swift
-      formats them with the system locale for now; wave 2 should take the
-      label from the bridge or the translator.
-- [ ] PT-BR plural rule for "{} block(s)" (Rust `tn`, where 0 is singular).
-      Swift picks the singular only for 1 (`CalendarChrome.plural`) until the
-      bridge exposes a plural helper.
+- [x] Wake refresh at midnight and after edits elsewhere. Verified on Rust
+      backend: `Shell::check_wakes` rebuilds the calendar while it shows when
+      the date changes (`calendar_follows_today_across_a_monday_boundary`,
+      `calendar_wake_refreshes_stale_counts` in tally-shell); undo, redo,
+      drops and capture rebuild it with every screen. The integration view
+      re-reads the snapshot whenever `TallyCore.revision` advances (every
+      wake tick that reports `changed`).
+- [x] Weekday names follow the app language. Verified on Rust backend: the
+      bridge sends `weekday_label` (`weekday_short`), `month_day_label`
+      (`format_month_day`) and `week_label` (numeric dates), so Swift no
+      longer formats them in the real app (mock and gallery still do).
+- [x] PT-BR plural rule for "{} block(s)" and "{} open": the screen uses `LN`,
+      which the app backs with Rust `tn` (0 is singular in pt-BR).

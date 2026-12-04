@@ -100,12 +100,6 @@ enum CalendarChrome {
         }
     }
 
-    /// Picks the singular or plural template. Placeholder for Rust's `tn`,
-    /// whose PT-BR rule also treats 0 as singular; the bridge should expose it.
-    static func plural(_ count: Int, one: String, other: String) -> String {
-        (count == 1 ? one : other).replacingOccurrences(of: "{}", with: String(count))
-    }
-
     /// The uppercase structural label (`theme::label`).
     struct Label: View {
         let text: String

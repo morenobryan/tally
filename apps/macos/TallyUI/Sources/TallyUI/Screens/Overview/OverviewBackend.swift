@@ -49,8 +49,13 @@ public struct OverviewSnapshot: Hashable, Sendable {
     public var unscheduled: Int
     /// Highlighted project (`selected_project()`); nil only for an empty table.
     public var selected: String?
+    /// "{c} min committed · {f} min flexible · {n} block(s)", formatted by
+    /// Rust with the app language's plural rule (pt-BR: 0 is singular). Nil
+    /// formats it locally with the English rule (mock and gallery).
+    public var weekSummary: String?
 
-    public init(rows: [OverviewProjectRow] = [], wipStarted: Int = 0, wipCap: Int = 3, week: OverviewWeekSummary = .init(), unscheduled: Int = 0, selected: String? = nil) {
+    public init(rows: [OverviewProjectRow] = [], wipStarted: Int = 0, wipCap: Int = 3, week: OverviewWeekSummary = .init(), unscheduled: Int = 0, selected: String? = nil, weekSummary: String? = nil) {
+        self.weekSummary = weekSummary
         self.rows = rows
         self.wipStarted = wipStarted
         self.wipCap = wipCap
@@ -86,6 +91,18 @@ public protocol OverviewBackend: AnyObject {
     func refresh()
     /// `move_selection(delta)`: clamped, stored by project id.
     func moveSelection(_ delta: Int)
+    /// Re-reads the snapshot without rebuilding, after the shell rebuilt it.
+    func reload()
+    /// ↵: what the app does with the selected project. The default asks for
+    /// Focus on `snapshot.selected`; the real app lets Rust decide.
+    func open() -> OverviewIntent?
+}
+
+public extension OverviewBackend {
+    func reload() {}
+    func open() -> OverviewIntent? {
+        snapshot.selected.map { .openFocus(project: $0) }
+    }
 }
 
 /// Screen changes the overview asks the shell for.
@@ -137,6 +154,12 @@ public final class OverviewModel {
         snapshot = backend.snapshot
     }
 
+    /// Re-reads the backend's snapshot without rebuilding it.
+    public func reload() {
+        backend.reload()
+        snapshot = backend.snapshot
+    }
+
     @discardableResult
     func press(_ input: CalendarChrome.KeyInput) -> Bool {
         switch OverviewKeyRouting.route(input) {
@@ -153,7 +176,7 @@ public final class OverviewModel {
         case .next: backend.moveSelection(1)
         case .prev: backend.moveSelection(-1)
         case .open:
-            if let project = backend.snapshot.selected { onIntent(.openFocus(project: project)) }
+            if let intent = backend.open() { onIntent(intent) }
         case .escape: onIntent(.leave)
         }
         snapshot = backend.snapshot
