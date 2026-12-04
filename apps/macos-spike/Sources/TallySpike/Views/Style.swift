@@ -1,0 +1,64 @@
+// View-local styling helpers on top of PaperInk: the type scale from
+// theme.rs and the shadows that need alpha (PaperInk's colours are opaque).
+
+import AppKit
+import SwiftUI
+
+enum TallyType {
+    static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .custom(PaperInk.sans, size: size).weight(weight)
+    }
+
+    static func serif(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .custom(PaperInk.serif, size: size).weight(weight)
+    }
+
+    /// `screen_title`: 38pt bold serif.
+    static let screenTitle = serif(38, weight: .bold)
+    /// `label`: uppercase 10pt semibold.
+    static let label = sans(10, weight: .semibold)
+    /// `meta`: 12pt body-scale secondary text.
+    static let meta = sans(12)
+}
+
+extension Color {
+    /// A dynamic colour with alpha, for shadows and highlights.
+    static func dynamic(light: (UInt32, Double), dark: (UInt32, Double)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let (hex, alpha) = isDark ? dark : light
+            return NSColor(hex: hex).withAlphaComponent(alpha)
+        })
+    }
+}
+
+enum TallyShadow {
+    // hsla(0.08, 0.24, 0.08) ≈ #19140F; hsla(0.1, 0.35, 0.96) ≈ #F8F5EF.
+    static let raised = Color.dynamic(light: (0x19140F, 0.065), dark: (0x19140F, 0.24))
+    static let raisedHighlight = Color.dynamic(light: (0xF8F5EF, 0.30), dark: (0xF8F5EF, 0.035))
+    // hsla(0.08, 0.2, 0.06) ≈ #120F0C.
+    static let sidebar = Color.dynamic(light: (0x120F0C, 0.065), dark: (0x120F0C, 0.22))
+    static let sidebarHighlight = Color.dynamic(light: (0xF8F5EF, 0.25), dark: (0xF8F5EF, 0.025))
+}
+
+extension View {
+    /// `raised_shadow`: a small ambient shadow and a fine upper highlight.
+    func raisedShadow<S: Shape>(_ shape: S) -> some View {
+        self
+            .shadow(color: TallyShadow.raised, radius: 2, x: 0, y: 1.5)
+            .overlay(alignment: .top) {
+                shape.stroke(TallyShadow.raisedHighlight, lineWidth: 1)
+                    .mask(alignment: .top) { Rectangle().frame(height: 1) }
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+extension Color {
+    /// Parses a stored `#RRGGBB` project colour.
+    init?(hexString: String?) {
+        guard let hexString, hexString.hasPrefix("#"), hexString.count == 7,
+              let value = UInt32(hexString.dropFirst(), radix: 16) else { return nil }
+        self.init(nsColor: NSColor(hex: value))
+    }
+}
