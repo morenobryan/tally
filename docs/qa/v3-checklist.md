@@ -1,5 +1,18 @@
 # Tally v3 — manual QA checklist
 
+> **Build note (2026-12-05, SwiftUI rewrite).** This checklist is the record for
+> its slice and was written for the GPUI app, which is gone. To repeat an item
+> today: build with `scripts/package.sh` and run
+> `"build/Tally.app/Contents/MacOS/Tally"` from Terminal (in place of
+> `cargo build --locked --release -p tally-app` and `./target/release/tally-app`);
+> add `TALLY_DEV_VAULT_DIR=$(mktemp -d)` for throwaway data. The startup phase
+> line is now printed on every launch as
+> `tally: startup: vault … · key … · open … · index … · template … · view model …`;
+> `TALLY_TRACE=1` no longer adds a phase line, and the `gpui_*`, `list_window`,
+> `capture_setup` and `render_entry` fields no longer exist. Tests named under
+> `tally-app` now live in `tally-shell`, `tally-ffi`, or the Swift test target,
+> or were retired with the GPUI views.
+
 This is the acceptance pass for **v3 delegation and chase**: delegating a task to
 a person from triage and capture, the Waiting screen and its chase actions, the
 derived chase lane, the row metadata and sidebar badge, schema v5, and the WIP

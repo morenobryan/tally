@@ -6,10 +6,10 @@ documentation, and the final release QA.
 
 ## Status
 
-**v5 release candidate.** Last recorded local run:
-`./scripts/check.sh` on 2026-12-01 — exit 0; the Paper & Ink redesign then ran
-**850 tests passed, 0 skipped** with clippy and rustfmt clean. Not independently
-reproduced. The v5 manual checklist has not been run for this
+**v5 release candidate, now on SwiftUI.** Last recorded local run:
+`./scripts/check.sh` on 2026-12-05, after the SwiftUI rewrite — exit 0;
+**1,063 Rust tests passed (2 skipped) and 273 Swift tests passed (1 skipped)**,
+with clippy and rustfmt clean. Not independently reproduced. The v5 manual checklist has not been run for this
 build; it is the pending acceptance pass in
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms
 launch-to-interactive measurement also remains unrun (see
@@ -17,6 +17,23 @@ launch-to-interactive measurement also remains unrun (see
 
 ## Features by slice
 
+- **SwiftUI rewrite (2026-12-04).** The interface is now a native SwiftUI app
+  (`apps/macos/App` and `apps/macos/TallyUI`) over the same Rust core; the GPUI
+  interface (`crates/tally-app`) is removed. App orchestration moved into
+  `crates/tally-shell` and reaches Swift through a UniFFI bridge
+  (`crates/tally-ffi`), so behaviour is still defined once, in Rust. Every
+  screen was rebuilt against a parity checklist taken from the GPUI code
+  (`docs/superpowers/parity/`). Text fields, menus, and the window are native
+  controls; AppKit is used only for the large task list (`NSTableView`), the
+  non-activating capture panel, the Carbon hotkey, and key monitoring around
+  input methods. Vault, schema, Keychain item (`dev.tally` / `db-key`), and
+  bundle ids (`dev.tally`, `dev.tally.dev`) are unchanged, so an existing vault
+  opens as before. Requires macOS 14 or later. The cost is launch time: the
+  SwiftUI spike measured about 370 ms to interactive against 134–136 ms to first
+  render for GPUI (see [Startup target](#startup-target)). Development runs use
+  a throwaway vault (`TALLY_DEV_VAULT_DIR`), and debug builds refuse to start
+  without one. The startup phase line is now always written to stderr, and
+  `scripts/package.sh` builds the SwiftUI bundle.
 - **v0 — Fast list.** Global `⌥Space` capture, an encrypted local vault, a
   keyboard-driven task list, snooze, and search.
 - **v1 — Triage and organisation.** Capture tokens, one-task-at-a-time triage,
@@ -91,18 +108,18 @@ launch-to-interactive measurement also remains unrun (see
 The release target is **<200 ms from external launch to a visible task list that
 has visibly responded to input**, revised from 100 ms on 2026-11-30.
 
-**Evidence status: not externally measured for this build.** A warm in-process
-proxy reaches entry into the first task-list render at 134–136 ms (Mac14,2,
-macOS 27.2.1), which is within the target but excludes pre-main launch,
-presentation, and input, so it is not acceptance evidence. The v0 checklist
-records an owner acceptance by direct observation on 2026-11-30 for that build;
-the filmed external protocol remains unrun. Precompiled Metal shaders are the
-release default; `--features runtime-shaders` is the development fallback and
-is not the startup acceptance build.
+**Evidence status: not met, and not externally measured for this build.** The
+SwiftUI spike measured launch-to-interactive at about 370 ms (p50) with 200 to
+5,000 tasks and about 640 ms with 50,000 (Mac14,2), where a bare AppKit window
+takes about 256 ms by the same method
+([spike results](superpowers/handover/2026-12-04-swiftui-spike-results.md)).
+The user chose native controls over that gap on 2026-12-04. The earlier GPUI
+build reached its first task-list render at 134–136 ms (an in-process proxy);
+the v0 checklist records an owner acceptance by direct observation on
+2026-11-30 for that build. The filmed external protocol remains unrun.
 
 ## Known limitations
 
-- **Task details notes have no mouse drag-selection.**
 - **Markdown is display-only.** Task-list checkboxes in notes are read-only,
   code is not syntax-highlighted, and notes render only in the details modal.
 - **Bare URLs in notes are not clickable.** Only `<https://…>` and
@@ -112,7 +129,7 @@ is not the startup acceptance build.
   Keychain key, and Tally has no key export. A concurrent reader or writer can
   make the truncating checkpoint busy, in which case Tally refuses the backup
   and you retry once it has finished.
-- **The <200 ms launch target is not externally measured for this build.** See
+- **The <200 ms launch target is not met by the SwiftUI app.** See
   [Startup target](#startup-target).
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   exist, but the held lane is not an undo stack.
@@ -137,11 +154,17 @@ is not the startup acceptance build.
 
 ## How to run and test
 
-Build and run the app:
+Build the app bundle (the Rust bridge, then the Swift app), or run a
+development build on a throwaway vault:
 
 ```sh
-cargo run --locked -p tally-app --release
+scripts/package.sh --dev                  # build/Tally Dev.app
+scripts/build-ffi.sh
+TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=500 swift run --package-path apps/macos/App Tally
 ```
+
+A release binary opens the real vault unless `TALLY_DEV_VAULT_DIR` is set; a
+debug build refuses to start without it.
 
 Build the separate read-only MCP binary:
 
@@ -158,9 +181,11 @@ Run the single verification gate before release:
 
 It runs, in order, `cargo fmt --all --check`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings`,
-`cargo nextest run --locked --workspace --no-tests=fail`, and
-`cargo deny --locked check`. The workspace includes `tally-mcp`; its transport,
-tool, report, audit, and snapshot tests run in the same gate.
+`cargo nextest run --locked --workspace --no-tests=fail`,
+`cargo deny --locked check`, `scripts/build-ffi.sh`, `swift build` and
+`swift test` in `apps/macos/TallyUI`, and `swift build` in `apps/macos/App`.
+The workspace includes `tally-mcp`; its transport, tool, report, audit, and
+snapshot tests run in the same gate.
 
 Useful focused commands:
 
@@ -168,12 +193,13 @@ Useful focused commands:
 cargo nextest run --locked --workspace
 cargo nextest run --locked --workspace -E 'test(/backup|back_up|unresolvable_destination/)'
 cargo bench -p tally-core index_build
-TALLY_TRACE=1 ./target/release/tally-app
+TALLY_GALLERY=list swift run --package-path apps/macos/TallyUI TallyGallery
 ```
 
-`index_build` is a measurement, not a correctness gate. `TALLY_TRACE=1` prints
-one startup-phase line to stderr; the trace is diagnostic, not launch
-acceptance. The full manual pass is
+`index_build` is a measurement, not a correctness gate. Every launch prints one
+startup-phase line (`tally: startup: vault … · view model …`) to stderr; it is
+diagnostic, not launch acceptance. The gallery runs one screen on its mock
+backend, without Rust. The full manual pass is
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md), with the earlier checklists as
 records.
 

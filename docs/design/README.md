@@ -51,6 +51,10 @@ letter T.
 
 ## Build notes for the title bar (GPUI 0.2.2)
 
+_Historical: the GPUI interface was replaced by SwiftUI on 2026-12-04. The
+SwiftUI window uses `.windowStyle(.hiddenTitleBar)` (apps/macos/App
+`TallyApp.swift`)._
+
 `TitlebarOptions { appears_transparent: true, traffic_light_position }` already
 sets `NSFullSizeContentViewWindowMask` and hides the system title. The reserved
 top strip is a plain `div().window_control_area(WindowControlArea::Drag)`. No
