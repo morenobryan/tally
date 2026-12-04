@@ -1,6 +1,6 @@
 // The Day screen's backend: the API of tally-viewmodel's `DayViewModel`.
 //
-// The real app adapts it over the Rust bridge (wave 2); `MockDayBackend`
+// The real app adapts it over the Rust bridge; `MockDayBackend`
 // implements it for the gallery and tests. Swift never decides planning
 // rules: it reads `snapshot` and forwards keys.
 

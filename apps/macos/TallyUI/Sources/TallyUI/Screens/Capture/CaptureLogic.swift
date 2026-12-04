@@ -1,5 +1,5 @@
 // The overlay's UI-side rules, free of windows so they can be unit tested.
-// Ported from crates/tally-app: `CaptureRequests` and `should_prewarm`
+// Ported from the original Rust app: `CaptureRequests` and `should_prewarm`
 // (app.rs), `CaptureState::submit`, `single_line`, `on_key_down` and
 // `undo_keys_available` (ui/capture_overlay.rs). No domain rules live here:
 // filing, parsing and the journal are the backend's.
@@ -144,7 +144,7 @@ enum CaptureKeyRouter {
         let modified = key.command || key.option || key.control
         switch key.name {
         case .returnKey:
-            // GPUI ignores a modified ↵; swallowing it also stops ⌥↵/⌃↵ from
+            // A modified ↵ is ignored; swallowing it also stops ⌥↵/⌃↵ from
             // inserting a line break into the single-line field.
             if modified || key.isRepeat { return .swallow }
             return .submit

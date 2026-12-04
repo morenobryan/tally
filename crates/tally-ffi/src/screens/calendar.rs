@@ -259,7 +259,7 @@ impl TallySession {
 
     /// Opens Day at `date` (`YYYY-MM-DD`): pinned when it is not today,
     /// following the clock when it is (`Shell::show_day_at`). An unreadable
-    /// date opens today. The app notice is kept, as GPUI's calendar ↵ did.
+    /// date opens today. The app notice is kept, as the former Rust UI's calendar ↵ did.
     pub fn calendar_open_day(&self, date: String) {
         let _ = self.run(move |state| {
             let shell = &mut state.shell;

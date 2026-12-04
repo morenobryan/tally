@@ -53,7 +53,7 @@ public enum Localization {
 
     /// The interface language's BCP 47 tag ("en", "pt-BR"), installed by the
     /// app from Rust `interface_language`. Only for the rare string whose
-    /// shape differs by language in the GPUI app (Triage's summary).
+    /// shape differs by language (Triage's summary).
     nonisolated(unsafe) public static var languageTag: () -> String = { "en" }
 
     nonisolated public static var isPortuguese: Bool {
@@ -78,7 +78,7 @@ public enum TallyFonts {
 
 // MARK: - Navigation
 
-/// The window's screens, matching tally-app's `AppMode`.
+/// The window's screens, matching tally-shell's `AppMode`.
 public enum AppMode: String, CaseIterable, Sendable {
     case list, day, calendar, focus, overview, waiting, triage
 }

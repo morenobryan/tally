@@ -18,7 +18,7 @@ import TallyUI
 @MainActor
 enum DetailsIntegration {
     /// The modal for `taskID`, or nil when the task no longer exists.
-    /// Opening drops the app notice, as GPUI's `open_details` did.
+    /// Opening drops the app notice.
     static func makeOverlay(core: TallyCore, taskID: String, onClose: @escaping @MainActor () -> Void) -> AnyView? {
         let adapter = DetailsAdapter(session: core.session)
         guard let task = adapter.open(id: taskID) else { return nil }

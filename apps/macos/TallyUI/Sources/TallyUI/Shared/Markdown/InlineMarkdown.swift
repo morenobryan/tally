@@ -1,6 +1,6 @@
 // Inline markdown for task titles (and any other run of parsed spans), shared
 // by every screen. Owned by the List agent. Ported from
-// crates/tally-app/src/ui/markdown.rs (`TextLook`, `inline_runs`).
+// the original Rust markdown view (`TextLook`, `inline_runs`).
 //
 // Parsing stays in Rust (`tally-viewmodel::markdown::parse_title`); this file
 // only draws the `InlineSpanModel` runs the backend sends:
@@ -70,7 +70,7 @@ public enum InlineMarkdown {
     /// One `AttributedString` run per span. With `clickableLinks`, link runs
     /// carry their URL (the backend only sends http, https and mailto links,
     /// already checked by `safe_link`); otherwise links are only styled, as
-    /// titles are in the GPUI app.
+    /// titles were in the original Rust app.
     public static func attributedString(
         _ spans: [InlineSpanModel],
         look: InlineTextLook,

@@ -64,7 +64,7 @@ public enum DayKeyRouting {
         return .run(dayKey)
     }
 
-    /// The Rust (GPUI) name of a key.
+    /// The Rust name of a key.
     static func keyName(key: KeyEquivalent, characters: String) -> String? {
         switch key {
         case .return: return "enter"

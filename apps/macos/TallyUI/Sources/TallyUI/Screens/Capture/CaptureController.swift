@@ -309,7 +309,7 @@ public final class CaptureController {
         } else {
             environment.returnToList()
         }
-        // Same result as GPUI's replacement window: empty field, no notice.
+        // Same result as a fresh panel: empty field, no notice.
         surface.reset()
         if ready == nil {
             ready = surface

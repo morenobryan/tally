@@ -1,7 +1,7 @@
-//! Triage logic moved out of the GPUI view code (wave 3).
+//! Triage logic moved out of the former Rust UI code (wave 3).
 //!
 //! This is the key handling `TaskListView` kept around [`TriageViewModel`](crate::view_model::TriageViewModel)
-//! in `crates/tally-app/src/ui/task_list.rs` (`apply_triage`, `edit_picker`,
+//! in the former Rust UI's `task_list.rs` (`apply_triage`, `edit_picker`,
 //! and `snooze` as reached from the `n` key).
 //!
 //! Entering and leaving stay [`Shell::toggle_triage`] and

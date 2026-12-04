@@ -1,6 +1,6 @@
 // The Day screen: a timeline of block cards with their planned and proposed
 // work, the "not planned" column, and the held lane. Port of
-// crates/tally-app/src/ui/day.rs (`day_screen`). Every string, count and
+// the original Rust Day view (`day_screen`). Every string, count and
 // explanation comes from `DaySnapshot`; this file only lays it out.
 
 import SwiftUI
@@ -79,7 +79,7 @@ public struct DayScreen: View {
             HStack(spacing: 0) {
                 DayTimelineColumn(day: day)
                 // The held panel takes the right-hand column while it owns
-                // the keys, as in GPUI.
+                // the keys, as in the original Rust view.
                 if day.heldFocused {
                     DayHeldColumn(day: day)
                 } else {
@@ -106,7 +106,7 @@ public struct DayScreen: View {
 // MARK: - Titles and drags
 
 /// A task title as inline markdown (the shared `InlineMarkdownText`), one
-/// line, truncated at the tail like GPUI's `styled_inline` rows.
+/// line, truncated at the tail like the original `styled_inline` rows.
 @MainActor
 func dayTitle(_ spans: [InlineSpanModel], size: CGFloat = 12.5) -> some View {
     InlineMarkdownText(spans, look: .title(size: size, color: PaperInk.text))
@@ -486,7 +486,7 @@ struct DayFooter: View {
     }
 }
 
-/// A left-aligned wrapping row, like GPUI's `flex_wrap`.
+/// A left-aligned wrapping row (a flex wrap).
 struct DayFlowLayout: Layout {
     var spacing: CGFloat
     var lineSpacing: CGFloat

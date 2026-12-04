@@ -1,6 +1,6 @@
 //! The task list's testable behaviour: filtering, selection, and commands.
 //!
-//! The GPUI view owns widgets and keystrokes; everything that decides *what*
+//! The window owns widgets and keystrokes; everything that decides *what*
 //! happens lives here so it can be tested without a window.
 
 use std::{collections::HashMap, rc::Rc, time::Duration};

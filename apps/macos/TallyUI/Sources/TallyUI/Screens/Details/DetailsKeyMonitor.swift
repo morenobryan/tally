@@ -2,7 +2,7 @@
 //
 // AppKit: SwiftUI's `onKeyPress` only sees keys the focused text field leaves
 // alone, and the field editor consumes Tab, ↵, esc and the arrows before
-// SwiftUI is asked. GPUI's modal took every key first (`on_key_down` on the
+// SwiftUI is asked. The original Rust modal took every key first (`on_key_down` on the
 // modal), so this uses an `NSEvent` local monitor, which sees each keyDown for
 // the window before the responder chain. It steps aside while a text view holds
 // IME marked text, so composition keys (↵, esc, arrows) reach the input method.

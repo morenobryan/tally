@@ -1,4 +1,4 @@
-// Window chrome the GPUI app sets in `open_list`: a transparent title bar with
+// Window chrome the original Rust app set in `open_list`: a transparent title bar with
 // the content painted to the top edge, the traffic lights floated to (16, 14)
 // over the sidebar, the appearance preference, and the 36 pt drag strip.
 
@@ -80,7 +80,7 @@ struct ShellWindowChrome: NSViewRepresentable {
 
         /// Moves the three buttons so the close button's top-left sits at
         /// `ShellWindowMetrics.trafficLights`, keeping their native spacing,
-        /// as GPUI's `traffic_light_position` does.
+        /// as the original `traffic_light_position` did.
         func placeTrafficLights() {
             guard let window, !window.styleMask.contains(.fullScreen),
                   let close = window.standardWindowButton(.closeButton),

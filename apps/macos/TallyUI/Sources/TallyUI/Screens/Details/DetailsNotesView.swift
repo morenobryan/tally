@@ -1,5 +1,5 @@
 // Rendered markdown for the details modal: the title's inline runs and the
-// notes' blocks, ported from crates/tally-app/src/ui/markdown.rs
+// notes' blocks, ported from the original Rust markdown view
 // (`inline_runs`, `notes_view`). The parsing is the backend's (Rust's
 // `parse_title`/`parse_notes`); this only draws the result.
 //

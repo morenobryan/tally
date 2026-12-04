@@ -2,7 +2,7 @@
 // Owned by the Calendar+Focus+Overview agent. Everything is nested in
 // `CalendarChrome` so other screens' type names never collide with it.
 //
-// Spec: the header/footer shape repeated in crates/tally-app/src/ui/calendar.rs,
+// Spec: the header/footer shape of the original Rust calendar view,
 // focus.rs and overview.rs, and `planning_hint` in ui/day.rs.
 
 import SwiftUI
@@ -160,7 +160,7 @@ enum CalendarChrome {
         }
     }
 
-    /// One keystroke in the shape tally-app's key mappers expect: GPUI key
+    /// One keystroke in the shape the Rust key mappers expect: Rust key
     /// names ("h", "left", "enter", "escape", "backspace") plus modifiers.
     struct KeyInput: Equatable {
         var key: String

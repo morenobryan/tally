@@ -1,5 +1,5 @@
 //! Tests for the list orchestration, over a real encrypted store in a
-//! temporary directory, mirroring the GPUI `TaskListView` behaviour.
+//! temporary directory, mirroring the former Rust UI's `TaskListView` behaviour.
 
 use tally_core::test_support::date;
 use tally_core::{Change, FolderId, IconTarget, Priority, State};

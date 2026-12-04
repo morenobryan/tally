@@ -482,7 +482,7 @@ final class ListScreenModelTests: XCTestCase {
             .task(1),
             .task(2),
         ])
-        XCTAssertEqual(model.summary, "5 open tasks", "GPUI counts headings in the header")
+        XCTAssertEqual(model.summary, "5 open tasks", "the header counts headings")
     }
 
     func testFilterTitlesAndSummary() {

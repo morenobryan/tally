@@ -8,7 +8,7 @@ documentation, and the final release QA.
 
 **v5 release candidate, now on SwiftUI.** Last recorded local run:
 `./scripts/check.sh` on 2026-12-05, after the SwiftUI rewrite — exit 0;
-**1,063 Rust tests passed (2 skipped) and 273 Swift tests passed (1 skipped)**,
+**1,063 Rust tests passed (2 skipped) and 272 Swift tests passed (0 skipped)**,
 with clippy and rustfmt clean. Not independently reproduced. The v5 manual checklist has not been run for this
 build; it is the pending acceptance pass in
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms

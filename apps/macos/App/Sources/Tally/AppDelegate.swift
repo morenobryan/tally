@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    /// GPUI keeps running with no window (Show List or a dock click reopens
+    /// Tally keeps running with no window (Show List or a dock click reopens
     /// it), except on the startup error screen, which has nothing to reopen.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         MainActor.assumeIsolated { AppLaunch.app == nil }

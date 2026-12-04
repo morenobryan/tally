@@ -6,7 +6,7 @@ publish = false
 description = "The UniFFI bridge from tally-shell to the SwiftUI app."
 
 [lib]
-# - `staticlib` is what the Swift side links (`libtally_ffi.a`), so the spike
+# - `staticlib` is what the Swift side links (`libtally_ffi.a`), so the
 #   app ships as one binary with no dylib to embed or sign.
 # - `lib` (an rlib) lets this crate's own tests and binaries use it.
 # UniFFI's library-mode bindgen reads the metadata straight out of the static

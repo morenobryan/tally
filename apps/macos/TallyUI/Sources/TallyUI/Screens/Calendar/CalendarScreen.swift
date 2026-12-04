@@ -1,5 +1,5 @@
 // The read-only week calendar: seven days, their blocks and open counts.
-// Port of crates/tally-app/src/ui/calendar.rs. Every column, bar and count
+// Port of the original Rust calendar view. Every column, bar and count
 // comes from the backend's snapshot; moving work stays in the Day view.
 
 import SwiftUI
@@ -126,7 +126,7 @@ private struct CalendarBlockBar: View {
 
 /// Local date labels for the mock and gallery. The real app takes all three
 /// from the bridge (`weekLabel`, `weekdayLabel`, `monthDayLabel`), formatted
-/// in Rust like GPUI: numeric dates and the weekday in the app language, the
+/// in Rust: numeric dates and the weekday in the app language, the
 /// month-day in the system's regional format.
 enum CalendarFormat {
     private static func formatter(_ configure: (DateFormatter) -> Void) -> DateFormatter {

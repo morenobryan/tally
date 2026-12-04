@@ -1,8 +1,8 @@
 // What the capture overlay needs from the app, mirroring TallyApp in
-// crates/tally-app/src/app.rs: `capture(text, None)`, `can_undo`, `can_redo`,
+// tally-shell's `Shell`: `capture(text, None)`, `can_undo`, `can_redo`,
 // `undo_shortcut(repeat)`, `redo_shortcut(repeat)`.
 //
-// The real app adapts this over the Rust bridge in wave 2; `MockCaptureBackend`
+// The real app adapts this over the Rust bridge; `MockCaptureBackend`
 // behaves like the Rust app for development and tests.
 
 import Foundation

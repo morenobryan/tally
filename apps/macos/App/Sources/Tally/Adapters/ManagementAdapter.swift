@@ -59,7 +59,7 @@ final class ManagementAdapter: ManagementBackend {
         let result = session.managementHandleKey(key: bridgeKey)
         apply(result.snapshot)
         guard let outcome = result.outcome else { return nil }
-        // GPUI's finish_management refreshes the list after every outcome.
+        // The list is refreshed after every outcome.
         onDataChanged?()
         return Self.map(outcome)
     }

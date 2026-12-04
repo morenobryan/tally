@@ -1,12 +1,11 @@
-//! Calendar logic moved out of the GPUI view code (wave 3): the key gate of
-//! `on_calendar_key` in `crates/tally-app/src/ui/task_list.rs` and the labels
-//! `crates/tally-app/src/ui/calendar.rs` formats.
+//! Calendar logic moved out of the former Rust UI code (wave 3): the key gate of
+//! `on_calendar_key` in the former Rust UI's `task_list.rs` and the labels
+//! the former Rust UI's `calendar.rs` formats.
 //!
 //! Navigation stays with the window: [`Shell::calendar_key`] returns the
 //! [`CalendarAction`] and the window applies it with
 //! [`Shell::show_day_at`] (pinned when the date is not today) or
-//! [`Shell::show_list`]. [`Shell::handle_calendar`] is the same thing in one
-//! call, kept for the GPUI app.
+//! [`Shell::show_list`].
 //!
 //! Wakes: [`Shell::check_wakes`] rebuilds the calendar while it is showing
 //! whenever the date changes (midnight) or a snooze wakes, and the shell's
@@ -51,7 +50,7 @@ impl Shell {
     }
 }
 
-/// A column's weekday in the app language ("Mon" / "seg"), as GPUI draws it
+/// A column's weekday in the app language ("Mon" / "seg"), as the former Rust UI drew it
 /// before uppercasing.
 pub fn calendar_weekday_label(date: LocalDate) -> String {
     weekday_short(lang(), date.weekday()).to_owned()

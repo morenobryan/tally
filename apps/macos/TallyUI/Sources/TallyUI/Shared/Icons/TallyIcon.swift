@@ -1,6 +1,6 @@
 // A project, section or UI icon by its stored value ("tabler:folder"), drawn
 // from the bundled Tabler set (TablerIcons.swift) so stored icon choices render
-// exactly as they did in the GPUI app. Owned by the Shell agent.
+// exactly as they did in the original Rust app. Owned by the Shell agent.
 
 import SwiftUI
 

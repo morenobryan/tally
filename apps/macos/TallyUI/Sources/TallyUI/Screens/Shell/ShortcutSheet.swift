@@ -1,5 +1,5 @@
 // The keyboard reference shown by "?" and ⌘/, ported from
-// crates/tally-app/src/ui/shortcuts.rs. Display only: dispatch lives in the
+// the original Rust shortcuts sheet. Display only: dispatch lives in the
 // screens. Keep `ShortcutReference.groups` identical to `shortcuts()`.
 
 import SwiftUI

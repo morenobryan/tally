@@ -32,7 +32,7 @@ public struct ManagementModal: View {
             .focusEffectDisabled()
             .focused($focus, equals: .surface)
             // Held keys repeat in `.repeat`; listening to `.down` only ignores
-            // auto-repeat, as GPUI's `is_held` check does.
+            // auto-repeat, as the Rust `is_held` check did.
             .onKeyPress(phases: .down) { press in
                 guard let key = ManagementKeyInput(press) else { return .ignored }
                 return model.handle(key) ? .handled : .ignored
@@ -92,7 +92,7 @@ public struct ManagementModal: View {
     }
 
     /// AppKit: a field taking focus selects its whole text, so typing would
-    /// replace a name loaded for renaming. GPUI puts the caret at the end
+    /// replace a name loaded for renaming. The Rust view put the caret at the end
     /// (`move_to_end`); SwiftUI's `TextSelection` needs macOS 15, so collapse
     /// the field editor's selection directly.
     private static func caretToEnd() {

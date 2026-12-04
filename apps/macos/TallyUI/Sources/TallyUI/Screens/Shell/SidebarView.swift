@@ -1,4 +1,4 @@
-// The sidebar, ported from crates/tally-app/src/ui/sidebar.rs: the wordmark in
+// The sidebar, ported from the original Rust sidebar: the wordmark in
 // the 36 pt title strip beside the traffic lights, the Day row, the fixed
 // views, a hairline, folders and projects, then the management actions.
 // Project and Inbox rows accept dragged tasks.

@@ -1,13 +1,12 @@
-//! Overview logic moved out of the GPUI view code (wave 3).
+//! Overview logic moved out of the former Rust UI code (wave 3).
 //!
-//! `handle_overview` split so the window applies the navigation, the repeat
-//! gate of `on_overview_key` in `crates/tally-app/src/ui/task_list.rs`, and
-//! the week summary `crates/tally-app/src/ui/overview.rs` formats.
+//! The overview key handling, split so the window applies the navigation: the repeat
+//! gate of `on_overview_key` in the former Rust UI's `task_list.rs`, and
+//! the week summary the former Rust UI's `overview.rs` formats.
 //!
 //! Navigation stays with the window: [`Shell::overview_key`] returns an
 //! [`OverviewAction`] and the window applies it with
 //! [`Shell::show_focus_for`] or [`Shell::show_list`].
-//! [`Shell::handle_overview`] is the same in one call, kept for the GPUI app.
 
 use tally_core::ProjectId;
 

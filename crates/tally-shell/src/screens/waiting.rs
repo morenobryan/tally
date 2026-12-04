@@ -1,8 +1,8 @@
-//! Waiting logic moved out of the GPUI view code (wave 3).
+//! Waiting logic moved out of the former Rust UI code (wave 3).
 //!
 //! This is the chase-date
 //! comparison `waiting_row` made while drawing
-//! (`crates/tally-app/src/ui/waiting.rs`) and the header's due count.
+//! (the former Rust UI's `waiting.rs`) and the header's due count.
 //!
 //! Keys stay [`Shell::handle_waiting`] (Escape returns to the list; a resume
 //! or push rebuilds the list and sidebar), entering stays

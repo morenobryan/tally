@@ -1,6 +1,6 @@
 // The keyboard triage screen: one inbox task at a time.
 //
-// Port of crates/tally-app/src/ui/triage.rs. `TriageScreenModel` mirrors the
+// Port of the original Rust triage view. `TriageScreenModel` mirrors the
 // key handling in task_list.rs (`on_triage_key`, `edit_picker`,
 // `apply_triage`, `snooze`); every decision is the backend's.
 
@@ -202,7 +202,7 @@ struct TriageHeader: View {
         .padding(.bottom, 14)
     }
 
-    /// As GPUI's `header`: English says "{} remaining"; pt-BR uses the
+    /// As the Rust `header`: English says "{} remaining"; pt-BR uses the
     /// plural rules ("{} task remaining" / "{} tasks remaining").
     private var summary: String {
         if remaining == 0 { return L("Inbox empty") }
@@ -389,7 +389,7 @@ struct TriageWaitingFooter: View {
     }
 }
 
-/// A wrapping row (GPUI `flex_wrap`), with items vertically centred per line.
+/// A wrapping row (a flex wrap), with items vertically centred per line.
 struct TriageWaitingFlowLayout: Layout {
     var spacing: CGFloat
     var lineSpacing: CGFloat

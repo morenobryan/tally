@@ -4,7 +4,7 @@
 // `handle(TriageKey)`, `type_char`, `backspace`, `error`, `current_task`, and
 // the `*_matches` picker lists, flattened into one snapshot so the view never
 // reaches into the controller. The real app adapts this over the bridge
-// (wave 2); `MockTriageBackend` implements it for the gallery and tests.
+// (Adapters/TriageAdapter.swift); `MockTriageBackend` implements it for the gallery and tests.
 
 import Foundation
 
@@ -144,7 +144,7 @@ public enum TriageAction: Hashable, Sendable {
 
 /// Routes one keystroke exactly like Rust `route_triage_key`.
 ///
-/// `key` uses GPUI's names ("enter", "escape", "up", "down", "backspace", or
+/// `key` uses the Rust key names ("enter", "escape", "up", "down", "backspace", or
 /// the lowercase character); `keyChar` is the typed text, if any. While a
 /// picker is open, printable text always belongs to its filter, even the
 /// shortcut letters.

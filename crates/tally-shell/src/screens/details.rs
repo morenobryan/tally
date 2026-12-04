@@ -1,7 +1,7 @@
-//! The details modal's app logic, moved out of the GPUI view code.
+//! The details modal's app logic, moved out of the former Rust UI code.
 //!
-//! Sources: `crates/tally-app/src/ui/details.rs` and the details half of
-//! `crates/tally-app/src/ui/task_list.rs`. Owned by the details integration
+//! Sources: the former Rust UI's `details.rs` and the details half of
+//! the former Rust UI's `task_list.rs`. Owned by the details integration
 //! agent.
 //!
 //! The editor state (focus, open picker, calendar cursor, raw field text)
@@ -16,7 +16,7 @@
 //! - [`Shell::delegate_details`] is `TaskListView::delegate_details`.
 //!
 //! After a save or a delegation the list rows and the Waiting cache are
-//! rebuilt, as GPUI did. The list window drops its own notice then; the list
+//! rebuilt, as the former Rust UI did. The list window drops its own notice then; the list
 //! notice lives in the bridge (`ListBridge`), so the bridge clears it.
 
 use tally_core::{Command, LocalDate, PersonId, Task, TaskId};

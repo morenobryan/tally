@@ -9,7 +9,7 @@
 // refreshes the menus before each command-key press (`MenuRefresher`).
 //
 // Placement: Undo and Redo replace the Edit menu's pair so text fields keep
-// native undo; everything else sits in the Tally menu in GPUI's order.
+// native undo; everything else sits in the Tally menu in the original order.
 
 import AppKit
 import SwiftUI

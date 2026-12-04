@@ -20,8 +20,8 @@
 //! text-editor gate, completion commits, backups, wake ticks, mode switches
 //! and their refresh rules, the theme preference, and the app-wide notices.
 //!
-//! The GPUI app and the `SwiftUI` bridge both drive the same `Shell`, so
-//! behaviour is defined once.
+//! The `SwiftUI` app drives `Shell` through the bridge (`tally-ffi`), so
+//! behaviour is defined once, in Rust.
 
 // Imported at the root so `crate::i18n::t`-style paths resolve here as they
 // did in the binary this code came from.
@@ -29,7 +29,7 @@ use tally_viewmodel::{i18n, view_model};
 
 pub mod backup;
 pub mod error;
-/// Per-screen orchestration moved out of GPUI view code, one module per screen.
+/// Per-screen orchestration, one module per screen.
 pub mod screens;
 pub mod shell;
 pub mod startup;

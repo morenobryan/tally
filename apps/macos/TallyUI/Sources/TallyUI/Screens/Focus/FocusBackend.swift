@@ -1,5 +1,5 @@
 // The Focus screen's seam to the app, mirroring tally-viewmodel's
-// `FocusViewModel` (crates/tally-viewmodel/src/view_model.rs) and tally-app's
+// `FocusViewModel` (crates/tally-viewmodel/src/view_model.rs) and tally-shell's
 // `show_focus_for` / `handle_focus` / `app_text_editor_open`.
 
 import SwiftUI
@@ -264,7 +264,7 @@ private struct FocusPickerFilteringKey: FocusedValueKey {
 
 public extension FocusedValues {
     /// True while the Focus project picker owns the keyboard. The shell's
-    /// Undo and Redo commands must be disabled while it is true (tally-app's
+    /// Undo and Redo commands must be disabled while it is true (tally-shell's
     /// `undo_is_ignored_while_the_focus_picker_filters`).
     var focusPickerFiltering: Bool? {
         get { self[FocusPickerFilteringKey.self] }

@@ -1,11 +1,11 @@
 // The details modal's contract with the app: the snapshots it shows and the
 // `DetailsBackend` protocol it calls. The protocol mirrors the Rust pieces the
-// GPUI modal used: `DetailsDraft` (tally-viewmodel/src/details.rs) for saving,
+// original Rust modal used: `DetailsDraft` (tally-viewmodel/src/details.rs) for saving,
 // `filtered_projects`/`filtered_sections`/`filtered_persons` for the pickers,
 // `i18n::parse_date`/`numeric_date` and `locale::format_month_year` for dates,
 // `default_chase_date`, `markdown::parse_title`/`parse_notes`, and
 // `DetailsEditor::person_commands` plus `TaskListView::delegate_details` for
-// delegating. The real app adapts it over the bridge (wave 2); the mock in
+// delegating. The real app adapts it over the bridge; the mock in
 // MockDetailsBackend.swift behaves the same way for the gallery and tests.
 
 import Foundation

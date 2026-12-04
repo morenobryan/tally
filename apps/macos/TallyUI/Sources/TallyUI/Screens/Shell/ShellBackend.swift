@@ -1,8 +1,8 @@
 // What the window shell needs from the app, mirroring the Rust names:
 // `SidebarItem` / `SidebarKind` / `ViewFilter` (tally-viewmodel view_model.rs),
-// `DropTarget` / `drop_target` (drag.rs), `ThemeMode` (tally-app theme.rs),
+// `DropTarget` / `drop_target` (drag.rs), `ThemeMode` (tally-shell theme.rs),
 // `AppMode` and the `TallyApp` intents behind `install_menu` (app.rs).
-// The real app adapts this over the bridge in wave 2; MockShellBackend
+// The real app adapts this over the bridge; MockShellBackend
 // implements it for the gallery and tests.
 
 import Foundation

@@ -1,5 +1,5 @@
 // The vendored Tabler icon set: catalogue, search and images, ported from
-// crates/tally-app/src/ui/icons.rs. Owned by the Shell agent.
+// the original Rust icon module. Owned by the Shell agent.
 //
 // Tabler.bin is the whole set (5,525 outline SVGs plus name, category and tags)
 // in the build.rs layout, DEFLATE-compressed; make-tabler-blob.py regenerates

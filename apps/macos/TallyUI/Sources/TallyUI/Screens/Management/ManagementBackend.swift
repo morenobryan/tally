@@ -3,7 +3,7 @@
 //
 // Mirrors `ManagementViewModel` (crates/tally-viewmodel/src/view_model.rs) plus
 // the `ManagementEdit` commands `TaskListView::manage_edit` dispatches
-// (crates/tally-app/src/ui/task_list.rs). Every decision (validation, refusal
+// (the original Rust task list). Every decision (validation, refusal
 // messages, which state an action clears) stays in Rust; Swift renders the
 // snapshot and forwards intent. Ids are the Rust UUIDs as strings.
 

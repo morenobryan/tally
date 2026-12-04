@@ -1,4 +1,4 @@
-// Paper & Ink, ported from crates/tally-app/src/ui/theme.rs. Owned by the
+// Paper & Ink, ported from the original Rust theme. Owned by the
 // lead: change it only by agreement. Values match the Rust theme exactly.
 
 import AppKit

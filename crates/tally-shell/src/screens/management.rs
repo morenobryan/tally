@@ -1,4 +1,4 @@
-//! Management logic moved out of the GPUI view code (wave 3).
+//! Management logic moved out of the former Rust UI code (wave 3).
 //!
 //! It holds the lists the panel draws (`ui/management.rs`), the id-only
 //! entry points the project menu and the panel rows use, the
@@ -87,7 +87,7 @@ pub struct ManagementLists {
     pub people: Vec<ManagedPerson>,
 }
 
-/// A mutation from a panel row or the project menu, as GPUI's `ManagementEdit`.
+/// A mutation from a panel row or the project menu, as the former Rust UI's `ManagementEdit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagementEdit {
     /// Set or clear an icon.

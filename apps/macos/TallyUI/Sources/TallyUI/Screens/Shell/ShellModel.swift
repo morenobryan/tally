@@ -97,7 +97,7 @@ public struct TaskDragItem: Codable, Hashable, Sendable, Transferable {
 /// `@ObservedObject` changes but, in practice, not on Observation reads (and
 /// `@FocusedValue` alone did not reach the menu in testing). It also lets the
 /// menus reach the window when it is not key (the capture panel is key, or
-/// the app is inactive), as the GPUI actions do.
+/// the app is inactive), as the original Rust actions did.
 @MainActor
 public final class ShellRegistry: ObservableObject {
     public static let shared = ShellRegistry()

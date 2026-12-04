@@ -1,5 +1,5 @@
 // The big picture: every active project, the WIP meter, and this week's load.
-// Port of crates/tally-app/src/ui/overview.rs; counts come from the snapshot.
+// Port of the original Rust Overview view; counts come from the snapshot.
 
 import SwiftUI
 

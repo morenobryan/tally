@@ -5,7 +5,7 @@ Run from anywhere after updating assets/icons/tabler:
 
     python3 apps/macos/TallyUI/Sources/TallyUI/Shared/Icons/make-tabler-blob.py
 
-The layout matches crates/tally-app/build.rs so both front ends read the same
+The layout matches the original Rust app's build script, which read the same
 catalogue: u32 count, then per icon (in name order) three u16-length UTF-8
 strings (name, category, newline-joined lowercased tags) and a u32-length SVG.
 SVG whitespace runs are collapsed to one space. The whole blob is then raw

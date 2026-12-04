@@ -1,9 +1,9 @@
 // The list column's backend: the seam between these views and the Rust
 // `TaskListViewModel` plus the few `TallyApp`/`TaskListView` calls the list
 // makes. `MockListBackend` implements it for the gallery and tests; the real
-// app adapts it over the bridge (wave 2).
+// app adapts it over the bridge.
 //
-// Every method is a mutation or a query the GPUI list performs; the screen
+// Every method is a mutation or a query the original Rust list performed; the screen
 // reads `snapshot()` after each call, so the views never hold state the
 // backend does not know about. Rust names are kept (snake_case → camelCase).
 
@@ -54,7 +54,7 @@ public protocol ListBackend: AnyObject {
     func snooze(_ id: String) -> String?
 
     /// `act_on_task`: dispatches one context-menu command and refreshes.
-    /// Returns whether it was applied (refusals are silent, as in GPUI).
+    /// Returns whether it was applied (refusals are silent).
     @discardableResult
     func actOnTask(_ id: String, _ command: TaskList.TaskCommand) -> Bool
 
@@ -106,6 +106,6 @@ public enum TaskListIntent: Equatable, Sendable {
     /// The list's rows changed after a mutation (completion, capture, drop,
     /// delegation, snooze, start, cap): the Shell re-reads sidebar counts and
     /// refreshes the other screens' caches, as `refresh_all_screens` /
-    /// `refresh_waiting` do in GPUI.
+    /// `refresh_waiting` do in tally-shell.
     case dataChanged
 }

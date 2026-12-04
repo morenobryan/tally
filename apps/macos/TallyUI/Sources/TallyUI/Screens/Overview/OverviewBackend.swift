@@ -1,5 +1,5 @@
 // The Overview screen's seam to the app, mirroring tally-viewmodel's
-// `OverviewViewModel` (crates/tally-viewmodel/src/view_model.rs) and tally-app's
+// `OverviewViewModel` (crates/tally-viewmodel/src/view_model.rs) and tally-shell's
 // `show_overview` / `handle_overview`.
 
 import Foundation

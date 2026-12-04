@@ -1,6 +1,6 @@
 // The Waiting screen: delegated work grouped by person and its chase state.
 //
-// Port of crates/tally-app/src/ui/waiting.rs. `WaitingScreenModel` mirrors
+// Port of the original Rust Waiting view. `WaitingScreenModel` mirrors
 // `on_waiting_key` (task_list.rs) and `show_waiting` / `handle_waiting`
 // (app.rs); every decision is the backend's.
 

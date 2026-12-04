@@ -1,5 +1,5 @@
-//! The details modal's save and delegate paths, ported from the GPUI editor
-//! tests (`person_choice_*` in `tally-app/src/ui/details.rs`) and the
+//! The details modal's save and delegate paths, ported from the former Rust UI's editor
+//! tests (`person_choice_*` in the former Rust UI's `details.rs`) and the
 //! behaviour of `TaskListView::save_details` / `delegate_details`.
 
 #![allow(clippy::unwrap_used, reason = "tests")]

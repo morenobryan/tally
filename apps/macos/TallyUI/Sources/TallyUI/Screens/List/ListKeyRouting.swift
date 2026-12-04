@@ -1,9 +1,9 @@
 // Turns one keystroke into a list command, independent of how it arrived.
 // Mirrors the list-mode branch of `TaskListView::on_key_down` in
-// crates/tally-app/src/ui/task_list.rs, plus `on_delegate_picker_key`.
+// the original Rust task list, plus `on_delegate_picker_key`.
 //
 // The search field and the composer own their own typing (SwiftUI text
-// fields); they forward only the keys GPUI intercepts there (↑/↓, ↵, esc,
+// fields); they forward only the keys the Rust view intercepted there (↑/↓, ↵, esc,
 // ⌘K), through `routeSearch`.
 
 import SwiftUI
@@ -112,7 +112,7 @@ public enum ListKeyRouting {
             return event.isRepeat ? .swallow : .toggleTriage
         }
         if pickerOpen { return routePicker(event) }
-        // GPUI matched the bare key name, so ⌃S snoozed; letting modified
+        // The Rust view matched the bare key name, so ⌃S snoozed; letting modified
         // letters through keeps system and Shell shortcuts working.
         if event.control || event.option { return .pass }
         if event.characters == "?" { return .toggleShortcuts }

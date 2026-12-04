@@ -1,6 +1,6 @@
 //! The task list over the bridge: `shell.view_model` plus the list
 //! orchestration in `tally_shell::screens::list` (moved out of `TaskListView`
-//! in `crates/tally-app/src/ui/task_list.rs`).
+//! in the former Rust UI's `task_list.rs`).
 //!
 //! Every mutating call returns only its own result (whether it ran, a notice,
 //! an action); read [`list_snapshot`](TallySession::list_snapshot) after it.
@@ -16,7 +16,7 @@
 //!   `list_adjust_wip_cap`, the delegate picker calls and
 //!   `list_set_project_color` are the `tally_shell` methods of the same names.
 //!
-//! The snapshot's `notice` is what GPUI's list painted: the app notice, else
+//! The snapshot's `notice` is what the former Rust UI's list painted: the app notice, else
 //! the list's own (kept here by the same rules). `SwiftUI` keeps the list's
 //! own notice in its model from the returned values; both agree.
 //!
@@ -553,7 +553,7 @@ impl ListBridge {
         }
     }
 
-    /// `TaskListView::apply` for one key, keeping the list notice as GPUI
+    /// `TaskListView::apply` for one key, keeping the list notice as the former Rust UI
     /// did. Snooze is returned undone.
     fn handle_key(
         &mut self,
@@ -722,7 +722,7 @@ impl TallySession {
             .unwrap_or_else(stopped_snapshot)
     }
 
-    /// `handle_key_in_mode` for one key, with GPUI's refresh rules.
+    /// `handle_key_in_mode` for one key, with the former Rust UI's refresh rules.
     /// `search_focused` is whether the search field owns the keyboard (it
     /// changes what ↵ and esc mean). A `Snooze` action is not run: call
     /// [`Self::list_snooze`].

@@ -1,14 +1,14 @@
 //! The list column's orchestration, moved out of `TaskListView` in
-//! `crates/tally-app/src/ui/task_list.rs` so the GPUI and `SwiftUI` windows
-//! share one definition.
+//! the former Rust UI's `task_list.rs` so the definition lives
+//! once, in Rust.
 //!
-//! Each method names the GPUI method it replaces. The window keeps only what
+//! Each method names the former Rust UI method it replaces. The window keeps only what
 //! is view state there too: which field owns the keyboard, the field text,
 //! the completion timer, and its own notice (these methods return the text to
 //! show instead of storing it).
 //!
 //! Every method that the app routes through `clear_app_notice` drops the app
-//! notice ([`Shell::notice`]) first, as the GPUI view did.
+//! notice ([`Shell::notice`]) first, as the former Rust UI did.
 
 use tally_core::{Command, DomainError, PersonId, ProjectId, TaskId, default_chase_date};
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
@@ -66,7 +66,7 @@ impl Shell {
     /// Filter and `ClearSearch`.
     ///
     /// A [`ViewAction::Snooze`] is returned undone: the caller runs
-    /// [`list_snooze`](Self::list_snooze), as GPUI's `apply` did. Afterwards
+    /// [`list_snooze`](Self::list_snooze), as the former Rust UI's `apply` did. Afterwards
     /// the window shows `view_model.error()` for any other action.
     pub fn list_handle_key(&mut self, key: ViewKey, search_focused: bool) -> Option<ViewAction> {
         self.clear_notice();
@@ -112,7 +112,7 @@ impl Shell {
     }
 
     /// `TaskListView::act_on_task`: one context-menu command, then the rows
-    /// rebuilt. Refusals are silent, as in GPUI. Returns whether it ran.
+    /// rebuilt. Refusals are silent, as in the former Rust UI. Returns whether it ran.
     pub fn list_act_on_task(&mut self, command: Command) -> bool {
         let done = self
             .controller
@@ -190,7 +190,7 @@ impl Shell {
     }
 
     /// Typed text for the delegate picker's filter; control characters are
-    /// skipped, as GPUI did.
+    /// skipped, as the former Rust UI did.
     pub fn list_delegate_picker_text(&mut self, text: &str) {
         self.clear_notice();
         let Some(controller) = self.controller.as_mut() else {
@@ -265,7 +265,7 @@ impl Shell {
     /// # Errors
     ///
     /// The localized refusal, which is also left in `management.error` as
-    /// GPUI did.
+    /// the former Rust UI did.
     pub fn list_set_project_color(
         &mut self,
         project: ProjectId,

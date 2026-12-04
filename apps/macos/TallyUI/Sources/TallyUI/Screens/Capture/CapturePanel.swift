@@ -4,7 +4,7 @@
 // taking activation away from it until Tally is ready, join every Space and
 // full-screen app, be prepared and focused while hidden, and be reused. A
 // SwiftUI `Window`/`WindowGroup` scene can do none of that; a borderless,
-// non-activating `NSPanel` at pop-up level (what GPUI's `WindowKind::PopUp`
+// non-activating `NSPanel` at pop-up level (what the original Rust app's pop-up window
 // is) can. Its content is SwiftUI (`CaptureView`).
 
 import AppKit
@@ -64,11 +64,11 @@ final class AppKitCaptureEnvironment: CaptureEnvironment {
 }
 
 enum CaptureMetrics {
-    // CAPTURE_WIDTH / CAPTURE_HEIGHT in crates/tally-app/src/app.rs.
+    // The original Rust app's CAPTURE_WIDTH / CAPTURE_HEIGHT.
     static let width: CGFloat = 560
     static let height: CGFloat = 112
     static let cornerRadius: CGFloat = 12
-    /// GPUI's default text size, which the field inherits.
+    /// The original Rust app's default text size, which the field inherits.
     static let fieldSize: CGFloat = 16
     static let fieldHeight: CGFloat = 22
 }

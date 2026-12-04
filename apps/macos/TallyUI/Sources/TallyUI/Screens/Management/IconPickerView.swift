@@ -191,7 +191,7 @@ struct ManagementArchiveConfirmView: View {
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            // Not in GPUI (it showed refusals in the list notice): without it
+            // Not in the original Rust view (it showed refusals in the list notice): without it
             // a refused archive would be invisible behind this card.
             if let error { ManagementErrorBanner(message: error) }
             HStack(spacing: 8) {

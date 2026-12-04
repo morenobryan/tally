@@ -8,7 +8,7 @@ import SwiftUI
 /// A key the modal routes, after modifiers were checked by the view.
 public enum ManagementKeyInput: Hashable, Sendable {
     case enter, escape, up, down, left, right, backspace
-    /// Printable text typed without ⌘ or ⌃ (⌥ is allowed, as in GPUI).
+    /// Printable text typed without ⌘ or ⌃ (⌥ is allowed).
     case text(String)
 }
 
@@ -49,7 +49,7 @@ public final class ManagementModel: ObservableObject {
         return catalog.search(query: picker.query, category: picker.category, limit: 240)
     }
 
-    /// The highlighted cell, clamped to the results as the GPUI view does.
+    /// The highlighted cell, clamped to the results as the Rust view did.
     public func selectedIconIndex(in results: [ManagementIconEntry]) -> Int? {
         guard let picker = snapshot.iconPicker, !results.isEmpty else { return nil }
         return min(picker.selected, results.count - 1)

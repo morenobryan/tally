@@ -1318,8 +1318,8 @@ Deliberately **not** in Tally:
 **Release status.** The automated gate is `./scripts/check.sh` (Rust format,
 clippy, nextest, deny; the bridge; Swift build and test); it must exit 0 before
 a release. The last recorded local run was on 2026-12-05, after the SwiftUI
-rewrite: exit 0, **1,063 Rust tests passed (2 skipped) and 273 Swift tests
-passed (1 skipped)**, and it has not been independently reproduced. The **v5
+rewrite: exit 0, **1,063 Rust tests passed (2 skipped) and 272 Swift tests
+passed (0 skipped)**, and it has not been independently reproduced. The **v5
 manual QA checklist has not been run for this build**; the per-screen parity
 checklists in `docs/superpowers/parity/` record what was verified against the
 SwiftUI app. The v5 checklist is the current acceptance

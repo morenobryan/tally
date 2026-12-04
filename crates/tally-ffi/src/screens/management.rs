@@ -397,7 +397,7 @@ fn stopped_snapshot() -> ManagementPanelSnapshot {
     }
 }
 
-/// `clear_app_notice` plus the list's own notice, as the GPUI openers do.
+/// `clear_app_notice` plus the list's own notice, as the former Rust UI openers did.
 fn clear_notices(state: &mut SessionState) {
     state.shell.clear_notice();
     state.screens.list.clear_notice();

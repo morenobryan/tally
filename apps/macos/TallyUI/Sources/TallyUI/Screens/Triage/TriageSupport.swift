@@ -1,5 +1,5 @@
 // Small helpers shared by the Triage and Waiting screens (both owned by the
-// Triage + Waiting agent): GPUI-style key names from SwiftUI key presses, and
+// Triage + Waiting agent): Rust-style key names from SwiftUI key presses, and
 // the civil-date arithmetic the mocks need to mirror tally-core.
 
 import Foundation
@@ -7,18 +7,18 @@ import SwiftUI
 
 // MARK: - Key names
 
-/// A key press translated to GPUI's vocabulary, so the Swift routing reads
+/// A key press translated to the Rust key vocabulary, so the Swift routing reads
 /// exactly like the Rust routing (`route_triage_key`, `waiting_key_for`).
 struct TriageWaitingKeystroke: Equatable {
     /// "enter", "escape", "up", "down", "backspace", "tab", or the lowercase
     /// character.
     var key: String
-    /// Typed text; `nil` for named keys (GPUI's `key_char`).
+    /// Typed text; `nil` for named keys (Rust's `key_char`).
     var keyChar: String?
     var command: Bool
     var control: Bool
     var alt: Bool
-    /// Auto-repeat (GPUI `is_held || native_key_is_repeat()`).
+    /// Auto-repeat.
     var isRepeat: Bool
 
     init(key: String, keyChar: String? = nil, command: Bool = false, control: Bool = false, alt: Bool = false, isRepeat: Bool = false) {

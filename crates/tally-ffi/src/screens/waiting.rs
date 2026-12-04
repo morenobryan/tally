@@ -1,6 +1,6 @@
 //! Waiting work by person over the bridge (`WaitingViewModel`,
 //! [`Shell::handle_waiting`]), mirroring `on_waiting_key` in
-//! `crates/tally-app/src/ui/task_list.rs` and `waiting_screen`'s lookups.
+//! the former Rust UI's `task_list.rs` and `waiting_screen`'s lookups.
 //!
 //! - [`waiting_handle`](TallySession::waiting_handle) is
 //!   [`Shell::handle_waiting`]: Escape returns to the list (`show_list`,

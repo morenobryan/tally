@@ -59,7 +59,7 @@ public final class TaskListScreenModel {
     /// This view's notice (`TaskListView::notice`).
     public private(set) var listNotice: String?
     /// The app-wide notice (undo feedback, drop results). The Shell may set
-    /// it; the list shows it in preference to its own, like GPUI.
+    /// it; the list shows it in preference to its own.
     public var appNotice: String?
     /// When each completing row's animation started, for cell reuse.
     public private(set) var completionStarts: [String: Date] = [:]
@@ -79,7 +79,7 @@ public final class TaskListScreenModel {
     /// The banner text: the app notice wins (`app.notice.or(self.notice)`).
     public var notice: String? { appNotice ?? listNotice }
     public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
-    /// The header count counts visual slots, headings included, as GPUI does.
+    /// The header count counts visual slots, headings included.
     public var summary: String { TaskList.summary(count: slots.count) }
     public var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     /// Whether a list text editor owns the keyboard, so the Shell must not

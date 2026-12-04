@@ -1,5 +1,5 @@
 // The details modal, ported from `details_modal` in
-// crates/tally-app/src/ui/details.rs. Keys are routed by DetailsEditor (via
+// the original Rust details view. Keys are routed by DetailsEditor (via
 // DetailsKeyMonitor); this file is layout, clicks and first-responder sync.
 //
 // The host (the list) shows it in a ZStack over its content:
@@ -45,7 +45,7 @@ public struct DetailsOverlay: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             // Popovers draw above the modal so its edges never clip them
-            // (GPUI's `deferred` + `anchored`).
+            // (a deferred, anchored popover).
             .overlayPreferenceValue(DetailsAnchorKey.self) { anchors in
                 popoverLayer(anchors: anchors, proxy: proxy)
             }
@@ -61,7 +61,7 @@ public struct DetailsOverlay: View {
         .background(DetailsKeyMonitor(editor: editor, windowRef: windowRef, reassertFocus: reassertFocus))
         .onAppear {
             editor.isComposing = { [windowRef] in detailsIsComposing(windowRef.window) }
-            // A click on the focused date's text opens its grid, as in GPUI; a
+            // A click on the focused date's text opens its grid; a
             // click from another field arrives as a focus change instead.
             windowRef.onClickInFocusedText = { [editor] in
                 if editor.picker == nil, editor.focus.isDate { editor.openCalendar(editor.focus, toggle: false) }

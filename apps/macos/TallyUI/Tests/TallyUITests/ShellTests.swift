@@ -186,25 +186,4 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(groups[3].rows[4], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[5].rows[3], ShortcutRow(keys: "p", action: "chase +2 working days"))
     }
-
-    /// Parses `shortcuts()` out of the Rust source and compares every row, so
-    /// the two tables cannot drift while both exist.
-    func testShortcutReferenceIsIdenticalToShortcutsRs() throws {
-        let source = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("crates/tally-app/src/ui/shortcuts.rs")
-        guard let text = try? String(contentsOf: source, encoding: .utf8) else {
-            throw XCTSkip("shortcuts.rs is gone (GPUI removed)")
-        }
-        let scopes = try NSRegularExpression(pattern: #"scope: t\("([^"]+)"\)"#)
-            .matches(in: text, range: NSRange(text.startIndex..., in: text))
-            .map { String(text[Range($0.range(at: 1), in: text)!]) }
-        let rows = try NSRegularExpression(pattern: #"\("([^"]+)", t\("([^"]+)"\)\)"#)
-            .matches(in: text, range: NSRange(text.startIndex..., in: text))
-            .map { ShortcutRow(keys: String(text[Range($0.range(at: 1), in: text)!]),
-                               action: String(text[Range($0.range(at: 2), in: text)!])) }
-        XCTAssertEqual(ShortcutReference.groups.map(\.scope), scopes)
-        XCTAssertEqual(ShortcutReference.groups.flatMap(\.rows), rows)
-    }
 }

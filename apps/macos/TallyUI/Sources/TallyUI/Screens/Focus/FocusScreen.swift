@@ -1,5 +1,5 @@
 // One project's focus: where the day is now, the next three priorities, and
-// the planned work grouped by section. Port of crates/tally-app/src/ui/focus.rs;
+// the planned work grouped by section. Port of the original Rust Focus view;
 // every label and row comes from the backend's snapshot.
 
 import SwiftUI
@@ -57,7 +57,7 @@ private struct FocusPickerPanel: View {
     let picker: FocusPicker
     let rows: [FocusProjectRow]
 
-    /// GPUI used `selected` here, but in light mode it is indistinguishable
+    /// The Rust view used `selected` here, but in light mode it is indistinguishable
     /// from the `panel` fill (#E9E2D2 on #E9E1D4), so the highlight was
     /// invisible. Deliberate deviation: `surface` in light, `selected` in dark.
     static let highlight = Color(light: 0xFCFAF5, dark: 0x2E2B24)

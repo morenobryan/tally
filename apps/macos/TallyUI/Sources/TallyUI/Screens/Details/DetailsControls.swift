@@ -1,4 +1,4 @@
-// The details modal's smaller pieces, ported from crates/tally-app/src/ui/
+// The details modal's smaller pieces, ported from the original Rust
 // details.rs (`property_line`, `priority_chip`, `date_calendar`,
 // `picker_panel`, `picker_row`) and ui/controls.rs (`quiet_button`,
 // `primary_button`).
@@ -96,7 +96,7 @@ struct DetailsCalendarView: View {
             }
             .font(TallyType.sans(12.5))
             HStack(spacing: 2) {
-                // Single-letter weekday initials, as GPUI draws them.
+                // Single-letter weekday initials.
                 ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, initial in
                     Text(initial)
                         .font(TallyType.sans(10))

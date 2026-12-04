@@ -1,7 +1,7 @@
-//! Focus logic moved out of the GPUI view code (wave 3).
+//! Focus logic moved out of the former Rust UI code (wave 3).
 //!
-//! From `on_focus_key` in `crates/tally-app/src/ui/task_list.rs`: the repeat
-//! gate and the typed-text loop; from `crates/tally-app/src/ui/focus.rs`: the
+//! From `on_focus_key` in the former Rust UI's `task_list.rs`: the repeat
+//! gate and the typed-text loop; from the former Rust UI's `focus.rs`: the
 //! explanation localisation.
 //!
 //! Navigation stays with the window: [`Shell::focus_key`] returns the

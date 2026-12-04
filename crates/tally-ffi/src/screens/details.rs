@@ -13,7 +13,7 @@
 //! - [`details_save`](TallySession::details_save) is `save_details` and
 //!   [`details_delegate`](TallySession::details_delegate) is
 //!   `delegate_details`. On success the list rows and Waiting are rebuilt
-//!   and the list's own notice is dropped, as GPUI did; the caller re-reads
+//!   and the list's own notice is dropped, as the former Rust UI did; the caller re-reads
 //!   every snapshot it shows.
 //!
 //! The date and markdown helpers need no vault, so they are free functions

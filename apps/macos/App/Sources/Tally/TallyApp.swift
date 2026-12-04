@@ -177,7 +177,7 @@ private struct MainWindowContent: View {
             }
     }
 
-    /// GPUI logs an unavailable hotkey and keeps local capture; so do we.
+    /// An unavailable hotkey is logged; local capture (⇧⌘N) keeps working.
     private func reportHotkey() {
         switch app.capture.hotkeyStatus {
         case .registered(let spec), .confirmed(let spec):

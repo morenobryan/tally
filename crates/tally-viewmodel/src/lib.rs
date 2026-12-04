@@ -16,8 +16,8 @@
 //! window. Filtering, selection and commands for the task list, the details
 //! draft, drag-and-drop targets, inline markdown and the interface language.
 //!
-//! No UI toolkit is linked here, so the GPUI app and other shells (such as an
-//! FFI bridge) share the same behaviour.
+//! No UI toolkit is linked here, so every shell (such as the `SwiftUI` app
+//! through the FFI bridge) shares the same behaviour.
 
 pub mod details;
 pub mod drag;

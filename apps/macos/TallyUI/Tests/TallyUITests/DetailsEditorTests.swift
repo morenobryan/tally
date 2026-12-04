@@ -1,5 +1,5 @@
 // The details editor's routing and state, ported from the editor tests in
-// crates/tally-app/src/ui/details.rs and the details tests in app.rs.
+// the original Rust details view and its tests.
 
 import XCTest
 @testable import TallyUI

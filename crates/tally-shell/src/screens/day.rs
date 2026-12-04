@@ -1,4 +1,4 @@
-//! The Day screen's orchestration, moved out of the GPUI view code:
+//! The Day screen's orchestration, moved out of the former Rust UI code:
 //!
 //! - [`Shell::handle_day`] is `TaskListView::apply_day` (`task_list.rs`): it
 //!   drops the app notice, sends the key, and returns to the list on

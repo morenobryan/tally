@@ -1,10 +1,10 @@
 //! Window-level preferences the app keeps beside the vault (wave 3, owned by
 //! the App integration agent): the sidebar width.
 //!
-//! Moved from `tally-app/src/ui/task_list.rs` (`parse_sidebar_width`,
+//! Moved from the former Rust UI's `task_list.rs` (`parse_sidebar_width`,
 //! `sidebar_width_path`, `load_sidebar_width`, `save_sidebar_width`). The file
 //! sits next to the appearance preference, so the real app keeps using
-//! `~/Library/Application Support/Tally/sidebar-width` (the GPUI app's file)
+//! `~/Library/Application Support/Tally/sidebar-width` (the file earlier builds used)
 //! and a dev session keeps it inside its dev folder.
 
 use std::path::{Path, PathBuf};

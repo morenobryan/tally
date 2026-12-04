@@ -1,6 +1,6 @@
 // The editor state behind the details modal, ported from `DetailsEditor` in
-// crates/tally-app/src/ui/details.rs and the details key routing in
-// crates/tally-app/src/ui/task_list.rs (`on_details_key`,
+// the original Rust details view and the details key routing of its
+// task list (`on_details_key`,
 // `on_details_navigation_key`, `dismiss_details_popovers`, `save_details`,
 // `delegate_details`).
 //

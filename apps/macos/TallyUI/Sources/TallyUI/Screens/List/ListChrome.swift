@@ -209,7 +209,7 @@ struct DelegatePickerPanel: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // GPUI washes the row in `selected`, which is almost the
+                    // The Rust view washed the row in `selected`, which is almost the
                     // panel colour; the surface tint and sage rule read better.
                     .background(index == picker.selected ? PaperInk.surface : .clear)
                     .overlay(alignment: .leading) {
@@ -267,7 +267,7 @@ struct EmptyListState: View {
 /// `footer`: the key hints.
 struct ListFooter: View {
     var body: some View {
-        // A flow layout would wrap like GPUI's `flex_wrap`; the hints are
+        // A flow layout would wrap like the original flex wrap; the hints are
         // short enough that clipping the tail on a narrow window reads fine.
         HStack(spacing: 18) {
             ForEach(Self.hints, id: \.self) { hint in
@@ -309,7 +309,7 @@ public struct ProjectContextMenu: View {
         Button(L("Rename…")) { model.send(.renameProject(projectID: project.id, name: project.name)) }
         Button(L("Change icon…")) { model.send(.changeIcon(.project(project.id))) }
         Menu(L("Colour")) {
-            // A checkmark marks the current colour, as the ring does in GPUI.
+            // A checkmark marks the current colour, as the ring did in the original Rust view.
             ForEach(TaskList.projectColours, id: \.self) { hex in
                 Toggle(isOn: Binding(get: { project.color == hex }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
                     Label {

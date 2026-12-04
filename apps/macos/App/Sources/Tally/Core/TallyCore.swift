@@ -153,7 +153,7 @@ final class TallyCore {
         case .dataChanged:
             dataChanged()
         case .openSectionEditor, .requestArchive, .renameProject, .changeIcon:
-            // The management panel owns these flows (GPUI `edit_management`).
+            // The management panel owns these flows.
             managementRequest = intent
             openManagement(.projects)
         }

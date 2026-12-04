@@ -1,5 +1,5 @@
 //! The triage queue over the bridge (`TriageViewModel`), mirroring the
-//! triage half of `TaskListView` in `crates/tally-app/src/ui/task_list.rs`:
+//! triage half of `TaskListView` in the former Rust UI's `task_list.rs`:
 //!
 //! - [`triage_handle`](TallySession::triage_handle) is
 //!   [`Shell::apply_triage`]: the key, then leaving on Escape, the snooze on

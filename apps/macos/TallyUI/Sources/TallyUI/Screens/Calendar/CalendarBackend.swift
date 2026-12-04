@@ -1,6 +1,6 @@
 // The Calendar screen's seam to the app, mirroring tally-viewmodel's
 // `CalendarViewModel` (crates/tally-viewmodel/src/view_model.rs) and the app
-// glue in tally-app's `show_calendar` / `handle_calendar`.
+// glue in tally-shell's `show_calendar` / `calendar_key`.
 
 import Foundation
 

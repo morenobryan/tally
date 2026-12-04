@@ -2,7 +2,7 @@
 //
 // Mirrors tally-viewmodel's `WaitingViewModel` (view_model.rs): `rows`,
 // `selected`, `person_count`, `error`, `clear_error`, `refresh`, and
-// `handle(WaitingKey)`. The real app adapts this over the bridge (wave 2);
+// `handle(WaitingKey)`. The real app adapts this over the bridge;
 // `MockWaitingBackend` implements it for the gallery and tests.
 
 import Foundation
