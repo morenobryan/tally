@@ -50,9 +50,11 @@ private struct OverviewSummary: View {
     }
 
     private var weekSummary: String {
+        if let formatted = snapshot.weekSummary { return formatted }
+        // Mock and gallery only: the real app sends Rust's `week_summary`,
+        // which applies the app language's plural rule to the third count.
         let week = snapshot.week
         let args = (String(week.committedMin), String(week.flexibleMin), String(week.blockCount))
-        // Rust also picks the singular for 0 in PT-BR (`week_summary`).
         return week.blockCount == 1
             ? LF("{} min committed · {} min flexible · {} block", args.0, args.1, args.2)
             : LF("{} min committed · {} min flexible · {} blocks", args.0, args.1, args.2)

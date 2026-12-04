@@ -116,7 +116,8 @@ final class CalendarTests: XCTestCase {
     func testChromeFormatting() {
         XCTAssertEqual(CalendarChrome.minutes(540), "09:00")
         XCTAssertEqual(CalendarChrome.minutes(605), "10:05")
-        XCTAssertEqual(CalendarChrome.plural(1, one: "{} block", other: "{} blocks"), "1 block")
-        XCTAssertEqual(CalendarChrome.plural(0, one: "{} block", other: "{} blocks"), "0 blocks")
+        // The default pluralizer is English; the app installs Rust's `tn`.
+        XCTAssertEqual(LN(1, "{} block", "{} blocks"), "1 block")
+        XCTAssertEqual(LN(0, "{} block", "{} blocks"), "0 blocks")
     }
 }

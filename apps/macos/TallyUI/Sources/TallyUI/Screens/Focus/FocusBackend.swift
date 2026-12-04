@@ -145,6 +145,13 @@ public protocol FocusBackend: AnyObject {
     func refresh()
     /// `handle(key, controller, today)`.
     func handle(_ key: FocusKey) -> FocusAction
+    /// Re-reads the snapshot without rebuilding, after the shell rebuilt it
+    /// (a block-boundary wake, undo, capture).
+    func reload()
+}
+
+public extension FocusBackend {
+    func reload() {}
 }
 
 /// Screen changes Focus asks the shell for.
@@ -218,6 +225,12 @@ public final class FocusModel {
 
     public func refresh() {
         backend.refresh()
+        snapshot = backend.snapshot
+    }
+
+    /// Re-reads the backend's snapshot without rebuilding it.
+    public func reload() {
+        backend.reload()
         snapshot = backend.snapshot
     }
 

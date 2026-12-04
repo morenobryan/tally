@@ -15,7 +15,8 @@ public struct CalendarScreen: View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
             CalendarChrome.Header(
-                kicker: "\(CalendarFormat.short(snapshot.weekStart)) – \(CalendarFormat.short(snapshot.weekStart.adding(days: 6)))",
+                kicker: snapshot.weekLabel
+                    ?? "\(CalendarFormat.short(snapshot.weekStart)) – \(CalendarFormat.short(snapshot.weekStart.adding(days: 6)))",
                 title: L("Calendar"),
                 meta: L("read-only · move blocks in Day")
             )
@@ -46,7 +47,7 @@ private struct CalendarDayColumn: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(CalendarFormat.weekday(day.date).uppercased())
+                    Text((day.weekdayLabel ?? CalendarFormat.weekday(day.date)).uppercased())
                         .font(TallyType.sans(9.5))
                         .foregroundStyle(PaperInk.muted)
                     Spacer(minLength: 0)
@@ -54,7 +55,7 @@ private struct CalendarDayColumn: View {
                         Circle().fill(PaperInk.accent).frame(width: 5, height: 5)
                     }
                 }
-                Text(CalendarFormat.monthDay(day.date))
+                Text(day.monthDayLabel ?? CalendarFormat.monthDay(day.date))
                     .font(TallyType.serif(19))
                     .foregroundStyle(day.isToday ? PaperInk.text : PaperInk.muted)
                     .lineLimit(1)
@@ -84,10 +85,10 @@ private struct CalendarDayColumn: View {
             .frame(maxHeight: .infinity)
 
             HStack(spacing: 8) {
-                Text(CalendarChrome.plural(day.openCount, one: L("{} open"), other: L("{} open")))
+                Text(LN(day.openCount, "{} open", "{} open"))
                     .foregroundStyle(day.openCount > 0 ? PaperInk.text : PaperInk.faint)
                 Spacer(minLength: 0)
-                Text(CalendarChrome.plural(day.blockCount, one: L("{} block"), other: L("{} blocks")))
+                Text(LN(day.blockCount, "{} block", "{} blocks"))
                     .foregroundStyle(PaperInk.faint)
             }
             .font(TallyType.sans(10))
@@ -123,9 +124,10 @@ private struct CalendarBlockBar: View {
     }
 }
 
-/// Date labels. Rust formats these with the system locale (`format_date`,
-/// `format_month_day`) except the weekday, which follows the app language
-/// (`weekday_short`); wave 2 should take that one from the bridge.
+/// Local date labels for the mock and gallery. The real app takes all three
+/// from the bridge (`weekLabel`, `weekdayLabel`, `monthDayLabel`), formatted
+/// in Rust like GPUI: numeric dates and the weekday in the app language, the
+/// month-day in the system's regional format.
 enum CalendarFormat {
     private static func formatter(_ configure: (DateFormatter) -> Void) -> DateFormatter {
         let formatter = DateFormatter()

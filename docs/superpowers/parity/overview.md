@@ -13,6 +13,16 @@ Spec: `crates/tally-app/src/ui/overview.rs`, `OverviewViewModel` in
 SwiftUI: `apps/macos/TallyUI/Sources/TallyUI/Screens/Overview/`.
 Legend: [x] observed working; [ ] not yet, with the reason.
 
+**Re-verified on the Rust backend (wave 3, 2026-12-04):**
+`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300 TALLY_DEV_SCREEN=overview`
+in light and dark, keys posted as synthetic CGEvents to the app's pid (j j,
+held j), plus the Rust tests in `crates/tally-shell/src/screens/overview.rs`
+and `crates/tally-ffi/src/screens/overview_tests.rs`. Every item below is
+verified on Rust backend unless it says otherwise (the hover fill is still
+unobserved). ↵ asks Rust (`overview_send(Open)`), which answers with the
+project; `OverviewIntegration` opens it through `TallyCore.openFocus(project:)`
+(`show_focus_for`).
+
 Observed on 2026-12-04 with `TALLY_GALLERY=overview swift run TallyGallery`
 (and `TALLY_GALLERY_OVERVIEW=empty`) in light and dark, keys posted as
 synthetic CGEvents (15× j, k, ↵, esc), and `OverviewTests` (7 tests). Data
@@ -60,5 +70,7 @@ authority.
       selects nothing.
 - [x] Week totals: committed and flexible minutes and the block count for
       Monday–Sunday of today's week; unscheduled = active tasks with no block.
-- [ ] PT-BR plural rule for "{} block(s)" (0 singular in PT-BR). Swift picks
-      the singular only for 1 until the bridge exposes a plural helper.
+- [x] PT-BR plural rule for "{} block(s)" (0 singular in PT-BR). Verified on
+      Rust backend: the bridge sends `week_summary`, formatted by
+      `Shell::overview_week_summary` (tested per language in
+      `week_summary_follows_the_plural_rule_of_each_language`).

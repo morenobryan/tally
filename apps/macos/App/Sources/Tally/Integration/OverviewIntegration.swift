@@ -1,6 +1,6 @@
-// Wires the Overview screen (TallyUI) to the Rust bridge. Owned by the Overview
-// integration agent (wave 3): build the adapter conforming to the screen's
-// backend protocol and return the real screen.
+// Wires the Overview screen (TallyUI) to the Rust bridge through
+// OverviewAdapter. Intents go to the root through TallyCore's navigation:
+// ↵ → `openFocus(project:)`, esc → `show(.list)`.
 
 import SwiftUI
 import TallyUI
@@ -8,6 +8,32 @@ import TallyUI
 @MainActor
 enum OverviewIntegration {
     static func makeScreen(core: TallyCore) -> AnyView {
-        AnyView(Text(LF("{} is not wired yet", "Overview")).foregroundStyle(PaperInk.muted))
+        AnyView(OverviewIntegrationView(core: core))
+    }
+}
+
+private struct OverviewIntegrationView: View {
+    let core: TallyCore
+    @State private var model: OverviewModel
+
+    init(core: TallyCore) {
+        self.core = core
+        let adapter = OverviewAdapter(session: core.session)
+        _model = State(initialValue: OverviewModel(backend: adapter) { [weak core] intent in
+            guard let core else { return }
+            switch intent {
+            case .openFocus(let project): core.openFocus(project: project)
+            case .leave: core.show(.list)
+            }
+        })
+    }
+
+    var body: some View {
+        OverviewScreen(model: model)
+            .onAppear {
+                if core.mode != .overview { core.show(.overview) }
+                model.reload()
+            }
+            .onChange(of: core.revision) { model.reload() }
     }
 }

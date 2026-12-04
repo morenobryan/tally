@@ -38,16 +38,6 @@ public struct FocusScreen: View {
     }
 }
 
-/// Draws a task title. Plain text until the List agent's shared
-/// inline-markdown view (Shared/Markdown/) lands; swap the body then.
-@ViewBuilder
-func focusTitle(_ item: FocusItem, size: CGFloat) -> some View {
-    Text(item.titleSpans.map(\.text).joined())
-        .font(TallyType.sans(size))
-        .foregroundStyle(PaperInk.text)
-        .lineLimit(1)
-        .truncationMode(.tail)
-}
 
 private struct FocusPrompt: View {
     var body: some View {
@@ -210,7 +200,7 @@ private struct FocusNextPanel: View {
                                     Text(String(index + 1))
                                         .font(TallyType.serif(14))
                                         .foregroundStyle(PaperInk.accent)
-                                    focusTitle(item, size: 13)
+                                    InlineMarkdownText(item.titleSpans, look: .title(size: 13))
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 3)
@@ -258,7 +248,7 @@ private struct FocusSectionColumn: View {
                                     .foregroundStyle(PaperInk.faint)
                             }
                             ForEach(Array(section.tasks.enumerated()), id: \.offset) { _, task in
-                                focusTitle(task, size: 12.5)
+                                InlineMarkdownText(task.titleSpans, look: .title(size: 12.5))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                                     .focusTaskDraggable(task)
@@ -275,10 +265,10 @@ private struct FocusSectionColumn: View {
 
 private extension View {
     /// `draggable_task`: the row can be dragged onto the sidebar to refile it.
-    /// The payload is the task ULID as text until List/Shell agree on a shared
-    /// drag type; the drop side lives with them.
+    /// The payload is the shared `TaskList.DraggedTask` (`UTType.tallyTask`);
+    /// the sidebar's `taskDropDestination` takes it.
     func focusTaskDraggable(_ item: FocusItem) -> some View {
-        draggable(item.taskId) {
+        draggable(TaskList.DraggedTask(id: item.taskId, title: item.title)) {
             Text(item.title)
                 .font(TallyType.sans(12.5))
                 .padding(.horizontal, 10)
