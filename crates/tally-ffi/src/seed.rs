@@ -1,6 +1,6 @@
-//! Synthetic fixture data for the spike vault.
+//! Synthetic fixture data for the development vault.
 //!
-//! [`seed_vault`] replaces the spike database with `count` open tasks spread
+//! [`seed_vault`] replaces the dev database with `count` open tasks spread
 //! over six projects (two to four sections each), a few people, P1–P4,
 //! some due dates and deadlines, an inbox share and a few delegated tasks.
 //! The data is deterministic for a given count and date, so runs compare.
@@ -22,14 +22,14 @@ use tally_core::{
 };
 use tally_store::TaskStore;
 
-use crate::error::SpikeError;
-use crate::vault;
+use crate::dev;
+use crate::error::DevError;
 
 /// The fixture size used when a caller does not choose one.
 pub const DEFAULT_SEED_COUNT: u32 = 200;
 
 /// What a seed wrote and how long it took.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeedReport {
     /// Open tasks written.
     pub task_count: u32,
@@ -93,21 +93,21 @@ const OBJECTS: [&str; 24] = [
     "kitchen shelf",
 ];
 
-/// Replaces the spike database in `dir` with `count` synthetic open tasks.
+/// Replaces the dev database in `dir` with `count` synthetic open tasks.
 ///
 /// # Errors
 ///
-/// Returns [`SpikeError::Vault`] when the database cannot be recreated (for
-/// example because a session holds it open), and [`SpikeError::Seed`] when a
+/// Returns [`DevError::Vault`] when the database cannot be recreated (for
+/// example because a session holds it open), and [`DevError::Seed`] when a
 /// fixture row is rejected.
-pub fn seed_vault(dir: &Path, count: u32) -> Result<SeedReport, SpikeError> {
+pub fn seed_vault(dir: &Path, count: u32) -> Result<SeedReport, DevError> {
     let started = Instant::now();
-    let store = vault::recreate_store(dir)?;
+    let store = dev::recreate_store(dir)?;
     seed_store(&store, count)?;
     // Close explicitly so the checkpoint and any close error happen here, not
     // silently on drop.
     let (_lock, closed) = store.close();
-    closed.map_err(SpikeError::seed)?;
+    closed.map_err(DevError::seed)?;
     Ok(SeedReport {
         task_count: count,
         elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
@@ -118,22 +118,22 @@ pub fn seed_vault(dir: &Path, count: u32) -> Result<SeedReport, SpikeError> {
 ///
 /// # Errors
 ///
-/// Returns [`SpikeError::Seed`] when any row is rejected.
-pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), SpikeError> {
+/// Returns [`DevError::Seed`] when any row is rejected.
+pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), DevError> {
     let clock = SystemClock;
     let now = clock.now_utc();
     let today = clock.local_calendar(now).0;
 
     let mut projects: Vec<(ProjectId, Vec<SectionId>)> = Vec::with_capacity(PROJECTS.len());
     for (name, color, sections) in PROJECTS {
-        let mut project = Project::new(name, now).map_err(SpikeError::seed)?;
-        project.set_color(Some(color)).map_err(SpikeError::seed)?;
-        store.insert_project(&project).map_err(SpikeError::seed)?;
+        let mut project = Project::new(name, now).map_err(DevError::seed)?;
+        project.set_color(Some(color)).map_err(DevError::seed)?;
+        store.insert_project(&project).map_err(DevError::seed)?;
         let mut section_ids = Vec::with_capacity(sections.len());
         for (position, section_name) in (0_u32..).zip(sections) {
             let section =
-                Section::new(project.id, section_name, position).map_err(SpikeError::seed)?;
-            store.insert_section(&section).map_err(SpikeError::seed)?;
+                Section::new(project.id, section_name, position).map_err(DevError::seed)?;
+            store.insert_section(&section).map_err(DevError::seed)?;
             section_ids.push(section.id);
         }
         projects.push((project.id, section_ids));
@@ -141,8 +141,8 @@ pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), SpikeError> {
 
     let mut people = Vec::with_capacity(PEOPLE.len());
     for name in PEOPLE {
-        let person = Person::new(name, None, now).map_err(SpikeError::seed)?;
-        store.insert_person(&person).map_err(SpikeError::seed)?;
+        let person = Person::new(name, None, now).map_err(DevError::seed)?;
+        store.insert_person(&person).map_err(DevError::seed)?;
         people.push(person.id);
     }
 
@@ -159,7 +159,7 @@ pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), SpikeError> {
                 .map(|task| UndoOp::RestoreTask(Box::new(task)))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    store.apply_ops(&ops).map_err(SpikeError::seed)
+    store.apply_ops(&ops).map_err(DevError::seed)
 }
 
 /// The entities tasks are spread over.
@@ -173,7 +173,7 @@ struct Graph<'a> {
 impl Graph<'_> {
     /// Builds the `index`th fixture task. Every choice comes from a hash of
     /// the index, so the same count always yields the same shape.
-    fn task(&self, index: u32) -> Result<Task, SpikeError> {
+    fn task(&self, index: u32) -> Result<Task, DevError> {
         let mut roll = Roll::new(index);
         let verb = pick(&VERBS, roll.next());
         let object = pick(&OBJECTS, roll.next());
@@ -181,9 +181,9 @@ impl Graph<'_> {
         let created_at = self
             .now
             .checked_sub(SignedDuration::from_mins(i64::from(count_back(index))))
-            .map_err(SpikeError::seed)?;
+            .map_err(DevError::seed)?;
         let mut task =
-            Task::new(&format!("{verb} {object}"), created_at).map_err(SpikeError::seed)?;
+            Task::new(&format!("{verb} {object}"), created_at).map_err(DevError::seed)?;
 
         task.priority = match roll.below(100) {
             0..5 => Priority::P1,
@@ -226,18 +226,16 @@ impl Graph<'_> {
         {
             let chase_on = self.offset(roll.below(10), 0)?.max(self.today);
             task.delegate(*person, chase_on, self.today, created_at)
-                .map_err(SpikeError::seed)?;
+                .map_err(DevError::seed)?;
         }
         task.updated_at = created_at;
         Ok(task)
     }
 
     /// `today + (value - back)` days.
-    fn offset(&self, value: u32, back: u32) -> Result<LocalDate, SpikeError> {
+    fn offset(&self, value: u32, back: u32) -> Result<LocalDate, DevError> {
         let days = i64::from(value) - i64::from(back);
-        self.today
-            .checked_add(days.days())
-            .map_err(SpikeError::seed)
+        self.today.checked_add(days.days()).map_err(DevError::seed)
     }
 }
 
@@ -287,7 +285,6 @@ impl Roll {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::build_controller;
 
     #[test]
     fn seeding_writes_the_requested_open_tasks_across_projects() {
@@ -295,7 +292,7 @@ mod tests {
         let report = seed_vault(temp.path(), 500).unwrap();
         assert_eq!(report.task_count, 500);
 
-        let store = vault::open_store(temp.path()).unwrap();
+        let store = dev::open_store(temp.path()).unwrap();
         let tasks = store.all().unwrap();
         assert_eq!(tasks.len(), 500);
         assert!(tasks.iter().all(|task| !task.is_terminal()));
@@ -312,9 +309,6 @@ mod tests {
         }
         assert!(tasks.iter().any(|task| task.due_on.is_some()));
         assert!(tasks.iter().any(|task| task.deadline_on.is_some()));
-
-        let loaded = build_controller(store).unwrap();
-        assert_eq!(loaded.warnings, Vec::<String>::new());
     }
 
     #[test]
@@ -322,7 +316,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         seed_vault(temp.path(), 50).unwrap();
         seed_vault(temp.path(), 20).unwrap();
-        let store = vault::open_store(temp.path()).unwrap();
+        let store = dev::open_store(temp.path()).unwrap();
         assert_eq!(store.all().unwrap().len(), 20);
         assert_eq!(store.all_projects().unwrap().len(), PROJECTS.len());
     }
@@ -331,10 +325,10 @@ mod tests {
     fn seeding_refuses_a_vault_that_is_open() {
         let temp = tempfile::tempdir().unwrap();
         seed_vault(temp.path(), 5).unwrap();
-        let _open = vault::open_store(temp.path()).unwrap();
+        let _open = dev::open_store(temp.path()).unwrap();
         assert!(matches!(
             seed_vault(temp.path(), 5),
-            Err(SpikeError::Vault { .. })
+            Err(DevError::Vault(_))
         ));
     }
 }

@@ -3,7 +3,7 @@ name = "tally-ffi"
 version = "0.1.0"
 edition.workspace = true
 publish = false
-description = "SwiftUI spike: the UniFFI bridge from Tally's Rust core to Swift."
+description = "The UniFFI bridge from tally-shell to the SwiftUI app."
 
 [lib]
 # - `staticlib` is what the Swift side links (`libtally_ffi.a`), so the spike
@@ -28,6 +28,8 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 [dependencies]
 jiff = "1.0.3"
 tally-core = { version = "0.1.0", path = "../tally-core" }
+tally-platform = { version = "0.1.0", path = "../tally-platform" }
+tally-shell = { version = "0.1.0", path = "../tally-shell" }
 tally-store = { version = "0.1.0", path = "../tally-store" }
 tally-viewmodel = { version = "0.1.0", path = "../tally-viewmodel" }
 thiserror = "2.0.21"
