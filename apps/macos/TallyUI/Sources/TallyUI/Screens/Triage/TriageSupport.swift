@@ -133,11 +133,3 @@ public struct TriageWaitingDay: Hashable, Comparable, Sendable {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
     }
 }
-
-// MARK: - Title rendering
-
-/// Renders a task title. Plain text for now: swap the body for the List
-/// agent's shared inline-markdown view (`Shared/Markdown/`) once it lands.
-func triageWaitingTitle(_ spans: [InlineSpanModel]) -> Text {
-    Text(verbatim: spans.map(\.text).joined())
-}
