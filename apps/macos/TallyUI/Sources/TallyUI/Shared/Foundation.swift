@@ -26,6 +26,13 @@ public func LF(_ english: String, _ args: String...) -> String {
     return result
 }
 
+/// Picks the plural form for `count` and translates it, following the app
+/// language's rule (pt-BR treats 0 as singular). Mirrors Rust `i18n::tn`.
+/// Both forms must be plain literals; `{}` in them is replaced by `count`.
+public func LN(_ count: Int, _ one: String, _ other: String) -> String {
+    Localization.plural(count, one, other).replacingOccurrences(of: "{}", with: String(count))
+}
+
 @MainActor
 public enum Localization {
     /// Installed by the app; defaults to English (identity).
@@ -33,6 +40,15 @@ public enum Localization {
 
     nonisolated public static func translate(_ english: String) -> String {
         translator(english)
+    }
+
+    /// Installed by the app (Rust `tn`); defaults to the English rule.
+    nonisolated(unsafe) public static var pluralizer: (Int, String, String) -> String = { count, one, other in
+        translate(count == 1 ? one : other)
+    }
+
+    nonisolated public static func plural(_ count: Int, _ one: String, _ other: String) -> String {
+        pluralizer(count, one, other)
     }
 }
 

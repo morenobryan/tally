@@ -73,3 +73,25 @@ integration agents (wave 3) work through this list.
   `close()`/`open_projects()` don't clear `renaming_project`;
   `open_projects()` doesn't clear folder `renaming` (↵ on Projects can rename a
   folder); `open_projects()` keeps `folder_picker` and `icon_picker` open.
+
+## Foundation: plurals (lead)
+- `LN(count, one, other)` added; the app installs `Localization.pluralizer`
+  backed by Rust `tn` (pt-BR: 0 is singular). Screens using a temporary
+  plural (Triage "{} remaining", Calendar counts) switch to `LN` in wave 3.
+
+## Triage + Waiting (merged c454b01)
+- Triage snapshot: project/section names, due/deadline via
+  `i18n::numeric_date`, picker matches (`project_matches`, `section_matches`,
+  `person_matches`), formatted `default_chase_date(today)`, `error()`.
+- `snoozeTomorrow`: dispatch `SnoozeTomorrow`, then `refresh_rows` +
+  `refresh_triage`; localised errors ("waiting tasks keep their chase date"
+  for `SnoozeWaiting`, else "could not snooze the task: {}"). This is
+  `TaskListView::snooze` logic: move to tally-shell.
+- `leave()` = `leave_triage`; after a triage delegation refresh the Waiting
+  cache (`apply_triage` logic → tally-shell).
+- Waiting `handle` = `handle_waiting` (Escape → `show_list`, `refresh_rows`
+  after resume/push); `clear_error` before refresh; per-row `WaitingChase`
+  from `chase_on` vs today plus the formatted date.
+- Waiting draws its own refusal banner: the shell must not draw it again.
+- Titles: swap `triageWaitingTitle(spans)` for the shared markdown view.
+- Drag payload for Waiting rows (shared type).
