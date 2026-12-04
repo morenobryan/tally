@@ -10,9 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, ScrollHandle, Styled, Window, canvas, div, point,
-    prelude::*, px, relative, rgba,
+    AnyElement, App, ClickEvent, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollHandle, Styled, Window, canvas, div,
+    point, prelude::*, px, relative, rgba,
 };
 use jiff::ToSpan as _;
 use tally_core::{
@@ -29,7 +29,7 @@ use crate::ui::task_list::TaskListView;
 use crate::ui::text_field::{
     TextArea, TextAreaLayout, TextField, TextFieldState, text_area_index_at, text_area_position_for,
 };
-use crate::ui::theme::{Theme, label, section_title};
+use crate::ui::theme::{SERIF, Theme, label, meta};
 use crate::view_model::{
     Picker, filtered_persons, filtered_projects, filtered_sections, priority_label,
 };
@@ -45,6 +45,21 @@ pub(crate) enum DetailsField {
     Due,
     /// The single-line hard deadline.
     Deadline,
+    /// The project row; Enter or Space opens its picker.
+    Project,
+    /// The section row; Enter or Space opens its picker.
+    Section,
+    /// The person row; Enter or Space opens its picker.
+    Person,
+    /// The priority chips; arrows or 1–4 choose one.
+    Priority,
+}
+
+impl DetailsField {
+    /// Whether the field edits text, so typing and caret keys apply to it.
+    pub(crate) const fn is_text(self) -> bool {
+        matches!(self, Self::Title | Self::Notes | Self::Due | Self::Deadline)
+    }
 }
 
 /// What confirming an open picker asks the view to do.
@@ -65,6 +80,9 @@ pub(crate) struct DetailsEditor {
     notes: TextFieldState,
     due: TextFieldState,
     deadline: TextFieldState,
+    /// An always-empty state the text handlers see while a non-text field
+    /// such as Project has focus, so they can never edit real text.
+    inert: TextFieldState,
     /// The chosen project, or `None` for no project.
     project: Option<ProjectId>,
     /// The chosen section within `project`, or `None` for no section.
@@ -83,6 +101,9 @@ pub(crate) struct DetailsEditor {
     selected_deadline: Option<LocalDate>,
     /// Number of months browsed from the parsed input.
     calendar_offset: i32,
+    /// The day the keyboard highlights in the open calendar; `None` means the
+    /// selected date, or today.
+    calendar_cursor: Option<LocalDate>,
     /// Vertical scroll of the notes area, in pixels.
     notes_scroll: Pixels,
     /// The laid-out notes geometry, refreshed by the [`TextArea`] every frame.
@@ -119,6 +140,7 @@ impl DetailsEditor {
             notes,
             due,
             deadline,
+            inert: TextFieldState::default(),
             project: task.project_id,
             section: task.section_id,
             priority: task.priority,
@@ -129,6 +151,7 @@ impl DetailsEditor {
             selected_due: task.due_on,
             selected_deadline: task.deadline_on,
             calendar_offset: 0,
+            calendar_cursor: None,
             notes_scroll: px(0.0),
             notes_layout: Rc::new(RefCell::new(None)),
             modal_scroll: ScrollHandle::new(),
@@ -142,6 +165,8 @@ impl DetailsEditor {
         self.calendar = None;
         self.picker = None;
         self.calendar_offset = 0;
+        self.calendar_cursor = None;
+        self.inert = TextFieldState::default();
         self.active_state_mut().move_to_end();
     }
 
@@ -156,20 +181,99 @@ impl DetailsEditor {
         self.picker = None;
         if self.calendar != Some(field) {
             self.calendar_offset = 0;
+            self.calendar_cursor = None;
         }
         self.calendar = Some(field);
     }
 
     pub(crate) const fn close_calendar(&mut self) -> bool {
+        self.calendar_cursor = None;
         self.calendar.take().is_some()
+    }
+
+    /// Whether the focused date field's calendar is open.
+    pub(crate) fn calendar_is_open(&self) -> bool {
+        self.calendar.is_some_and(|field| field == self.focus)
     }
 
     pub(crate) const fn reset_calendar_month(&mut self) {
         self.calendar_offset = 0;
+        self.calendar_cursor = None;
     }
 
     pub(crate) const fn shift_calendar(&mut self, delta: i32) {
         self.calendar_offset += delta;
+        self.calendar_cursor = None;
+    }
+
+    /// The date the focused field holds: the one picked, else the parsed text.
+    fn calendar_selected(&self, today: LocalDate) -> Option<LocalDate> {
+        let picked = match self.focus {
+            DetailsField::Due => self.selected_due,
+            DetailsField::Deadline => self.selected_deadline,
+            _ => None,
+        };
+        picked
+            .filter(|date| numeric_date(*date) == self.active_state().text.trim())
+            .or_else(|| parse_date(&self.active_state().text, today))
+    }
+
+    /// The first day of the month the calendar shows.
+    fn calendar_month(&self, today: LocalDate) -> LocalDate {
+        first_of_month(self.calendar_selected(today).unwrap_or(today))
+            .saturating_add(self.calendar_offset.months())
+    }
+
+    /// The day the keyboard highlights: the cursor, the selection, or today.
+    fn calendar_cursor(&self, today: LocalDate) -> LocalDate {
+        self.calendar_cursor
+            .unwrap_or_else(|| self.calendar_selected(today).unwrap_or(today))
+    }
+
+    /// Moves the highlighted day by `months` and then `days`, turning the
+    /// calendar to the month it lands in.
+    pub(crate) fn move_calendar_cursor(&mut self, today: LocalDate, months: i32, days: i64) {
+        let to = self
+            .calendar_cursor(today)
+            .saturating_add(months.months())
+            .saturating_add(days.days());
+        let base = first_of_month(self.calendar_selected(today).unwrap_or(today));
+        self.calendar_offset = month_index(to) - month_index(base);
+        self.calendar_cursor = Some(to);
+    }
+
+    /// Picks the highlighted day, as a click on it would.
+    pub(crate) fn choose_calendar_cursor(&mut self, today: LocalDate) {
+        let date = self.calendar_cursor(today);
+        self.choose_date(date);
+    }
+
+    /// Whether the person row can open its picker: only open work delegates.
+    const fn can_delegate(&self) -> bool {
+        matches!(self.task.state, State::Inbox | State::Active)
+    }
+
+    /// Moves the priority one step: `-1` towards P1, `1` towards P4.
+    pub(crate) const fn step_priority(&mut self, delta: i8) {
+        let index: u8 = match self.priority {
+            Priority::P1 => 0,
+            Priority::P2 => 1,
+            Priority::P3 => 2,
+            Priority::P4 => 3,
+        };
+        let index = if delta < 0 {
+            index.saturating_sub(1)
+        } else if index < 3 {
+            index + 1
+        } else {
+            3
+        };
+        self.priority = match index {
+            0 => Priority::P1,
+            1 => Priority::P2,
+            2 => Priority::P3,
+            _ => Priority::P4,
+        };
     }
 
     pub(crate) fn choose_date(&mut self, date: LocalDate) {
@@ -182,6 +286,7 @@ impl DetailsEditor {
         state.text = numeric_date(date);
         state.move_to_end();
         self.calendar = None;
+        self.calendar_cursor = None;
     }
 
     /// Builds the draft to save, copying the editor's fields over the task.
@@ -211,6 +316,10 @@ impl DetailsEditor {
             DetailsField::Notes => &self.notes,
             DetailsField::Due => &self.due,
             DetailsField::Deadline => &self.deadline,
+            DetailsField::Project
+            | DetailsField::Section
+            | DetailsField::Person
+            | DetailsField::Priority => &self.inert,
         }
     }
 
@@ -221,6 +330,10 @@ impl DetailsEditor {
             DetailsField::Notes => &mut self.notes,
             DetailsField::Due => &mut self.due,
             DetailsField::Deadline => &mut self.deadline,
+            DetailsField::Project
+            | DetailsField::Section
+            | DetailsField::Person
+            | DetailsField::Priority => &mut self.inert,
         }
     }
 
@@ -267,23 +380,43 @@ impl DetailsEditor {
         self.active_state().marked.is_none()
     }
 
-    /// The field after `focus` in the Tab cycle: Title → Notes → Due → Deadline.
+    /// The field after `focus` in the Tab cycle, in reading order: Title,
+    /// Notes, Due, Deadline, Project, Section, Person, Priority. Person is
+    /// skipped when the task cannot be delegated.
     pub(crate) const fn next_field(&self) -> DetailsField {
-        match self.focus {
+        let next = match self.focus {
             DetailsField::Title => DetailsField::Notes,
             DetailsField::Notes => DetailsField::Due,
             DetailsField::Due => DetailsField::Deadline,
-            DetailsField::Deadline => DetailsField::Title,
+            DetailsField::Deadline => DetailsField::Project,
+            DetailsField::Project => DetailsField::Section,
+            DetailsField::Section => DetailsField::Person,
+            DetailsField::Person => DetailsField::Priority,
+            DetailsField::Priority => DetailsField::Title,
+        };
+        if matches!(next, DetailsField::Person) && !self.can_delegate() {
+            DetailsField::Priority
+        } else {
+            next
         }
     }
 
     /// The field before `focus` in the Tab cycle.
     pub(crate) const fn prev_field(&self) -> DetailsField {
-        match self.focus {
-            DetailsField::Title => DetailsField::Deadline,
+        let prev = match self.focus {
+            DetailsField::Title => DetailsField::Priority,
             DetailsField::Notes => DetailsField::Title,
             DetailsField::Due => DetailsField::Notes,
             DetailsField::Deadline => DetailsField::Due,
+            DetailsField::Project => DetailsField::Deadline,
+            DetailsField::Section => DetailsField::Project,
+            DetailsField::Person => DetailsField::Section,
+            DetailsField::Priority => DetailsField::Person,
+        };
+        if matches!(prev, DetailsField::Person) && !self.can_delegate() {
+            DetailsField::Section
+        } else {
+            prev
         }
     }
 
@@ -294,6 +427,11 @@ impl DetailsEditor {
             DetailsField::Notes => self.notes.replace_committed_multiline(None, "\n"),
             DetailsField::Due => self.focus = DetailsField::Deadline,
             DetailsField::Deadline => self.focus = DetailsField::Due,
+            // The view opens these fields' pickers; the editor has nothing to do.
+            DetailsField::Project
+            | DetailsField::Section
+            | DetailsField::Person
+            | DetailsField::Priority => {}
         }
     }
 
@@ -569,12 +707,19 @@ pub(crate) fn details_modal<S: TaskSink>(
     let save = entity.clone();
     let cancel = entity.clone();
     let backdrop = entity.clone();
+    let dismiss = entity.clone();
     let project_entity = entity.clone();
     let section_entity = entity.clone();
     let modal_scroll = editor.modal_scroll();
 
+    // The title is the modal's heading: a serif line edited in place, with
+    // only a sage rule beneath it while it has the caret.
+    let title_look = TextLook {
+        family: SERIF,
+        ..TextLook::title(theme, theme.text)
+    };
     let title_field = if title_active {
-        field_box(theme, true)
+        title_frame(theme, true)
             .child(TextField {
                 view: entity.clone(),
                 placeholder: t("Task title").into(),
@@ -586,7 +731,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     } else {
         let spans = parse_title(&editor.title_state().text);
         let title_entity = entity.clone();
-        field_box(theme, false)
+        title_frame(theme, false)
             .id("details-title-rendered")
             .cursor_text()
             .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -602,21 +747,22 @@ pub(crate) fn details_modal<S: TaskSink>(
             } else {
                 div()
                     .truncate()
-                    .child(styled_inline(&spans, TextLook::title(theme, theme.text)))
+                    .child(styled_inline(&spans, title_look))
                     .into_any_element()
             })
             .into_any_element()
     };
 
+    // Notes sit on the paper itself; focus shows as a faint wash, not a box.
     let notes_field = if notes_active {
-        field_box(theme, true)
+        notes_frame(theme, true)
             .child(TextArea {
                 view: entity.clone(),
-                placeholder: t("Notes").into(),
+                placeholder: t("Add notes…").into(),
                 theme,
                 state: TaskListView::details_notes_state,
                 active: true,
-                height: line_height * 5.0,
+                height: line_height * 9.0,
                 scroll: editor.notes_scroll(),
                 layout: editor.notes_layout(),
             })
@@ -624,7 +770,7 @@ pub(crate) fn details_modal<S: TaskSink>(
     } else {
         let text = &editor.notes_state().text;
         let notes_entity = entity.clone();
-        field_box(theme, false)
+        notes_frame(theme, false)
             .id("details-notes-rendered")
             .cursor_text()
             .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -635,12 +781,12 @@ pub(crate) fn details_modal<S: TaskSink>(
             .child(
                 div()
                     .id("details-notes-scroll")
-                    .h(line_height * 5.0)
+                    .h(line_height * 9.0)
                     .overflow_y_scroll()
                     .child(if text.trim().is_empty() {
                         div()
                             .text_color(theme.muted)
-                            .child(t("Notes"))
+                            .child(t("Add notes…"))
                             .into_any_element()
                     } else {
                         notes_view("details-notes", &parse_notes(text), theme)
@@ -649,143 +795,139 @@ pub(crate) fn details_modal<S: TaskSink>(
             .into_any_element()
     };
 
-    let task_group = detail_group(
-        theme,
-        t("Task"),
-        "tabler:list-check",
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(detail_field(theme, t("Title"), title_field))
-            .child(detail_field(theme, t("Notes"), notes_field)),
-    );
+    let document = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .min_w_0()
+        .when(wide_layout, gpui::Styled::flex_1)
+        .child(meta(theme, breadcrumb(editor, controller)))
+        .child(title_field)
+        .child(div().h(px(1.0)).bg(theme.border))
+        .child(notes_field);
 
-    let dates_group = detail_group(
+    let dates_group = property_section(
         theme,
         t("Dates"),
-        "tabler:calendar",
-        div()
-            .flex()
-            .when(!compact_layout, gpui::Styled::flex_row)
-            .when(compact_layout, gpui::Styled::flex_col)
-            .gap(px(8.0))
-            .child(date_control(
-                theme,
-                editor,
-                controller.today(),
-                entity,
-                DetailsField::Due,
-            ))
-            .child(date_control(
+        property_pair(
+            date_control(theme, editor, controller.today(), entity, DetailsField::Due),
+            date_control(
                 theme,
                 editor,
                 controller.today(),
                 entity,
                 DetailsField::Deadline,
-            )),
+            ),
+        ),
     );
 
-    let organization_group = detail_group(
+    let project_open = matches!(editor.picker(), Some(Picker::Project { .. }));
+    let section_open = matches!(editor.picker(), Some(Picker::Section { .. }));
+    let organization_group = property_section(
         theme,
         t("Organization"),
-        "tabler:folder",
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(detail_field(
+        property_pair(
+            dropdown(
                 theme,
-                t("Project"),
-                dropdown(
+                property_button(
                     theme,
-                    metadata_button(
-                        theme,
-                        "details-project",
-                        project_label(editor, controller),
-                        matches!(editor.picker(), Some(Picker::Project { .. })),
-                        move |cx| {
-                            project_entity.update(cx, TaskListView::open_details_project_picker);
-                        },
-                    ),
-                    matches!(editor.picker(), Some(Picker::Project { .. })),
-                    editor,
-                    controller,
-                    entity,
+                    PropertyRow {
+                        id: "details-project",
+                        icon: "tabler:folder",
+                        label: t("Project"),
+                        value: project_label(editor, controller),
+                        empty: editor.project.is_none(),
+                        open: project_open,
+                        focused: editor.focus == DetailsField::Project,
+                    },
+                    move |cx| {
+                        project_entity.update(cx, TaskListView::open_details_project_picker);
+                    },
                 ),
-            ))
-            .child(detail_field(
+                project_open,
+                PopoverEdge::Left,
+                editor,
+                controller,
+                entity,
+            ),
+            dropdown(
                 theme,
-                t("Section"),
-                dropdown(
+                property_button(
                     theme,
-                    metadata_button(
-                        theme,
-                        "details-section",
-                        section_label(editor, controller),
-                        matches!(editor.picker(), Some(Picker::Section { .. })),
-                        move |cx| {
-                            section_entity.update(cx, TaskListView::open_details_section_picker);
-                        },
-                    ),
-                    matches!(editor.picker(), Some(Picker::Section { .. })),
-                    editor,
-                    controller,
-                    entity,
+                    PropertyRow {
+                        id: "details-section",
+                        icon: "tabler:layout-list",
+                        label: t("Section"),
+                        value: section_label(editor, controller),
+                        empty: editor.section.is_none(),
+                        open: section_open,
+                        focused: editor.focus == DetailsField::Section,
+                    },
+                    move |cx| {
+                        section_entity.update(cx, TaskListView::open_details_section_picker);
+                    },
                 ),
-            )),
+                section_open,
+                PopoverEdge::Right,
+                editor,
+                controller,
+                entity,
+            ),
+        ),
     );
 
-    let assignment_group = detail_group(
+    let assignment_group = property_section(
         theme,
         t("Assignment"),
-        "tabler:user",
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(detail_field(
+        property_pair(
+            dropdown(
                 theme,
-                t("Person"),
-                dropdown(
-                    theme,
-                    person_control(theme, editor, controller, entity),
-                    matches!(editor.picker(), Some(Picker::Person { .. })),
-                    editor,
-                    controller,
-                    entity,
-                ),
-            ))
-            .child(detail_field(
+                person_control(theme, editor, controller, entity),
+                matches!(editor.picker(), Some(Picker::Person { .. })),
+                PopoverEdge::Left,
+                editor,
+                controller,
+                entity,
+            ),
+            property_line(
                 theme,
+                "tabler:flag",
                 t("Priority"),
-                priority_chips(theme, editor, entity),
-            )),
+                // The chips carry their own padding; pull the first dot back
+                // under the label's icon.
+                div()
+                    .ml(px(-5.0))
+                    .child(priority_chips(theme, editor, entity)),
+            )
+            .when(editor.focus == DetailsField::Priority, |this| {
+                this.border_color(theme.accent)
+            }),
+        ),
     );
+
+    let rule = || div().h(px(1.0)).mx(px(8.0)).bg(theme.border);
+    let properties = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .min_w_0()
+        .when(wide_layout, |this| {
+            this.w(px(270.0)).flex_shrink_0().pt(px(30.0))
+        })
+        .when(!wide_layout, gpui::Styled::w_full)
+        .child(dates_group)
+        .child(rule())
+        .child(organization_group)
+        .child(rule())
+        .child(assignment_group);
 
     let columns = div()
         .flex()
-        .gap(px(14.0))
+        .gap(px(if wide_layout { 32.0 } else { 20.0 }))
         .when(wide_layout, gpui::Styled::flex_row)
         .when(!wide_layout, gpui::Styled::flex_col)
-        .child(
-            div()
-                .min_w_0()
-                .when(wide_layout, gpui::Styled::flex_1)
-                .child(task_group),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .min_w_0()
-                .when(wide_layout, |this| this.w(px(300.0)).flex_shrink_0())
-                .when(!wide_layout, gpui::Styled::w_full)
-                .child(dates_group)
-                .child(organization_group)
-                .child(assignment_group),
-        );
+        .child(document)
+        .child(properties);
 
     let scroll_area = div()
         .relative()
@@ -801,7 +943,9 @@ pub(crate) fn details_modal<S: TaskSink>(
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .pr(px(6.0))
+                .px(px(if compact_layout { 18.0 } else { 28.0 }))
+                .pt(px(24.0))
+                .pb(px(20.0))
                 .child(columns)
                 .when_some(error.as_deref(), |this, message| {
                     this.child(error_banner(theme, message))
@@ -823,6 +967,12 @@ pub(crate) fn details_modal<S: TaskSink>(
             div()
                 .id("details-modal")
                 .on_click(|_: &ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                        dismiss.update(cx, TaskListView::dismiss_details_popovers);
+                    },
+                )
                 .w(if wide_layout { px(800.0) } else { px(560.0) })
                 .max_w(relative(0.95))
                 .max_h(relative(0.95))
@@ -831,83 +981,245 @@ pub(crate) fn details_modal<S: TaskSink>(
                 .flex_col()
                 .min_h_0()
                 .overflow_hidden()
-                .gap(px(14.0))
-                .p(px(22.0))
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface)
                 .text_color(theme.text)
-                .child(section_title(theme, t("Task details")))
                 .child(scroll_area)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
                         .gap(px(8.0))
                         .border_t_1()
                         .border_color(theme.border)
-                        .pt(px(12.0))
-                        .child(quiet_button(
-                            theme,
-                            "details-cancel",
-                            t("Cancel"),
-                            move |cx| {
-                                cancel.update(cx, TaskListView::close_details);
-                            },
-                        ))
-                        .child(primary_button(
-                            theme,
-                            "details-save",
-                            t("Save"),
-                            move |cx| {
-                                save.update(cx, TaskListView::save_details);
-                            },
-                        )),
+                        .pl(px(if compact_layout { 18.0 } else { 28.0 }))
+                        .pr(px(18.0))
+                        .py(px(12.0))
+                        .child(meta(theme, t("⌘↵ to save · esc to close")))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(quiet_button(
+                                    theme,
+                                    "details-cancel",
+                                    t("Cancel"),
+                                    move |cx| {
+                                        cancel.update(cx, TaskListView::close_details);
+                                    },
+                                ))
+                                .child(primary_button(
+                                    theme,
+                                    "details-save",
+                                    t("Save"),
+                                    move |cx| {
+                                        save.update(cx, TaskListView::save_details);
+                                    },
+                                )),
+                        ),
                 ),
         )
 }
 
-/// A lightly surfaced card for one logical area of task details.
-fn detail_group(
+/// The serif title line. A sage rule marks it while it has the caret; an
+/// invisible one keeps the line from shifting when focus moves.
+fn title_frame(theme: Theme, active: bool) -> gpui::Div {
+    let rule: gpui::Hsla = if active {
+        theme.accent.into()
+    } else {
+        gpui::transparent_black()
+    };
+    div()
+        .font_family(SERIF)
+        .text_size(px(26.0))
+        .line_height(px(34.0))
+        .text_color(theme.text)
+        .pb(px(2.0))
+        .border_b_1()
+        .border_color(rule)
+}
+
+/// The notes area: plain paper, with a faint wash while it is being edited.
+fn notes_frame(theme: Theme, active: bool) -> gpui::Div {
+    div()
+        .text_size(px(13.5))
+        .rounded(px(6.0))
+        .mx(px(-8.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .when(active, |this| this.bg(theme.background))
+}
+
+/// Where the task lives, shown above the title: `Work / Planning · Inbox`.
+fn breadcrumb<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>) -> String {
+    let project = editor
+        .project
+        .and_then(|id| controller.projects().into_iter().find(|p| p.id == id))
+        .map(|project| project.name.clone());
+    let section = editor
+        .section
+        .and_then(|id| controller.sections().into_iter().find(|s| s.id == id))
+        .map(|section| section.name.clone());
+    let place = match (project, section) {
+        (Some(project), Some(section)) => format!("{project} / {section}"),
+        (Some(project), None) => project,
+        _ => t("Task details").to_owned(),
+    };
+    format!("{place} · {}", state_label(editor.task.state))
+}
+
+/// The task's state as the breadcrumb names it.
+fn state_label(state: State) -> &'static str {
+    match state {
+        State::Inbox => t("Inbox"),
+        State::Active => t("Active"),
+        State::Waiting => t("Waiting"),
+        State::Done => t("Done"),
+        State::Dropped => t("Dropped"),
+    }
+}
+
+/// One group of property rows under a small structural label.
+fn property_section(
     theme: Theme,
     heading: &'static str,
-    icon_name: &'static str,
-    content: impl IntoElement,
+    rows: impl IntoElement,
 ) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .p(px(12.0))
-        .rounded(px(8.0))
+        .gap(px(4.0))
+        .child(div().px(px(8.0)).child(label(theme, heading)))
+        .child(rows)
+}
+
+/// The shared row frame: a small icon and label, with the value beneath.
+fn property_line(
+    theme: Theme,
+    icon_name: &'static str,
+    row_label: &'static str,
+    value: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        // A clear border keeps rows from shifting when one takes the focus ring.
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.panel)
+        .border_color(gpui::transparent_black())
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .child(crate::ui::icons::icon(icon_name, 15.0, theme.muted))
-                .child(label(theme, heading)),
+                .gap(px(6.0))
+                .text_size(px(11.0))
+                .text_color(theme.muted)
+                .child(crate::ui::icons::icon(icon_name, 12.0, theme.muted))
+                .child(row_label),
         )
-        .child(content)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .min_h(px(20.0))
+                .text_size(px(12.5))
+                .child(value),
+        )
 }
 
-/// A consistent label-and-control pair inside a detail group.
-fn detail_field(
-    theme: Theme,
-    field_label: &'static str,
-    control: impl IntoElement,
-) -> impl IntoElement {
+/// Keeps a mouse-down on a popover or its trigger from reaching the modal,
+/// whose own mouse-down closes any open picker or calendar.
+fn keep_popover_open(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
+/// Two properties side by side, each taking half the column.
+fn property_pair(left: impl IntoElement, right: impl IntoElement) -> impl IntoElement {
     div()
         .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(label(theme, field_label))
-        .child(control)
+        .gap(px(4.0))
+        .child(div().flex_1().min_w_0().child(left))
+        .child(div().flex_1().min_w_0().child(right))
+}
+
+/// Width of a picker or month grid opened from a property.
+const POPOVER_WIDTH: f32 = 250.0;
+
+/// Which edge of its property a popover lines up with. The right half of a
+/// pair opens leftwards so the popover stays inside the modal.
+#[derive(Debug, Clone, Copy)]
+enum PopoverEdge {
+    Left,
+    Right,
+}
+
+impl PopoverEdge {
+    fn pin(self, popover: gpui::Div) -> gpui::Div {
+        match self {
+            Self::Left => popover.left_0(),
+            Self::Right => popover.right_0(),
+        }
+    }
+}
+
+/// What one clickable property row shows.
+struct PropertyRow {
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    value: String,
+    /// The value is a placeholder such as `No project`, drawn quieter.
+    empty: bool,
+    /// The row's picker is open, so the row keeps its wash.
+    open: bool,
+    /// The row has keyboard focus, so it shows the sage ring.
+    focused: bool,
+}
+
+/// A property row that opens a picker. It has no box: only a wash on hover
+/// and while its picker is open.
+fn property_button(
+    theme: Theme,
+    row: PropertyRow,
+    action: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    let value = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if row.empty { theme.muted } else { theme.text })
+                .when(row.empty, gpui::Styled::italic)
+                .child(row.value),
+        )
+        .child(
+            div()
+                .text_color(theme.muted)
+                .child(if row.open { "▴" } else { "▾" }),
+        );
+    property_line(theme, row.icon, row.label, value)
+        .id(row.id)
+        .cursor_pointer()
+        .when(row.open, |this| this.bg(theme.selected))
+        .when(!row.open, |this| {
+            this.hover(move |this| this.bg(theme.hover))
+        })
+        .when(row.focused, |this| this.border_color(theme.accent))
+        .on_mouse_down(MouseButton::Left, keep_popover_open)
+        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
 }
 
 /// A visible, draggable scrollbar for the independently scrolling modal body.
@@ -1042,6 +1354,8 @@ fn scrollbar_thumb(
     ))
 }
 
+/// One date row: the parsed text is edited in place, and the arrow opens the
+/// month grid beneath the row.
 fn date_control(
     theme: Theme,
     editor: &DetailsEditor,
@@ -1049,9 +1363,10 @@ fn date_control(
     entity: &Entity<TaskListView>,
     field: DetailsField,
 ) -> impl IntoElement {
-    let (label_text, placeholder, id, arrow_id, state) = match field {
+    let (label_text, icon_name, placeholder, id, arrow_id, state) = match field {
         DetailsField::Due => (
             t("Due"),
+            "tabler:calendar",
             t("due…"),
             "details-due",
             "details-due-toggle",
@@ -1059,6 +1374,7 @@ fn date_control(
         ),
         DetailsField::Deadline => (
             t("Deadline"),
+            "tabler:hourglass-high",
             t("by…"),
             "details-deadline",
             "details-deadline-toggle",
@@ -1068,74 +1384,88 @@ fn date_control(
     };
     let active = editor.focus == field;
     let open = editor.calendar == Some(field);
+    // Deadline is the right half of its pair, so its month grid opens
+    // leftwards and stays inside the modal.
+    let calendar_edge = if field == DetailsField::Deadline {
+        PopoverEdge::Right
+    } else {
+        PopoverEdge::Left
+    };
     let focus_entity = entity.clone();
     let toggle_entity = entity.clone();
     div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap(px(6.0))
-        .child(label(theme, label_text))
+        .relative()
         .child(
-            div()
-                .relative()
-                .child(
-                    field_box(theme, active)
-                        .id(id)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id((id, 0_usize))
-                                .flex_1()
-                                .min_w_0()
-                                .cursor_text()
-                                .on_click(move |_, _, cx| {
-                                    focus_entity.update(cx, |view, cx| {
-                                        view.open_details_calendar(field, false, cx);
-                                    });
-                                })
-                                .child(TextField {
-                                    view: entity.clone(),
-                                    placeholder: placeholder.into(),
-                                    theme,
-                                    state,
-                                    active,
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(arrow_id)
-                                .cursor_pointer()
-                                .text_color(theme.muted)
-                                .on_click(move |_, _, cx| {
-                                    toggle_entity.update(cx, |view, cx| {
-                                        view.open_details_calendar(field, true, cx);
-                                    });
-                                })
-                                .child(if open { "▴" } else { "▾" }),
-                        ),
-                )
-                .when(open, |this| {
-                    this.child(gpui::deferred(
-                        div().absolute().top(relative(1.0)).left_0().child(
-                            gpui::anchored().snap_to_window().child(
-                                div()
-                                    .w(px(250.0))
-                                    .child(date_calendar(theme, editor, today, entity)),
-                            ),
-                        ),
-                    ))
-                }),
+            property_line(
+                theme,
+                icon_name,
+                label_text,
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id((id, 0_usize))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_text()
+                            .on_click(move |_, _, cx| {
+                                focus_entity.update(cx, |view, cx| {
+                                    view.open_details_calendar(field, false, cx);
+                                });
+                            })
+                            .child(TextField {
+                                view: entity.clone(),
+                                placeholder: placeholder.into(),
+                                theme,
+                                state,
+                                active,
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(arrow_id)
+                            .cursor_pointer()
+                            .text_color(theme.muted)
+                            .on_click(move |_, _, cx| {
+                                toggle_entity.update(cx, |view, cx| {
+                                    view.open_details_calendar(field, true, cx);
+                                });
+                            })
+                            .child(if open { "▴" } else { "▾" }),
+                    ),
+            )
+            .id(id)
+            .when(active || open, |this| this.bg(theme.selected))
+            .when(!active && !open, |this| {
+                this.hover(move |this| this.bg(theme.hover))
+            })
+            .on_mouse_down(MouseButton::Left, keep_popover_open),
         )
+        .when(open, |this| {
+            this.child(gpui::deferred(
+                calendar_edge
+                    .pin(div().absolute().top(relative(1.0)))
+                    .child(
+                        gpui::anchored().snap_to_window().child(
+                            div()
+                                .w(px(250.0))
+                                .on_mouse_down(MouseButton::Left, keep_popover_open)
+                                .child(date_calendar(theme, editor, today, entity)),
+                        ),
+                    ),
+            ))
+        })
 }
 
 fn dropdown<S: TaskSink>(
     theme: Theme,
     button: impl IntoElement,
     open: bool,
+    edge: PopoverEdge,
     editor: &DetailsEditor,
     controller: &Controller<S>,
     entity: &Entity<TaskListView>,
@@ -1145,11 +1475,9 @@ fn dropdown<S: TaskSink>(
         .child(button)
         .when_some(editor.picker().filter(|_| open), |this, picker| {
             this.child(gpui::deferred(
-                div()
-                    .absolute()
-                    .top(relative(1.0))
-                    .left_0()
-                    .w_full()
+                edge.pin(div().absolute().top(relative(1.0)))
+                    .w(px(POPOVER_WIDTH))
+                    .on_mouse_down(MouseButton::Left, keep_popover_open)
                     .child(picker_panel(theme, editor, picker, controller, entity)),
             ))
         })
@@ -1162,17 +1490,9 @@ fn date_calendar(
     today: LocalDate,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
-    let selected_date = match editor.focus {
-        DetailsField::Due => editor.selected_due,
-        DetailsField::Deadline => editor.selected_deadline,
-        _ => None,
-    };
-    let selected = selected_date
-        .filter(|date| numeric_date(*date) == editor.active_state().text.trim())
-        .or_else(|| parse_date(&editor.active_state().text, today));
-    let base = selected.unwrap_or(today);
-    let first = base.with().day(1).build().unwrap_or(today);
-    let month = first.saturating_add(editor.calendar_offset.months());
+    let selected = editor.calendar_selected(today);
+    let cursor = editor.calendar_cursor(today);
+    let month = editor.calendar_month(today);
     let start = month.saturating_sub(i64::from(month.weekday().to_monday_zero_offset()).days());
     let mut grid = div().flex().flex_col().gap(px(2.0));
     for week in 0..6 {
@@ -1195,6 +1515,12 @@ fn date_calendar(
                         theme.text
                     } else {
                         theme.faint
+                    })
+                    .border_1()
+                    .border_color(if date == cursor {
+                        theme.accent
+                    } else {
+                        gpui::transparent_black().into()
                     })
                     .when(selected == Some(date), |this| this.bg(theme.selected))
                     .hover(move |this| this.bg(theme.hover))
@@ -1258,50 +1584,6 @@ fn date_calendar(
         .child(grid)
 }
 
-/// The bordered box a single-line field or text area sits inside.
-fn field_box(theme: Theme, active: bool) -> gpui::Div {
-    div()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(if active { theme.accent } else { theme.border })
-        .bg(theme.background)
-        .px(px(10.0))
-        .py(px(7.0))
-}
-
-/// A clickable metadata button whose label is resolved from the controller.
-fn metadata_button(
-    theme: Theme,
-    id: &'static str,
-    text: String,
-    open: bool,
-    action: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(if open { theme.accent } else { theme.border })
-        .bg(theme.surface)
-        .shadow(theme.raised_shadow())
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .px(px(10.0))
-        .py(px(7.0))
-        .text_size(px(12.5))
-        .cursor_pointer()
-        .hover(move |this| this.bg(theme.hover))
-        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| action(cx))
-        .child(div().flex_1().min_w_0().truncate().child(text))
-        .child(
-            div()
-                .text_color(theme.muted)
-                .child(if open { "▴" } else { "▾" }),
-        )
-}
-
 /// The current project name, or `No project`.
 fn project_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>) -> String {
     editor
@@ -1324,7 +1606,8 @@ fn section_label<S: TaskSink>(editor: &DetailsEditor, controller: &Controller<S>
         )
 }
 
-/// The Person control: a button for Inbox/Active, read-only for the rest.
+/// The Person row: it opens the picker for Inbox/Active, and is read-only
+/// for the rest.
 fn person_control<S: TaskSink>(
     theme: Theme,
     editor: &DetailsEditor,
@@ -1339,39 +1622,46 @@ fn person_control<S: TaskSink>(
     match editor.task.state {
         State::Inbox | State::Active => {
             let entity = entity.clone();
-            metadata_button(
+            property_button(
                 theme,
-                "details-person",
-                assignee.unwrap_or_else(|| t("Delegate…").to_owned()),
-                matches!(editor.picker(), Some(Picker::Person { .. })),
+                PropertyRow {
+                    id: "details-person",
+                    icon: "tabler:user",
+                    label: t("Person"),
+                    empty: assignee.is_none(),
+                    value: assignee.unwrap_or_else(|| t("Delegate…").to_owned()),
+                    open: matches!(editor.picker(), Some(Picker::Person { .. })),
+                    focused: editor.focus == DetailsField::Person,
+                },
                 move |cx| {
                     entity.update(cx, TaskListView::open_details_person_picker);
                 },
             )
             .into_any_element()
         }
-        State::Waiting | State::Done | State::Dropped => div()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .px(px(10.0))
-            .py(px(7.0))
-            .text_size(px(12.5))
-            .text_color(theme.muted)
-            .child(assignee.unwrap_or_else(|| "—".to_owned()))
-            .into_any_element(),
+        State::Waiting | State::Done | State::Dropped => property_line(
+            theme,
+            "tabler:user",
+            t("Person"),
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.muted)
+                .child(assignee.unwrap_or_else(|| "—".to_owned())),
+        )
+        .into_any_element(),
     }
 }
 
-/// The four priority chips; the active one is filled.
+/// The four priorities as dot-and-label chips; the chosen one is washed.
 fn priority_chips(
     theme: Theme,
     editor: &DetailsEditor,
     entity: &Entity<TaskListView>,
 ) -> impl IntoElement {
     let priorities = [Priority::P1, Priority::P2, Priority::P3, Priority::P4];
-    div().flex().flex_row().gap(px(8.0)).children(
+    div().flex().flex_row().gap(px(2.0)).children(
         priorities
             .into_iter()
             .enumerate()
@@ -1379,7 +1669,7 @@ fn priority_chips(
     )
 }
 
-/// One priority chip, filled when it is the draft's priority.
+/// One priority chip: its colour dot and label, washed when chosen.
 fn priority_chip(
     theme: Theme,
     editor: &DetailsEditor,
@@ -1392,23 +1682,29 @@ fn priority_chip(
     let entity = entity.clone();
     div()
         .id(("details-priority", index))
-        .px(px(10.0))
-        .py(px(5.0))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(5.0))
+        .py(px(3.0))
         .rounded(px(5.0))
         .text_size(px(11.5))
         .cursor_pointer()
+        .child(div().size(px(6.0)).rounded_full().bg(theme.priority(label)))
         .when(active, |this| {
-            this.bg(theme.priority(label)).text_color(theme.background)
+            this.bg(theme.selected)
+                .text_color(theme.selected_text)
+                .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!active, |this| {
-            this.bg(theme.background)
-                .text_color(theme.muted)
-                .hover(move |this| this.bg(theme.hover))
+            this.text_color(theme.muted)
+                .hover(move |this| this.bg(theme.hover).text_color(theme.text))
         })
         .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.set_details_priority(priority, cx));
         })
-        .child(label)
+        // The row is labelled Priority, so the chip only needs the digit.
+        .child(label.trim_start_matches('P').to_owned())
 }
 
 /// The small filter picker panel rendered inside the modal.
@@ -1529,6 +1825,16 @@ fn picker_row(
 /// Formats an optional date as its ISO string, or empty when unset.
 fn format_date(date: Option<LocalDate>) -> String {
     date.map_or_else(String::new, numeric_date)
+}
+
+/// The first day of `date`'s month.
+fn first_of_month(date: LocalDate) -> LocalDate {
+    date.with().day(1).build().unwrap_or(date)
+}
+
+/// Months since year zero, so two dates' difference counts whole months.
+fn month_index(date: LocalDate) -> i32 {
+    i32::from(date.year()) * 12 + i32::from(date.month())
 }
 
 fn overlay() -> gpui::Div {
@@ -1762,33 +2068,102 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_title_notes_due_deadline_and_back() {
+    fn tab_visits_every_field_in_reading_order_and_back() {
         let task = Task::new("draft", ts(1)).unwrap();
         let mut editor = DetailsEditor::from_task(&task);
+        let order = [
+            DetailsField::Title,
+            DetailsField::Notes,
+            DetailsField::Due,
+            DetailsField::Deadline,
+            DetailsField::Project,
+            DetailsField::Section,
+            DetailsField::Person,
+            DetailsField::Priority,
+        ];
         let mut seen = vec![editor.focus];
-        for _ in 0..4 {
+        for _ in 0..order.len() {
             editor.focus = editor.next_field();
             seen.push(editor.focus);
         }
-        assert_eq!(
-            seen,
-            vec![
-                DetailsField::Title,
-                DetailsField::Notes,
-                DetailsField::Due,
-                DetailsField::Deadline,
-                DetailsField::Title,
-            ]
-        );
-        for expected in [
-            DetailsField::Deadline,
-            DetailsField::Due,
-            DetailsField::Notes,
-            DetailsField::Title,
-        ] {
+        assert_eq!(seen[..order.len()], order);
+        assert_eq!(seen.last(), Some(&DetailsField::Title), "Tab wraps");
+        for expected in order.iter().rev() {
             editor.focus = editor.prev_field();
-            assert_eq!(editor.focus, expected);
+            assert_eq!(editor.focus, *expected);
         }
+    }
+
+    #[test]
+    fn tab_skips_person_when_the_task_cannot_be_delegated() {
+        let mut task = Task::new("draft", ts(1)).unwrap();
+        task.state = State::Done;
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.focus = DetailsField::Section;
+        assert_eq!(editor.next_field(), DetailsField::Priority);
+        editor.focus = DetailsField::Priority;
+        assert_eq!(editor.prev_field(), DetailsField::Section);
+    }
+
+    #[test]
+    fn rows_without_text_hand_the_text_keys_an_inert_state() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.focus_field(DetailsField::Project);
+        assert!(!editor.focus.is_text());
+        editor.active_state_mut().replace_committed(None, "stray");
+        editor.focus_field(DetailsField::Priority);
+        assert_eq!(editor.active_state().text, "", "the inert state resets");
+        assert_eq!(editor.title_state().text, "draft");
+    }
+
+    #[test]
+    fn priority_steps_stop_at_either_end() {
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.set_priority(Priority::P2);
+        editor.step_priority(-1);
+        assert_eq!(editor.priority, Priority::P1);
+        editor.step_priority(-1);
+        assert_eq!(editor.priority, Priority::P1);
+        for expected in [Priority::P2, Priority::P3, Priority::P4, Priority::P4] {
+            editor.step_priority(1);
+            assert_eq!(editor.priority, expected);
+        }
+    }
+
+    #[test]
+    fn the_calendar_cursor_walks_days_and_weeks_and_turns_the_month() {
+        let today = date(2026, 12, 4);
+        let mut task = Task::new("draft", ts(1)).unwrap();
+        task.due_on = Some(date(2026, 12, 30));
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_calendar(DetailsField::Due, false);
+        assert_eq!(editor.calendar_cursor(today), date(2026, 12, 30));
+
+        editor.move_calendar_cursor(today, 0, 1);
+        editor.move_calendar_cursor(today, 0, 7);
+        assert_eq!(editor.calendar_cursor(today), date(2027, 1, 7));
+        assert_eq!(editor.calendar_month(today), date(2027, 1, 1));
+
+        editor.move_calendar_cursor(today, -1, 0);
+        assert_eq!(editor.calendar_cursor(today), date(2026, 12, 7));
+        assert_eq!(editor.calendar_month(today), date(2026, 12, 1));
+
+        editor.choose_calendar_cursor(today);
+        assert!(!editor.calendar_is_open());
+        assert_eq!(editor.due_state().text, numeric_date(date(2026, 12, 7)));
+    }
+
+    #[test]
+    fn the_calendar_cursor_starts_on_today_for_an_empty_field() {
+        let today = date(2026, 12, 4);
+        let task = Task::new("draft", ts(1)).unwrap();
+        let mut editor = DetailsEditor::from_task(&task);
+        editor.open_calendar(DetailsField::Deadline, false);
+        assert_eq!(editor.calendar_cursor(today), today);
+        editor.move_calendar_cursor(today, 0, -7);
+        assert_eq!(editor.calendar_month(today), date(2026, 11, 1));
     }
 
     #[test]

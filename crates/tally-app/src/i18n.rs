@@ -280,6 +280,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "A task row contains a value this version cannot read ({}).",
         "Uma linha de tarefa contém um valor que esta versão não consegue ler ({}).",
     ),
+    ("Active", "Ativa"),
+    ("Add notes…", "Adicionar notas…"),
     ("Add section…", "Adicionar seção…"),
     ("Admin", "Administrativo"),
     ("All", "Todas"),
@@ -348,7 +350,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Development", "Desenvolvimento"),
     ("Devices", "Dispositivos"),
     ("Document", "Documento"),
+    ("Done", "Concluída"),
     ("Drop", "Descartar"),
+    ("Dropped", "Descartada"),
     ("Due", "Data"),
     ("Due today", "Vence hoje"),
     (
@@ -419,7 +423,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("No section", "Sem seção"),
     ("No waiting work.", "Nada aguardando."),
     ("Not planned", "Não planejadas"),
-    ("Notes", "Notas"),
     (
         "Nothing held. Urgent arrivals wait here.",
         "Nada na faixa de urgentes. As tarefas urgentes aguardam aqui.",
@@ -612,7 +615,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Tally — startup problem",
         "Tally — problema na inicialização",
     ),
-    ("Task", "Tarefa"),
     ("Task details", "Detalhes da tarefa"),
     ("Task title", "Título da tarefa"),
     (
@@ -644,7 +646,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Esta cópia do Tally não consegue criptografar o banco de dados.",
     ),
     ("This week", "Esta semana"),
-    ("Title", "Título"),
     ("Today", "Hoje"),
     ("Triage", "Triagem"),
     (
@@ -1191,6 +1192,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("↵ select", "↵ selecionar"),
     ("⌘1 list", "⌘1 lista"),
     ("⌘K search", "⌘K buscar"),
+    (
+        "⌘↵ to save · esc to close",
+        "⌘↵ para salvar · esc para fechar",
+    ),
 ];
 
 #[cfg(test)]

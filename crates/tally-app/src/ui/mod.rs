@@ -21,6 +21,8 @@ mod waiting;
 
 pub(crate) use calendar::calendar_screen;
 pub(crate) use capture_overlay::{CaptureEvent, CaptureOverlayView};
+#[cfg(test)]
+pub(crate) use details::DetailsField;
 pub(crate) use focus::focus_screen;
 pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;
