@@ -7,9 +7,8 @@
 //! Entering and leaving stay [`Shell::toggle_triage`] and
 //! [`Shell::leave_triage`].
 
-use tally_core::{Command, DomainError, TaskId};
+use tally_core::TaskId;
 
-use crate::i18n::{localized_error, tf};
 use crate::shell::Shell;
 use crate::view_model::{TriageAction, TriageKey};
 
@@ -63,32 +62,21 @@ impl Shell {
         }
     }
 
-    /// `TaskListView::snooze` from triage: snoozes `id` until tomorrow 09:00,
-    /// then rebuilds the list rows and the triage queue.
+    /// `TaskListView::snooze` from triage: snoozes `id` until tomorrow 09:00
+    /// ([`Shell::snooze_tomorrow`]), then rebuilds the list rows and the
+    /// triage queue.
     ///
     /// # Errors
     ///
-    /// The localized refusal: exactly "waiting tasks keep their chase date"
-    /// for a waiting task (R18, without the generic prefix), otherwise
-    /// "could not snooze the task: {reason}". Nothing changes then. With the
-    /// vault closed it does nothing and reports no error, as before.
+    /// The refusal from [`Shell::snooze_tomorrow`]. With the vault closed it
+    /// does nothing and reports no error, as before.
     pub fn snooze_from_triage(&mut self, id: TaskId) -> Result<(), String> {
         self.clear_notice();
-        let Some(controller) = self.controller.as_mut() else {
-            return Ok(());
-        };
-        match controller.dispatch(Command::SnoozeTomorrow(id)) {
-            Ok(_) => {
-                self.refresh_rows();
-                self.refresh_triage();
-                Ok(())
-            }
-            Err(DomainError::SnoozeWaiting) => Err(localized_error(&DomainError::SnoozeWaiting)),
-            Err(error) => Err(tf(
-                "could not snooze the task: {}",
-                &[&localized_error(&error)],
-            )),
+        if self.snooze_tomorrow(id)? {
+            self.refresh_rows();
+            self.refresh_triage();
         }
+        Ok(())
     }
 
     /// `TaskListView::edit_picker`: types `text` into the open triage picker,

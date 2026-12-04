@@ -12,6 +12,8 @@
 //   choose:<sidebar id>   click a sidebar row through the shell adapter
 //   drop:<task id>:<target id>  drop a task on a sidebar row (inbox|project:<id>)
 //   management:<tab>      open the management overlay
+//   projectmenu:<item>    the list's project-menu intent for the first project
+//                          (rename, archive, section, icon)
 //   close                 close the overlay
 //   closewindow / reopen  close the main window / act as a dock click
 //   menus                 print every menu item and whether it is enabled
@@ -76,6 +78,21 @@ enum DevDriver {
             app.shell.dropTask(pieces[0], on: target)
         case "management":
             app.shell.openManagement(ManagementTab(rawValue: argument) ?? .projects)
+        case "projectmenu":
+            // The list's project-menu intent for the first project.
+            guard let project = app.core.session.managementSnapshot().projects.first?.id else {
+                AppLaunch.log("drive: no project")
+                return
+            }
+            let intent: TaskListIntent? = switch argument {
+            case "rename": .renameProject(projectID: project, name: "")
+            case "archive": .requestArchive(projectID: project)
+            case "section": .openSectionEditor(projectID: project)
+            case "icon": .changeIcon(.project(project))
+            default: nil
+            }
+            if let intent { app.core.handle(intent) } else { AppLaunch.log("drive: no project menu item \(argument)") }
+            log(app)
         case "close":
             app.core.closeOverlay()
         case "closewindow":

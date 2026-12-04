@@ -613,7 +613,8 @@ fn phases_of_a_completion_at_50k() {
             ));
         }
         // The same commit split into its parts: the store write, the list
-        // refresh, and the other screens `refresh_all_screens` rebuilds.
+        // refresh a write now does (`refresh_after_write`, list visible), and
+        // what rebuilding every screen (`refresh_all_screens`) would cost.
         for round in 0..3 {
             let id = state.shell.view_model.rows[round * 11];
             let started = Instant::now();
@@ -625,13 +626,13 @@ fn phases_of_a_completion_at_50k() {
                 .dispatch(Command::Complete(id));
             let write = ms(started);
             let started = Instant::now();
-            state.shell.refresh_rows();
-            let list = ms(started);
+            state.shell.refresh_after_write();
+            let after_write = ms(started);
             let started = Instant::now();
             state.shell.refresh_all_screens();
             let all = ms(started);
             lines.push(format!(
-                "split: write {write:.2}ms · list refresh {list:.2}ms · all screens {all:.2}ms"
+                "split: write {write:.2}ms · refresh_after_write {after_write:.2}ms · all screens {all:.2}ms"
             ));
         }
         lines

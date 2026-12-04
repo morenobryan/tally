@@ -39,6 +39,8 @@ use crate::view_model::{
 };
 
 #[cfg(test)]
+mod refresh_tests;
+#[cfg(test)]
 mod tests;
 
 /// Which screen the main window is showing.
@@ -416,7 +418,8 @@ impl Shell {
         save_theme_mode(self.appearance_path.as_deref(), mode);
     }
 
-    /// Undoes the newest journal entry and refreshes every cached screen.
+    /// Undoes the newest journal entry and refreshes the list, sidebar and
+    /// visible screen ([`refresh_after_write`](Self::refresh_after_write)).
     ///
     /// A refusal changes no row and rebuilds nothing; the error joins the
     /// entry label as a notice. Returns whether an entry was undone.
@@ -430,7 +433,7 @@ impl Shell {
         match controller.undo() {
             Ok(outcome) => {
                 self.notice = Some(crate::i18n::journal_notice("undid: {}", &outcome.label));
-                self.refresh_all_screens();
+                self.refresh_after_write();
                 true
             }
             Err(error) => {
@@ -440,7 +443,7 @@ impl Shell {
         }
     }
 
-    /// Redoes the oldest undone journal entry and refreshes every screen.
+    /// Redoes the oldest undone journal entry, refreshing as undo does.
     ///
     /// Redo is the mirror of [`undo`](Self::undo): refusals change nothing.
     pub fn redo(&mut self) -> bool {
@@ -451,7 +454,7 @@ impl Shell {
         match controller.redo() {
             Ok(outcome) => {
                 self.notice = Some(crate::i18n::journal_notice("redid: {}", &outcome.label));
-                self.refresh_all_screens();
+                self.refresh_after_write();
                 true
             }
             Err(error) => {
@@ -483,7 +486,7 @@ impl Shell {
         }
         let controller = self.controller.as_mut()?;
         let result = controller.dispatch(Command::Complete(id));
-        self.refresh_all_screens();
+        self.refresh_after_write();
         result.err().map(|error| {
             tf(
                 "could not complete the task: {}",
@@ -505,7 +508,7 @@ impl Shell {
                 let _ = controller.dispatch(Command::Complete(id));
             }
         }
-        self.refresh_all_screens();
+        self.refresh_after_write();
     }
 
     /// Ignores an auto-repeated press or an open text editor, then undoes.
@@ -584,10 +587,11 @@ impl Shell {
     }
 
     /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
-    /// overview and Waiting after undo, redo, or a drag-and-drop refile.
+    /// overview and Waiting.
     ///
-    /// All of them are refreshed because the shortcut is available from every
-    /// screen, and an undo of a plan or held change can affect any of them.
+    /// Writes use [`refresh_after_write`](Self::refresh_after_write), which
+    /// rebuilds only what is visible; this remains for callers that need
+    /// every cache current at once (tests and measurements).
     pub fn refresh_all_screens(&mut self) {
         let Some(controller) = &self.controller else {
             return;
@@ -599,6 +603,32 @@ impl Shell {
         self.focus.refresh(controller, controller.today());
         self.overview.refresh(controller, controller.today());
         self.waiting.refresh(controller, controller.today());
+    }
+
+    /// Rebuilds what a write can change on screen right now: the list rows,
+    /// the sidebar counts, and the screen the window is showing.
+    ///
+    /// Completion, drop, undo and redo call this instead of
+    /// [`refresh_all_screens`](Self::refresh_all_screens): at 50k tasks most
+    /// of a commit went into rebuilding screens nobody could see. A hidden
+    /// screen is rebuilt by its `show_*` method (and triage by
+    /// [`toggle_triage`](Self::toggle_triage)) before it appears, so every
+    /// screen still shows current data the moment it is shown.
+    pub fn refresh_after_write(&mut self) {
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        self.view_model.refresh(controller, controller.now());
+        let today = controller.today();
+        match self.mode {
+            AppMode::List => {}
+            AppMode::Day => self.day.refresh(controller),
+            AppMode::Calendar => self.calendar.refresh(controller, today),
+            AppMode::Focus => self.focus.refresh(controller, today),
+            AppMode::Overview => self.overview.refresh(controller, today),
+            AppMode::Waiting => self.waiting.refresh(controller, today),
+            AppMode::Triage => self.triage.refresh(controller),
+        }
     }
 
     /// Shows the list, rebuilding its rows.

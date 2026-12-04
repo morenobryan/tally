@@ -72,6 +72,39 @@ fn other_snooze_refusals_carry_the_generic_prefix() {
 }
 
 #[test]
+fn triage_and_the_list_share_one_snooze_with_the_same_wording() {
+    let (mut app, _dir, waiting) = triage_app(&["first"]);
+    let gone = TaskId::new();
+    let core_waiting = app.snooze_tomorrow(waiting).unwrap_err();
+    let core_gone = app.snooze_tomorrow(gone).unwrap_err();
+    assert_eq!(core_waiting, "waiting tasks keep their chase date");
+
+    assert_eq!(app.snooze_from_triage(waiting), Err(core_waiting.clone()));
+    assert_eq!(app.list_snooze(waiting), Some(core_waiting));
+    assert_eq!(app.snooze_from_triage(gone), Err(core_gone.clone()));
+    assert_eq!(app.list_snooze(gone), Some(core_gone));
+}
+
+#[test]
+fn the_shared_snooze_leaves_refreshing_to_its_caller() {
+    let (mut app, _dir, _) = triage_app(&["first", "second"]);
+    let first = app.triage.current.unwrap();
+    assert_eq!(app.snooze_tomorrow(first), Ok(true));
+    assert_eq!(app.triage.current, Some(first), "the queue is not rebuilt");
+    let task = app.controller.as_ref().unwrap().get(first).unwrap();
+    assert!(task.snooze_until.is_some(), "but the task is snoozed");
+
+    app.controller = None;
+    assert_eq!(
+        app.snooze_tomorrow(first),
+        Ok(false),
+        "closed vault: nothing"
+    );
+    assert_eq!(app.snooze_from_triage(first), Ok(()));
+    assert_eq!(app.list_snooze(first), None);
+}
+
+#[test]
 fn the_n_key_snoozes_through_the_shell() {
     let (mut app, _dir, _) = triage_app(&["first", "second"]);
     let step = app.apply_triage(TriageKey::Snooze);

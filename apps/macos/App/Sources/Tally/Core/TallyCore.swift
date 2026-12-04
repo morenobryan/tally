@@ -42,8 +42,8 @@ import TallyUI
 enum AppOverlay: Equatable {
     /// The details modal for one task.
     case details(taskID: String)
-    /// The management panel, opened on a tab.
-    case management(ManagementTab)
+    /// The management panel, opened on a tab or a project-menu entry.
+    case management(ManagementEntry)
 }
 
 @MainActor
@@ -58,10 +58,6 @@ final class TallyCore {
     private(set) var revision: UInt64 = 0
     /// The modal covering the window, if any.
     private(set) var overlay: AppOverlay?
-    /// The list's project-menu request that opened the management panel
-    /// (rename, change icon, add section, archive), for the Management
-    /// integration to act on. Read it with `takeManagementRequest()`.
-    private(set) var managementRequest: TaskListIntent?
     /// Text editors screens reported open (`setTextEditor`).
     private(set) var textEditors: Set<String> = []
     /// The list screen's model, once the List integration registered it.
@@ -152,17 +148,18 @@ final class TallyCore {
             ShellRegistry.shared.active?.toggleShortcuts()
         case .dataChanged:
             dataChanged()
-        case .openSectionEditor, .requestArchive, .renameProject, .changeIcon:
-            // The management panel owns these flows (GPUI `edit_management`).
-            managementRequest = intent
-            openManagement(.projects)
+        // The management panel owns these flows (GPUI `edit_management`):
+        // each opens straight on its entry.
+        case let .openSectionEditor(projectID):
+            openManagement(entry: .section(project: projectID))
+        case let .requestArchive(projectID):
+            openManagement(entry: .archive(project: projectID))
+        case let .renameProject(projectID, _):
+            // Rust looks the name up by id (`open_project_rename`).
+            openManagement(entry: .rename(project: projectID))
+        case let .changeIcon(target):
+            openManagement(entry: .icon(ManagementIconTarget(target)))
         }
-    }
-
-    /// Hands the pending project-menu request to the Management integration once.
-    func takeManagementRequest() -> TaskListIntent? {
-        defer { managementRequest = nil }
-        return managementRequest
     }
 
     /// Opens the details modal over the window. Does nothing when the task
@@ -175,14 +172,19 @@ final class TallyCore {
         overlay = .details(taskID: taskID)
     }
 
-    /// Opens the management panel on `tab` ("+ Project", "+ Folder", "People",
-    /// the project menu).
+    /// Opens the management panel on `tab` ("+ Project", "+ Folder", "People").
     func openManagement(_ tab: ManagementTab) {
+        openManagement(entry: .tab(tab))
+    }
+
+    /// Opens the management panel on `entry`: a tab, or a project-menu flow
+    /// (add section, rename, archive confirmation, icon picker).
+    func openManagement(entry: ManagementEntry) {
         clearNotice()
-        overlayView = ManagementIntegration.makeOverlay(core: self, tab: tab, onClose: { [weak self] in
+        overlayView = ManagementIntegration.makeOverlay(core: self, entry: entry, onClose: { [weak self] in
             self?.closeOverlay()
         })
-        overlay = .management(tab)
+        overlay = .management(entry)
         refreshShell()
     }
 
@@ -380,6 +382,15 @@ extension BridgeAppMode {
         case .overview: self = .overview
         case .waiting: self = .waiting
         case .triage: self = .triage
+        }
+    }
+}
+
+extension ManagementIconTarget {
+    init(_ target: TaskList.IconTarget) {
+        switch target {
+        case let .project(id): self = .project(id)
+        case let .section(id): self = .section(id)
         }
     }
 }
