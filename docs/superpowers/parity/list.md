@@ -126,3 +126,34 @@ autopilot. **Caveat:** the machine ran several parallel agents' release builds
 - Sidebar, sidebar resize, drag strip, window chrome, menus, shortcuts sheet, undo/redo actions: **Shell**.
 - Details modal: **Details**. Management panel, icon picker, archive confirm, rename, add section: **Management**.
 - Triage, Day, Calendar, Focus, Overview and Waiting keys in `on_key_down`: their screens.
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] Launch: the list has the keyboard with no click; ↓ moves at once.
+- [x] `n` puts the caret in the composer and ⌘K in search (the spike bug stays
+  fixed); esc in either returns the keyboard to the list.
+- [x] Double-click and the row menu's "Open details…" open the modal.
+- [x] Completion, capture, drop (x) and delegation update the sidebar counts.
+- [x] Drop onto a project / Inbox through the sidebar's drop path
+  (`dropTask`): Home 53 → 54; Inbox from a project posts "Removed from Home;
+  still open under All". An inbox task dropped on a project stays in Inbox
+  (AssignProject only, as in GPUI).
+- [ ] A real drag: synthetic mouse events posted to the process do not start
+  an AppKit drag session (it follows the real pointer), so the drag itself
+  still needs a person.
+- [x] Fixed: Tab in the composer switched to Triage (GPUI's composer kept
+  it). A local key monitor keeps Tab in the composer while it has the caret.
+- [x] Fixed: after the details or management modal closed, the list had no
+  first responder and ↓ did nothing until a click.
+- [x] Fixed: rows were invisible to VoiceOver (layer-drawn cells): now
+  buttons labelled "title, priority, meta" with Complete and Open details…
+  actions. The WIP stepper labels are now in the PT_BR catalog.
+- [x] 50k rows (debug Swift, release Rust, load 1.4–3.5): held ↓ 200 presses
+  p50 0.5 ms, p95 2.1–2.5 ms, max 12–16 ms main thread per key.
+  `finishCompletion` 219–234 ms plus 28–31 ms to apply the snapshot; search
+  `setQuery` 17–50 ms per keystroke; sidebar switch 52–75 ms.

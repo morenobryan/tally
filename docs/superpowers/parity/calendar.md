@@ -91,3 +91,12 @@ the Rust tests remain the authority for the real counts.
       longer formats them in the real app (mock and gallery still do).
 - [x] PT-BR plural rule for "{} block(s)" and "{} open": the screen uses `LN`,
       which the app backs with Rust `tn` (0 is singular in pt-BR).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+- [x] ⌘3 opens it with the notice cleared; esc returns to the list.
+- [x] esc returns to the list; ⌘2–⌘6 clear the notice and ⌘1 keeps it (shell rule).

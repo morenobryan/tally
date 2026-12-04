@@ -177,3 +177,15 @@ registered or posted ⌥Space.
       p95 35.1 ms, max 37.7 ms (n=30, 1-min load 5.5–5.7); event→commit p50 3.2 ms;
       focused at commit 30/30. First open after launch (cold, prewarmed): 21–42 ms over
       six launches at load 6–20.
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] ⇧⌘N (menu Capture…) opens the panel; a blank ↵ keeps it open and files
+  nothing; esc closes it; "tea" + ↵ files it, All 300 → 301 and Inbox count
+  follows; ⌘Z in the list then undoes it ("undid: capture task").
+- [ ] Not driven: a real global hotkey press (TALLY_DEV_HOTKEY=none in these runs).

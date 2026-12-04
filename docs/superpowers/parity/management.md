@@ -157,3 +157,30 @@ All fixed in `ManagementViewModel` with tests; the mock follows.
 - [x] `close()` clears `renaming_project` (`close_drops_a_pending_project_rename`).
 - [x] `open_projects()` clears both renames, the folder delete confirmation and both choosers (`opening_projects_drops_pending_renames_and_choosers`); `open_folders()` / `open_sections()` also drop a project rename (`every_tab_switch_drops_a_pending_project_rename`), so ↵ on a fresh tab only creates.
 - [x] `set_input` (the native field's edit) clears the error (`set_input_replaces_the_text_and_clears_the_error`).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] Sidebar + Folder: typing a name and ↵ creates the folder; it shows in
+  the sidebar at once and clicking it collapses / expands it.
+- [x] Undo stays off while the panel is open (⌘Z left the journal alone).
+- [x] Fixed: closing the panel over the list or any screen now gives that
+  screen the keyboard back.
+- [ ] **FAILS end to end, not fixed here (Fixes agent's area):** the project
+  menu's Rename…, Change icon…, Add section… and Archive… (sidebar and list
+  header, and the header's + and archive buttons) all open the plain Projects
+  tab. `TallyCore.handle` stores the request in `managementRequest` and opens
+  `.projects`, but nothing calls `takeManagementRequest()`, so
+  `ManagementIntegration` never gets `.rename/.icon/.section/.archive`. The
+  snapshot after each showed no renaming project, no section target, no icon
+  picker and no confirmation. The colour submenu works (no panel involved).
+- [x] VoiceOver labels added: entity icon buttons ("Choose an icon"), folder
+  ↑ / ↓ / ✕ ("Move up", "Move down", "Delete"), icon-row actions, icon cells
+  and colour swatches (with selected state).
+- [ ] Keyboard reachability: row actions (icon button, folder chooser, ↑ ↓ ✕,
+  tabs) are plain buttons reachable by Tab only with Full Keyboard Access on;
+  the panel's own keys cover create/rename/archive/close. Same as GPUI.

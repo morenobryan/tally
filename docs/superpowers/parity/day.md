@@ -94,3 +94,14 @@ that shape.
 
 - [~] Rows (block items, unplanned, held, preview) are drag sources carrying the shared `TaskList.DraggedTask` (`UTType.tallyTask`, swift test); the drop targets live in the sidebar, which is not wired in the dev-screen root yet, so a drop was not observed.
 - GPUI has no click handlers on the Day screen; none added.
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+- [x] After completing a Today task in the list, Day's "Not planned" count went 265 → 264 and the sidebar counts followed.
+- [x] Undo and redo from Day (⌘Z / ⇧⌘Z) reverse a list completion; the notice reads "undid: complete task".
+- [x] Fixed: after the management panel closed over Day, Day's keys (esc included) were dead until a click; it now takes the keyboard back.
+- [x] esc returns to the list; ⌘2–⌘6 clear the notice and ⌘1 keeps it (shell rule).

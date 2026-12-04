@@ -25,6 +25,18 @@
 //                          posted to this process only
 //   rclick:<x>,<y>        right click there
 //   drag:<x>,<y>:<x>,<y>  mouse down, a few drags, mouse up (this process only)
+//   cgkey:<key>[:mods]    a key as a CGEvent posted to this process: it goes
+//                          through the event queue, so local key monitors
+//                          (details, management, menus) see it; `key` does not
+//   cgtype:<text>         type text the same way
+//   ctxmenu:<x>,<y>[:<item>]  build the AppKit context menu at a point, print
+//                          it, perform an item (SwiftUI context menus: no)
+//   openmenu[:<item>]     print / perform an item of a tracked context menu
+//   project:<rename|icon|section|archive|colour=<hex|none>>:<label>
+//                          what the project menu's items send
+//   sidebar / mgmt        print the sidebar rows / the management state
+//   ax:<class fragment>   print what VoiceOver sees for those AppKit views
+//   choose: and drop: also take sidebar labels; drop: takes first|selected
 //   details:first|<id>    open the details modal for the first row or a task
 //   quit                  NSApp.terminate (close-for-quit runs)
 // Key names: tab, return, escape, space, delete, up, down, left, right,
