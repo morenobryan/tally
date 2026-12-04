@@ -31,3 +31,28 @@ integration agents (wave 3) work through this list.
 - Shared task drag payload + sidebar drop side (also Day, List).
 - Unify `CalendarBlockKind`/`CalendarFlexibility` with Day's equivalents.
 - Titles: swap `focusTitle(_:size:)` for the shared markdown view.
+
+## tally-shell (merged 86695b2): rules the Swift app must follow
+- `Shell` is `!Send` (Rc inside): run it on one worker thread (as tally-ffi does).
+- Startup: `Shell::load(started)` (real vault + Keychain + appearance file);
+  tests and dev use `Shell::load_from(path, keys, appearance, started)`.
+  Show `StartupError { message, recovery, diagnostic }` on failure.
+- Quit: `close_for_quit()`; hold the returned `VaultLock` until exit.
+- Repaint: the shell never repaints; re-read snapshots after every mutating call.
+- Wakes: `check_wakes()` when the window first opens, whenever it becomes
+  active, then after each returned `delay`; repaint when `changed`.
+- Notices: before Show Day/Calendar/Focus/Overview/Waiting (menu or ⌘2–⌘6)
+  call `clear_notice()` then `show_*()`; ⌘1 does not clear. Named screens paint
+  `named_screen_notice()`; Day's banner is `day.notice`.
+- Undo/Redo: `undo_shortcut`/`redo_shortcut(repeat)`; the window adds its own
+  text-focus gate (search, composer, details, management fields, non-empty
+  capture draft). Enable menu items only when `can_undo`/`can_redo` and no
+  editor is focused.
+- Completion: `begin_completion(id)` → animate 460 ms (Reduce Motion: commit
+  now) → `finish_completion(id)`; show a returned error as the list notice.
+- Capture: composer → `capture_from_composer(text)`; global panel →
+  `capture(text, None)`.
+- Backup (⌘⇧B): `back_up_vault(None, isRepeat)`; notice has one prefix.
+- Mode switches: every `show_*` except `show_list` closes management and the
+  delegate picker; Escape in Calendar/Focus/Overview/Waiting returns to the
+  list via `handle_*`.
