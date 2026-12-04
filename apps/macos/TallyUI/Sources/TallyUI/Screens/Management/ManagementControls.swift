@@ -92,6 +92,8 @@ struct ManagementPrimaryButtonStyle: ButtonStyle {
 /// `row_action`: a small muted text action (↑, ↓, ✕, + Section).
 struct ManagementRowAction: View {
     let label: String
+    /// What VoiceOver reads when the label is a symbol (↑, ↓, ✕).
+    var accessibility: String?
     let action: () -> Void
     @State private var hovering = false
 
@@ -107,6 +109,7 @@ struct ManagementRowAction: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .accessibilityLabel(accessibility ?? label)
     }
 }
 
@@ -129,6 +132,7 @@ struct ManagementIconRowAction: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -157,6 +161,7 @@ struct ManagementEntityIconButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(L("Choose an icon"))
+        .accessibilityLabel(L("Choose an icon"))
     }
 }
 

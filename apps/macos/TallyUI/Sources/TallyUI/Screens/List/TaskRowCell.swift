@@ -325,6 +325,37 @@ final class TaskRowCell: NSView, NSDraggingSource {
         mouseDownPoint = nil
     }
 
+    // MARK: Accessibility
+    // AppKit: the row draws with layers, so VoiceOver needs it described: the
+    // title and meta as its label, and the circle and double-click as actions.
+
+    override func isAccessibilityElement() -> Bool { model != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        guard let row = model?.row else { return nil }
+        let meta = row.displayMeta
+        return meta.isEmpty ? "\(row.title), \(row.priority)" : "\(row.title), \(row.priority), \(meta)"
+    }
+    override func isAccessibilitySelected() -> Bool { model?.selected ?? false }
+    override func accessibilityPerformPress() -> Bool {
+        guard let id = model?.row.id else { return false }
+        actions.select(id)
+        return true
+    }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard let id = model?.row.id else { return nil }
+        return [
+            NSAccessibilityCustomAction(name: L("Complete")) { [weak self] in
+                self?.actions.complete(id)
+                return true
+            },
+            NSAccessibilityCustomAction(name: L("Open details…")) { [weak self] in
+                self?.actions.openDetails(id)
+                return true
+            },
+        ]
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let id = model?.row.id else { return nil }
         return actions.menu(id)

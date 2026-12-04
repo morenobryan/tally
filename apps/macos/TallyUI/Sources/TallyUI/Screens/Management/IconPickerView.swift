@@ -109,6 +109,8 @@ private struct IconCell: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(icon.name)
+        .accessibilityLabel(icon.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -245,6 +247,8 @@ public struct ManagementProjectColourRow: View {
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
             .help(hex)
+            .accessibilityLabel(hex)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 

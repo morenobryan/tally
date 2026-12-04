@@ -37,12 +37,24 @@ import TallyUI
 @MainActor
 enum DevDriver {
     private static var started = false
+    /// The context menu whose tracking loop is running, if any.
+    private static var trackedMenu: NSMenu?
 
     static func startIfRequested(_ app: RunningApp) {
         guard !started else { return }
         started = true
         guard let script = ProcessInfo.processInfo.environment["TALLY_DEV_DRIVE"] else { return }
         let steps = script.split(separator: ";").map { String($0) }
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                if let menu = note.object as? NSMenu, menu !== NSApp.mainMenu { trackedMenu = menu }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                if (note.object as? NSMenu) === trackedMenu { trackedMenu = nil }
+            }
+        }
         // The driver needs the menus live: make this app and its window key.
         NSApp.activate(ignoringOtherApps: true)
         AppLaunch.mainWindow()?.makeKeyAndOrderFront(nil)
@@ -56,8 +68,11 @@ enum DevDriver {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
             MainActor.assumeIsolated {
-                perform(step, app: app)
+                // Schedule the next step first: a right click runs the context
+                // menu's tracking loop inside `perform`, and later steps
+                // (cgkey) must still reach it.
                 run(steps.dropFirst(), app: app)
+                perform(step, app: app)
             }
         }
     }
@@ -79,12 +94,48 @@ enum DevDriver {
         case "capture":
             app.capture.requestLocal()
         case "choose":
-            let kind: SidebarKind? = app.core.shell.sidebar.first { $0.id == argument }.map { SidebarKind($0.kind) }
+            // A sidebar id ("inbox", "project:<id>") or a row's label.
+            let kind: SidebarKind? = app.core.shell.sidebar.first {
+                $0.id == argument || $0.label.lowercased() == argument.lowercased()
+            }.map { SidebarKind($0.kind) }
             if let kind { app.shell.chooseSidebar(kind) } else { AppLaunch.log("drive: no sidebar row \(argument)") }
+        case "sidebar":
+            let rows: [String] = app.core.shell.sidebar.map { item in
+                let count = String(item.count)
+                let collapsed: String = item.collapsed ? "(collapsed)" : ""
+                return "\(item.label)=\(count)\(collapsed)@\(item.id)"
+            }
+            AppLaunch.log("drive: sidebar " + rows.joined(separator: " | "))
+        case "openmenu":
+            // The context menu a right click opened (its tracking loop is
+            // running): print it, and perform the named item.
+            guard let menu = trackedMenu else {
+                AppLaunch.log("drive: no open menu")
+                return
+            }
+            AppLaunch.log("drive: open menu: " + describe(menu))
+            if !argument.isEmpty {
+                let found = performMenu(argument, in: menu)
+                if !found { AppLaunch.log("drive: no item \(argument)") }
+            }
+            menu.cancelTracking()
         case "drop":
+            // drop:<task id|first|selected>:<inbox|project:<id>|project label>
             let pieces = argument.split(separator: ":", maxSplits: 1).map(String.init)
-            let target: DropTarget = pieces[1] == "inbox" ? .inbox : .project(String(pieces[1].dropFirst("project:".count)))
-            app.shell.dropTask(pieces[0], on: target)
+            let task: String? = switch pieces[0] {
+            case "first": app.core.listModel?.rows.first?.id
+            case "selected": app.core.listModel?.selected
+            default: pieces[0]
+            }
+            let byLabel = app.core.shell.sidebar.first { $0.label.lowercased() == pieces[1].lowercased() }
+            let target: DropTarget = if pieces[1] == "inbox" {
+                .inbox
+            } else if let byLabel, case let .project(id) = byLabel.kind {
+                .project(id)
+            } else {
+                .project(String(pieces[1].dropFirst("project:".count)))
+            }
+            if let task { app.shell.dropTask(task, on: target) }
         case "management":
             app.shell.openManagement(ManagementTab(rawValue: argument) ?? .projects)
         case "close":
@@ -152,6 +203,50 @@ enum DevDriver {
         case "cgtype":
             for character in argument { postKey(String(character), modifiers: "", text: String(character)) }
             log(app)
+        case "project":
+            // project:<rename|icon|section|archive|colour=<hex|none>>:<label>:
+            // what the project menu's items send (SwiftUI context menus
+            // cannot be opened by synthetic events).
+            let pieces = argument.split(separator: ":", maxSplits: 1).map(String.init)
+            guard pieces.count == 2, let model = app.core.listModel,
+                  let item = app.core.shell.sidebar.first(where: { $0.label.lowercased() == pieces[1].lowercased() }),
+                  case let .project(id) = item.kind else {
+                AppLaunch.log("drive: no project \(argument)")
+                return
+            }
+            switch pieces[0] {
+            case "rename": model.send(.renameProject(projectID: id, name: item.label))
+            case "icon": model.send(.changeIcon(.project(id)))
+            case "section": model.send(.openSectionEditor(projectID: id))
+            case "archive": model.send(.requestArchive(projectID: id))
+            case let colour where colour.hasPrefix("colour="):
+                let hex = String(colour.dropFirst("colour=".count))
+                model.setProjectColor(id, color: hex == "none" ? nil : hex)
+            default: AppLaunch.log("drive: unknown project action \(pieces[0])")
+            }
+            logManagement(app)
+        case "mgmt":
+            logManagement(app)
+        case "ax":
+            // ax:<class name fragment>: AppKit views of that class that
+            // VoiceOver sees, with their labels and actions (first five).
+            var found: [String] = []
+            func walk(_ view: NSView) {
+                if found.count >= 5 { return }
+                if String(describing: type(of: view)).contains(argument), view.isAccessibilityElement() {
+                    let actions = (view.accessibilityCustomActions() ?? []).map(\.name).joined(separator: "/")
+                    found.append("\(view.accessibilityRole()?.rawValue ?? "-") \"\(view.accessibilityLabel() ?? "-")\" [\(actions)]")
+                }
+                view.subviews.forEach(walk)
+            }
+            if let content = AppLaunch.mainWindow()?.contentView { walk(content) }
+            AppLaunch.log("drive: ax \(argument): " + found.joined(separator: " | "))
+        case "ctxmenu":
+            // ctxmenu:<x>,<y>[:<item title>]: builds the context menu the view
+            // at that point would show (without its tracking loop), prints its
+            // items, and performs the named one.
+            let pieces = argument.split(separator: ":", maxSplits: 1).map(String.init)
+            contextMenu(at: pieces[0], perform: pieces.count > 1 ? pieces[1] : nil)
         case "details":
             let id = argument == "first" ? app.core.listModel?.rows.first?.id : argument
             if let id { app.core.openDetails(taskID: id) }
@@ -279,6 +374,55 @@ enum DevDriver {
         let frame = window.frame
         let yFromBottom = frame.maxY - numbers[1]
         return CGPoint(x: frame.minX + numbers[0], y: screen.frame.maxY - yFromBottom)
+    }
+
+    private static func logManagement(_ app: RunningApp) {
+        let m = app.core.session.managementSnapshot()
+        AppLaunch.log("drive: management mode=\(m.mode) input=\(m.input) error=\(m.error ?? "-") "
+            + "confirm=\(String(describing: m.confirm)) renamingProject=\(m.renamingProject ?? "-") "
+            + "sectionTarget=\(m.sectionTarget ?? "-") iconPicker=\(m.iconPicker != nil) "
+            + "overlay=\(String(describing: app.core.overlay))")
+    }
+
+    /// "Title ✓ [Sub, Items]" per item.
+    private static func describe(_ menu: NSMenu) -> String {
+        let items: [String] = menu.items.map { item in
+            let title: String = item.title.isEmpty ? (item.attributedTitle?.string ?? "—") : item.title
+            let check: String = item.state == .on ? " ✓" : ""
+            let sub: String = item.submenu.map { " [" + describe($0) + "]" } ?? ""
+            return title + check + sub
+        }
+        return items.joined(separator: " | ")
+    }
+
+    private static func contextMenu(at text: String, perform title: String?) {
+        let numbers = text.split(separator: ",").compactMap { Double($0) }
+        guard numbers.count == 2, let window = AppLaunch.mainWindow(), let content = window.contentView else { return }
+        let inWindow = NSPoint(x: numbers[0], y: window.frame.height - numbers[1])
+        guard let event = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ) else { return }
+        // hitTest takes the point in the receiver's superview: window coordinates here.
+        var view = content.hitTest(inWindow)
+        var menu: NSMenu?
+        while let current = view, menu == nil {
+            menu = current.menu(for: event)
+            view = current.superview
+        }
+        guard let menu else {
+            AppLaunch.log("drive: no context menu at \(text)")
+            return
+        }
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        AppLaunch.log("drive: context menu: " + menu.items.map { item in
+            let title = item.title.isEmpty ? (item.attributedTitle?.string ?? "—") : item.title
+            let sub = item.submenu.map { " [" + $0.items.map(\.title).joined(separator: ", ") + "]" } ?? ""
+            return title + (item.state == .on ? " ✓" : "") + sub
+        }.joined(separator: " | "))
+        guard let title else { return }
+        if !performMenu(title, in: menu) { AppLaunch.log("drive: no item \(title)") }
     }
 
     private static func shot(_ path: String) {

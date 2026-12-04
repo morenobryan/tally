@@ -28,6 +28,7 @@
 // `toggleShortcuts`, `openSectionEditor`, `requestArchive`, `renameProject`
 // and `changeIcon`.
 
+import AppKit
 import SwiftUI
 import TallyFFI
 import TallyUI
@@ -70,9 +71,10 @@ private struct ListScreenHost: View {
     let core: TallyCore
     let model: TaskListScreenModel
 
-    private static let devScheme: ColorScheme? = switch ProcessInfo.processInfo.environment["TALLY_DEV_APPEARANCE"] {
-    case "light": .light
-    case "dark": .dark
+    /// TALLY_DEV_APPEARANCE=light|dark, for development screenshots.
+    private static let devAppearance: NSAppearance? = switch ProcessInfo.processInfo.environment["TALLY_DEV_APPEARANCE"] {
+    case "light": NSAppearance(named: .aqua)
+    case "dark": NSAppearance(named: .darkAqua)
     default: nil
     }
 
@@ -80,6 +82,11 @@ private struct ListScreenHost: View {
         TaskListScreen(model: model)
             // Development autopilot (TALLY_LIST_KEYS); inert otherwise.
             .onAppear {
+                // Development screenshots only. Not `preferredColorScheme`:
+                // even with nil it took the window's appearance from the
+                // shell, so a saved Light or Dark choice was lost at launch.
+                // AppKit: the app-wide appearance leaves the window's own alone.
+                if let appearance = Self.devAppearance { NSApplication.shared.appearance = appearance }
                 ListDevPilot.start(model: model, projectID: { [core] in
                     core.shell.sidebar.lazy.compactMap { item -> String? in
                         if case let .project(id) = item.kind { return id }
@@ -87,9 +94,6 @@ private struct ListScreenHost: View {
                     }.first ?? ""
                 })
             }
-            // Development screenshots: TALLY_DEV_APPEARANCE=light|dark. The
-            // root applies the real theme preference.
-            .preferredColorScheme(Self.devScheme)
             .onChange(of: core.revision) { _, _ in
                 model.reload()
                 if model.appNotice != core.shell.notice { model.appNotice = core.shell.notice }

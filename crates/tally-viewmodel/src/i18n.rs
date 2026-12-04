@@ -375,7 +375,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Keyboard Shortcuts", "Atalhos de teclado"),
     ("Light", "Claro"),
     ("List", "Lista"),
+    ("Lower the WIP cap", "Diminuir o limite de WIP"),
     ("Missing task", "Tarefa não encontrada"),
+    ("Move down", "Mover para baixo"),
     (
         "Move the file aside and relaunch Tally to create a new vault.",
         "Mova o arquivo para outro lugar e abra o Tally de novo para criar um cofre novo.",
@@ -384,10 +386,12 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
         "Mova o arquivo em texto simples para outro lugar e restaure o cofre criptografado e a chave correspondente a partir de um backup, ou abra o Tally de novo para criar um cofre novo.",
     ),
+    ("Move up", "Mover para cima"),
     ("New folder name", "Nome da nova pasta"),
     ("New person name", "Nome da nova pessoa"),
     ("New project name", "Nome do novo projeto"),
     ("New task…", "Nova tarefa…"),
+    ("Next month", "Próximo mês"),
     ("Next priorities", "Próximas prioridades"),
     (
         "No active project matches.",
@@ -451,6 +455,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Press ⌥Space anywhere, or type a task below.",
         "Pressione ⌥Space em qualquer lugar ou digite uma tarefa abaixo.",
     ),
+    ("Previous month", "Mês anterior"),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
     ("Project name", "Nome do projeto"),
@@ -461,6 +466,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
         "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
     ),
+    ("Raise the WIP cap", "Aumentar o limite de WIP"),
     ("Reactive", "Reativo"),
     ("Redo", "Refazer"),
     (
@@ -1345,6 +1351,25 @@ mod tests {
         // Used only by the SwiftUI menu (TallyUI ShellCommands) until the
         // catalog test scans Swift sources.
         assert_eq!(t_in(Lang::PtBr, "Show Triage"), "Mostrar triagem");
+    }
+
+    #[test]
+    fn swift_accessibility_labels_are_translated() {
+        // VoiceOver labels for SwiftUI icon-only controls (WIP stepper,
+        // folder row arrows, the details calendar), used only in Swift until
+        // the catalog test scans Swift sources.
+        assert_eq!(
+            t_in(Lang::PtBr, "Lower the WIP cap"),
+            "Diminuir o limite de WIP"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, "Raise the WIP cap"),
+            "Aumentar o limite de WIP"
+        );
+        assert_eq!(t_in(Lang::PtBr, "Move up"), "Mover para cima");
+        assert_eq!(t_in(Lang::PtBr, "Move down"), "Mover para baixo");
+        assert_eq!(t_in(Lang::PtBr, "Previous month"), "Mês anterior");
+        assert_eq!(t_in(Lang::PtBr, "Next month"), "Próximo mês");
     }
 
     #[test]

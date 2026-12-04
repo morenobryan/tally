@@ -192,9 +192,13 @@ public struct ManagementModal: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { model.perform { $0.startRename(folder: folder.id) } }
-            ManagementRowAction(label: "↑") { model.perform { $0.moveFolder(folder.id, position: max(position - 1, 0)) } }
-            ManagementRowAction(label: "↓") { model.perform { $0.moveFolder(folder.id, position: position + 1) } }
-            ManagementRowAction(label: "✕") { model.perform { $0.requestFolderDelete(folder.id) } }
+            ManagementRowAction(label: "↑", accessibility: L("Move up")) {
+                model.perform { $0.moveFolder(folder.id, position: max(position - 1, 0)) }
+            }
+            ManagementRowAction(label: "↓", accessibility: L("Move down")) {
+                model.perform { $0.moveFolder(folder.id, position: position + 1) }
+            }
+            ManagementRowAction(label: "✕", accessibility: L("Delete")) { model.perform { $0.requestFolderDelete(folder.id) } }
         }
     }
 

@@ -344,7 +344,10 @@ mod tests {
         let task = wake_task(now, 60).unwrap();
         assert_eq!(task.title, "wake check");
         assert_eq!(task.state, State::Inbox);
-        assert_eq!(task.snooze_until, Some(now.checked_add(SignedDuration::from_secs(60)).unwrap()));
+        assert_eq!(
+            task.snooze_until,
+            Some(now.checked_add(SignedDuration::from_secs(60)).unwrap())
+        );
     }
 
     #[test]
