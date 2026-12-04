@@ -1,0 +1,380 @@
+// Day screen: key routing (`day_key_for`), the screen model, and the mock's
+// fidelity to the DayViewModel tests in tally-viewmodel/src/view_model.rs.
+
+import SwiftUI
+import XCTest
+@testable import TallyUI
+
+@MainActor
+final class DayKeyRoutingTests: XCTestCase {
+    func testNormalModeMapMatchesDayKeyFor() {
+        let expected: [String: DayKey] = [
+            "a": .acceptAll, "enter": .acceptBlock, "j": .nextTask, "k": .prevTask,
+            "down": .nextBlock, "]": .nextBlock, "up": .prevBlock, "[": .prevBlock,
+            "t": .cycleKind, "u": .unplanTask, "c": .toggleFlexibility, "h": .holdSelected,
+            "n": .newBlock, "d": .deleteBlock, "escape": .escape,
+        ]
+        for (key, dayKey) in expected {
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: false, key: key), dayKey, key)
+        }
+        XCTAssertNil(DayKeyRouting.dayKey(heldFocused: false, key: "f"))
+        XCTAssertNil(DayKeyRouting.dayKey(heldFocused: false, key: "s"))
+    }
+
+    func testHeldModeNeverOffersDAsDeferOrKindKeys() {
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "f"), .resolveDefer)
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "s"), .resolveSwap)
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "x"), .resolveDismiss)
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "j"), .nextHeld)
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "up"), .prevHeld)
+        XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: true, key: "h"), .holdSelected)
+        for key in ["d", "t", "u", "c", "a", "n", "enter"] {
+            XCTAssertNil(DayKeyRouting.dayKey(heldFocused: true, key: key), key)
+        }
+    }
+
+    func testRepeatsOnlyForNavigationAndModifiersPass() {
+        XCTAssertEqual(DayKeyRouting.route(key: .downArrow, characters: "", modifiers: [], isRepeat: true, heldFocused: false),
+                       .run(.nextBlock))
+        XCTAssertEqual(DayKeyRouting.route(key: KeyEquivalent("a"), characters: "a", modifiers: [], isRepeat: true, heldFocused: false),
+                       .swallow)
+        XCTAssertEqual(DayKeyRouting.route(key: KeyEquivalent("1"), characters: "1", modifiers: .command, isRepeat: false, heldFocused: false),
+                       .pass)
+        XCTAssertEqual(DayKeyRouting.route(key: .return, characters: "\r", modifiers: [], isRepeat: false, heldFocused: false),
+                       .run(.acceptBlock))
+        XCTAssertEqual(DayKeyRouting.route(key: KeyEquivalent("z"), characters: "z", modifiers: [], isRepeat: false, heldFocused: false),
+                       .pass)
+    }
+}
+
+@MainActor
+final class DayMockTests: XCTestCase {
+    typealias T = MockDayBackend.Task
+    let today = "2026-12-04" // Friday
+
+    private func backend(tasks: [T] = [], held: [MockDayBackend.Held] = []) -> MockDayBackend {
+        let backend = MockDayBackend(today: today, nowMin: 600, tasks: tasks, held: held)
+        XCTAssertEqual(backend.open(date: today), .success(true))
+        return backend
+    }
+
+    func testOpeningMaterialisesTheWeekdayTemplateOnceAndFollowsToday() {
+        let backend = backend()
+        let day = backend.snapshot
+        XCTAssertTrue(day.followsToday)
+        XCTAssertEqual(day.timeline.blocks.map(\.label), [
+            "09:00–11:00 · Deep · Committed", "11:00–12:00 · Reactive · Flexible",
+            "13:00–15:00 · Deep · Committed", "15:00–17:00 · Admin · Flexible",
+        ])
+        XCTAssertEqual(day.selectedBlock, day.timeline.blocks.first?.id)
+        XCTAssertEqual(backend.open(date: today), .success(false))
+        XCTAssertEqual(backend.snapshot.timeline.blocks.count, 4)
+    }
+
+    func testOtherDatesPinWeekendsAreEmptyAndPastDatesNeverMaterialise() {
+        let backend = backend()
+        XCTAssertEqual(backend.open(date: "2026-12-05"), .success(true))
+        XCTAssertFalse(backend.snapshot.followsToday)
+        XCTAssertTrue(backend.snapshot.timeline.blocks.isEmpty)
+        XCTAssertEqual(backend.open(date: "2026-12-03"), .success(false))
+        XCTAssertTrue(backend.snapshot.timeline.blocks.isEmpty)
+    }
+
+    func testTemplateFailureReportsTheNotice() {
+        let backend = MockDayBackend(today: today)
+        backend.failTemplate = "disk full"
+        XCTAssertEqual(backend.open(date: today),
+                       .failure(BackendError(message: "could not create 2026-12-04's template blocks: disk full")))
+    }
+
+    func testAcceptAllMovesEveryProposedTaskIntoItsBlock() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 60),
+                                      T(id: "b", title: "B", kind: .reactive, estimate: 15)])
+        let first = backend.snapshot.timeline.blocks[0]
+        XCTAssertEqual(first.items.map(\.proposed), [true])
+        XCTAssertEqual(backend.handle(.acceptAll), .changed)
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].items.map(\.proposed), [false])
+        XCTAssertEqual(backend.snapshot.timeline.blocks[1].items.map(\.taskId), ["b"])
+        XCTAssertEqual(backend.snapshot.selectedBlock, first.id, "selection survives the refresh")
+    }
+
+    func testAcceptBlockPlansOnlyTheSelectedBlock() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 60),
+                                      T(id: "b", title: "B", kind: .reactive, estimate: 15)])
+        backend.handle(.nextBlock)
+        XCTAssertEqual(backend.handle(.acceptBlock), .changed)
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].items.map(\.proposed), [true])
+        XCTAssertEqual(backend.snapshot.timeline.blocks[1].items.map(\.proposed), [false])
+    }
+
+    func testNewBlockTakesTheFirstFreeHourAndSelectsIt() {
+        let backend = backend()
+        XCTAssertEqual(backend.handle(.newBlock), .changed)
+        let day = backend.snapshot
+        let created = day.timeline.blocks.first { $0.id == day.selectedBlock }
+        XCTAssertEqual(created?.label, "07:00–08:00 · Admin · Flexible")
+        backend.handle(.newBlock)
+        XCTAssertEqual(backend.snapshot.timeline.blocks.first { $0.id == backend.snapshot.selectedBlock }?.startMin, 480)
+    }
+
+    func testNewBlockReportsWhenNoHourIsFree() {
+        let backend = MockDayBackend(today: today, blocks: [
+            MockDayBackend.Block(id: "all", date: today, start: 420, end: 1260, kind: .deep, flexibility: .flexible),
+        ])
+        backend.open(date: today)
+        XCTAssertNil(backend.handle(.newBlock))
+        XCTAssertEqual(backend.snapshot.notice, "no free 60-minute slot left today")
+    }
+
+    func testKindCyclesAndFlexibilityToggles() {
+        let backend = backend()
+        backend.handle(.cycleKind)
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].label, "09:00–11:00 · Reactive · Committed")
+        backend.handle(.toggleFlexibility)
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].label, "09:00–11:00 · Reactive · Flexible")
+        backend.handle(.cycleKind)
+        backend.handle(.cycleKind)
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].label, "09:00–11:00 · Deep · Flexible")
+    }
+
+    func testDeletingEmptyWorksPopulatedIsRefusedAndSelectionTakesTheNextRow() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 60)])
+        backend.handle(.acceptAll)
+        XCTAssertNil(backend.handle(.deleteBlock))
+        XCTAssertEqual(backend.snapshot.notice, "could not delete the block: a block with planned tasks cannot be deleted")
+        backend.handle(.nextBlock)
+        let third = backend.snapshot.timeline.blocks[2].id
+        XCTAssertEqual(backend.handle(.deleteBlock), .changed)
+        XCTAssertEqual(backend.snapshot.selectedBlock, third, "the middle delete selects the block that took its place")
+        backend.handle(.nextBlock)
+        backend.handle(.nextBlock)
+        let previousLast = backend.snapshot.timeline.blocks[1].id
+        backend.handle(.deleteBlock)
+        XCTAssertEqual(backend.snapshot.selectedBlock, previousLast)
+    }
+
+    func testTaskCursorNavigatesPlannedWorkClampsAndResetsPerBlock() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 30),
+                                      T(id: "b", title: "B", kind: .deep, estimate: 30),
+                                      T(id: "c", title: "C", kind: .reactive, estimate: 15)])
+        backend.handle(.acceptAll)
+        XCTAssertEqual(backend.snapshot.selectedTask, "a", "the refresh puts the cursor on the first planned task")
+        backend.handle(.prevTask)
+        XCTAssertEqual(backend.snapshot.selectedTask, "a", "clamped at the top")
+        backend.handle(.nextTask)
+        backend.handle(.nextTask)
+        XCTAssertEqual(backend.snapshot.selectedTask, "b", "clamped")
+        backend.handle(.nextBlock)
+        XCTAssertEqual(backend.snapshot.selectedTask, "c", "restarts on the new block")
+        backend.handle(.nextBlock)
+        XCTAssertNil(backend.snapshot.selectedTask, "empty block has no cursor")
+    }
+
+    func testUnplanMovesTheCursorAndLeavesTheBlock() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 30),
+                                      T(id: "b", title: "B", kind: .deep, estimate: 30)])
+        backend.handle(.acceptAll)
+        XCTAssertEqual(backend.snapshot.selectedTask, "a")
+        XCTAssertEqual(backend.handle(.unplanTask), .changed)
+        let block = backend.snapshot.timeline.blocks[0]
+        XCTAssertEqual(block.plannedTaskIds, ["b"])
+        XCTAssertEqual(backend.snapshot.selectedTask, "b")
+        XCTAssertEqual(backend.snapshot.timeline.blocks.count, 4)
+    }
+
+    func testPastDatesAreReadOnlyButNavigable() {
+        let backend = backend()
+        backend.open(date: "2026-12-01")
+        for key in [DayKey.acceptAll, .newBlock, .deleteBlock, .cycleKind, .resolveDismiss] {
+            XCTAssertNil(backend.handle(key))
+            XCTAssertEqual(backend.snapshot.notice, "past dates are read-only; nothing was changed")
+        }
+        XCTAssertNil(backend.handle(.nextBlock))
+        XCTAssertNil(backend.snapshot.notice)
+        XCTAssertTrue(backend.log.isEmpty)
+    }
+
+    func testFailedWriteShowsTheMessageAndChangesNothing() {
+        let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 30)])
+        backend.failNextWrite = "the vault is locked"
+        XCTAssertNil(backend.handle(.acceptAll))
+        XCTAssertEqual(backend.snapshot.notice, "could not accept the plan: the vault is locked")
+        XCTAssertEqual(backend.snapshot.timeline.blocks[0].plannedTaskIds, [])
+    }
+
+    func testEscapeLeaves() {
+        XCTAssertEqual(backend().handle(.escape), .leave)
+    }
+
+    // MARK: Held lane
+
+    private func heldBackend() -> MockDayBackend {
+        backend(
+            tasks: [T(id: "p1", title: "Planned 1", kind: .reactive, estimate: 30),
+                    T(id: "p2", title: "Planned 2", kind: .reactive, estimate: 15),
+                    T(id: "h", title: "Urgent", kind: .reactive, estimate: 40),
+                    T(id: "big", title: "Too big", kind: .deep, estimate: 600),
+                    T(id: "free", title: "Fits", kind: .admin, estimate: 10)],
+            held: [MockDayBackend.Held(id: "H1", taskId: "h", action: .swap),
+                   MockDayBackend.Held(id: "H2", taskId: "big", action: .defer),
+                   MockDayBackend.Held(id: "H3", taskId: "free", action: .swap)]
+        )
+    }
+
+    func testHeldCostReportsNoFitFreeFitAndDisplacement() {
+        let backend = heldBackend()
+        // Fill the reactive block (11–12) completely.
+        backend.handle(.acceptAll)
+        let rows = backend.snapshot.held
+        XCTAssertEqual(backend.snapshot.heldCount, 3)
+        XCTAssertEqual(rows.map(\.actionLabel), ["swap", "defer", "swap"])
+        XCTAssertEqual(rows[1].cost, .noFit)
+        XCTAssertEqual(rows[1].detailLabel, "no swap fits — defer")
+        XCTAssertEqual(rows[2].cost, .fitsFree)
+        XCTAssertEqual(rows[2].detailLabel, "fits without displacing")
+        if case .displaces = rows[0].cost {} else { XCTFail("expected displacement, got \(rows[0].cost)") }
+    }
+
+    func testHeldPanelOpensSelectsMovesAndCloses() {
+        let backend = heldBackend()
+        backend.handle(.holdSelected)
+        XCTAssertTrue(backend.snapshot.heldFocused)
+        XCTAssertEqual(backend.snapshot.selectedHeld, "H1")
+        backend.handle(.nextHeld)
+        backend.handle(.nextHeld)
+        backend.handle(.nextHeld)
+        XCTAssertEqual(backend.snapshot.selectedHeld, "H3", "clamped")
+        backend.handle(.prevHeld)
+        XCTAssertEqual(backend.snapshot.selectedHeld, "H2")
+        backend.handle(.holdSelected)
+        XCTAssertFalse(backend.snapshot.heldFocused)
+    }
+
+    func testKindFlexibilityAndUnplanDoNothingWhileHeldOwnsKeys() {
+        let backend = heldBackend()
+        backend.handle(.acceptAll)
+        backend.handle(.holdSelected)
+        let before = backend.snapshot.timeline
+        XCTAssertNil(backend.handle(.cycleKind))
+        XCTAssertNil(backend.handle(.toggleFlexibility))
+        XCTAssertNil(backend.handle(.unplanTask))
+        XCTAssertEqual(backend.snapshot.timeline, before)
+    }
+
+    func testSwapPreviewsThenConfirmsAndEscapeUnwindsInOrder() {
+        let backend = heldBackend()
+        backend.handle(.acceptAll)
+        backend.handle(.holdSelected)
+        XCTAssertNil(backend.handle(.resolveSwap))
+        let preview = try! XCTUnwrap(backend.snapshot.heldPreview)
+        XCTAssertEqual(preview.heldId, "H1")
+        XCTAssertGreaterThan(preview.freedMin, 0)
+        XCTAssertFalse(preview.rows.isEmpty)
+        // Escape cancels the preview, then closes the panel, then leaves.
+        XCTAssertNil(backend.handle(.escape))
+        XCTAssertNil(backend.snapshot.heldPreview)
+        XCTAssertTrue(backend.snapshot.heldFocused)
+        backend.handle(.resolveSwap)
+        XCTAssertEqual(backend.handle(.resolveSwap), .changed)
+        XCTAssertEqual(backend.snapshot.held.map(\.id), ["H2", "H3"])
+        XCTAssertTrue(backend.snapshot.timeline.blocks.flatMap(\.items).contains { $0.taskId == "h" && !$0.proposed })
+        XCTAssertNil(backend.handle(.escape))
+        XCTAssertFalse(backend.snapshot.heldFocused)
+        XCTAssertEqual(backend.handle(.escape), .leave)
+    }
+
+    func testMovingTheHeldSelectionClosesThePreview() {
+        let backend = heldBackend()
+        backend.handle(.acceptAll)
+        backend.handle(.holdSelected)
+        backend.handle(.resolveSwap)
+        backend.handle(.nextHeld)
+        XCTAssertNil(backend.snapshot.heldPreview)
+    }
+
+    func testSwapWithNoFitSuggestsDefer() {
+        let backend = heldBackend()
+        backend.handle(.holdSelected)
+        backend.handle(.nextHeld)
+        XCTAssertNil(backend.handle(.resolveSwap))
+        XCTAssertEqual(backend.snapshot.notice, "no swap fits today; defer instead")
+    }
+
+    func testDeferWithNoFitLeavesTheTaskUnplannedWithANotice() {
+        let backend = heldBackend()
+        backend.handle(.holdSelected)
+        backend.handle(.nextHeld)
+        XCTAssertEqual(backend.handle(.resolveDefer), .changed)
+        XCTAssertEqual(backend.snapshot.notice, "no compatible block today or tomorrow; left unplanned")
+        XCTAssertEqual(backend.snapshot.held.map(\.id), ["H1", "H3"])
+        XCTAssertTrue(backend.snapshot.timeline.unplanned.contains { $0.taskId == "big" })
+    }
+
+    func testDismissChangesNoPlan() {
+        let backend = heldBackend()
+        backend.handle(.holdSelected)
+        let before = backend.snapshot.timeline.blocks.map(\.plannedTaskIds)
+        XCTAssertEqual(backend.handle(.resolveDismiss), .changed)
+        XCTAssertEqual(backend.snapshot.held.map(\.id), ["H2", "H3"])
+        XCTAssertEqual(backend.snapshot.selectedHeld, "H2")
+        XCTAssertEqual(backend.snapshot.timeline.blocks.map(\.plannedTaskIds), before)
+    }
+
+    func testAFailedResolutionKeepsTheItemAndSelection() {
+        let backend = heldBackend()
+        backend.handle(.acceptAll)
+        backend.handle(.holdSelected)
+        backend.handle(.resolveSwap)
+        backend.failNextWrite = "write failed"
+        XCTAssertNil(backend.handle(.resolveSwap))
+        XCTAssertEqual(backend.snapshot.notice, "could not resolve the held item: write failed")
+        XCTAssertEqual(backend.snapshot.selectedHeld, "H1")
+        XCTAssertEqual(backend.snapshot.held.count, 3)
+        XCTAssertNil(backend.snapshot.heldPreview)
+    }
+
+    func testHeldPanelCanOpenEmpty() {
+        let backend = backend()
+        backend.handle(.holdSelected)
+        XCTAssertTrue(backend.snapshot.heldFocused)
+        XCTAssertNil(backend.snapshot.selectedHeld)
+        XCTAssertNil(backend.handle(.escape))
+        XCTAssertEqual(backend.handle(.escape), .leave)
+    }
+}
+
+@MainActor
+final class DayScreenModelTests: XCTestCase {
+    func testPressRoutesThroughTheBackendAndLeaveCallsTheShell() {
+        let backend = DayGallery.fixture()
+        var left = false
+        let model = DayScreenModel(backend: backend, onLeave: { left = true })
+        XCTAssertTrue(model.press(key: KeyEquivalent("h"), characters: "h", modifiers: [], isRepeat: false))
+        XCTAssertTrue(model.snapshot.heldFocused)
+        XCTAssertFalse(model.press(key: KeyEquivalent("1"), characters: "1", modifiers: .command, isRepeat: false))
+        model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
+        XCTAssertFalse(left)
+        model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
+        XCTAssertTrue(left)
+    }
+
+    func testAppNoticeWinsAndAKeyClearsIt() {
+        let backend = DayGallery.fixture()
+        let model = DayScreenModel(backend: backend)
+        backend.setNotice("view notice")
+        model.reload()
+        model.appNotice = "Undid: complete"
+        XCTAssertEqual(model.bannerText, "Undid: complete")
+        model.send(.nextBlock)
+        XCTAssertNil(model.appNotice)
+        XCTAssertNil(model.bannerText)
+    }
+
+    func testGalleryScenariosBuild() {
+        XCTAssertTrue(DayGallery.fixture(scenario: "held").snapshot.heldFocused)
+        XCTAssertNotNil(DayGallery.fixture(scenario: "preview").snapshot.heldPreview)
+        XCTAssertTrue(DayGallery.fixture(scenario: "empty").snapshot.timeline.blocks.isEmpty)
+        XCTAssertEqual(DayGallery.fixture(scenario: "past").snapshot.notice, "past dates are read-only; nothing was changed")
+        XCTAssertFalse(DayGallery.fixture(scenario: "pinned").snapshot.followsToday)
+    }
+}
