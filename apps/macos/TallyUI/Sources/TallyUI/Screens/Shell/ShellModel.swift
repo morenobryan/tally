@@ -1,0 +1,127 @@
+// The shell's own UI state on top of its backend: the shortcut sheet, the
+// sidebar width and the task-drag session. Screens inside the shell read it
+// with `@Environment(ShellModel.self)`; ShellCommands reads it as a focused
+// scene value.
+
+import AppKit
+import CoreTransferable
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+@Observable
+public final class ShellModel {
+    public let backend: any ShellBackend
+    /// Whether the keyboard reference covers the window (`shortcuts_open`).
+    public var shortcutsOpen = false
+    /// The sidebar width in points, before the 55 % window cap.
+    public internal(set) var sidebarWidth: Double
+    /// Set by the List screen while one of its rows is being dragged, so the
+    /// sidebar can show its drop targets (`cx.has_active_drag()`).
+    public var taskDragActive = false
+
+    public init(backend: any ShellBackend) {
+        self.backend = backend
+        sidebarWidth = backend.loadSidebarWidth()
+    }
+
+    public var snapshot: ShellSnapshot { backend.snapshot }
+
+    /// ⌘/ and the menu item (`toggle_shortcuts`).
+    public func toggleShortcuts() { shortcutsOpen.toggle() }
+
+    /// Call when a task drag starts (List screen) and when it ends.
+    public func beginTaskDrag() { taskDragActive = true }
+    public func endTaskDrag() { taskDragActive = false }
+
+    func resizeSidebar(start: Double, delta: Double, windowWidth: Double) {
+        sidebarWidth = SidebarWidth.forDrag(start: start, delta: delta, windowWidth: windowWidth)
+    }
+
+    func finishSidebarResize() { backend.saveSidebarWidth(sidebarWidth) }
+}
+
+/// Sidebar width bounds and persistence format (task_list.rs).
+public enum SidebarWidth {
+    public static let minimum = 150.0
+    public static let maximum = 440.0
+    public static let standard = Double(PaperInk.sidebarWidth)
+
+    /// `sidebar_width_for_drag`: the new width for a drag of `delta` points.
+    public static func forDrag(start: Double, delta: Double, windowWidth: Double) -> Double {
+        let cap = min(max(windowWidth * 0.55, minimum), maximum)
+        return min(max(start + delta, minimum), cap)
+    }
+
+    /// `parse_sidebar_width`: a stored preference, or 208 when unreadable.
+    public static func parse(_ stored: String) -> Double {
+        guard let value = Double(stored.trimmingCharacters(in: .whitespacesAndNewlines)), value.isFinite else {
+            return standard
+        }
+        return min(max(value, minimum), maximum)
+    }
+
+    /// The width actually drawn: never more than 55 % of the window (`max_w(relative(0.55))`).
+    public static func displayed(_ width: Double, windowWidth: Double) -> Double {
+        min(width, windowWidth * 0.55)
+    }
+}
+
+// MARK: - Task drags
+
+public extension UTType {
+    /// An in-app reference to one task, dragged from the list to the sidebar.
+    static let tallyTask = UTType(exportedAs: "app.tally.task-ref")
+}
+
+/// The payload a task row carries while dragged (`DraggedTask`, minus the
+/// preview spans, which the List screen renders itself).
+public struct TaskDragItem: Codable, Hashable, Sendable, Transferable {
+    public let taskID: String
+
+    public init(taskID: String) { self.taskID = taskID }
+
+    public static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .tallyTask)
+    }
+}
+
+// MARK: - Menu targets
+
+/// The shell the menus act on and its latest snapshot. ShellView keeps it
+/// current. It is an ObservableObject because Commands re-evaluate on
+/// `@ObservedObject` changes but, in practice, not on Observation reads (and
+/// `@FocusedValue` alone did not reach the menu in testing). It also lets the
+/// menus reach the window when it is not key (the capture panel is key, or
+/// the app is inactive), as the GPUI actions do.
+@MainActor
+public final class ShellRegistry: ObservableObject {
+    public static let shared = ShellRegistry()
+    @Published public private(set) var active: ShellModel?
+    @Published public private(set) var snapshot: ShellSnapshot?
+
+    func register(_ model: ShellModel) {
+        if active !== model { active = model }
+        publish(model)
+    }
+
+    func publish(_ model: ShellModel) {
+        guard active === model, snapshot != model.snapshot else { return }
+        snapshot = model.snapshot
+    }
+}
+
+// MARK: - Focused value for menus
+
+public struct ShellFocusedKey: FocusedValueKey {
+    public typealias Value = ShellModel
+}
+
+public extension FocusedValues {
+    /// The shell of the key window, for ShellCommands.
+    var tallyShell: ShellModel? {
+        get { self[ShellFocusedKey.self] }
+        set { self[ShellFocusedKey.self] = newValue }
+    }
+}
