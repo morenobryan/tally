@@ -152,14 +152,41 @@ pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), DevError> {
         now,
         today,
     };
-    let ops = (0..count)
+    let mut ops = (0..count)
         .map(|index| {
             graph
                 .task(index)
                 .map(|task| UndoOp::RestoreTask(Box::new(task)))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(seconds) = wake_seconds_from_env() {
+        ops.push(UndoOp::RestoreTask(Box::new(wake_task(now, seconds)?)));
+    }
     store.apply_ops(&ops).map_err(DevError::seed)
+}
+
+/// The environment variable adding one inbox task, "wake check", snoozed
+/// until N seconds after seeding: a manual check that a snooze wakes on its
+/// own (the app's wake tick shows it without input).
+pub const DEV_SEED_WAKE_ENV: &str = "TALLY_DEV_SEED_WAKE_SECS";
+
+fn wake_seconds_from_env() -> Option<i64> {
+    std::env::var(DEV_SEED_WAKE_ENV)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&seconds| seconds > 0)
+}
+
+/// An inbox task titled "wake check", hidden until `seconds` after `now`.
+fn wake_task(now: Timestamp, seconds: i64) -> Result<Task, DevError> {
+    let mut task = Task::new("wake check", now).map_err(DevError::seed)?;
+    let until = now
+        .checked_add(SignedDuration::from_secs(seconds))
+        .map_err(DevError::seed)?;
+    task.snooze(now, until).map_err(DevError::seed)?;
+    Ok(task)
 }
 
 /// The entities tasks are spread over.
@@ -309,6 +336,15 @@ mod tests {
         }
         assert!(tasks.iter().any(|task| task.due_on.is_some()));
         assert!(tasks.iter().any(|task| task.deadline_on.is_some()));
+    }
+
+    #[test]
+    fn the_wake_fixture_is_snoozed_until_the_given_seconds() {
+        let now = SystemClock.now_utc();
+        let task = wake_task(now, 60).unwrap();
+        assert_eq!(task.title, "wake check");
+        assert_eq!(task.state, State::Inbox);
+        assert_eq!(task.snooze_until, Some(now.checked_add(SignedDuration::from_secs(60)).unwrap()));
     }
 
     #[test]
