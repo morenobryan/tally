@@ -1,0 +1,161 @@
+import XCTest
+@testable import TallyUI
+
+@MainActor
+final class FocusTests: XCTestCase {
+    private typealias Key = CalendarChrome.KeyInput
+
+    private func world() -> MockFocusBackend {
+        MockFocusBackend(
+            projects: [
+                .init(id: "A", name: "Alpha"),
+                .init(id: "B", name: "Beta"),
+                .init(id: "H", name: "Hidden", archived: true),
+            ],
+            sections: [
+                .init(id: "S2", projectId: "A", name: "Second", position: 1),
+                .init(id: "S1", projectId: "A", name: "First", position: 0),
+            ],
+            tasks: [
+                .init(id: "a1", title: "alpha one", projectId: "A", sectionId: "S2"),
+                .init(id: "a2", title: "alpha two", projectId: "A", sectionId: "S1"),
+                .init(id: "a3", title: "alpha three", projectId: "A"),
+                .init(id: "a4", title: "alpha four", projectId: "A"),
+                .init(id: "b1", title: "beta task", projectId: "B"),
+                .init(id: "h1", title: "hidden task", projectId: "H"),
+            ],
+            blocks: [
+                .init(id: "B1", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed, taskIds: ["a1", "b1", "a2"]),
+                .init(id: "B2", startMin: 780, endMin: 840, kind: .admin, taskIds: ["a3"]),
+            ],
+            proposal: [.init("b1", "due today"), .init("a1"), .init("a2"), .init("h1"), .init("a3", "project focus"), .init("a4")],
+            nowMinute: 700,
+            wipStarted: 1,
+            wipCap: 3
+        )
+    }
+
+    func testNeverListsOtherWork() {
+        let backend = world()
+        backend.show(project: "A")
+        let snapshot = backend.snapshot
+        XCTAssertEqual(snapshot.projectName, "Alpha")
+        let ids = snapshot.next.map(\.taskId) + snapshot.sections.flatMap { $0.tasks.map(\.taskId) }
+        XCTAssertFalse(ids.contains("b1"))
+        XCTAssertFalse(ids.contains("h1"))
+    }
+
+    func testNextTakesTheTopThreeWithReasons() {
+        let backend = world()
+        backend.show(project: "A")
+        XCTAssertEqual(backend.snapshot.next.map(\.taskId), ["a1", "a2", "a3"])
+        XCTAssertEqual(backend.snapshot.next.map(\.explanation), ["", "", "project focus"])
+    }
+
+    func testSectionsFollowPositionWithUnsectionedLast() {
+        let backend = world()
+        backend.show(project: "A")
+        XCTAssertEqual(backend.snapshot.sections.map(\.name), ["First", "Second", L("No section")])
+        XCTAssertEqual(backend.snapshot.sections.map(\.section), ["S1", "S2", nil])
+    }
+
+    func testCurrentBlockIsTheOneContainingNowOrTheNext() {
+        let backend = world()
+        backend.show(project: "A")
+        XCTAssertEqual(backend.snapshot.currentBlock?.id, "B2", "between blocks: the next one")
+        backend.nowMinute = 600
+        backend.refresh()
+        XCTAssertEqual(backend.snapshot.currentBlock?.id, "B1")
+        backend.nowMinute = 900
+        backend.refresh()
+        XCTAssertNil(backend.snapshot.currentBlock)
+    }
+
+    func testWithoutAProjectPromptsAndClears() {
+        let backend = world()
+        backend.show(project: nil)
+        XCTAssertNil(backend.snapshot.projectName)
+        XCTAssertTrue(backend.snapshot.next.isEmpty)
+        XCTAssertTrue(backend.snapshot.sections.isEmpty)
+        XCTAssertNil(backend.snapshot.currentBlock)
+    }
+
+    func testArchivedRetainedProjectFallsBackToThePrompt() {
+        let backend = world()
+        backend.show(project: "A")
+        backend.projects[0].archived = true
+        backend.refresh()
+        XCTAssertNil(backend.snapshot.project)
+        XCTAssertTrue(backend.snapshot.next.isEmpty)
+    }
+
+    /// Mirrors `focus_picker_filters_moves_and_confirms_a_project`.
+    func testPickerFiltersMovesAndConfirms() {
+        var intents: [FocusIntent] = []
+        let model = FocusModel(backend: world()) { intents.append($0) }
+        model.show(project: nil)
+        XCTAssertFalse(model.press(Key(key: "x")), "letters are not Focus keys without the picker")
+        model.press(Key(key: "p"))
+        XCTAssertEqual(model.snapshot.pickerRows.map(\.name), ["Alpha", "Beta"])
+        XCTAssertTrue(model.snapshot.pickerFiltering)
+
+        model.press(Key(key: "b", characters: "B"))
+        XCTAssertEqual(model.snapshot.picker?.query, "B")
+        XCTAssertEqual(model.snapshot.pickerRows.map(\.id), ["B"], "case-folded match")
+        model.press(Key(key: "backspace", characters: "\u{7F}"))
+        XCTAssertEqual(model.snapshot.picker?.query, "")
+        model.press(Key(key: "down", characters: "\u{F701}"))
+        XCTAssertEqual(model.snapshot.picker?.selected, 1)
+        model.press(Key(key: "down", characters: "\u{F701}"))
+        XCTAssertEqual(model.snapshot.picker?.selected, 1, "clamped, no wrap")
+        model.press(Key(key: "up", characters: "\u{F700}"))
+        XCTAssertEqual(model.snapshot.picker?.selected, 0)
+        model.press(Key(key: "enter", characters: "\r"))
+        XCTAssertEqual(model.snapshot.project, "A")
+        XCTAssertNil(model.snapshot.picker)
+        XCTAssertTrue(intents.isEmpty)
+
+        model.press(Key(key: "p"))
+        model.press(Key(key: "escape", characters: "\u{1B}"))
+        XCTAssertNil(model.snapshot.picker)
+        XCTAssertTrue(intents.isEmpty, "escape closes only the picker")
+        model.press(Key(key: "escape", characters: "\u{1B}"))
+        XCTAssertEqual(intents, [.leave])
+        model.press(Key(key: "enter", characters: "\r"))
+        XCTAssertEqual(intents, [.leave, .openDay])
+    }
+
+    func testPickerOwnsLettersAndIgnoresChords() {
+        let model = FocusModel(backend: world())
+        model.show(project: "A")
+        model.press(Key(key: "p"))
+        model.press(Key(key: "j"))
+        model.press(Key(key: "k"))
+        XCTAssertEqual(model.snapshot.picker?.query, "jk", "j and k are text while filtering")
+        XCTAssertEqual(model.snapshot.pickerRows, [])
+        model.press(Key(key: "enter", characters: "\r"))
+        XCTAssertNotNil(model.snapshot.picker, "↵ with no matches does nothing")
+        XCTAssertFalse(model.press(Key(key: "z", command: true)), "⌘Z passes to the (gated) menu")
+        XCTAssertFalse(model.press(Key(key: "a", control: true)))
+        XCTAssertEqual(model.snapshot.picker?.query, "jk")
+    }
+
+    func testEnterWithoutAProjectDoesNothing() {
+        var intents: [FocusIntent] = []
+        let model = FocusModel(backend: world()) { intents.append($0) }
+        model.show(project: nil)
+        model.press(Key(key: "enter"))
+        XCTAssertTrue(intents.isEmpty)
+    }
+
+    func testKeyMappingAndRepeat() {
+        XCTAssertEqual(FocusKeyRouting.key(pickerOpen: false, Key(key: "p")), .openPicker)
+        XCTAssertNil(FocusKeyRouting.key(pickerOpen: false, Key(key: "p", control: true)))
+        XCTAssertNil(FocusKeyRouting.key(pickerOpen: false, Key(key: "enter", option: true)))
+        XCTAssertNil(FocusKeyRouting.key(pickerOpen: true, Key(key: "j", control: true)))
+        XCTAssertEqual(FocusKeyRouting.key(pickerOpen: true, Key(key: "backspace")), .backspace)
+        XCTAssertEqual(FocusKeyRouting.route(pickerOpen: true, Key(key: "down", characters: "\u{F701}", isRepeat: true)), .run([.pickerDown]))
+        XCTAssertEqual(FocusKeyRouting.route(pickerOpen: false, Key(key: "p", isRepeat: true)), .swallow)
+        XCTAssertEqual(FocusKeyRouting.route(pickerOpen: true, Key(key: "tab", characters: "\t")), .pass)
+    }
+}
