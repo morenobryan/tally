@@ -246,8 +246,8 @@ public final class DetailsEditor {
     func openPersonPicker() {
         error = nil
         guard canDelegate else { return }
-        guard !backend.persons(matching: "").isEmpty else {
-            error = L("add someone in People")
+        if let refusal = backend.personPickerRefusal() {
+            error = refusal
             return
         }
         togglePicker(.person)

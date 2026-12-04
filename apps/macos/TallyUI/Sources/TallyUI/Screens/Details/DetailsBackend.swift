@@ -227,6 +227,9 @@ public protocol DetailsBackend: AnyObject {
     func sections(of projectID: String, matching query: String) -> [DetailsSection]
     /// People whose names contain `query`, sorted by name (`filtered_persons`).
     func persons(matching query: String) -> [DetailsPerson]
+    /// Why the person picker may not open ("add someone in People"), or nil
+    /// (`Shell::open_details_person_picker`).
+    func personPickerRefusal() -> String?
 
     /// Names for labels and the breadcrumb, including archived projects.
     func projectName(id: String) -> String?
@@ -254,4 +257,11 @@ public protocol DetailsBackend: AnyObject {
     /// (`DetailsEditor::person_commands`, then each command in order). Returns
     /// the refusal message, or nil on success.
     func delegate(_ draft: DetailsDraft, to personID: String) -> String?
+}
+
+extension DetailsBackend {
+    /// The rule as the mock knows it: nobody to delegate to refuses.
+    public func personPickerRefusal() -> String? {
+        persons(matching: "").isEmpty ? L("add someone in People") : nil
+    }
 }

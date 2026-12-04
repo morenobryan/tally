@@ -3,9 +3,8 @@
 // (`inline_runs`, `notes_view`). The parsing is the backend's (Rust's
 // `parse_title`/`parse_notes`); this only draws the result.
 //
-// The List agent owns Shared/Markdown/ for list titles; this keeps its own
-// small inline builder so the screens can land independently. Fold the two
-// together once both are merged.
+// Inline runs are drawn by the shared `InlineMarkdown` (Shared/Markdown/,
+// owned by the List agent); `DetailsInline` only adds the link check.
 
 import SwiftUI
 
@@ -17,29 +16,20 @@ struct DetailsTextLook {
 }
 
 enum DetailsInline {
-    static let mono = "Menlo"
+    static let mono = InlineMarkdown.mono
 
-    /// One attributed run per span: bold, italic, strike, code on the hover
-    /// tint in Menlo, links in the accent colour, underlined. Only http,
-    /// https and mailto links become clickable (`safe_link`).
+    /// The shared inline renderer, with links clickable. Only http, https
+    /// and mailto links stay links (`safe_link`); Rust already strips the
+    /// rest, and this guards a backend that does not.
     static func attributed(_ spans: [InlineSpanModel], look: DetailsTextLook) -> AttributedString {
-        var result = AttributedString()
-        for span in spans {
-            var run = AttributedString(span.text)
-            var font = Font.custom(span.code ? mono : look.family, size: span.code ? look.size - 1 : look.size)
-            if span.bold { font = font.weight(.bold) }
-            if span.italic { font = font.italic() }
-            run.font = font
-            run.foregroundColor = span.link != nil ? PaperInk.accent : look.color
-            if span.code { run.backgroundColor = PaperInk.hover }
-            if span.strike { run.strikethroughStyle = .single }
-            if let link = span.link {
-                run.underlineStyle = .single
-                if let safe = safeLink(link), let url = URL(string: safe) { run.link = url }
-            }
-            result += run
+        let safe = spans.map { span -> InlineSpanModel in
+            var span = span
+            if let link = span.link, safeLink(link) == nil { span.link = nil }
+            return span
         }
-        return result
+        return InlineMarkdown.attributedString(
+            safe, look: InlineTextLook(size: look.size, family: look.family, color: look.color),
+            clickableLinks: true)
     }
 
     /// `markdown::safe_link`: only http, https and mailto targets open.

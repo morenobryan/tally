@@ -40,6 +40,12 @@ impl DetailsDraft {
         }
     }
 
+    /// The task this draft edits.
+    #[must_use]
+    pub const fn id(&self) -> TaskId {
+        self.id
+    }
+
     /// Builds the `EditTask` command that saves this draft.
     ///
     /// # Errors

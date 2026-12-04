@@ -17,20 +17,38 @@ covered by `swift test` (`DetailsEditorTests`, `DetailsMockBackendTests`);
 `[ ]` not done, with the reason. "List agent" and "wave 2/3" mark work that
 belongs elsewhere.
 
+**Wave 3 (Rust backend).** `[R]` marks an item verified on the Rust backend:
+the real app (`apps/macos/App`) over a seeded dev vault
+(`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300 TALLY_DEV_DETAILS=first`,
+debug builds only), driven by `TALLY_DETAILS_SCRIPT` with synthetic key
+events posted to the process and `expect:` checks, screenshots in light and
+dark; or by the Rust tests in `crates/tally-shell/src/screens/details_tests.rs`
+(`[Rt]`, shell rules) and `crates/tally-ffi/src/screens/details_tests.rs`
+(`[Rt]`, the bridge calls the adapter makes). Every bridge call of
+`DetailsBackend` now runs on Rust (`DetailsAdapter.swift`).
+
 ## Opening and closing
 
 - [ ] Double-clicking a list row, or the row menu's "Open details…", opens the
-  modal. List agent: build `DetailsEditor(backend:taskID:)` (nil for a missing
-  task, a no-op `[t]`) and show `DetailsOverlay` over the list.
-- [ ] Opening clears the app notice and the list's search or composer focus. List agent.
+  modal. List and App agents: on `openDetails(id)` the root calls
+  `DetailsIntegration.makeOverlay(core:taskID:onClose:)` (nil for a missing
+  task, a no-op `[Rt]`) and shows it over the whole window. The dev screen's
+  double-click opens it `[R]`.
+- [x] Opening clears the app notice `[Rt]` (`Shell::open_details`, called by
+  `makeOverlay`). Search and composer focus: List agent.
 - [ ] Undo and redo are off while the modal is open (`editing_text`). Shell or List agent.
-- [x] The modal opens with the title focused and its whole text selected.
+- [x] The modal opens with the title focused and its whole text selected `[R]`
+  (typing replaced the title).
 - [x] Cancel, esc (with nothing else open) and a click on the dim backdrop close
-  without saving (`details_backdrop_closes_but_clicking_inside_does_not`).
-- [x] A click inside the modal does not close it.
-- [x] Save (button) and ⌘↵ save. An unchanged draft closes without saving `[t]`.
-- [ ] After a save or delegate the list refreshes rows and Waiting, clears its
-  notice and reveals the selection. List agent, on `onClose(.saved / .delegated)`.
+  without saving (`details_backdrop_closes_but_clicking_inside_does_not`) `[R]`:
+  a click inside at (500, 300) kept it open, a click at (20, 150) closed it.
+- [x] A click inside the modal does not close it `[R]`.
+- [x] Save (button) and ⌘↵ save `[R]`. An unchanged draft closes without saving
+  `[t]` `[R]` (⌘↵ on an untouched draft closed, nothing dispatched `[Rt]`).
+- [x] After a save or delegate Rust rebuilds the rows and Waiting and drops the
+  list notice `[Rt]`; the overlay then calls `core.refresh()` so every screen
+  re-reads `[R]` (the renamed row showed in the list behind). Revealing the
+  selection: List agent.
 
 ## Layout and look
 
@@ -87,7 +105,9 @@ belongs elsewhere.
 - [x] The GPUI test's whole sequence, on the gallery with real key events:
   Tab Tab → Due; ↓ → Enter picks tomorrow; Tab Tab → Project; ↵ opens, esc
   closes the picker and keeps the modal; Tab×3 → Priority; 1, → → gives P3; Tab
-  wraps to the title with its text intact `[t]`.
+  wraps to the title with its text intact `[t]`. `[R]`: the same sequence on
+  the Rust backend, 13 of 13 checks (the seeded task had a due date, so ↓ → ↵
+  moved it one day from the parsed date rather than from today).
 - [x] Tab and ⇧Tab cycle all eight fields and wrap `[t]`; Person is skipped
   unless the task is Inbox or Active `[t]`.
 - [x] Tab closes an open calendar. Held Tab and held ↵ do not repeat `[t]`.
@@ -110,7 +130,9 @@ belongs elsewhere.
 ## Pickers
 
 - [x] Project: `No project`, then non-archived projects containing the filter
-  (lowercase), sorted by name `[t]`.
+  (lowercase), sorted by name `[t]` `[Rt]` `[R]` (screenshot of the seeded
+  projects). An archived project leaves the picker but keeps its name on the
+  row and breadcrumb `[Rt]`.
 - [x] Section: `No section`, then the project's sections by position `[t]`.
 - [x] Person: people containing the filter, sorted by name; header
   `Person: <filter> · chase <date>` with the default chase date `[t]`.
@@ -126,7 +148,8 @@ belongs elsewhere.
 - [x] A new project clears the section; `No project` clears both `[t]`.
 - [x] `No section` clears only the section `[t]`.
 - [x] Section without a project refuses: `pick a project first`.
-- [x] Person with no people refuses: `add someone in People`.
+- [x] Person with no people refuses: `add someone in People`. Now Rust's rule
+  (`Shell::open_details_person_picker`, via `DetailsBackend.personPickerRefusal`) `[Rt]`.
 - [x] Clicking a picker's row again closes it; another row's picker replaces it.
 - [x] Closing a picker leaves the draft untouched `[t]`.
 - [x] Clicking a picker row chooses and confirms it.
@@ -137,16 +160,21 @@ belongs elsewhere.
 ## Calendar
 
 - [x] Month title from the backend, ‹ ›, M T W T F S S, a six-week Monday-first grid `[t]`.
+  `[R]` in pt-BR: `dezembro de 2026` from `locale::format_month_year`. The
+  weekday initials stay English, as GPUI hard-coded them.
 - [x] Outside days faint, selected day washed, keyboard day ringed, hover wash.
 - [x] Clicking a day sets the field to the numeric date and closes the grid `[t]`.
 - [x] Clicking a date's text opens its grid (also when the field already has
   the focus); its arrow toggles; the other arrow switches `[t]`.
-- [x] A picked date is kept exactly while its formatted text still shows `[t]`.
+- [x] A picked date is kept exactly while its formatted text still shows `[t]`
+  `[Rt]` (a picked 1950-12-18 saved as 1950, not 2050).
 
 ## Mouse dismissal (`clicking_elsewhere_in_details_closes_an_open_picker_but_keeps_the_modal`)
 
 - [x] A click in the modal outside a trigger or popover closes an open picker or
-  calendar, keeps the modal, and leaves the focused field focused.
+  calendar, keeps the modal, and leaves the focused field focused. `[R]`:
+  project picker open, a click on the footer hint closed it, the modal stayed
+  and Project kept the focus.
 - [x] Clicking a trigger toggles it; clicks inside a popover keep it open.
 - [x] A priority chip click closes an open picker and sets the priority.
 
@@ -154,14 +182,35 @@ belongs elsewhere.
 
 - [x] Save builds the draft: trimmed text, dates parsed against today, the
   picked date kept, project, section, priority (mock `[t]`; the real rules are
-  `DetailsDraft::command`).
+  `DetailsDraft::command`, `[Rt]` through `Shell::save_details`).
 - [x] Refusals stay on the modal: `a task title is required`, the grapheme
   limits `[t]`, `“{}” is not a date`, `the due date is after the deadline`, and
-  dispatch errors `[t]`.
+  dispatch errors `[t]` `[Rt]`. `[R]`: a seeded task whose due date fell after
+  its deadline refused ⌘↵ with `the due date is after the deadline` (pt-BR:
+  `a data é posterior ao prazo`), and `“18/12/26” não é uma data` in pt-BR.
 - [x] Save (⌘↵ or the button) is refused while the field is composing.
 - [x] Any edit, a field click, opening a picker or setting the priority clears the error.
 - [x] Choosing a person delegates and closes: unchanged draft → Delegate only;
   changed → EditTask then Delegate; invalid → the error, no delegation `[t]`.
+  Rust: `person_commands` and `Shell::delegate_details` with localized errors,
+  rebuilding rows and Waiting `[Rt]`. `[R]`: Tab×6 → Person, ↵ listed the
+  seeded people (Ana|Ben|Chloe|Dmitri|Ines), ↵ delegated and closed (dark mode).
+
+## Date parsing, English and pt-BR (Rust backend)
+
+- [x] English words against today: `tomorrow`, `next friday`, `dec 18`;
+  `someday` refuses `[Rt]` `[R]` (`tomorrow` saved as today + 1).
+- [x] The system short format round-trips (`details_format_date` then
+  `details_parse_date`) `[Rt]`.
+- [x] pt-BR (`-AppleLanguages "(pt-BR)" -AppleLocale pt_BR`, per-process
+  arguments, no system change): fields show `18/12/2026`; typing `18/12/2026`
+  re-centres the grid on 18 December and `31/12/2026` saved `[R]`; the strings
+  are Portuguese (screenshot). The pt-BR short format has a four-digit year,
+  so a typed `18/12/26` is refused, as in GPUI.
+- [ ] Found, not fixed (outside this screen, same in GPUI): under a
+  `dd.MM.yy` region, `parse_date("06.12.2")` returns 0002-12-04 instead of
+  refusing, so deleting one digit of a date and saving files the task in year 2.
+  Belongs to `tally_core::parse_date_input` / `tally_platform::locale::parse_date`.
 
 ## Not ported, on purpose
 

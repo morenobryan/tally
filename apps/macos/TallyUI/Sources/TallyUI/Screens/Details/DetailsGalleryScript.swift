@@ -5,7 +5,7 @@
 //
 // TALLY_DETAILS_SCRIPT="wait:800;key:tab;expect:focus=notes;shot:/tmp/x.png;quit"
 //   key:NAME[+shift][+cmd][+alt]  tab return esc space left right up down
-//                                 pgup pgdn delete, a–z, 0–9
+//                                 pgup pgdn delete, a–z, 0–9, / .
 //   type:letters      one key event per letter (~ types a space)
 //   click:x,y         a left click, in points from the content's top-left
 //   mark:TEXT         setMarkedText on the focused text view, as an IME does
@@ -21,10 +21,12 @@ import AppKit
 import SwiftUI
 
 @MainActor
-enum DetailsGalleryScript {
+public enum DetailsGalleryScript {
     static var failures = 0
 
-    static func runIfRequested(editor: @escaping @MainActor () -> DetailsEditor?) async {
+    /// Runs TALLY_DETAILS_SCRIPT against the editor `editor` returns (the
+    /// gallery, or the app's dev path in DetailsIntegration).
+    public static func runIfRequested(editor: @escaping @MainActor () -> DetailsEditor?) async {
         guard let script = ProcessInfo.processInfo.environment["TALLY_DETAILS_SCRIPT"] else { return }
         try? await Task.sleep(for: .milliseconds(900))
         if script.contains("click:") {
@@ -87,7 +89,7 @@ enum DetailsGalleryScript {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
         "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
         "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
-        "n": 45, "m": 46,
+        "n": 45, "m": 46, "/": 44, ".": 47,
     ]
 
     private static func postKey(_ spec: String) {
