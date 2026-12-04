@@ -95,3 +95,18 @@ integration agents (wave 3) work through this list.
 - Waiting draws its own refusal banner: the shell must not draw it again.
 - Titles: swap `triageWaitingTitle(spans)` for the shared markdown view.
 - Drag payload for Waiting rows (shared type).
+
+## Capture (merged a1afd3b)
+- `CaptureBackend.capture(text)` → `shell.capture(text, None)`, throwing the
+  localised "could not capture the task: …" as `BackendError`; `canUndo`,
+  `canRedo`, `undoShortcut/redoShortcut(isRepeat)`; refresh every screen after
+  a capture or undo.
+- App: `CaptureController.install(backend:hotkey:"alt+space", prewarm:,
+  returnToList:)`; ⌘⇧N / Capture… → `requestLocal()`; `prewarm()` after the
+  list's first frame; when the panel is key, Undo/Redo use
+  `undoKeysAvailable` / `undo()` / `redo()`.
+- `hotkeyStatus` is `.confirmed` only after a real press arrives (Carbon
+  accepts duplicates silently); surface `.unavailable` like GPUI does.
+- Focus return and IME need the bundled `.app`.
+- Design decision pending: GPUI panel is square; SwiftUI has 12 pt rounded
+  corners + border + shadow.
