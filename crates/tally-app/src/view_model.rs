@@ -268,6 +268,11 @@ pub(crate) struct TaskListViewModel {
     pub(crate) delegate_picker: Option<Picker>,
     /// Folders whose projects are hidden in the sidebar.
     collapsed: Vec<FolderId>,
+    /// Rows playing their completion animation, oldest first. Each commits
+    /// when its animation ends, or earlier when [`take_completing`] drains it.
+    ///
+    /// [`take_completing`]: Self::take_completing
+    completing: Vec<TaskId>,
     error: Option<String>,
     refreshed_at: Option<Timestamp>,
     /// Local date the rows and badges were last built for.
@@ -298,6 +303,7 @@ impl TaskListViewModel {
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
             collapsed: Vec::new(),
+            completing: Vec::new(),
             delegate_picker: None,
             error: None,
             refreshed_at: None,
@@ -980,6 +986,50 @@ impl TaskListViewModel {
         let last = self.rows.len().saturating_sub(1);
         let next = current.saturating_add_signed(delta).min(last);
         self.selected = self.rows.get(next).copied();
+    }
+
+    /// Starts a completion animation for `id`, without committing it yet.
+    ///
+    /// The row stays visible so the strike can play, but the cursor moves on
+    /// at once, the way [`ViewKey::Enter`] does, so a run of presses completes
+    /// a run of tasks. Returns `false` for a row that is not visible or is
+    /// already completing.
+    pub(crate) fn begin_complete(&mut self, id: TaskId) -> bool {
+        if self.completing.contains(&id) || !self.rows.contains(&id) {
+            return false;
+        }
+        self.completing.push(id);
+        if self.selected == Some(id) {
+            let position = self.rows.iter().position(|row| *row == id);
+            let open = |row: &&TaskId| !self.completing.contains(*row);
+            self.selected = position
+                .and_then(|index| self.rows.get(index.saturating_add(1)..))
+                .and_then(|after| after.iter().find(open))
+                .or_else(|| {
+                    position
+                        .and_then(|index| self.rows.get(..index))
+                        .and_then(|before| before.iter().rev().find(open))
+                })
+                .copied();
+        }
+        true
+    }
+
+    /// The rows playing their completion animation, oldest first.
+    pub(crate) fn completing(&self) -> &[TaskId] {
+        &self.completing
+    }
+
+    /// Removes `id` from the pending completions; `true` when it was pending.
+    pub(crate) fn take_completing(&mut self, id: TaskId) -> bool {
+        let before = self.completing.len();
+        self.completing.retain(|pending| *pending != id);
+        self.completing.len() != before
+    }
+
+    /// Drains every pending completion, oldest first.
+    pub(crate) fn take_all_completing(&mut self) -> Vec<TaskId> {
+        std::mem::take(&mut self.completing)
     }
 
     fn complete_selected<S: TaskSink>(
@@ -4737,6 +4787,68 @@ mod tests {
         vm.query = "a👨‍👩‍👧‍👦".into();
         vm.backspace();
         assert_eq!(vm.query, "a");
+    }
+
+    fn three_row_list() -> (TaskListViewModel, [TaskId; 3]) {
+        let tasks = [FIRST, SECOND, THIRD].map(|id| fixture_task(id, id));
+        let ids = [tasks[0].id, tasks[1].id, tasks[2].id];
+        let controller = controller_with(tasks.to_vec(), FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows, ids);
+        (vm, ids)
+    }
+
+    #[test]
+    fn begin_complete_keeps_the_row_but_moves_the_cursor_to_the_next_open_row() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        vm.selected = Some(first);
+
+        assert!(vm.begin_complete(first));
+        assert_eq!(vm.rows, [first, second, third], "the row stays to animate");
+        assert!(vm.completing().contains(&first));
+        assert_eq!(vm.selected, Some(second));
+
+        assert!(vm.begin_complete(second));
+        assert_eq!(vm.selected, Some(third));
+        assert!(vm.begin_complete(third));
+        assert_eq!(vm.selected, None, "every row is on its way out");
+    }
+
+    #[test]
+    fn begin_complete_on_the_last_row_steps_back_past_completing_rows() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        assert!(vm.begin_complete(second));
+        vm.selected = Some(third);
+        assert!(vm.begin_complete(third));
+        assert_eq!(vm.selected, Some(first));
+    }
+
+    #[test]
+    fn begin_complete_ignores_repeats_and_hidden_rows_and_leaves_other_selections() {
+        let (mut vm, [first, second, _]) = three_row_list();
+        vm.selected = Some(first);
+        assert!(vm.begin_complete(second));
+        assert_eq!(
+            vm.selected,
+            Some(first),
+            "completing another row keeps the cursor"
+        );
+        assert!(!vm.begin_complete(second));
+        assert!(!vm.begin_complete(TaskId::new()));
+    }
+
+    #[test]
+    fn pending_completions_drain_once_in_order() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        vm.begin_complete(third);
+        vm.begin_complete(first);
+        vm.begin_complete(second);
+        assert!(vm.take_completing(first));
+        assert!(!vm.take_completing(first));
+        assert_eq!(vm.take_all_completing(), [third, second]);
+        assert_eq!(vm.take_all_completing(), []);
+        assert!(!vm.completing().contains(&third));
     }
 
     #[test]

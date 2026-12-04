@@ -37,7 +37,8 @@ pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
 pub use capture::{
-    CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture, parse_date_input,
+    CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture, parse_capture_in,
+    parse_date_input,
 };
 pub use controller::{Change, Command, Controller, ControllerSeed, UndoOutcome};
 pub use day::{

@@ -501,7 +501,14 @@ impl TallyApp {
         })
     }
 
-    pub(crate) fn capture(&mut self, text: &str, cx: &mut Context<'_, Self>) -> Result<(), String> {
+    /// Files one line of capture text, into `project` when the composer sits
+    /// inside one and the text names no other.
+    pub(crate) fn capture(
+        &mut self,
+        text: &str,
+        project: Option<tally_core::ProjectId>,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
         // Filing is a new mutation, so any earlier undo feedback is stale.
         self.notice = None;
         let controller = self
@@ -515,7 +522,7 @@ impl TallyApp {
             &mut self.triage,
             &mut self.waiting,
             self.mode,
-            text,
+            capture_command(text, project),
         )?;
         self.refresh_calendar();
         self.refresh_focus();
@@ -571,6 +578,9 @@ impl TallyApp {
     /// A refusal changes no row and rebuilds nothing; the error joins the
     /// entry label as a notice. Returns whether an entry was undone.
     pub(crate) fn undo(&mut self) -> bool {
+        // An animating completion is the person's most recent action, so it
+        // commits first and becomes the entry undo reverses.
+        self.flush_completions();
         let Some(controller) = self.controller.as_mut() else {
             return false;
         };
@@ -591,6 +601,7 @@ impl TallyApp {
     ///
     /// Redo is the mirror of [`undo`](Self::undo): refusals change nothing.
     pub(crate) fn redo(&mut self) -> bool {
+        self.flush_completions();
         let Some(controller) = self.controller.as_mut() else {
             return false;
         };
@@ -605,6 +616,43 @@ impl TallyApp {
                 false
             }
         }
+    }
+
+    /// Commits one completion whose animation has finished.
+    ///
+    /// Does nothing when the completion was already committed by
+    /// [`flush_completions`](Self::flush_completions). Returns the error
+    /// notice when the controller refuses, for example because the task was
+    /// dropped while its row animated.
+    pub(crate) fn finish_completion(&mut self, id: tally_core::TaskId) -> Option<String> {
+        if !self.view_model.take_completing(id) {
+            return None;
+        }
+        let controller = self.controller.as_mut()?;
+        let result = controller.dispatch(Command::Complete(id));
+        self.refresh_all_screens();
+        result.err().map(|error| {
+            tf(
+                "could not complete the task: {}",
+                &[&localized_error(&error)],
+            )
+        })
+    }
+
+    /// Commits every animating completion now, oldest first.
+    pub(crate) fn flush_completions(&mut self) {
+        let pending = self.view_model.take_all_completing();
+        if pending.is_empty() {
+            return;
+        }
+        if let Some(controller) = self.controller.as_mut() {
+            for id in pending {
+                // A refused completion leaves its task open and visible,
+                // which is the honest state; nothing else needs undoing.
+                let _ = controller.dispatch(Command::Complete(id));
+            }
+        }
+        self.refresh_all_screens();
     }
 
     /// Ignores an auto-repeated press or an open text editor, then undoes.
@@ -1001,6 +1049,7 @@ impl TallyApp {
     }
 
     fn close_for_quit(&mut self) -> Option<VaultLock> {
+        self.flush_completions();
         let (vault, closed) = self.controller.take()?.into_sink().close();
         if let Err(error) = closed {
             eprintln!("tally: database close reported an error; keep all SQLite sidecars: {error}");
@@ -1057,6 +1106,17 @@ fn template_failure_in(
     )
 }
 
+/// Builds the capture command for `text`, filed in `project` when given.
+fn capture_command(text: &str, project: Option<tally_core::ProjectId>) -> Command {
+    project.map_or_else(
+        || Command::Capture(text.to_owned()),
+        |project| Command::CaptureIn {
+            input: text.to_owned(),
+            project,
+        },
+    )
+}
+
 /// Captures through any controller and refreshes every visible screen.
 ///
 /// Extracted from [`TallyApp::capture`] so the triage-visible refresh can be
@@ -1068,16 +1128,14 @@ fn capture_into<S: TaskSink>(
     triage: &mut TriageViewModel,
     waiting: &mut WaitingViewModel,
     mode: AppMode,
-    text: &str,
+    command: Command,
 ) -> Result<(), String> {
-    controller
-        .dispatch(Command::Capture(text.to_owned()))
-        .map_err(|error| {
-            tf(
-                "could not capture the task: {}",
-                &[&localized_error(&error)],
-            )
-        })?;
+    controller.dispatch(command).map_err(|error| {
+        tf(
+            "could not capture the task: {}",
+            &[&localized_error(&error)],
+        )
+    })?;
     view_model.refresh(controller, controller.now());
     waiting.refresh(controller, controller.today());
     match mode {
@@ -2322,7 +2380,7 @@ mod tests {
             &mut triage,
             &mut waiting,
             AppMode::Triage,
-            "new task",
+            Command::Capture("new task".into()),
         )
         .unwrap();
 
@@ -2334,6 +2392,45 @@ mod tests {
         assert_eq!(triage.current, Some(id));
         assert_eq!(triage.remaining, 1);
         assert_eq!(view_model.rows, [id]);
+    }
+
+    #[test]
+    fn composer_capture_in_a_project_view_files_the_task_there_and_keeps_it_visible() {
+        let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::ProjectCreated(work) = controller
+            .dispatch(Command::CreateProject {
+                name: "Work".into(),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let mut view_model = TaskListViewModel::new();
+        view_model.view_filter = crate::view_model::ViewFilter::Project(work);
+        let mut day = DayViewModel::new();
+        let mut triage = TriageViewModel::new();
+        let mut waiting = WaitingViewModel::new();
+
+        capture_into(
+            &mut controller,
+            &mut view_model,
+            &mut day,
+            &mut triage,
+            &mut waiting,
+            AppMode::List,
+            capture_command("draft roadmap", Some(work)),
+        )
+        .unwrap();
+
+        let task = (*controller.inbox_queue().first().unwrap()).clone();
+        assert_eq!(task.project_id, Some(work));
+        assert_eq!(task.state, State::Inbox, "it still waits for triage");
+        assert_eq!(view_model.rows, [task.id]);
+    }
+
+    #[test]
+    fn capture_without_a_project_stays_a_plain_capture() {
+        assert_eq!(capture_command("x", None), Command::Capture("x".to_owned()));
     }
 
     fn window_ids(cx: &TestAppContext) -> Vec<WindowId> {
@@ -2805,6 +2902,70 @@ mod tests {
             });
             cx.simulate_keystrokes(list, "tab");
         }
+    }
+
+    /// A shell whose list shows one accepted task, selected.
+    fn one_active_task_shell() -> (
+        tempfile::TempDir,
+        TestAppContext,
+        AnyWindowHandle,
+        Entity<TallyApp>,
+        TaskId,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = stored_controller(&dir);
+        controller
+            .dispatch(Command::Capture("finish the draft".to_owned()))
+            .unwrap();
+        let id = controller.inbox_queue()[0].id;
+        controller.dispatch(Command::Accept(id)).unwrap();
+        let (cx, list) = list_shell_with(controller);
+        let app = cx.update(|cx| cx.global::<ShellState>().app.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.view_model.selected = Some(id));
+        });
+        (dir, cx, list, app, id)
+    }
+
+    #[test]
+    fn enter_completes_the_task_once_the_animation_has_played() {
+        let (_dir, mut cx, list, app, id) = one_active_task_shell();
+
+        cx.simulate_keystrokes(list, "enter");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Done
+            );
+            assert_eq!(app.view_model.rows, []);
+            assert_eq!(app.view_model.completing(), []);
+        });
+    }
+
+    #[test]
+    fn undo_during_the_completion_animation_commits_it_and_then_reverses_it() {
+        let (_dir, mut cx, list, app, id) = one_active_task_shell();
+
+        cx.simulate_keystrokes(list, "enter");
+        cx.simulate_keystrokes(list, "cmd-z");
+        // The animation's timer still fires; it must not complete the task
+        // a second time behind the undo.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.notice.as_deref(), Some("undid: complete task"));
+            assert_eq!(
+                app.controller.as_ref().unwrap().get(id).unwrap().state,
+                State::Active
+            );
+            assert_eq!(app.view_model.rows, [id]);
+        });
     }
 
     #[test]
@@ -3982,7 +4143,7 @@ mod tests {
             &mut triage,
             &mut waiting,
             AppMode::List,
-            "reply now /to:Priya",
+            Command::Capture("reply now /to:Priya".into()),
         )
         .unwrap();
 

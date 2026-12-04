@@ -154,6 +154,28 @@ pub fn parse_capture(
     today: LocalDate,
     resolver: &dyn NameResolver,
 ) -> Result<CaptureParse, DomainError> {
+    parse_capture_in(input, today, resolver, None)
+}
+
+/// Parses one line of capture text, filing it in `default_project` unless the
+/// line names a project of its own.
+///
+/// This is [`parse_capture`] for a composer that already sits inside a
+/// project. An `@project` token that resolves still wins, and `#section`
+/// tokens resolve against whichever project applies, so `#ops` finds the
+/// default project's Ops section without repeating `@project`. The caller is
+/// responsible for checking that `default_project` exists and is active.
+///
+/// # Errors
+///
+/// Returns [`DomainError::EmptyTitle`] when nothing is left after recognized
+/// tokens are removed.
+pub fn parse_capture_in(
+    input: &str,
+    today: LocalDate,
+    resolver: &dyn NameResolver,
+    default_project: Option<ProjectId>,
+) -> Result<CaptureParse, DomainError> {
     let tokens: Vec<&str> = input.split_ascii_whitespace().collect();
     let mut consumed = HashSet::new();
     let mut priority = None;
@@ -216,6 +238,8 @@ pub fn parse_capture(
             _ => {}
         }
     }
+
+    let project_id = project_id.or(default_project);
 
     // Every section is resolved against the `@project` token, never against a
     // project inferred from an earlier section. The last section to resolve
