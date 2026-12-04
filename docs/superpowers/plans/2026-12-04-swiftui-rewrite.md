@@ -79,3 +79,29 @@ re-verified end to end.
 **Wave 4:** delete `crates/tally-app`, GPUI and the spike; update `check.sh`
 (Swift build and test), CI, `scripts/package.sh`, README; the i18n catalog test
 scans Swift `L("…")` literals; final QA pass and launch measurement.
+
+## Wave 3 ownership (integration)
+
+Each agent wires its screen end to end: Rust orchestration moved out of GPUI
+view code into its `crates/tally-shell/src/screens/<name>.rs` (`impl Shell`),
+bridge exports in `crates/tally-ffi/src/screens/<name>.rs`, the Swift adapter
+and screen in `apps/macos/App/Sources/Tally/Integration/<Name>Integration.swift`
+(plus `Adapters/<Name>*.swift`), then re-verifies its parity checklist
+against the real backend on a dev vault
+(`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=N TALLY_DEV_SCREEN=<mode>`).
+Swift-side fixes to its own TallyUI screen folder are allowed.
+
+| Agent | Owns |
+|---|---|
+| App | everything in `apps/macos/App` except other agents' Integration/Adapters files; `screens/shell.rs` + `screens/capture.rs` in tally-ffi; `scripts/package-macos.sh`; TallyUI `Screens/Shell/` + `Screens/Capture/` fixes |
+| List | list (ffi, shell, Integration, `ListAdapter.swift`), TallyUI `Screens/List/` + `Shared/Markdown/` |
+| Details | details (ffi, shell, Integration), TallyUI `Screens/Details/` |
+| Management | management (ffi, shell, Integration), the management view-model bug fixes in tally-viewmodel, TallyUI `Screens/Management/` |
+| Triage + Waiting | triage, waiting |
+| Day | day |
+| Calendar + Focus + Overview | calendar, focus, overview |
+
+Shared files (`crates/tally-ffi/src/common.rs`, `screens/mod.rs`,
+`crates/tally-shell/src/shell.rs`, `crates/tally-viewmodel/src/view_model.rs`,
+TallyUI `Shared/`): minimal, additive edits only; say exactly what changed.
+`planning_explanation` now lives in `tally_viewmodel::explain`.

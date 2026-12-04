@@ -9,6 +9,29 @@ struct TemporaryRootView: View {
     let core: TallyCore
 
     var body: some View {
+        // Dev hook: TALLY_DEV_SCREEN=<mode> shows one integrated screen alone,
+        // so screen agents can check their wiring before the full root exists.
+        if let name = ProcessInfo.processInfo.environment["TALLY_DEV_SCREEN"],
+           let mode = AppMode(rawValue: name) {
+            Self.screen(for: mode, core: core)
+        } else {
+            overview
+        }
+    }
+
+    static func screen(for mode: AppMode, core: TallyCore) -> AnyView {
+        switch mode {
+        case .list: ListIntegration.makeScreen(core: core)
+        case .day: DayIntegration.makeScreen(core: core)
+        case .calendar: CalendarIntegration.makeScreen(core: core)
+        case .focus: FocusIntegration.makeScreen(core: core)
+        case .overview: OverviewIntegration.makeScreen(core: core)
+        case .waiting: WaitingIntegration.makeScreen(core: core)
+        case .triage: TriageIntegration.makeScreen(core: core)
+        }
+    }
+
+    private var overview: some View {
         VStack(spacing: 12) {
             Text(core.mode.title)
                 .font(.custom(PaperInk.serif, size: 34))

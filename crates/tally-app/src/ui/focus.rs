@@ -5,11 +5,12 @@
 //! screen never scans the controller.
 
 use crate::i18n::{t, tf};
-use crate::ui::day::{planning_explanation, planning_hint};
+use crate::ui::day::planning_hint;
 use crate::ui::drag_preview::draggable_task;
 use crate::ui::markdown::{TextLook, styled_inline};
 use gpui::{IntoElement, ParentElement, Rgba, ScrollHandle, Styled, div, prelude::*, px};
 use tally_core::{BlockKind, Flexibility};
+use tally_viewmodel::explain::planning_explanation;
 
 use crate::ui::theme::{GUTTER, Theme, label, meta, screen_title, section_title};
 use crate::view_model::{FOCUS_FOOTER_HINTS, FocusBlock, FocusItem, FocusSection, FocusViewModel};

@@ -29,6 +29,8 @@ use tally_viewmodel::{i18n, view_model};
 
 pub mod backup;
 pub mod error;
+/// Per-screen orchestration moved out of GPUI view code, one module per screen.
+pub mod screens;
 pub mod shell;
 pub mod startup;
 #[cfg(any(test, feature = "test-support"))]

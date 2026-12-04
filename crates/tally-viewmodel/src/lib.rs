@@ -21,6 +21,7 @@
 
 pub mod details;
 pub mod drag;
+pub mod explain;
 pub mod i18n;
 pub mod markdown;
 pub mod view_model;
