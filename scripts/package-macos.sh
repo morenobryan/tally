@@ -124,6 +124,20 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>Fonts</string>
     <key>NSHumanReadableCopyright</key>
     <string>Tally</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <!-- A dragged task (TallyUI ListDrag.swift, UTType.tallyTask). -->
+            <key>UTTypeIdentifier</key>
+            <string>dev.tally.task</string>
+            <key>UTTypeDescription</key>
+            <string>Tally task</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

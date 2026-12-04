@@ -24,6 +24,16 @@ How things were observed:
 Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
 (reason given), `[ ]` not done.
 
+**Wave 3 (App integration):** the real app installs the controller in
+`apps/macos/App/Sources/Tally/TallyApp.swift` (`RunningApp`) over
+`Adapters/CaptureAdapter.swift` (`shell_capture`, `shell_undo/redo`, can
+undo/redo from the shell snapshot). Re-checked on a seeded dev vault with the
+in-process driver (`TALLY_DEV_DRIVE`, DEBUG only): items marked "verified on
+Rust backend". Development runs (DEBUG, or any dev vault) register
+`TALLY_DEV_HOTKEY`, default `ctrl+alt+cmd+space`, and refuse ⌥Space; only a
+release build on the real vault registers ⌥Space. No run in this pass
+registered or posted ⌥Space.
+
 ## Entry points
 
 - [x] Global hotkey registered with Carbon `RegisterEventHotKey` (no Accessibility
@@ -36,12 +46,18 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
       `…_rejects_unknown_and_malformed_specs`, `the_default_capture_hotkey_is_alt_space`).
 - [x] An unparsable or refused hotkey is logged
       (`tally: global hotkey … is unavailable: …`) and local capture still works (unit).
+      The app also logs the status at launch (`capture hotkey … registered`, or
+      `… unavailable (…); ⇧⌘N still opens capture`), as GPUI only logs it.
+      Verified on Rust backend: `capture hotkey ctrl+alt+cmd+space registered`.
 - [~] Added: `hotkeyStatus` is `.registered` until a Carbon press arrives, then
       `.confirmed`. Carbon returns `noErr` when another process owns the combination
       and keeps delivering to the owner (spike finding), so registration alone proves
       nothing. GPUI has no such state. In-process triggers never confirm (unit).
 - [x] Local capture (⌘⇧N / `Capture…`) via `requestLocal()`; the gallery binds ⌘⇧N
       with SwiftUI `.keyboardShortcut` (selftest). The real menu item is the Shell's.
+      Verified on Rust backend: Tally → Capture… opens the panel key
+      (screenshot); "tea" + ↵ filed it (All 302 → 303), the panel closed and
+      the list window became key again.
 
 ## Request handling (`install_capture`)
 
@@ -59,7 +75,8 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
       (`late_close_cannot_forget_a_newer_panel`) (unit).
 - [x] Prewarm runs just after launch (`schedule_prewarm`); `install` defers it two
       main-queue turns and `prewarm()` is public for the app to call after its first
-      frame. Observed: first opens after launch took 21–42 ms (prewarmed).
+      frame. The app installs with `prewarm: false` and calls `prewarm()` one
+      main-queue turn after the window's first appearance. Observed: first opens after launch took 21–42 ms (prewarmed).
 - [~] After close a ready panel exists again. GPUI builds a new window; SwiftUI resets
       and reuses the rendered panel (spike: faster). Same visible result, an empty field
       with no notice (selftest "reopened panel is empty with no notice").
@@ -97,6 +114,7 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
 - [x] ↵ files the draft and closes on durable success (selftest).
 - [x] ↵ on a blank draft does nothing, keeps the text, shows no notice
       (`capture_commit_rejects_blank_text_and_keeps_it`) (unit, selftest).
+      Verified on Rust backend (panel stayed open, nothing filed).
 - [x] ↵ while composing never files and inserts nothing
       (`ime_composition_blocks_commit…`) (unit with `setMarkedText`); dead keys compose
       (selftest: ⌥e e → é, marked text in between).
@@ -110,6 +128,7 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
       (unit, selftest). The selection is untouched (the field is not edited).
 - [x] The draft goes to the backend untrimmed (unit).
 - [x] esc closes without filing and discards the draft (unit, selftest).
+      Verified on Rust backend.
 - [x] Typed, committed and pasted line breaks become spaces, CRLF as one space
       (`single_line`) (unit; selftest ⌘V).
 - [x] ⌫ removes a whole grapheme cluster (unit, selftest).
@@ -125,10 +144,15 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
 - [x] With an empty draft and no composition, ⌘Z / ⌘⇧Z go to the app's
       `undo_shortcut` / `redo_shortcut` when the journal can undo / redo, and the overlay
       stays open (`capture_overlay_exposes_undo_and_redo_and_forwards_them`) (unit,
-      selftest).
+      selftest). Verified on Rust backend: ⌘Z in the empty panel → "undid:
+      capture task", the row gone, the panel still key. Every screen refreshes
+      (`core.dataChanged()`) after a capture, undo or redo.
 - [x] Auto-repeat is passed as `isRepeat`; the backend ignores it (unit).
 - [x] `undoKeysAvailable` mirrors `undo_keys_available`, so the Shell menu can validate
       Undo/Redo while the panel is key; `undo()`/`redo()` forward from the menu (unit).
+      Wired: `ShellRegistry.capture` lets ShellCommands send Edit → Undo/Redo to
+      the panel's controller when it is key and `undoKeysAvailable` (menu
+      click with the panel key not separately observed).
 - [~] The `undid: …` notice is app state shown in the list, not in the overlay, as in GPUI.
       The mock records it as `lastNotice`.
 
@@ -137,11 +161,15 @@ Legend: `[x]` observed working, `[~]` differs from GPUI or only partly observed
 - [x] Closing re-activates the app that was frontmost before the press (selftest with
       Finder; bench 29/30, the one miss was another agent's window taking focus).
 - [x] Closing after a local request, or after a press made from Tally itself, brings the
-      list window forward instead (unit; selftest for local).
+      list window forward instead (unit; selftest for local). Verified on Rust
+      backend for local requests (`returnToList` = `AppLaunch.showMainWindow`,
+      which also reopens a closed window).
 - [x] A previous app that has quit, or a refused activation, is logged
       (`tally: could not return focus to the previous application`) (unit).
 - [~] An unbundled executable (plain `swift run`) never becomes frontmost, so focus return
-      was checked with the gallery wrapped in a throwaway `.app`.
+      was checked with the gallery wrapped in a throwaway `.app`. Focus return
+      to another app after a global press was not re-checked in the real app:
+      that needs a real ⌃⌥⌘Space press through WindowServer.
 
 ## Latency (v0 gate: overlay opens < 50 ms)
 

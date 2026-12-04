@@ -201,6 +201,9 @@ public final class CaptureController {
 
     public var isVisible: Bool { visible != nil }
 
+    /// Whether the visible panel is the key window.
+    public var isKey: Bool { visible?.isKey ?? false }
+
     /// Closes the visible overlay as esc does.
     public func cancel() {
         if let visible { finish(visible) }

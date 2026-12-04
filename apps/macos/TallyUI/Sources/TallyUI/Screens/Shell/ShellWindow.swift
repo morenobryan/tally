@@ -70,7 +70,12 @@ struct ShellWindowChrome: NSViewRepresentable {
             case .light: NSAppearance(named: .aqua)
             case .dark: NSAppearance(named: .darkAqua)
             }
-            if window.appearance?.name != wanted?.name { window.appearance = wanted }
+            if window.appearance?.name != wanted?.name {
+                window.appearance = wanted
+                // A scheme change re-lays the title bar, dropping the moved buttons.
+                placeTrafficLights()
+                DispatchQueue.main.async { [weak self] in self?.placeTrafficLights() }
+            }
         }
 
         /// Moves the three buttons so the close button's top-left sits at

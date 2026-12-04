@@ -172,3 +172,25 @@ integration agents (wave 3) work through this list.
 - Fold `DetailsInline` into `InlineMarkdownText`; screens swap their local
   plain-text title helpers (`dayTitle`, `focusTitle`, `triageWaitingTitle`)
   for `InlineMarkdownText`.
+
+## App root (wave 3, App agent): how integrations plug in
+- Root: `Views/AppRootView.swift` = TallyUI `ShellView(backend: ShellAdapter,
+  content: { core.screen(for: $0) }, projectMenu:)` with the overlay above it.
+- `makeScreen(core:)` is called once per mode (cached in `TallyCore`); keep
+  the screen model in the returned view or the Integration, not per call.
+- Refresh: observe `core.revision` (`.onChange(of: core.revision)`); it moves
+  on undo/redo, capture, wakes that changed data, backup, mode switches, an
+  overlay closing and every `core.dataChanged()`. Call `core.dataChanged()`
+  after a mutation other screens or the sidebar counts can see.
+- Intents: `core.openDetails(taskID:)`, `openManagement(_:)`, `closeOverlay()`,
+  `show(_:)`, `toggleTriage()`, `clearNotice()`, `dataChanged()`.
+- List: call `core.registerList(model)` with the `TaskListScreenModel`; it
+  routes `TaskListIntent`s to `core.handle(_:)` (project-menu flows open the
+  management overlay and leave `core.managementRequest`, read once with
+  `takeManagementRequest()`), and gives the sidebar `chooseFilter`, `drop`,
+  `editingText` and `closeDelegatePicker`.
+- Undo gate: an editor AppKit does not see as first responder calls
+  `core.setTextEditor("<name>", active:)`.
+- Dev: `TALLY_DEV_SCREEN=<mode>` opens on that mode inside the shell
+  (`TALLY_DEV_SCREEN_ALONE=1` for the screen alone); `TALLY_DEV_DRIVE`
+  (DEBUG) scripts menu items, keys and screenshots (`Core/DevDriver.swift`).

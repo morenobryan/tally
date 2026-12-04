@@ -2,10 +2,13 @@
 //   1. the interface language and the Rust-backed translator,
 //   2. fonts (unless the bundle's ATSApplicationFontsPath already did it),
 //   3. the session (dev vault or, in release, the real vault),
-// then one window showing either the app or the startup error.
+//   4. the global capture panel (hotkey, ⇧⌘N),
+// then one window: the app, or the startup error.
 //
 // See Core/SessionLauncher.swift for TALLY_DEV_VAULT_DIR and the DEBUG guard.
 // TALLY_DEV_QUIT_AFTER=<seconds> quits on a timer, for scripted runs.
+// TALLY_DEV_HOTKEY=<spec|none> picks a development run's capture hotkey
+// (default ctrl+alt+cmd+space; ⌥Space is refused, see CaptureAdapter.swift).
 
 import CoreText
 import SwiftUI
@@ -19,30 +22,64 @@ struct TallyApp: App {
         AppLaunch.start()
     }
 
+    // SceneBuilder has no `if`: one Window whose title, size, content and
+    // commands follow how launch went. The startup error window
+    // (`run_startup_error`) gets no ShellCommands: only the app menu items.
     var body: some Scene {
-        Window("Tally", id: "main") {
-            AppRoot()
+        Window(AppLaunch.windowTitle, id: AppLaunch.app != nil ? AppLaunch.mainWindowID : "startup-error") {
+            if let app = AppLaunch.app {
+                MainWindowContent(app: app)
+            } else {
+                StartupErrorContent()
+            }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1040, height: 720)
+        .defaultSize(AppLaunch.app != nil ? ShellWindowMetrics.defaultSize : ShellWindowMetrics.startupErrorSize)
         .defaultPosition(.center)
         .windowResizability(.contentMinSize)
+        .commands {
+            if AppLaunch.app != nil { ShellCommands() }
+        }
     }
 }
 
-/// What launching produced: the core, or why it could not open.
+/// The running app's parts, built once at launch.
+@MainActor
+final class RunningApp {
+    let core: TallyCore
+    let shell: ShellAdapter
+    let capture: CaptureController
+
+    init(core: TallyCore) {
+        self.core = core
+        shell = ShellAdapter(core: core)
+        let hotkey = CaptureHotkeyChoice.spelling(devVault: core.devVaultPath != nil)
+        capture = CaptureController.install(
+            backend: CaptureAdapter(core: core),
+            hotkey: hotkey,
+            prewarm: false,
+            returnToList: { AppLaunch.showMainWindow() }
+        )
+        shell.captureController = capture
+        ShellRegistry.shared.capture = capture
+    }
+}
+
+/// What launching produced: the app, or why it could not open.
 @MainActor
 enum AppLaunch {
-    private(set) static var outcome: Result<TallyCore, StartupFailure>?
+    static let mainWindowID = "main"
+    static var windowTitle: String { app != nil ? "Tally" : StartupErrorView.windowTitle }
+    private(set) static var app: RunningApp?
+    private(set) static var failure: StartupFailure?
+    /// SwiftUI's action that reopens the main window after it was closed.
+    static var openMainWindow: OpenWindowAction?
 
     /// The open core, for the app delegate's quit handling.
-    static var core: TallyCore? {
-        if case .success(let core) = outcome { return core }
-        return nil
-    }
+    static var core: TallyCore? { app?.core }
 
     static func start() {
-        guard outcome == nil else { return }
+        guard app == nil, failure == nil else { return }
         RustLocalization.install()
         registerFontsIfNeeded()
         scheduleScriptedQuit()
@@ -53,13 +90,38 @@ enum AppLaunch {
             }
             log("startup: \(opened.session.startupTrace())")
             let core = TallyCore(opened)
-            log("showing \(core.mode.rawValue) with \(core.listRowCount) list rows")
-            outcome = .success(core)
+            if let name = ProcessInfo.processInfo.environment["TALLY_DEV_SCREEN"],
+               let mode = AppMode(rawValue: name), mode != core.mode {
+                core.show(mode)
+            }
+            app = RunningApp(core: core)
+            log("showing \(core.mode.rawValue) with \(core.list.rows.count) list rows")
         case .failure(let failure):
             for line in failure.diagnostic.split(separator: "\n") {
                 log(String(line))
             }
-            outcome = .failure(failure)
+            self.failure = failure
+        }
+    }
+
+    /// Brings the main window forward, reopening it when it was closed
+    /// (dock click, Show List, a capture that came from Tally closing).
+    static func showMainWindow() {
+        guard app != nil else { return }
+        if let window = mainWindow() {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindow?(id: mainWindowID)
+        }
+        NSApp.activate()
+    }
+
+    /// The shell's window, if it exists (closed SwiftUI windows are released).
+    static func mainWindow() -> NSWindow? {
+        NSApp.windows.first { window in
+            !(window is NSPanel) && window.canBecomeMain && window.contentView != nil
+                && (window.isVisible || window.isMiniaturized)
         }
     }
 
@@ -94,19 +156,46 @@ enum AppLaunch {
     }
 }
 
-/// The window's content: the app, or the startup error screen.
-struct AppRoot: View {
+/// The main window: the shell, plus the launch-time work that needs a frame.
+private struct MainWindowContent: View {
+    let app: RunningApp
+    @Environment(\.openWindow) private var openWindow
+
     var body: some View {
-        switch AppLaunch.outcome {
-        case .success(let core):
-            TemporaryRootView(core: core)
-                .frame(minWidth: 760, minHeight: 560)
-                .onAppear { core.startWakes() }
-        case .failure(let failure):
-            StartupFailureView(failure: failure)
-                .frame(minWidth: 560, minHeight: 360)
-        case nil:
-            EmptyView()
+        AppRootView(core: app.core, shell: app.shell)
+            .frame(minWidth: ShellWindowMetrics.minimumSize.width,
+                   minHeight: ShellWindowMetrics.minimumSize.height)
+            .onAppear {
+                AppLaunch.openMainWindow = openWindow
+                app.core.startWakes()
+                // Like `schedule_prewarm`: let the first frame go out first.
+                DispatchQueue.main.async { app.capture.prewarm() }
+                reportHotkey()
+                #if DEBUG
+                DevDriver.startIfRequested(app)
+                #endif
+            }
+    }
+
+    /// GPUI logs an unavailable hotkey and keeps local capture; so do we.
+    private func reportHotkey() {
+        switch app.capture.hotkeyStatus {
+        case .registered(let spec), .confirmed(let spec):
+            AppLaunch.log("capture hotkey \(spec) registered")
+        case .unavailable(let reason):
+            AppLaunch.log("capture hotkey unavailable (\(reason)); ⇧⌘N still opens capture")
+        case .none:
+            AppLaunch.log("no capture hotkey; ⇧⌘N opens capture")
+        }
+    }
+}
+
+/// The startup error window (`run_startup_error`).
+private struct StartupErrorContent: View {
+    var body: some View {
+        if let failure = AppLaunch.failure {
+            StartupErrorView(error: StartupErrorModel(message: failure.message, recovery: failure.recovery))
+                .frame(minWidth: 480, minHeight: 240)
         }
     }
 }
