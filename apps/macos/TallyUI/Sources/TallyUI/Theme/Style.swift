@@ -23,7 +23,7 @@ public enum TallyType {
 
 public extension Color {
     /// A dynamic colour with alpha, for shadows and highlights.
-    public static func dynamic(light: (UInt32, Double), dark: (UInt32, Double)) -> Color {
+    static func dynamic(light: (UInt32, Double), dark: (UInt32, Double)) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let (hex, alpha) = isDark ? dark : light

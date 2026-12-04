@@ -15,3 +15,19 @@ integration agents (wave 3) work through this list.
 - Titles: swap local `dayTitle(_:spans:)` for the shared markdown view.
 - Drag payload placeholder `tally-task:<id>`; unify with the shared drag type.
 - Re-verify every parity item against Rust (mock planner is simplified).
+
+## Calendar, Focus, Overview (merged b559fd2)
+- Adapters: `CalendarViewModel` handle/refresh/follow_today; `FocusViewModel`
+  show/refresh/handle; `OverviewViewModel` refresh/move_selection; WIP numbers.
+- Shell navigation applies intents: `show_day_at(date)` (pinned when not
+  today), `show_day()`, `show_focus_for(project)` (list's project filter wins
+  over last choice), `show_list()`.
+- Wakes: Calendar refresh at midnight and after edits; Focus when
+  `needs_refresh(now, today)`; expose it or drive it from the shell.
+- Localised `planning_explanation` (shared with Day), plural helper `tn`
+  (PT-BR treats 0 as singular), `weekday_short` following the app language.
+- Shell disables Undo/Redo while `focusPickerFiltering` (published as a
+  focused scene value).
+- Shared task drag payload + sidebar drop side (also Day, List).
+- Unify `CalendarBlockKind`/`CalendarFlexibility` with Day's equivalents.
+- Titles: swap `focusTitle(_:size:)` for the shared markdown view.
