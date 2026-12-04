@@ -88,7 +88,7 @@ fn an_empty_vault_selects_nothing_and_enter_is_ignored() {
 }
 
 #[test]
-fn esc_through_the_bridge_clears_the_list_notice_like_gpui() {
+fn esc_through_the_bridge_clears_the_list_notice() {
     let (_temp, session) = open_seeded(300);
     // A refused snooze leaves the list's own notice.
     session.list_choose_sidebar("waiting".into());

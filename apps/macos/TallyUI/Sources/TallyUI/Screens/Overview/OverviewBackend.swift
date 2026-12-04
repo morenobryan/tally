@@ -98,7 +98,7 @@ public protocol OverviewBackend: AnyObject {
     func open() -> OverviewIntent?
     /// esc: whether to leave. The default always leaves; the real app sends
     /// the key through Rust (`overview_send(.escape)`), which also clears
-    /// the list's own notice, as GPUI's key handler did.
+    /// the list's own notice, as the original Rust view's key handler did.
     func leave() -> OverviewIntent?
 }
 
