@@ -21,9 +21,15 @@ struct TallyGalleryApp: App {
         }
     }
 
+    /// Built once: SwiftUI re-runs `body` when activation changes, and
+    /// rebuilding would silently swap the screen's model mid-run.
+    @MainActor private static let content = Gallery.view(
+        named: ProcessInfo.processInfo.environment["TALLY_GALLERY"] ?? "shell"
+    )
+
     var body: some Scene {
         Window("Tally Gallery", id: "gallery") {
-            Gallery.view(named: ProcessInfo.processInfo.environment["TALLY_GALLERY"] ?? "shell")
+            Self.content
                 .frame(minWidth: 760, minHeight: 560)
                 .onAppear { NSApplication.shared.activate(ignoringOtherApps: true) }
         }

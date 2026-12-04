@@ -146,3 +146,29 @@ integration agents (wave 3) work through this list.
   whole window; on `.saved`/`.delegated` refresh rows + Waiting, clear notice,
   reveal selection. While open, list keys and undo/redo stand aside.
 - Fold `DetailsInline` into the shared `Shared/Markdown` view.
+
+## List (merged 98d4451) and drag unification (lead)
+- One drag type: `UTType.tallyTask` = "dev.tally.task" (ListDrag.swift),
+  payload `TaskList.DraggedTask` JSON `{id, title}`; the shell's
+  `TaskDragItem` decodes the same JSON. App Info.plist exports `dev.tally.task`.
+  Day and Waiting rows switch from placeholder text payloads to `DraggedTask`.
+- Snapshot: per-row `title_spans`; heading section id + icon; project header
+  from `projects()`, `project_meta()`, `folders()`; `long_date(today)`; picker
+  chase date `numeric_date(default_chase_date)`; `completing()`, `error()`;
+  rows revision + row diffs (spike row table) for 50k.
+- Move from GPUI view code to tally-shell: `TaskListView::snooze` (exact
+  SnoozeWaiting wording), `apply_drop` + `inbox_drop_notice` (previous
+  project's name), `act_on_task`, refresh after complete/drop/filter/
+  clearSearch, `capture_command`, `ManagementEdit::SetProjectColor`.
+- Intents (`TaskListIntent`): `openDetails`, `clearAppNotice`,
+  `toggleTriage`, `toggleShortcuts`, `openSectionEditor`, `requestArchive`,
+  `renameProject`, `changeIcon(.project/.section)`, `dataChanged` (refresh
+  sidebar counts and other screens).
+- Shell hooks: `chooseFilter`, `.taskDropDestination(target, model:)` on
+  Inbox/project rows, `draggingTaskID`, `ProjectContextMenu(project:model:)`,
+  `flushCompletions()` before undo/quit/mode switch, `closeDelegatePicker()` on
+  mode switch, `editingText` gates undo/redo, shared `appNotice`.
+- Writes are synchronous; spike recommends async at 50k (evaluate in wave 3).
+- Fold `DetailsInline` into `InlineMarkdownText`; screens swap their local
+  plain-text title helpers (`dayTitle`, `focusTitle`, `triageWaitingTitle`)
+  for `InlineMarkdownText`.

@@ -230,7 +230,7 @@ struct DelegatePickerPanel: View {
 }
 
 /// `notice_banner`.
-struct NoticeBanner: View {
+struct ListNoticeBanner: View {
     let message: String
 
     var body: some View {

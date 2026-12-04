@@ -32,7 +32,7 @@ public struct TaskListScreen: View {
                 DelegatePickerPanel(picker: picker)
             }
             if let notice = model.notice {
-                NoticeBanner(message: notice)
+                ListNoticeBanner(message: notice)
             }
             rowsArea
             ComposerRow(model: model, focus: $focus)

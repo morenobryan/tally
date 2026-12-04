@@ -70,17 +70,20 @@ public enum SidebarWidth {
 
 // MARK: - Task drags
 
-public extension UTType {
-    /// An in-app reference to one task, dragged from the list to the sidebar.
-    static let tallyTask = UTType(exportedAs: "app.tally.task-ref")
-}
+// `UTType.tallyTask` ("dev.tally.task") is declared once, in
+// Screens/List/ListDrag.swift, with the canonical payload `TaskList.DraggedTask`.
 
-/// The payload a task row carries while dragged (`DraggedTask`, minus the
-/// preview spans, which the List screen renders itself).
+/// The shell's view of a dragged task. It decodes the same JSON as
+/// `TaskList.DraggedTask` (`{"id": …, "title": …}`), so a row dragged from the
+/// list drops on the sidebar with either type.
 public struct TaskDragItem: Codable, Hashable, Sendable, Transferable {
     public let taskID: String
 
     public init(taskID: String) { self.taskID = taskID }
+
+    private enum CodingKeys: String, CodingKey {
+        case taskID = "id"
+    }
 
     public static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .tallyTask)
