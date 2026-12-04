@@ -1491,11 +1491,16 @@ mod tests {
 
     #[test]
     fn catalog_matches_the_source() {
-        // The catalog serves this crate and the GPUI shell, so both trees count: a key used only
-        // in `tally-app` must not read as unused, nor one used only here as missing.
+        // The catalog serves this crate, the app orchestration and the GPUI shell, so every tree
+        // counts: a key used only in `tally-shell` or `tally-app` must not read as unused, nor
+        // one used only here as missing.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for root in [manifest.join("src"), manifest.join("../tally-app/src")] {
+        for root in [
+            manifest.join("src"),
+            manifest.join("../tally-shell/src"),
+            manifest.join("../tally-app/src"),
+        ] {
             assert!(root.is_dir(), "i18n scan root missing: {}", root.display());
             rust_files(&root, &mut files);
         }

@@ -26,7 +26,5 @@ pub(crate) use details::DetailsField;
 pub(crate) use focus::focus_screen;
 pub(crate) use overview::overview_screen;
 pub(crate) use task_list::TaskListView;
-#[cfg(test)]
-pub(crate) use task_list::named_screen_notice;
-pub(crate) use theme::ThemeMode;
+pub(crate) use theme::{ResolveTheme, ThemeMode};
 pub(crate) use waiting::waiting_screen;
