@@ -23,7 +23,7 @@ final class TallyCore {
     /// The dev vault's database path, or nil for the real vault.
     let devVaultPath: String?
     /// Window-level state: mode, notices, undo availability, sidebar.
-    private(set) var shell: ShellSnapshot
+    private(set) var shell: TallyFFI.ShellSnapshot
     /// Visible list rows (the temporary root shows the count).
     private(set) var listRowCount = 0
 
