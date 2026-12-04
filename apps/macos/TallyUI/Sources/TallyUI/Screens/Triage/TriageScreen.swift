@@ -202,10 +202,12 @@ struct TriageHeader: View {
         .padding(.bottom, 14)
     }
 
-    /// pt-BR uses a plural form in Rust (`tn`); the bridge will need to supply
-    /// it (see the report). English and the catalog key use "{} remaining".
+    /// The summary through the Rust plural rules (`tn`; pt-BR treats 1 as
+    /// singular): "{} task remaining" / "{} tasks remaining".
     private var summary: String {
-        remaining == 0 ? L("Inbox empty") : LF("{} remaining", String(remaining))
+        remaining == 0
+            ? L("Inbox empty")
+            : LN(Int(remaining), "{} task remaining", "{} tasks remaining")
     }
 }
 
@@ -231,9 +233,11 @@ struct TriageCard: View {
             Text(contextLine.uppercased())
                 .font(TallyType.label)
                 .foregroundStyle(PaperInk.muted)
-            triageWaitingTitle(task.titleSpans)
-                .font(TallyType.serif(34))
-                .foregroundStyle(PaperInk.text)
+            InlineMarkdownText(
+                task.titleSpans,
+                look: InlineTextLook(size: 34, family: PaperInk.serif, color: PaperInk.text),
+                lineLimit: nil
+            )
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 680)
                 .fixedSize(horizontal: false, vertical: true)

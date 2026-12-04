@@ -215,11 +215,10 @@ struct WaitingRowView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            triageWaitingTitle(row.titleSpans)
-                .font(TallyType.sans(13))
-                .foregroundStyle(selected ? PaperInk.selectedText : PaperInk.text)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            InlineMarkdownText(
+                row.titleSpans,
+                look: .title(size: 13, color: selected ? PaperInk.selectedText : PaperInk.text)
+            )
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(LF("{}d waiting", String(row.daysWaiting)))
                 .font(TallyType.sans(11))
@@ -241,6 +240,9 @@ struct WaitingRowView: View {
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        // `draggable_task`: the shared task payload, dropped on a sidebar
+        // project or Inbox row.
+        .draggable(TaskList.DraggedTask(id: row.id, title: row.title))
     }
 
     /// `waiting_row`'s chase text and colour.

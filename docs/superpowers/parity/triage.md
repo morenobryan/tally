@@ -16,6 +16,35 @@ Legend: `[x]` observed working, `[ ]` not yet, with the reason.
 the gallery process, "test" = `swift test` (`TriageTests`). Everything was
 observed against `MockTriageBackend`; wave 3 re-verifies against Rust.
 
+## Wave 3: verified on Rust backend
+
+Run as `TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300
+TALLY_DEV_SCREEN=triage .build/debug/Tally` (apps/macos/App) with synthetic
+`CGEvent`s posted to the process, screenshots in light and dark; plus the
+Rust tests in `crates/tally-shell/src/screens/triage_tests.rs` ("shell
+test") and `crates/tally-ffi/src/screens/triage_tests.rs` ("bridge test").
+Every item below is **verified on Rust backend** unless it says otherwise.
+
+- [x] Entering shows the oldest inbox task, "NO PROJECT", "P4", "no date", "23 tasks remaining" (seed 300). (run, light + dark, bridge test)
+- [x] `3` sets P3 and the dot colour changes; the task stays. (run)
+- [x] `d` opens the person picker: "Person:  · chase 08.12.26" (`default_chase_date` formatted by `numeric_date`), people by name, first highlighted. (run, bridge test)
+- [x] Typing filters ("sa" → "No matches."), shortcut letters go to the filter; backspace deletes a grapheme. (run, shell test, bridge test)
+- [x] Escape closes the picker without leaving; `p` then Enter assigns the first project and the context line becomes "CONFERENCE-TALK"; the task stays. (run, bridge test)
+- [x] `d` Enter delegates with the default chase and advances (23 → 22); the Waiting cache is rebuilt by `Shell::apply_triage`. (run, shell test, bridge test)
+- [x] `n` snoozes through `Shell::snooze_from_triage` and advances (22 → 21). (run, shell test, bridge test)
+- [x] `x` drops (21 → 20), Enter accepts (20 → 19). (run)
+- [x] `s` without a project shows "pick a project first" in the danger banner. (run, shell test)
+- [x] A refused snooze shows exactly "waiting tasks keep their chase date" for a waiting task, else "could not snooze the task: {reason}". (shell test, bridge test; unreachable from the inbox queue by keys)
+- [x] Picker moves (↑/↓) do not rescan the Waiting cache. (shell test)
+- [x] Every key drops the app notice (`clear_notice`). (shell test)
+- [x] Escape leaves through `leave_triage` (the dev host then shows the list placeholder); the list is rebuilt. (run, shell test, bridge test)
+- [x] Tab leaves triage, and Tab again re-enters through `shell_toggle_triage` with a fresh queue and no stale refusal. (run)
+- [x] The summary goes through `LN` with Rust plurals: "{} task remaining" / "{} tasks remaining" (pt-BR "{} tarefa(s) para triar"). **Changed:** English used to read "{} remaining"; it now names tasks, like pt-BR.
+- [x] Titles render through the shared `InlineMarkdownText` (serif 34, centred, wrapping). (run)
+- [ ] Undo while a picker is open: Shell (App agent) reads `shell.app_text_editor_open`.
+- [ ] Capture or a wake while triage shows: the host bumps `revision` whenever the shell snapshot changes, so the screen re-reads; not driven (needs the App root's capture panel).
+- [ ] "Tally is quitting" placeholder: Shell; the bridge returns "the Rust session stopped" as the notice.
+
 ## Layout
 
 - [x] Full-window screen, no sidebar, `TITLE_STRIP` (36pt) top padding, window background. (gallery)
@@ -78,9 +107,9 @@ observed against `MockTriageBackend`; wave 3 re-verifies against Rust.
 
 ## Owned elsewhere
 
-- [ ] Tab toggles triage from any mode. Shell: the screen deliberately leaves Tab unhandled (test) so it bubbles up.
-- [ ] Leaving triage rebuilds the list (bridge `leave()` adapter; the mock only closes the picker).
-- [ ] A delegation from triage refreshes the Waiting cache (bridge, inside `handle`).
+- [ ] Tab toggles triage from any mode. Shell: the screen deliberately leaves Tab unhandled (test) so it bubbles up. Within the triage host, Tab is handled (`shell_toggle_triage`), verified on Rust backend.
+- [x] Leaving triage rebuilds the list (`Shell::leave_triage`; shell test). Verified on Rust backend.
+- [x] A delegation from triage refreshes the Waiting cache (`Shell::apply_triage`; shell + bridge tests). Verified on Rust backend.
 - [ ] Capture or a wake while triage is visible refreshes the queue (bridge calls `refresh`, then the Shell calls `TriageScreenModel.reload()`).
 - [ ] Undo is ignored while a picker has text focus (Shell reads `TriageSnapshot.pickerOpen`).
 - [ ] "Tally is quitting" placeholder when the controller is gone (Shell).

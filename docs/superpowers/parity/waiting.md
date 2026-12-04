@@ -15,6 +15,29 @@ Legend: `[x]` observed working, `[ ]` not yet, with the reason.
 the gallery process, "test" = `swift test` (`WaitingTests`). Everything was
 observed against `MockWaitingBackend`; wave 3 re-verifies against Rust.
 
+## Wave 3: verified on Rust backend
+
+Run as `TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300
+TALLY_DEV_SCREEN=waiting .build/debug/Tally` (apps/macos/App) with
+synthetic `CGEvent`s, screenshots in light and dark; plus
+`crates/tally-shell/src/screens/waiting_tests.rs` ("shell test"),
+`crates/tally-ffi/src/screens/waiting_tests.rs` ("bridge test") and the
+existing Waiting tests in `crates/tally-shell/src/shell/tests.rs`. Every
+item below is **verified on Rust backend** unless it says otherwise.
+
+- [x] Header "12 waiting · 1 due"; groups Chloe, Ines, Ben, Ana… ordered by earliest chase; "{} waiting" per person; rows by chase. (run, bridge test)
+- [x] Chase text from Rust's `WaitingChase` against today with `numeric_date`: "chase today" (text colour), "chase 05.12.26" (muted); overdue by shell test (a date wake turns today's chase into `Overdue`). (run, shell test)
+- [x] "0d waiting" for tasks delegated today. (run)
+- [x] Entering selects the first row (Rust `selection_after_refresh`; the mock started with no selection). (run)
+- [x] `j` moves down one row; `j j` reaches the third row. (run, bridge test)
+- [x] `p` pushes the chase to today + 2 working days (13.12 → 08.12.26 on Friday 04.12) and keeps the selection; the sidebar due badge follows (`handle_waiting` → `refresh_rows`). (run, shell test, bridge test)
+- [x] `r` resumes: the row leaves (12 → 11 waiting, Chloe 3 → 2) and the selection moves to the next row. (run, bridge test)
+- [x] Escape returns to the list through `handle_waiting` → `show_list`, and the refusal is dropped. (run, existing shell test)
+- [x] A refused resume (WIP cap) shows "could not resume the task: …" on Waiting and not on the list. (existing shell test `resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list`; not driven by keys)
+- [x] Titles render through the shared `InlineMarkdownText`. (run)
+- [x] Rows are draggable with the shared `TaskList.DraggedTask` payload (`UTType.tallyTask`). Compiled and wired; dropping needs the Shell's sidebar targets, not driven.
+- [ ] Top padding (`TITLE_STRIP`) and the sidebar: the Shell places the screen; the dev host shows it alone.
+
 ## Layout
 
 - [ ] Shown inside the sidebar shell (Shell owns the sidebar and the `TITLE_STRIP`; the gallery pads the top to stand in).
@@ -62,7 +85,7 @@ observed against `MockWaitingBackend`; wave 3 re-verifies against Rust.
 
 - [ ] ⌘6 / the sidebar Waiting row open the screen (Shell).
 - [ ] Clicking the active Waiting sidebar row leaves Waiting (Shell).
-- [ ] Rows are draggable onto the sidebar (`draggable_task`); needs the shared drag payload from the List agent.
-- [ ] Resume/push refresh the sidebar badge (bridge, inside `handle`).
+- [ ] Rows are draggable onto the sidebar (`draggable_task`): the rows now carry `TaskList.DraggedTask`; the sidebar drop targets are the Shell's.
+- [x] Resume/push refresh the sidebar badge (`Shell::handle_waiting`; the adapter then calls `TallyCore.refresh()`). Verified on Rust backend (shell + bridge tests).
 - [ ] Undo of a resume restores the row and the selection (bridge refresh after undo, then `WaitingScreenModel.reload()`).
 - [ ] A wake (date change) rebuilds chase state and days waiting (bridge calls `refresh`).
