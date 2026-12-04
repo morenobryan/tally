@@ -56,3 +56,20 @@ integration agents (wave 3) work through this list.
 - Mode switches: every `show_*` except `show_list` closes management and the
   delegate picker; Escape in Calendar/Focus/Overview/Waiting returns to the
   list via `handle_*`.
+
+## Management (merged b34eb68)
+- Adapter over `ManagementViewModel` + `ManagementEdit` commands (`SetIcon`,
+  `SetProjectFolder`, `SetProjectColor`, `MoveFolder`, `DeleteFolder`).
+- Move snapshot list building out of `tally-app/ui/management.rs` into Rust
+  (active projects sorted by lowercase name, resolved folder names, sections
+  grouped by project).
+- Id-only `open_project_rename` / `start_rename` (Rust looks up names);
+  `set_input` must clear the error.
+- Swift-reachable icon catalog: `icons::search/categories` lives in GPUI
+  `tally-app`; move to Rust lib or use the Shell agent's Swift catalog via
+  `ManagementIconCatalog`.
+- Shell must call management `close()` when entering Day or Triage.
+- View-model bugs found (present in GPUI too; fix in Rust with tests):
+  `close()`/`open_projects()` don't clear `renaming_project`;
+  `open_projects()` doesn't clear folder `renaming` (↵ on Projects can rename a
+  folder); `open_projects()` keeps `folder_picker` and `icon_picker` open.
