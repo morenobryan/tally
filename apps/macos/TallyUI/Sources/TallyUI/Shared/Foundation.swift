@@ -1,0 +1,88 @@
+// Cross-screen foundation types. Owned by the lead: change only by agreement,
+// because every screen agent builds against these.
+
+import AppKit
+import CoreText
+import SwiftUI
+
+// MARK: - Localization
+
+/// Translates one English UI string. Every user-visible literal in TallyUI goes
+/// through `L` so the Rust catalog (tally-viewmodel's PT_BR) stays the single
+/// source of translations; the app installs a Rust-backed translator at launch.
+/// Literals must be plain string literals (`L("Save")`), never interpolated, so
+/// the catalog test can scan them. For placeholders use `LF("Archive {}?", name)`.
+public func L(_ english: String) -> String {
+    Localization.translate(english)
+}
+
+/// Translates a format string whose `{}` placeholders are filled in order.
+public func LF(_ english: String, _ args: String...) -> String {
+    var result = Localization.translate(english)
+    for arg in args {
+        guard let range = result.range(of: "{}") else { break }
+        result.replaceSubrange(range, with: arg)
+    }
+    return result
+}
+
+@MainActor
+public enum Localization {
+    /// Installed by the app; defaults to English (identity).
+    nonisolated(unsafe) public static var translator: (String) -> String = { $0 }
+
+    nonisolated public static func translate(_ english: String) -> String {
+        translator(english)
+    }
+}
+
+// MARK: - Fonts
+
+public enum TallyFonts {
+    /// Registers the bundled Newsreader and Instrument Sans faces. Call once,
+    /// before the first view renders (the gallery and the app both do).
+    public static func register() {
+        guard let urls = Bundle.module.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") else {
+            return
+        }
+        for url in urls {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        }
+    }
+}
+
+// MARK: - Navigation
+
+/// The window's screens, matching tally-app's `AppMode`.
+public enum AppMode: String, CaseIterable, Sendable {
+    case list, day, calendar, focus, overview, waiting, triage
+}
+
+// MARK: - Shared models
+
+/// One run of inline markdown in a task title, as the Rust parser
+/// (tally-viewmodel `markdown::parse_title`) produces it.
+public struct InlineSpanModel: Hashable, Sendable {
+    public var text: String
+    public var bold: Bool
+    public var italic: Bool
+    public var code: Bool
+    public var strike: Bool
+    /// The link target, when the span is a link.
+    public var link: String?
+
+    public init(text: String, bold: Bool = false, italic: Bool = false, code: Bool = false, strike: Bool = false, link: String? = nil) {
+        self.text = text
+        self.bold = bold
+        self.italic = italic
+        self.code = code
+        self.strike = strike
+        self.link = link
+    }
+}
+
+/// A refusal or failure to show in a notice banner.
+public struct BackendError: Error, Hashable, Sendable {
+    public let message: String
+    public init(message: String) { self.message = message }
+}
