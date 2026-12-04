@@ -1,11 +1,51 @@
-// Gallery entry for the Focus screen. Owned by the Focus screen agent: replace the
-// placeholder with the real screen running on its mock backend.
+// Gallery entry for the Focus screen: the real screen on its mock backend.
+//
+//   TALLY_GALLERY_FOCUS=prompt   start with no project (the choose prompt)
+//
+// A gallery-only ⌘Z button stands in for the shell's Undo menu item: it reads
+// `focusPickerFiltering` and is disabled while the picker filters, and its
+// counter shows whether an undo got through.
 
 import SwiftUI
 
 enum FocusGallery {
     @MainActor
     static func make() -> AnyView {
-        AnyView(Text("Focus (not built yet)").foregroundStyle(PaperInk.muted))
+        AnyView(FocusGalleryHost())
+    }
+}
+
+private struct FocusGalleryHost: View {
+    @State private var model = FocusModel(backend: MockFocusBackend.sample())
+    @State private var lastIntent = ""
+    @State private var undoCount = 0
+
+    var body: some View {
+        FocusScreen(model: model)
+            .overlay(alignment: .bottomTrailing) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    CalendarChromeIntentBadge(text: lastIntent)
+                    Button {
+                        undoCount += 1
+                    } label: {
+                        Text(verbatim: "gallery undo ⌘Z · fired \(undoCount)")
+                            .font(TallyType.sans(11))
+                    }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(model.snapshot.pickerFiltering)
+                    .padding(.horizontal, 10)
+                }
+                .padding(.bottom, 44)
+            }
+            .onAppear {
+                model.onIntent = { intent in
+                    switch intent {
+                    case .openDay: lastIntent = "intent: open today's Day"
+                    case .leave: lastIntent = "intent: leave to list"
+                    }
+                }
+                let prompt = ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "prompt"
+                model.show(project: prompt ? nil : "P1")
+            }
     }
 }
