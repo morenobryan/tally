@@ -18,7 +18,9 @@ let package = Package(
         .target(
             name: "TallyUI",
             path: "Sources/TallyUI",
-            resources: [.copy("Resources/Fonts")],
+            // Shell agent: the compiled Tabler icon set and its generator.
+            exclude: ["Shared/Icons/make-tabler-blob.py"],
+            resources: [.copy("Resources/Fonts"), .copy("Shared/Icons/Tabler.bin")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         // Runs any screen against its mock: TALLY_GALLERY=<screen> swift run TallyGallery
