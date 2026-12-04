@@ -262,6 +262,13 @@ impl SpikeSession {
         self.list(move |state| state.snapshot(known_revision))
     }
 
+    /// Spike prototype: the list with only its first `limit` rows and row
+    /// revision 0, for a first paint that does not wait for every row. The
+    /// next call with known revision 0 sends them all.
+    pub fn first_page(&self, limit: u32) -> BridgeSnapshot {
+        self.list(move |state| state.first_page(limit))
+    }
+
     /// Applies one list key and returns the next snapshot.
     pub fn send(&self, key: BridgeKey, known_revision: u64) -> BridgeSnapshot {
         self.list(move |state| state.send(key, known_revision))

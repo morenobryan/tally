@@ -47,6 +47,7 @@ struct RootView: View {
             searchText = model.query
             focus = .list
             DevProbe.chooseSidebar = { [model] id in model.chooseSidebar(id: id) }
+            DevProbe.refresh = { [model] in model.apply(model.backend.snapshot()) }
             DevProbe.describeState = { [model] in
                 "focus=\(String(describing: focus)) selected=\(model.selectedID ?? "nil") rows=\(model.rows.count) query=\"\(model.query)\" notice=\(model.notice ?? "nil")"
             }

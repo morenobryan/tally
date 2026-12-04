@@ -10,6 +10,11 @@
 // TALLY_SPIKE_BRIDGE_FULL=1 always passes revision 0 (reset the table, send
 // every row), to measure what this saves.
 //
+// TALLY_SPIKE_FIRST_PAGE=N (prototype, E2): the launch snapshot carries only
+// the first N rows; the rest is fetched and applied right after launch is
+// interactive (first frame with the window key). Any other call before then
+// gets every row at once. Until the rest arrives the header's count shows N.
+//
 // Prerequisite: `scripts/build-ffi.sh` (see Package.swift).
 
 import Foundation
@@ -27,10 +32,14 @@ final class RustBackend: TallyBackend {
     private var headings: [HeadingModel] = []
     private var sidebarSource: [BridgeSidebarItem] = []
     private var sidebar: [SidebarItemModel] = []
+    /// TALLY_SPIKE_FIRST_PAGE: rows in the launch snapshot, until the rest is in.
+    private var firstPage: UInt32?
+    private var partial: ListSnapshot?
 
-    init(session: SpikeSession, alwaysFull: Bool = false) {
+    init(session: SpikeSession, alwaysFull: Bool = false, firstPage: UInt32? = nil) {
         self.session = session
         self.alwaysFull = alwaysFull
+        self.firstPage = firstPage
     }
 
     // MARK: - Opening
@@ -43,6 +52,7 @@ final class RustBackend: TallyBackend {
         /// Replace the vault with a fresh seed before opening.
         var reseed = false
         var alwaysFull = false
+        var firstPage: UInt32?
 
         /// TALLY_SPIKE_SEED=N (default 200), TALLY_SPIKE_RESEED=1,
         /// TALLY_SPIKE_BRIDGE_FULL=1.
@@ -58,6 +68,7 @@ final class RustBackend: TallyBackend {
             }
             options.reseed = environment["TALLY_SPIKE_RESEED"] == "1"
             options.alwaysFull = environment["TALLY_SPIKE_BRIDGE_FULL"] == "1"
+            options.firstPage = environment["TALLY_SPIKE_FIRST_PAGE"].flatMap { UInt32($0) }
             return options
         }
     }
@@ -80,30 +91,65 @@ final class RustBackend: TallyBackend {
         for warning in session.startupWarnings() {
             Trace.log("bridge warning: \(warning)")
         }
-        return RustBackend(session: session, alwaysFull: options.alwaysFull)
+        return RustBackend(session: session, alwaysFull: options.alwaysFull, firstPage: options.firstPage)
     }
 
     // MARK: - TallyBackend
 
     private var known: UInt64 { alwaysFull ? 0 : revision }
 
-    func snapshot() -> ListSnapshot { adapt(session.snapshot(knownRevision: known)) }
-
-    func send(_ key: ListKey) -> ListSnapshot {
-        adapt(session.send(key: Self.bridgeKey(key), knownRevision: known))
+    func snapshot() -> ListSnapshot {
+        if let limit = firstPage {
+            if let partial { return partial }
+            let page = adapt(session.firstPage(limit: limit))
+            partial = page
+            LaunchTimer.whenInteractive { [weak self] in self?.finishFirstPage() }
+            return page
+        }
+        return adapt(session.snapshot(knownRevision: known))
     }
 
-    func select(id: String) -> ListSnapshot { adapt(session.select(id: id, knownRevision: known)) }
+    /// Fetches every row and hands it to the views, once launch is interactive.
+    private func finishFirstPage() {
+        guard firstPage != nil else { return }
+        settle()
+        let start = Trace.now()
+        DevProbe.refresh()
+        let applied = Trace.now()
+        let count = rows.count
+        FrameClock.shared.nextFrame { timing in
+            Trace.log("first page: rest applied in \(Trace.ms(applied - start)) (\(count) rows) · on screen \(Trace.ms(timing.presented - start)) after interactive")
+        }
+    }
+
+    /// Any call but the launch snapshot ends the first-page mode.
+    private func settle() {
+        firstPage = nil
+        partial = nil
+    }
+
+    func send(_ key: ListKey) -> ListSnapshot {
+        settle()
+        return adapt(session.send(key: Self.bridgeKey(key), knownRevision: known))
+    }
+
+    func select(id: String) -> ListSnapshot {
+        settle()
+        return adapt(session.select(id: id, knownRevision: known))
+    }
 
     func chooseSidebar(id: String) -> ListSnapshot {
-        adapt(session.chooseSidebar(id: id, knownRevision: known))
+        settle()
+        return adapt(session.chooseSidebar(id: id, knownRevision: known))
     }
 
     func setQuery(_ query: String) -> ListSnapshot {
-        adapt(session.setQuery(query: query, knownRevision: known))
+        settle()
+        return adapt(session.setQuery(query: query, knownRevision: known))
     }
 
     func capture(_ text: String) throws -> ListSnapshot {
+        settle()
         do {
             return adapt(try session.capture(text: text, knownRevision: known))
         } catch let error as SpikeError {
@@ -111,7 +157,10 @@ final class RustBackend: TallyBackend {
         }
     }
 
-    func complete(id: String) -> ListSnapshot { adapt(session.complete(id: id, knownRevision: known)) }
+    func complete(id: String) -> ListSnapshot {
+        settle()
+        return adapt(session.complete(id: id, knownRevision: known))
+    }
 
     // MARK: - Adapting
 

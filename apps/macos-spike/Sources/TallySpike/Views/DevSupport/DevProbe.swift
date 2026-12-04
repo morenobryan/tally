@@ -48,6 +48,8 @@ enum DevProbe {
     static var describeState: () -> String = { "" }
     /// Lets the `sidebar` step choose a row through the model.
     static var chooseSidebar: (String) -> Void = { _ in }
+    /// Re-reads the backend's snapshot into the model (the first-page prototype).
+    static var refresh: () -> Void = {}
 
     static func start(window: NSWindow) {
         self.window = window

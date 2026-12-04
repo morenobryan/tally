@@ -249,14 +249,15 @@ impl ListState {
 
     /// The visible rows against the row table, adding the rows it lacks.
     /// `reset` starts the table over (the caller has nothing).
-    fn table_rows(&mut self, reset: bool) -> BridgeRows {
+    /// `limit` keeps only the first rows (see [`Self::first_page`]).
+    fn table_rows(&mut self, reset: bool, limit: usize) -> BridgeRows {
         if reset {
             self.slot_of.clear();
             self.slots.clear();
         }
         let mut added = Vec::new();
-        let mut order = Vec::with_capacity(self.revision_rows.len());
-        for row in self.revision_rows.iter() {
+        let mut order = Vec::with_capacity(self.revision_rows.len().min(limit));
+        for row in self.revision_rows.iter().take(limit) {
             let current = self.slot_of.get(&row.id).copied().filter(|slot| {
                 usize::try_from(*slot)
                     .ok()
@@ -429,13 +430,33 @@ impl ListState {
         self.build(known_revision)
     }
 
+    /// Spike prototype for a faster first paint (`TALLY_SPIKE_FIRST_PAGE` in
+    /// the Swift adapter): the snapshot with only the first `limit` rows, as
+    /// a fresh row table, and revision 0, so the adapter's next call (known
+    /// revision 0) resets the table and receives every row. Headings after
+    /// the first `limit` rows are left out.
+    pub fn first_page(&mut self, limit: u32) -> BridgeSnapshot {
+        self.tick();
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut snapshot = self.build_rows(0, limit);
+        snapshot.rows_revision = 0;
+        snapshot
+            .headings
+            .retain(|heading| usize::try_from(heading.before_index).is_ok_and(|at| at < limit));
+        snapshot
+    }
+
     fn build(&mut self, known_revision: u64) -> BridgeSnapshot {
+        self.build_rows(known_revision, usize::MAX)
+    }
+
+    fn build_rows(&mut self, known_revision: u64, limit: usize) -> BridgeSnapshot {
         if !Rc::ptr_eq(&self.revision_rows, &self.view_model.display_rows) {
             self.revision_rows = Rc::clone(&self.view_model.display_rows);
             self.rows_revision = self.rows_revision.saturating_add(1);
         }
-        let rows =
-            (known_revision != self.rows_revision).then(|| self.table_rows(known_revision == 0));
+        let rows = (known_revision != self.rows_revision)
+            .then(|| self.table_rows(known_revision == 0, limit));
         let view_model = &self.view_model;
         BridgeSnapshot {
             rows_revision: self.rows_revision,
