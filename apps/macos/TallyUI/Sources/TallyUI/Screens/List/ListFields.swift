@@ -130,7 +130,51 @@ struct ComposerRow: View {
                     }
                 }
         }
+        .background(ComposerTabGuard(active: model.focus == .composer))
         .modifier(InlineFieldFrame(focused: model.focus == .composer))
         .onTapGesture { model.focusComposer() }
+    }
+}
+
+/// Keeps Tab inside the composer while it has the caret.
+// AppKit: the field editor turns Tab into focus navigation before SwiftUI's
+// `onKeyPress` on the field or its row is asked; the focus then lands on the
+// shell, which reads the same Tab as "toggle Triage". GPUI's composer took
+// every key first (`on_composer_key`), so Tab did nothing there. A local
+// monitor sees the key before the field editor, like the details modal's.
+struct ComposerTabGuard: NSViewRepresentable {
+    let active: Bool
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.view = view
+        context.coordinator.setActive(active)
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.setActive(false)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor
+    final class Coordinator {
+        weak var view: NSView?
+        private var monitor: Any?
+
+        func setActive(_ active: Bool) {
+            if active, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard event.keyCode == 48, let window = self?.view?.window, event.window === window,
+                          window.firstResponder is NSTextView, !fieldIsComposing() else { return event }
+                    let key = ListKeyEvent(.tab, characters: "\t", command: event.modifierFlags.contains(.command))
+                    return ListKeyRouting.composerSwallows(key) ? nil : event
+                }
+            } else if !active, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }

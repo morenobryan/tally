@@ -75,6 +75,13 @@ final class ListKeyRoutingTests: XCTestCase {
         XCTAssertEqual(ListKeyRouting.routeSearch(ListKeyEvent(.up, shift: true)), .pass)
     }
 
+    func testComposerKeepsTabFromTheShell() {
+        XCTAssertTrue(ListKeyRouting.composerSwallows(ListKeyEvent(.tab, characters: "\t")))
+        XCTAssertTrue(ListKeyRouting.composerSwallows(ListKeyEvent(.tab, characters: "\t", shift: true)))
+        XCTAssertFalse(ListKeyRouting.composerSwallows(.char("a")))
+        XCTAssertFalse(ListKeyRouting.composerSwallows(ListKeyEvent(.tab, characters: "\t", command: true)))
+    }
+
     func testViewKeyRepeatMatchesRust() {
         XCTAssertEqual(TaskList.ViewKey.allCases.filter(\.acceptsRepeat), [.up, .down, .cmdK, .escape])
     }

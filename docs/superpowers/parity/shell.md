@@ -222,3 +222,38 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 
 - [x] Shell, sidebar, drag state, banner, sheet, startup error and icons in
       light and dark (screenshots).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] Launch: 1040×720 window, list focused, ↓ works with no click.
+- [x] ⌘1–⌘6 switch screens; esc from Calendar, Focus, Overview, Waiting and
+  Day returns to the list, and ↓ works there right away.
+- [x] Notice rule: after "undid: drop task", ⌘1 keeps it, ⌘3 and ⌘6 clear it.
+- [x] Undo/redo across screens: a completion in the list, then ⌘2 and ⌘Z
+  → "undid: complete task", counts restored; ⇧⌘Z redoes it.
+- [x] Undo is gated while search, the composer, details, management or the
+  Focus picker hold the keyboard (the journal was untouched in each).
+- [x] ⇧⌘B writes `<dev dir>/Backups/tally-<stamp>.db` and shows "backed up
+  to …"; Quit closes the vault ("vault closed") and a relaunch on the same
+  folder opens it (lock released) with the captured task still there.
+- [x] A corrupt `tally.db` opens the 640×280 startup error window
+  ("The database key does not unlock the task database.").
+- [x] Close window, then a dock-click reopen: the window comes back key.
+- [x] Light, Dark and Follow System from the menu. Fixed: a saved Light or
+  Dark choice was lost at launch (SwiftUI reset the window's appearance after
+  the chrome set it); the chrome now re-applies the preference whenever the
+  window's appearance changes. Verified by relaunching with "light" saved.
+- [x] Wakes: a task snoozed for 20 s (`TALLY_DEV_SEED_WAKE_SECS=20`) appeared
+  in Inbox (23 → 24) with no input.
+- [x] Fixed: after the management panel closed over Day, Calendar, Focus,
+  Overview or Waiting, the screen's keys were dead until a click.
+- [ ] Sidebar and header project menus open but their panel entries do not
+  reach the right management flow: see management.md (Fixes agent).
+- [ ] SwiftUI context menus (sidebar project rows, list header) cannot be
+  opened by synthetic events; their items were exercised through the same
+  intents the buttons send.

@@ -83,9 +83,23 @@ item below is **verified on Rust backend** unless it says otherwise.
 
 ## Owned elsewhere
 
-- [ ] ⌘6 / the sidebar Waiting row open the screen (Shell).
+- [x] ⌘6 / the sidebar Waiting row open the screen (Shell). Verified end to end (wave 4 QA).
 - [ ] Clicking the active Waiting sidebar row leaves Waiting (Shell).
 - [ ] Rows are draggable onto the sidebar (`draggable_task`): the rows now carry `TaskList.DraggedTask`; the sidebar drop targets are the Shell's.
 - [x] Resume/push refresh the sidebar badge (`Shell::handle_waiting`; the adapter then calls `TallyCore.refresh()`). Verified on Rust backend (shell + bridge tests).
 - [ ] Undo of a resume restores the row and the selection (bridge refresh after undo, then `WaitingScreenModel.reload()`).
 - [ ] A wake (date change) rebuilds chase state and days waiting (bridge calls `refresh`).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] ⌘6 opens it, clearing the app notice; esc returns to the list.
+- [x] The Waiting count and rows follow a delegation made in the details modal.
+- [x] Fixed: after the management panel (sidebar People / + Folder) closed
+  over Waiting, its keys were dead until a click; it now takes the keyboard
+  back (`ScreenFocus.reclaim`).
+- [ ] Not driven: undo of a resume, a date-change wake, dragging rows.

@@ -236,5 +236,6 @@ private struct PlanningKeyboard: ViewModifier {
                 handler(CalendarChrome.KeyInput(press)) ? .handled : .ignored
             }
             .onAppear { focused = true }
+            .reclaimsFocus($focused)
     }
 }

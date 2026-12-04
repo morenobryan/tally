@@ -378,6 +378,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("List", "Lista"),
     ("Lower the WIP cap", "Diminuir o limite de WIP"),
     ("Missing task", "Tarefa não encontrada"),
+    ("Move down", "Mover para baixo"),
     (
         "Move the file aside and relaunch Tally to create a new vault.",
         "Mova o arquivo para outro lugar e abra o Tally de novo para criar um cofre novo.",
@@ -386,10 +387,12 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
         "Mova o arquivo em texto simples para outro lugar e restaure o cofre criptografado e a chave correspondente a partir de um backup, ou abra o Tally de novo para criar um cofre novo.",
     ),
+    ("Move up", "Mover para cima"),
     ("New folder name", "Nome da nova pasta"),
     ("New person name", "Nome da nova pessoa"),
     ("New project name", "Nome do novo projeto"),
     ("New task…", "Nova tarefa…"),
+    ("Next month", "Próximo mês"),
     ("Next priorities", "Próximas prioridades"),
     (
         "No active project matches.",
@@ -453,6 +456,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Press ⌥Space anywhere, or type a task below.",
         "Pressione ⌥Space em qualquer lugar ou digite uma tarefa abaixo.",
     ),
+    ("Previous month", "Mês anterior"),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
     ("Project name", "Nome do projeto"),

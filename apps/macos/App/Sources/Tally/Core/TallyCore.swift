@@ -170,6 +170,8 @@ final class TallyCore {
         }) else { return }
         overlayView = view
         overlay = .details(taskID: taskID)
+        // `Shell::open_details` dropped the notice; repaint without it.
+        refreshShell()
     }
 
     /// Opens the management panel on `tab` ("+ Project", "+ Folder", "People").
@@ -193,6 +195,15 @@ final class TallyCore {
         guard overlay != nil else { return }
         dropOverlay()
         dataChanged()
+        // The modal held the keyboard; give it back to the list (GPUI's
+        // `close_details` refocused the list), or ↓ does nothing until a click.
+        if mode == .list {
+            listModel?.focus = .list
+        } else {
+            // Day, Calendar, Focus, Overview, Waiting (the sidebar's
+            // management actions open the panel over any of them).
+            ScreenFocus.reclaim()
+        }
     }
 
     private func dropOverlay() {

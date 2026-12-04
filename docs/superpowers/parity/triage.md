@@ -107,9 +107,21 @@ Every item below is **verified on Rust backend** unless it says otherwise.
 
 ## Owned elsewhere
 
-- [ ] Tab toggles triage from any mode. Shell: the screen deliberately leaves Tab unhandled (test) so it bubbles up. Within the triage host, Tab is handled (`shell_toggle_triage`), verified on Rust backend.
+- [x] Tab toggles triage from the list and back (verified end to end, wave 4 QA). Tab toggles triage from any mode. Shell: the screen deliberately leaves Tab unhandled (test) so it bubbles up. Within the triage host, Tab is handled (`shell_toggle_triage`), verified on Rust backend.
 - [x] Leaving triage rebuilds the list (`Shell::leave_triage`; shell test). Verified on Rust backend.
 - [x] A delegation from triage refreshes the Waiting cache (`Shell::apply_triage`; shell + bridge tests). Verified on Rust backend.
 - [ ] Capture or a wake while triage is visible refreshes the queue (bridge calls `refresh`, then the Shell calls `TriageScreenModel.reload()`).
 - [ ] Undo is ignored while a picker has text focus (Shell reads `TriageSnapshot.pickerOpen`).
 - [ ] "Tally is quitting" placeholder when the controller is gone (Shell).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] Tab from the list enters Triage, Tab again returns; Tab while search
+  has the caret also toggles (as in GPUI). Fixed: Tab in the composer
+  switched to Triage; GPUI's composer kept it, and so does ours now.
+- [ ] Not driven: undo while a picker is open, capture or wake while Triage shows.

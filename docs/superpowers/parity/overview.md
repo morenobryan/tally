@@ -74,3 +74,12 @@ authority.
       Rust backend: the bridge sends `week_summary`, formatted by
       `Shell::overview_week_summary` (tested per language in
       `week_summary_follows_the_plural_rule_of_each_language`).
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+- [x] After completing a Conference-talk task in the list, Overview showed Open 47 → 46, Overdue 3 → 2 and Unscheduled 265 → 264.
+- [x] esc returns to the list; ⌘2–⌘6 clear the notice and ⌘1 keeps it (shell rule).

@@ -61,7 +61,19 @@ struct ShellWindowChrome: NSViewRepresentable {
                 })
             }
             DispatchQueue.main.async { [weak self] in self?.placeTrafficLights() }
+            // SwiftUI sets the window's appearance itself while it finishes
+            // building the scene, after this view joined the window, which
+            // dropped a saved Light or Dark choice at launch (the menu worked
+            // because it came later). Put the preference back whenever
+            // anything else changes it.
+            appearanceObservation = window.observe(\.appearance, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.applyAppearance() }
+                }
+            }
         }
+
+        private var appearanceObservation: NSKeyValueObservation?
 
         func applyAppearance() {
             guard let window else { return }

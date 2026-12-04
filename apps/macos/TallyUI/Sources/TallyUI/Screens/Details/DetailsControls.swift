@@ -86,6 +86,10 @@ struct DetailsCalendarView: View {
                     .padding(.horizontal, 8)
                     .contentShape(Rectangle())
                     .onTapGesture { editor.shiftCalendar(-1) }
+                    .accessibilityElement()
+                    .accessibilityLabel(L("Previous month"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { editor.shiftCalendar(-1) }
                 Spacer()
                 Text(editor.backend.formatMonthYear(month))
                 Spacer()
@@ -93,6 +97,10 @@ struct DetailsCalendarView: View {
                     .padding(.horizontal, 8)
                     .contentShape(Rectangle())
                     .onTapGesture { editor.shiftCalendar(1) }
+                    .accessibilityElement()
+                    .accessibilityLabel(L("Next month"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { editor.shiftCalendar(1) }
             }
             .font(TallyType.sans(12.5))
             HStack(spacing: 2) {

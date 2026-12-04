@@ -165,6 +165,13 @@ public enum ListKeyRouting {
         return .pickerText(String(text))
     }
 
+    /// Keys the composer keeps from everyone else (`on_composer_key` returns
+    /// before the root handler): Tab neither toggles Triage nor moves focus,
+    /// which would strand the caret's state behind the other screen.
+    public static func composerSwallows(_ event: ListKeyEvent) -> Bool {
+        event.name == .tab && !event.command
+    }
+
     /// Routes a key the search field did not consume: arrows still move the
     /// list, ⌘K stays in search. ↵ and esc arrive through the field's submit
     /// and cancel actions instead, so IME composition is never interrupted.

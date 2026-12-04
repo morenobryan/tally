@@ -29,14 +29,17 @@ dark; or by the Rust tests in `crates/tally-shell/src/screens/details_tests.rs`
 
 ## Opening and closing
 
-- [ ] Double-clicking a list row, or the row menu's "Open details…", opens the
-  modal. List and App agents: on `openDetails(id)` the root calls
+- [x] Double-clicking a list row, or the row menu's "Open details…", opens the
+  modal. Verified end to end (wave 4 QA): a double-click on a row and the row
+  menu's item both open it over the shell. List and App agents: on `openDetails(id)` the root calls
   `DetailsIntegration.makeOverlay(core:taskID:onClose:)` (nil for a missing
   task, a no-op `[Rt]`) and shows it over the whole window. The dev screen's
   double-click opens it `[R]`.
 - [x] Opening clears the app notice `[Rt]` (`Shell::open_details`, called by
   `makeOverlay`). Search and composer focus: List agent.
-- [ ] Undo and redo are off while the modal is open (`editing_text`). Shell or List agent.
+- [x] Undo and redo are off while the modal is open (`editing_text`). Verified end
+  to end (wave 4 QA): ⌘Z with the modal open left the journal alone (the
+  title field undid its own typing).
 - [x] The modal opens with the title focused and its whole text selected `[R]`
   (typing replaced the title).
 - [x] Cancel, esc (with nothing else open) and a click on the dim backdrop close
@@ -217,3 +220,22 @@ dark; or by the Rust tests in `crates/tally-shell/src/screens/details_tests.rs`
 - GPUI's hand-drawn modal scrollbar: the native one replaces it.
 - GPUI's own text engine (`TextFieldState`, the inert state for rows): native
   `TextField`/`TextEditor` replace it; rows never hold a text field.
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+
+- [x] ⌘↵ saves and the list row shows the new title at once; ⌘Z then restores
+  it ("undid: edit task") and ⇧⌘Z redoes it.
+- [x] Delegating from the modal (Tab ×6 to Person, ↵, ↵) moves the task to
+  Waiting: All/Inbox drop by one, the sidebar's Waiting count goes 12 → 13,
+  and the Waiting filter lists it.
+- [x] Fixed: closing the modal left no first responder, so ↓ did nothing
+  until a click. The core now gives the list the keyboard back.
+- [x] Fixed: opening details now repaints the shell, so the notice Rust
+  cleared disappears.
+- Seed-data note: some seeded tasks have a due date after their deadline, so
+  ⌘↵ on them refuses with "the due date is after the deadline" (correct).

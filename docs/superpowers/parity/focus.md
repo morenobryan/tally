@@ -127,3 +127,13 @@ authority.
       `planning_explanation(...)` (tally_viewmodel::explain), tested in
       `explanations_arrive_translated_and_empty_stays_empty`; screenshot shows
       "deadline overdue · P3".
+
+## Wave 4 QA: verified end to end (2026-12-04)
+
+The whole app (`apps/macos/App`, debug build, Rust release library) on seeded dev
+vaults, driven in process by `TALLY_DEV_DRIVE` (`Core/DevDriver.swift`: queued
+CGEvent keys posted to the app's own pid, in-process clicks, menu items,
+screenshots). Report: `docs/superpowers/handover/2026-12-04-swiftui-qa.md`.
+- [x] With Home filtered in the list, ⌘4 opens Focus on Home; after a completion in the list the project count followed (53 → 52).
+- [x] Undo stays off while the project picker is open (⌘Z did not touch the journal; the menu item was disabled).
+- [x] esc returns to the list; ⌘2–⌘6 clear the notice and ⌘1 keeps it (shell rule).
