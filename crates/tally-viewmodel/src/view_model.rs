@@ -1285,11 +1285,20 @@ impl ManagementViewModel {
     }
 
     /// Shows the project tab with a blank new-project input.
+    ///
+    /// Like every other tab switch, it drops a pending rename (folder or
+    /// project), the folder and icon choosers and a folder delete
+    /// confirmation, so Enter on the fresh tab can only create.
     pub fn open_projects(&mut self) {
         self.mode = ManagementMode::Projects;
         self.input.clear();
         self.error = None;
         self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
         self.target = None;
         self.created = None;
     }
@@ -1323,6 +1332,7 @@ impl ManagementViewModel {
         self.confirm = None;
         self.folder_confirm = None;
         self.renaming = None;
+        self.renaming_project = None;
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1337,6 +1347,7 @@ impl ManagementViewModel {
         self.confirm = None;
         self.folder_confirm = None;
         self.renaming = None;
+        self.renaming_project = None;
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1431,13 +1442,12 @@ impl ManagementViewModel {
     }
 
     /// Returns the project a section is being added to, if any.
-    #[cfg(test)]
     #[must_use]
     pub const fn target(&self) -> Option<ProjectId> {
         self.target
     }
 
-    /// Closes the panel and discards the draft.
+    /// Closes the panel and discards the draft, including a pending rename.
     pub fn close(&mut self) {
         self.mode = ManagementMode::Closed;
         self.input.clear();
@@ -1445,6 +1455,7 @@ impl ManagementViewModel {
         self.confirm = None;
         self.folder_confirm = None;
         self.renaming = None;
+        self.renaming_project = None;
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1669,6 +1680,12 @@ impl ManagementViewModel {
                 None
             }
         }
+    }
+
+    /// Replaces the input (a native text field's edit) and drops a stale error.
+    pub fn set_input(&mut self, text: &str) {
+        text.clone_into(&mut self.input);
+        self.error = None;
     }
 
     /// Appends a typed character to the input and drops a stale error.
@@ -7062,6 +7079,102 @@ mod tests {
         );
         assert_eq!(management.mode, ManagementMode::Closed);
         assert_eq!(management.input, "");
+    }
+
+    #[test]
+    fn close_drops_a_pending_project_rename() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::new();
+        management.open_project_rename(project, "Work");
+        management.close();
+        assert_eq!(management.renaming_project, None);
+
+        // Reopening + Project after closing creates instead of renaming.
+        management.open_projects();
+        management.input = "Home".into();
+        assert!(matches!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(controller.projects().len(), 2);
+        assert!(
+            controller
+                .projects()
+                .iter()
+                .any(|known| known.name == "Work")
+        );
+    }
+
+    #[test]
+    fn opening_projects_drops_pending_renames_and_choosers() {
+        let (mut controller, project) = controller_with_project("Work");
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Life".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        let mut management = ManagementViewModel::new();
+
+        management.open_project_rename(project, "Work");
+        management.open_projects();
+        assert_eq!(management.renaming_project, None);
+        assert_eq!(management.input, "");
+
+        management.open_folders();
+        management.start_rename(folder, "Life");
+        management.folder_confirm = Some(folder);
+        management.open_folder_picker(project);
+        management.open_icon_picker(tally_core::IconTarget::Folder(folder));
+        management.open_projects();
+        assert_eq!(management.renaming, None);
+        assert_eq!(management.folder_confirm, None);
+        assert_eq!(management.folder_picker, None);
+        assert_eq!(management.icon_picker, None);
+
+        // Enter on the fresh Projects tab creates a project; the folder keeps
+        // its name.
+        management.input = "Errands".into();
+        assert!(matches!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(controller.folders()[0].name, "Life");
+
+        management.open_projects();
+        management.open_folder_picker(project);
+        management.open_projects();
+        assert_eq!(management.folder_picker, None);
+    }
+
+    #[test]
+    fn every_tab_switch_drops_a_pending_project_rename() {
+        let (_controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::new();
+        for open in [
+            ManagementViewModel::open_folders,
+            ManagementViewModel::open_sections,
+            ManagementViewModel::open_people,
+            ManagementViewModel::open_projects,
+        ] {
+            management.open_project_rename(project, "Work");
+            open(&mut management);
+            assert_eq!(management.renaming_project, None);
+        }
+    }
+
+    #[test]
+    fn set_input_replaces_the_text_and_clears_the_error() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "   ".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.set_input("Work");
+
+        assert_eq!(management.input, "Work");
+        assert!(management.error().is_none());
     }
 
     #[test]

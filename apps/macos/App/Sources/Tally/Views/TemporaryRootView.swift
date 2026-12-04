@@ -9,6 +9,13 @@ struct TemporaryRootView: View {
     let core: TallyCore
 
     var body: some View {
+        root
+            // Dev hook (Management agent): TALLY_DEV_MANAGEMENT=<tab> shows
+            // the management overlay; nothing without it.
+            .overlay { ManagementIntegration.devOverlay(core: core) }
+    }
+
+    @ViewBuilder private var root: some View {
         // Dev hook: TALLY_DEV_SCREEN=<mode> shows one integrated screen alone,
         // so screen agents can check their wiring before the full root exists.
         if let name = ProcessInfo.processInfo.environment["TALLY_DEV_SCREEN"],

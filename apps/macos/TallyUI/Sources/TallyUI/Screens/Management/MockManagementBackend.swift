@@ -132,14 +132,10 @@ public final class MockManagementBackend: ManagementBackend {
     // MARK: Tabs
 
     public func openProjects() {
-        // As in Rust: renaming, renaming_project, folder_picker and icon_picker
-        // survive (see the parity doc's known quirks).
+        // As in Rust (fixed in wave 3): a tab switch drops both renames, the
+        // choosers and a folder delete confirmation.
         mode = .projects
-        input = ""
-        error = nil
-        confirm = nil
-        target = nil
-        created = nil
+        resetForTab()
     }
 
     public func openSection(project: String) {
@@ -177,6 +173,7 @@ public final class MockManagementBackend: ManagementBackend {
         confirm = nil
         folderConfirm = nil
         renaming = nil
+        renamingProject = nil
         folderPicker = nil
         iconPicker = nil
         target = nil
