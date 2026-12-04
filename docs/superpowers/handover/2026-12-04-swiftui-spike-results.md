@@ -283,3 +283,30 @@ TALLY_SPIKE_CAPTURE=1 TALLY_SPIKE_HOTKEY=ctrl+alt+cmd+space TALLY_SPIKE_CAPTURE_
 # first-page prototype:
 TALLY_SPIKE_FIRST_PAGE=60 TALLY_SPIKE_BACKEND=rust …
 ```
+
+## Addendum: same-method GPUI baseline (condition 1)
+
+Measured after the main pass, with one external harness for both apps so the
+method is identical: launch through LaunchServices (activating), take the new
+process's kernel start time, poll the window server every 2 ms until the app
+owns an on-screen layer-0 window and is frontmost, then quit it normally and
+wait 2 s. Ten timed runs each; one untimed warm-up launch seeds the spike
+vault. Release builds; load average 5.2–6.8.
+
+| App | p50 | p95 | min | max |
+|---|---|---|---|---|
+| GPUI Tally 0.1.0 (installed build, the user's real vault; launch and quit only) | 288 ms | 328 ms | 230 ms | 328 ms |
+| SwiftUI spike, Rust backend, 200 tasks | 376 ms | 427 ms | 367 ms | 427 ms |
+| SwiftUI spike, Rust backend, 5,000 tasks | 389 ms | 447 ms | 363 ms | 447 ms |
+
+GPUI is about 90 ms faster at p50, past the ~50 ms threshold condition 1 set.
+**Verdict for the list window as built: no-go.** Caveats: the real vault's
+task count is not known to the spike (no task data was read), and the
+harness's end point is "window on screen and frontmost", not a painted frame;
+both apps are held to the same end point.
+
+Known contributors to the gap, from the main pass: SwiftUI's `App`
+lifecycle (about 33 ms over AppKit hosting SwiftUI), runtime font
+registration (about 33 ms; a bundled app can use `ATSApplicationFontsPath`
+instead), and the first full snapshot across the bridge. Closing ~90 ms is
+plausible but unproven; re-run this harness after any attempt.
