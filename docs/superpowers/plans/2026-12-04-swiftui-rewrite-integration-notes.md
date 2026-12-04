@@ -110,3 +110,24 @@ integration agents (wave 3) work through this list.
 - Focus return and IME need the bundled `.app`.
 - Design decision pending: GPUI panel is square; SwiftUI has 12 pt rounded
   corners + border + shadow.
+
+## Shell (merged 43c64f9)
+- Snapshot: `view_model.sidebar` + `view_filter` (ids as strings), `mode`,
+  `notice` (+ `waiting.error()` while Waiting), `can_undo`/`can_redo`,
+  `theme_mode`.
+- Intents: `handle_sidebar`, `toggle_folder`, every `show_*`,
+  `toggle_triage`, `undo_shortcut`/`redo_shortcut(repeat)`, `back_up_vault`,
+  `set_theme_mode`, `clear_notice`, open management on a tab, `drop_task`
+  (`drop_command` + `inbox_drop_notice` → tally-shell), capture trigger.
+- Startup error: translated `StartupError` message + recovery →
+  `StartupErrorView(error:)`.
+- Sidebar width: read/write the existing `sidebar-width` file with
+  `parse_sidebar_width` (move to Rust) so the preference carries over.
+- Task drags: `.draggable(TaskDragItem(taskID:))`, `UTType.tallyTask`
+  ("app.tally.task-ref"): declare in the app's Info.plist; List/Day/Waiting
+  rows adopt it (replaces the placeholder text payloads).
+- App: `.commands { ShellCommands() }` on the scene; reopen on dock click;
+  scene default size from `ShellWindowMetrics`.
+- Icons: `TablerIcons` (Swift port of icons.rs, tests vs assets) backs
+  Management's `ManagementIconCatalog`; no Rust needed.
+- Shell must call management `close()` entering Day/Triage (see Management).

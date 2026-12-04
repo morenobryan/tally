@@ -29,5 +29,6 @@ struct TallyGalleryApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 720)
+        .commands { ShellCommands() }
     }
 }
