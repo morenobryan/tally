@@ -1,0 +1,284 @@
+// AppKit: the task rows are an NSTableView with AppKit layer cells
+// (`TaskRowCell`), wrapped for SwiftUI. Everything around the table (header,
+// fields, banner, picker, footer, focus and keys) is SwiftUI.
+//
+// Why AppKit: at 50,000 rows a held ↓ must keep main-thread work per step
+// under ~16 ms, and the rows change wholesale on every completion, search
+// keystroke and filter switch. A fixed-height table does O(1) layout, holds
+// only the visible cells, and reloads by index, so a selection move touches
+// two cells and a new row set costs only the visible cells.
+// Measured 2026-12-04 in the gallery (release build, 50k mock rows, main-
+// thread time from key dispatch to the end of the run-loop turn, load 4–12):
+//                               ↓ step p50 / p95     row set changes (p95)
+//   NSTableView + AppKit cells   1.7–3.6 / 3.9–11.6   ≈ the mock's own refresh
+//   SwiftUI List (best layout)   8.5–8.7 / 10.8–10.9  1.2 s (commit), 2.1 s (search)
+//   SwiftUI List (naive)         1,866 ms per step
+// SwiftUI `List` meets the ↓ bar only when rows read the selection
+// themselves, and still diffs all 50,000 identities whenever the row set
+// changes. The spike found hosted SwiftUI cells 2–3× slower than AppKit
+// cells. `TALLY_LIST_IMPL=swiftui` runs the List variant (ListBench.swift).
+//
+// The table never takes first responder: SwiftUI focus owns the keyboard,
+// and this view only draws, reports clicks, menus and drags.
+
+import AppKit
+import SwiftUI
+
+struct TaskTable: NSViewRepresentable {
+    let model: TaskListScreenModel
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = PassiveTableView()
+        table.headerView = nil
+        table.style = .plain
+        table.rowHeight = PaperInk.rowHeight
+        table.intercellSpacing = .zero
+        table.usesAutomaticRowHeights = false
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.gridStyleMask = []
+        table.focusRingType = .none
+        table.allowsEmptySelection = true
+        let column = NSTableColumn(identifier: .init("task"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.setAccessibilityLabel(L("Tasks"))
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentView.drawsBackground = false
+        scroll.wantsLayer = true
+        scroll.contentView.wantsLayer = true
+        table.wantsLayer = true
+        context.coordinator.table = table
+        return scroll
+    }
+
+    /// The list takes whatever space it is offered; never ask AppKit for a
+    /// fitting size, which would walk the table's cells.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: proposal.height ?? 400)
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.model = model
+        context.coordinator.update()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        weak var table: NSTableView?
+        var model: TaskListScreenModel?
+
+        private var rows: [TaskList.Row] = []
+        private var slots: [TaskList.Slot] = []
+        private var rowsRevision: UInt64?
+        private var selected: String?
+        private var selectedSlot: Int?
+        private var completing: [String: Date] = [:]
+
+        func update() {
+            guard let table, let model else { return }
+            // Reading these registers the observation dependencies.
+            let revision = model.rowsRevision
+            let newSelected = model.selected
+            let newCompleting = model.completionStarts
+
+            if revision != rowsRevision {
+                rowsRevision = revision
+                rows = model.rows
+                slots = model.slots
+                selected = newSelected
+                completing = newCompleting
+                selectedSlot = slotIndex(of: newSelected, near: selectedSlot)
+                table.reloadData()
+                reveal()
+                return
+            }
+
+            var dirty = IndexSet()
+            if newSelected != selected {
+                if let old = selectedSlot { dirty.insert(old) }
+                selected = newSelected
+                selectedSlot = slotIndex(of: newSelected, near: selectedSlot)
+                if let new = selectedSlot { dirty.insert(new) }
+            }
+            if newCompleting != completing {
+                let changed = Set(newCompleting.keys).symmetricDifference(completing.keys)
+                completing = newCompleting
+                for id in changed {
+                    if let slot = slotIndex(of: id, near: selectedSlot) { dirty.insert(slot) }
+                }
+            }
+            if !dirty.isEmpty {
+                table.reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: 0))
+                reveal()
+            }
+        }
+
+        /// `reveal_selection` with `ScrollStrategy::Center`: when the selected
+        /// slot (headings counted) is out of view, scroll it to the middle; a
+        /// visible row never moves the list.
+        private func reveal() {
+            guard let table, let slot = selectedSlot, let clip = table.enclosingScrollView?.contentView else { return }
+            let visible = clip.bounds
+            guard visible.height > 0 else {
+                // Not laid out yet (first load): try again after layout.
+                DispatchQueue.main.async { [weak self] in self?.reveal() }
+                return
+            }
+            let rect = table.rect(ofRow: slot)
+            guard rect.minY < visible.minY || rect.maxY > visible.maxY else { return }
+            let maxY = max(0, table.bounds.height - visible.height)
+            let y = min(max(0, rect.midY - visible.height / 2), maxY)
+            clip.scroll(to: NSPoint(x: visible.minX, y: y))
+            table.enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+
+        /// Finds the slot showing task `id`, searching outward from `hint`
+        /// first because the selection usually moves by one row.
+        private func slotIndex(of id: String?, near hint: Int?) -> Int? {
+            guard let id else { return nil }
+            func matches(_ slot: Int) -> Bool {
+                guard slots.indices.contains(slot), case let .task(index) = slots[slot] else { return false }
+                return rows[index].id == id
+            }
+            if let hint {
+                for offset in 0...3 {
+                    if matches(hint + offset) { return hint + offset }
+                    if matches(hint - offset) { return hint - offset }
+                }
+            }
+            return slots.indices.first(where: matches)
+        }
+
+        private lazy var actions = RowCellActions(
+            select: { [weak self] id in
+                self?.model?.select(id)
+                self?.model?.activateList()
+            },
+            complete: { [weak self] id in
+                self?.model?.complete(id)
+                self?.model?.activateList()
+            },
+            openDetails: { [weak self] id in self?.model?.openDetails(id) },
+            menu: { [weak self] id in self?.taskMenu(for: id) },
+            beginDrag: { [weak self] id in self?.model?.draggingTaskID = id },
+            endDrag: { [weak self] in self?.model?.draggingTaskID = nil }
+        )
+
+        // MARK: Data source and delegate
+
+        func numberOfRows(in tableView: NSTableView) -> Int { slots.count }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard slots.indices.contains(row) else { return nil }
+            switch slots[row] {
+            case let .heading(heading):
+                let cell = reuse(tableView, HeadingRowCell.self, id: "heading") { HeadingRowCell(frame: .zero) }
+                cell.onClick = { [weak self] section in
+                    self?.model?.send(.changeIcon(.section(section)))
+                }
+                cell.configure(heading)
+                return cell
+            case let .task(index):
+                let row = rows[index]
+                let cell = reuse(tableView, TaskRowCell.self, id: "task") { TaskRowCell(frame: .zero) }
+                cell.actions = actions
+                cell.configure(.init(row: row, selected: row.id == selected, completingSince: completing[row.id]))
+                return cell
+            }
+        }
+
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+        private func reuse<Cell: NSView>(
+            _ tableView: NSTableView,
+            _: Cell.Type,
+            id: String,
+            make: () -> Cell
+        ) -> Cell {
+            let identifier = NSUserInterfaceItemIdentifier(id)
+            if let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? Cell {
+                return cell
+            }
+            let cell = make()
+            cell.identifier = identifier
+            return cell
+        }
+
+        // MARK: Task menu
+
+        /// AppKit: the rows are AppKit cells, so their context menu is an
+        /// NSMenu (SwiftUI's `.contextMenu` cannot attach to them). Items and
+        /// order follow `task_menu` in task_list.rs.
+        private func taskMenu(for id: String) -> NSMenu? {
+            guard let model, let row = rows.first(where: { $0.id == id }) else { return nil }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let header = NSMenuItem()
+            header.attributedTitle = InlineMarkdown.nsAttributedString(
+                row.titleSpans, size: 11,
+                color: NSColor(PaperInk.faint), codeBackground: NSColor(PaperInk.hover), link: NSColor(PaperInk.accent)
+            )
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(ClosureMenuItem(L("Open details…")) { model.openDetails(id) })
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(L("Complete")) { model.taskMenu(id, .complete) })
+            menu.addItem(ClosureMenuItem(L("Due today")) { model.taskMenu(id, .setDueToday) })
+            menu.addItem(.sectionHeader(title: L("Priority")))
+            for level in 1...4 {
+                let item = ClosureMenuItem("P\(level)") { model.taskMenu(id, .setPriority(level)) }
+                item.image = Self.dot(PaperInk.priority(level))
+                item.state = row.priorityLevel == level ? .on : .off
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(L("Snooze to tomorrow")) { model.taskMenu(id, .snoozeTomorrow) })
+            menu.addItem(ClosureMenuItem(L("Drop")) { model.taskMenu(id, .drop) })
+            ListAutopilot.lastMenu = menu
+            return menu
+        }
+
+        static func dot(_ color: Color) -> NSImage {
+            let ns = NSColor(color)
+            return NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+                ns.setFill()
+                NSBezierPath(ovalIn: rect).fill()
+                return true
+            }
+        }
+    }
+}
+
+/// A table that draws and scrolls but never steals the keyboard from SwiftUI.
+final class PassiveTableView: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+}
+
+/// An NSMenuItem that runs a closure.
+final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+        isEnabled = true
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func run() { handler() }
+}
