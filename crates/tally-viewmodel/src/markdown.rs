@@ -5,26 +5,26 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 /// Inline styles a span carries. Combinations are allowed.
 #[allow(clippy::struct_excessive_bools, reason = "independent style flags")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct InlineStyle {
+pub struct InlineStyle {
     /// Strong emphasis (`**x**`).
-    pub(crate) bold: bool,
+    pub bold: bool,
     /// Emphasis (`*x*`).
-    pub(crate) italic: bool,
+    pub italic: bool,
     /// Strikethrough (`~~x~~`).
-    pub(crate) strike: bool,
+    pub strike: bool,
     /// Inline code (`` `x` ``).
-    pub(crate) code: bool,
+    pub code: bool,
 }
 
 /// One run of text with one style; `link` is set only by the notes parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InlineSpan {
+pub struct InlineSpan {
     /// The visible text.
-    pub(crate) text: String,
+    pub text: String,
     /// The style applied to the whole run.
-    pub(crate) style: InlineStyle,
+    pub style: InlineStyle,
     /// Link target, if the run is a link.
-    pub(crate) link: Option<String>,
+    pub link: Option<String>,
 }
 
 /// Appends text, merging into the previous span when style and link match.
@@ -163,7 +163,7 @@ impl InlineFolder {
 /// Block syntax (lists, headings, quotes, rules, fences, raw HTML) renders
 /// literally; links and images flatten to their text. Adjacent spans with the
 /// same style are merged.
-pub(crate) fn parse_title(raw: &str) -> Vec<InlineSpan> {
+pub fn parse_title(raw: &str) -> Vec<InlineSpan> {
     let escaped = escape_block_start(raw);
     let mut events = Parser::new_ext(&escaped, parser_options()).peekable();
     let mut folder = InlineFolder::new(false);
@@ -178,7 +178,7 @@ pub(crate) fn parse_title(raw: &str) -> Vec<InlineSpan> {
 }
 
 /// Returns `url` when its scheme is http, https, or mailto (case-insensitive).
-pub(crate) fn safe_link(url: &str) -> Option<String> {
+pub fn safe_link(url: &str) -> Option<String> {
     ["http://", "https://", "mailto:"]
         .iter()
         .any(|scheme| {
@@ -195,7 +195,7 @@ pub(crate) fn safe_link(url: &str) -> Option<String> {
     reason = "variant names are the specified interface"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Block {
+pub enum Block {
     /// A run of inline text.
     Paragraph(Vec<InlineSpan>),
     /// A heading; `level` is 1 to 6.
@@ -220,11 +220,11 @@ pub(crate) enum Block {
 
 /// One list item; `checked` is `Some` for task-list items.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ListItem {
+pub struct ListItem {
     /// Task-list state, if the item is a task.
-    pub(crate) checked: Option<bool>,
+    pub checked: Option<bool>,
     /// The item's content.
-    pub(crate) blocks: Vec<Block>,
+    pub blocks: Vec<Block>,
 }
 
 /// An open block container.
@@ -456,7 +456,7 @@ impl NotesBuilder {
 /// Raw HTML and images render as text; only http, https, and mailto links
 /// keep their target. Containers are tracked on an explicit stack, so deep
 /// nesting does not recurse while parsing.
-pub(crate) fn parse_notes(raw: &str) -> Vec<Block> {
+pub fn parse_notes(raw: &str) -> Vec<Block> {
     let mut builder = NotesBuilder::new();
     for event in Parser::new_ext(raw, parser_options()) {
         builder.event(event);

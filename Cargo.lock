@@ -5898,11 +5898,11 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "jiff",
- "pulldown-cmark",
  "serde_json",
  "tally-core",
  "tally-platform",
  "tally-store",
+ "tally-viewmodel",
  "tempfile",
  "unicode-segmentation",
 ]
@@ -5960,6 +5960,17 @@ dependencies = [
  "tally-core",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tally-viewmodel"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "pulldown-cmark",
+ "tally-core",
+ "tally-platform",
+ "unicode-segmentation",
 ]
 
 [[package]]

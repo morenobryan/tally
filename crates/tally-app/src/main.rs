@@ -19,13 +19,12 @@
 //! Tally's desktop shell: a thin GPUI layer over the core view model.
 
 mod app;
-mod details;
-mod drag;
-mod i18n;
-mod markdown;
 mod startup;
 mod ui;
-mod view_model;
+
+// The view models live in `tally-viewmodel` so other shells can share them;
+// importing the modules here keeps `crate::i18n::t`-style paths resolving.
+use tally_viewmodel::{details, drag, i18n, markdown, view_model};
 
 fn main() {
     i18n::init(tally_platform::locale::preferred_language());

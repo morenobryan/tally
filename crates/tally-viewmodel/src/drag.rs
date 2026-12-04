@@ -8,16 +8,16 @@ use tally_core::{Command, ProjectId, Task, TaskId};
 
 /// The payload carried while a task row is dragged.
 #[derive(Debug, Clone)]
-pub(crate) struct DraggedTask {
+pub struct DraggedTask {
     /// The task being dragged.
-    pub(crate) id: TaskId,
+    pub id: TaskId,
     /// The task's title, pre-parsed for the drag preview.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
 }
 
 /// Where a dragged task can land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropTarget {
+pub enum DropTarget {
     /// A project; the task is filed into it.
     Project(ProjectId),
     /// The inbox; the task is removed from its project.
@@ -25,7 +25,7 @@ pub(crate) enum DropTarget {
 }
 
 /// Maps a sidebar row to a drop target; only Project and Inbox accept drops.
-pub(crate) const fn drop_target(kind: SidebarKind) -> Option<DropTarget> {
+pub const fn drop_target(kind: SidebarKind) -> Option<DropTarget> {
     match kind {
         SidebarKind::Project(id) => Some(DropTarget::Project(id)),
         SidebarKind::Inbox => Some(DropTarget::Inbox),
@@ -38,7 +38,7 @@ pub(crate) const fn drop_target(kind: SidebarKind) -> Option<DropTarget> {
 }
 
 /// The command a drop dispatches, or None when the task is gone or already there.
-pub(crate) fn drop_command(task: Option<&Task>, target: DropTarget) -> Option<Command> {
+pub fn drop_command(task: Option<&Task>, target: DropTarget) -> Option<Command> {
     let task = task?;
     let project = match target {
         DropTarget::Project(id) => Some(id),
@@ -52,7 +52,7 @@ pub(crate) fn drop_command(task: Option<&Task>, target: DropTarget) -> Option<Co
 
 /// The notice after a drop on Inbox removed a task from `previous_project`. Inbox lists only `State::Inbox` tasks, so an
 /// active task leaves its project view without appearing in Inbox.
-pub(crate) fn inbox_drop_notice(previous_project: &str) -> String {
+pub fn inbox_drop_notice(previous_project: &str) -> String {
     tf(
         "Removed from {}; still open under All",
         &[&previous_project],

@@ -1,0 +1,18 @@
+[package]
+name = "tally-viewmodel"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+jiff = "1.0.3"
+pulldown-cmark = { version = "0.13", default-features = false }
+tally-core = { version = "0.1.0", path = "../tally-core" }
+tally-platform = { version = "0.1.0", path = "../tally-platform" }
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+tally-core = { version = "0.1.0", path = "../tally-core", features = ["test-support"] }
+
+[lints]
+workspace = true

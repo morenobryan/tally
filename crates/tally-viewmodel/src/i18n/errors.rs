@@ -8,7 +8,7 @@ use tally_core::{DomainError, State};
 use super::{Lang, lang, t_in, tf_in};
 
 /// The user-facing text of `error` in the active language.
-pub(crate) fn localized_error(error: &DomainError) -> String {
+pub fn localized_error(error: &DomainError) -> String {
     localized_error_in(lang(), error)
 }
 
@@ -17,7 +17,7 @@ pub(crate) fn localized_error(error: &DomainError) -> String {
     clippy::too_many_lines,
     reason = "one flat arm per DomainError variant keeps the match exhaustive and easy to audit"
 )]
-pub(crate) fn localized_error_in(language: Lang, error: &DomainError) -> String {
+pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
     match error {
         DomainError::EmptyTitle => t_in(language, "a task title is required").to_owned(),
         DomainError::TitleTooLong { graphemes, max } => tf_in(

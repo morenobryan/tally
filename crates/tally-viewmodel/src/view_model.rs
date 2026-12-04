@@ -28,17 +28,17 @@ const CLOCK_RECHECK: Duration = Duration::from_secs(1);
 /// Rendering only slices this cache for the visible range, so a frame never
 /// clones tasks or formats every title.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct TaskListRow {
+pub struct TaskListRow {
     /// Task this row represents.
-    pub(crate) id: TaskId,
+    pub id: TaskId,
     /// Title, copied once per data change.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// Priority and date hint, formatted once per data change.
-    pub(crate) meta: String,
+    pub meta: String,
     /// Priority label (`P1` through `P4`), for the row colour.
-    pub(crate) priority: &'static str,
+    pub priority: &'static str,
 }
 
 impl core::fmt::Debug for TaskListRow {
@@ -69,7 +69,7 @@ impl TaskListRow {
 
 /// One keystroke the list understands, independent of the GUI toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewKey {
+pub enum ViewKey {
     /// Move the selection up one row.
     Up,
     /// Move the selection down one row.
@@ -91,7 +91,7 @@ pub(crate) enum ViewKey {
 }
 
 impl ViewKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         !matches!(
             self,
             Self::Enter | Self::Snooze | Self::Start | Self::Drop | Self::Delegate
@@ -101,7 +101,7 @@ impl ViewKey {
 
 /// One keystroke while the list's delegate person picker is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DelegatePickerKey {
+pub enum DelegatePickerKey {
     /// Move the highlight to the next person.
     Next,
     /// Move the highlight to the previous person.
@@ -111,7 +111,6 @@ pub(crate) enum DelegatePickerKey {
     /// Close the picker without delegating.
     Cancel,
     /// Remove one grapheme from the filter.
-    #[cfg_attr(not(test), allow(dead_code))]
     Backspace,
     /// Append filter text.
     Char(char),
@@ -119,7 +118,7 @@ pub(crate) enum DelegatePickerKey {
 
 /// What the view should do after a key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewAction {
+pub enum ViewAction {
     /// The task with this id was completed.
     Complete(TaskId),
     /// Keyboard focus belongs in the search field.
@@ -140,7 +139,7 @@ pub(crate) enum ViewAction {
 
 /// Which tasks the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewFilter {
+pub enum ViewFilter {
     /// Every non-terminal task.
     All,
     /// Tasks waiting in the triage queue.
@@ -155,7 +154,7 @@ pub(crate) enum ViewFilter {
 
 /// One row in the sidebar, rebuilt on every refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SidebarKind {
+pub enum SidebarKind {
     /// The triage queue.
     Inbox,
     /// Tasks due today or earlier.
@@ -175,7 +174,7 @@ pub(crate) enum SidebarKind {
 impl SidebarKind {
     /// Returns the list filter this row chooses, if it chooses one.
     #[must_use]
-    pub(crate) const fn filter(self) -> Option<ViewFilter> {
+    pub const fn filter(self) -> Option<ViewFilter> {
         match self {
             Self::Inbox => Some(ViewFilter::Inbox),
             Self::Today => Some(ViewFilter::Today),
@@ -212,60 +211,60 @@ fn project_item(
 
 /// A section heading interleaved into the task list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeadingRow {
+pub struct HeadingRow {
     /// Index into `rows` this heading appears before.
-    pub(crate) at: usize,
+    pub at: usize,
     /// Section the heading names.
-    pub(crate) section: SectionId,
+    pub section: SectionId,
     /// Display name.
-    pub(crate) name: String,
+    pub name: String,
     /// Optional icon reference.
-    pub(crate) icon: Option<String>,
+    pub icon: Option<String>,
 }
 
 /// The label and open-task count shown for one sidebar row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SidebarItem {
+pub struct SidebarItem {
     /// What choosing this row does.
-    pub(crate) kind: SidebarKind,
+    pub kind: SidebarKind,
     /// Display name.
-    pub(crate) label: String,
+    pub label: String,
     /// Non-terminal tasks this row covers.
-    pub(crate) count: u32,
+    pub count: u32,
     /// Chases due today or earlier; only the Waiting row uses it.
-    pub(crate) due: u32,
+    pub due: u32,
     /// Icon reference, or `None` for no glyph.
-    pub(crate) icon: Option<String>,
+    pub icon: Option<String>,
     /// Indentation depth: 0 for fixed rows and folders, 1 for projects.
-    pub(crate) depth: u8,
+    pub depth: u8,
     /// Whether this folder's projects are hidden.
-    pub(crate) collapsed: bool,
+    pub collapsed: bool,
     /// Optional project colour, `#RRGGBB`.
-    pub(crate) color: Option<String>,
+    pub color: Option<String>,
 }
 
 /// The ordered, filtered list and its selection, without any GUI types.
-pub(crate) struct TaskListViewModel {
+pub struct TaskListViewModel {
     /// Current search text.
-    pub(crate) query: String,
+    pub query: String,
     /// Task the keyboard cursor is on, when the list is not empty.
-    pub(crate) selected: Option<TaskId>,
+    pub selected: Option<TaskId>,
     /// Visible task ids, in the controller's order.
-    pub(crate) rows: Vec<TaskId>,
+    pub rows: Vec<TaskId>,
     /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
-    pub(crate) display_rows: Rc<Vec<TaskListRow>>,
+    pub display_rows: Rc<Vec<TaskListRow>>,
     /// Section headings interleaved into a project view, by task index.
-    pub(crate) headings: Vec<HeadingRow>,
+    pub headings: Vec<HeadingRow>,
     /// Which tasks the list currently shows.
-    pub(crate) view_filter: ViewFilter,
+    pub view_filter: ViewFilter,
     /// Tasks waiting in the triage queue.
-    pub(crate) inbox_count: u32,
+    pub inbox_count: u32,
     /// Started tasks and the configured cap, for the WIP meter.
-    pub(crate) wip: (u32, u8),
+    pub wip: (u32, u8),
     /// Sidebar rows, rebuilt with the counts on every refresh.
-    pub(crate) sidebar: Rc<Vec<SidebarItem>>,
+    pub sidebar: Rc<Vec<SidebarItem>>,
     /// Open person picker for delegating the selected list task.
-    pub(crate) delegate_picker: Option<Picker>,
+    pub delegate_picker: Option<Picker>,
     /// Folders whose projects are hidden in the sidebar.
     collapsed: Vec<FolderId>,
     /// Rows playing their completion animation, oldest first. Each commits
@@ -291,7 +290,7 @@ impl core::fmt::Debug for TaskListViewModel {
 impl TaskListViewModel {
     /// Builds an empty view model. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             query: String::new(),
             selected: None,
@@ -317,7 +316,7 @@ impl TaskListViewModel {
     /// The previously selected task stays selected when it is still visible.
     /// Otherwise the row that moved into its place is selected, so completing
     /// a task leaves the cursor on the next one. An empty list clears it.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
         let previous = self.selected;
         let previous_index = previous.and_then(|id| self.rows.iter().position(|row| *row == id));
         let text = self.query.trim();
@@ -599,7 +598,7 @@ impl TaskListViewModel {
 
     /// Returns the visual row index of the selected task, counting headings.
     #[must_use]
-    pub(crate) fn visual_index(&self, task_index: usize) -> usize {
+    pub fn visual_index(&self, task_index: usize) -> usize {
         let before = self
             .headings
             .iter()
@@ -609,7 +608,7 @@ impl TaskListViewModel {
     }
 
     /// Expands or collapses a folder in the sidebar.
-    pub(crate) fn toggle_folder(&mut self, id: FolderId) {
+    pub fn toggle_folder(&mut self, id: FolderId) {
         if let Some(index) = self.collapsed.iter().position(|folder| *folder == id) {
             self.collapsed.remove(index);
         } else {
@@ -620,12 +619,12 @@ impl TaskListViewModel {
     /// Returns whether a folder's projects are hidden.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn folder_collapsed(&self, id: FolderId) -> bool {
+    pub fn folder_collapsed(&self, id: FolderId) -> bool {
         self.collapsed.contains(&id)
     }
 
     /// Checks time without rebuilding rows unless a boundary was crossed.
-    pub(crate) fn refresh_for_time<S: TaskSink>(
+    pub fn refresh_for_time<S: TaskSink>(
         &mut self,
         controller: &Controller<S>,
         now: Timestamp,
@@ -644,7 +643,7 @@ impl TaskListViewModel {
         false
     }
 
-    pub(crate) fn delay_until_recheck(&self, now: Timestamp) -> Duration {
+    pub fn delay_until_recheck(&self, now: Timestamp) -> Duration {
         self.next_wake
             .and_then(|wake| Duration::try_from(wake.duration_since(now)).ok())
             .map_or(CLOCK_RECHECK, |delay| delay.min(CLOCK_RECHECK))
@@ -654,7 +653,7 @@ impl TaskListViewModel {
     ///
     /// Returns the action the view still has to take, or `None` when the key
     /// only changed the selection or could not be applied.
-    pub(crate) fn handle_key<S: TaskSink>(
+    pub fn handle_key<S: TaskSink>(
         &mut self,
         key: ViewKey,
         controller: &mut Controller<S>,
@@ -686,8 +685,7 @@ impl TaskListViewModel {
     }
 
     /// Appends a typed character to the search text.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn type_char(&mut self, ch: char) {
+    pub fn type_char(&mut self, ch: char) {
         self.query.push(ch);
     }
 
@@ -696,7 +694,7 @@ impl TaskListViewModel {
     /// This is the view's entry point. With search focused, `Enter` only
     /// returns focus to the list (R26) and never completes a row; `Escape`
     /// clears the query. Arrows and `CmdK` fall through to the list handling.
-    pub(crate) fn handle_key_in_mode<S: TaskSink>(
+    pub fn handle_key_in_mode<S: TaskSink>(
         &mut self,
         key: ViewKey,
         search_focused: bool,
@@ -717,7 +715,7 @@ impl TaskListViewModel {
     }
 
     /// Closes the list's delegate person picker, if it is open.
-    pub(crate) fn close_delegate_picker(&mut self) {
+    pub fn close_delegate_picker(&mut self) {
         self.delegate_picker = None;
     }
 
@@ -725,7 +723,7 @@ impl TaskListViewModel {
     ///
     /// Waiting and finished work cannot be delegated again; the refusal is
     /// recorded for the list notice.
-    pub(crate) fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
+    pub fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
         self.error = None;
         let Some(id) = self.selected else {
             self.error = Some(t("select a task first").to_owned());
@@ -758,7 +756,7 @@ impl TaskListViewModel {
 
     /// Returns the people matching the open delegate picker's filter.
     #[must_use]
-    pub(crate) fn delegate_matches<'a, S: TaskSink>(
+    pub fn delegate_matches<'a, S: TaskSink>(
         &self,
         controller: &'a Controller<S>,
     ) -> Vec<&'a Person> {
@@ -771,7 +769,7 @@ impl TaskListViewModel {
 
     /// Applies one key to the delegate picker, returning whether a task was
     /// delegated.
-    pub(crate) fn handle_delegate_picker<S: TaskSink>(
+    pub fn handle_delegate_picker<S: TaskSink>(
         &mut self,
         key: DelegatePickerKey,
         controller: &mut Controller<S>,
@@ -855,8 +853,7 @@ impl TaskListViewModel {
     }
 
     /// Removes the last grapheme from the search text, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn backspace(&mut self) {
+    pub fn backspace(&mut self) {
         if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
             self.query.truncate(offset);
         }
@@ -864,7 +861,7 @@ impl TaskListViewModel {
 
     /// Returns the message from the most recent failed action, if any.
     #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
@@ -873,7 +870,7 @@ impl TaskListViewModel {
     /// Choosing the current filter again changes nothing. A filter change
     /// clears the selection so a destructive key cannot act on a task the
     /// person did not pick in the new view; the next arrow or click selects.
-    pub(crate) fn handle_sidebar<S: TaskSink>(
+    pub fn handle_sidebar<S: TaskSink>(
         &mut self,
         kind: SidebarKind,
         controller: &Controller<S>,
@@ -897,7 +894,7 @@ impl TaskListViewModel {
     ///
     /// Returns whether the filter changed. Archiving the project currently
     /// being shown falls back to All, where its tasks remain visible.
-    pub(crate) fn clear_filter_if_project<S: TaskSink>(
+    pub fn clear_filter_if_project<S: TaskSink>(
         &mut self,
         project: ProjectId,
         controller: &Controller<S>,
@@ -915,7 +912,7 @@ impl TaskListViewModel {
     ///
     /// Returns whether the cap changed. A refused write leaves the meter and
     /// the stored setting untouched and records the error for the notice.
-    pub(crate) fn adjust_wip_cap<S: TaskSink>(
+    pub fn adjust_wip_cap<S: TaskSink>(
         &mut self,
         delta: i8,
         controller: &mut Controller<S>,
@@ -994,7 +991,7 @@ impl TaskListViewModel {
     /// at once, the way [`ViewKey::Enter`] does, so a run of presses completes
     /// a run of tasks. Returns `false` for a row that is not visible or is
     /// already completing.
-    pub(crate) fn begin_complete(&mut self, id: TaskId) -> bool {
+    pub fn begin_complete(&mut self, id: TaskId) -> bool {
         if self.completing.contains(&id) || !self.rows.contains(&id) {
             return false;
         }
@@ -1016,19 +1013,19 @@ impl TaskListViewModel {
     }
 
     /// The rows playing their completion animation, oldest first.
-    pub(crate) fn completing(&self) -> &[TaskId] {
+    pub fn completing(&self) -> &[TaskId] {
         &self.completing
     }
 
     /// Removes `id` from the pending completions; `true` when it was pending.
-    pub(crate) fn take_completing(&mut self, id: TaskId) -> bool {
+    pub fn take_completing(&mut self, id: TaskId) -> bool {
         let before = self.completing.len();
         self.completing.retain(|pending| *pending != id);
         self.completing.len() != before
     }
 
     /// Drains every pending completion, oldest first.
-    pub(crate) fn take_all_completing(&mut self) -> Vec<TaskId> {
+    pub fn take_all_completing(&mut self) -> Vec<TaskId> {
         std::mem::take(&mut self.completing)
     }
 
@@ -1113,7 +1110,7 @@ impl Default for TaskListViewModel {
 /// must not append their bare letter to the name. Only unmodified printable
 /// text is accepted.
 #[cfg(test)]
-pub(crate) fn management_text(
+pub fn management_text(
     key_char: Option<&str>,
     command: bool,
     control: bool,
@@ -1127,7 +1124,7 @@ pub(crate) fn management_text(
 
 /// Which management panel is open, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ManagementMode {
+pub enum ManagementMode {
     /// No management panel is showing.
     Closed,
     /// Create a project, or a section when a target project is set.
@@ -1142,26 +1139,25 @@ pub(crate) enum ManagementMode {
 
 /// A project waiting for the person to confirm archiving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Confirm {
+pub struct Confirm {
     /// Project that would be archived.
-    pub(crate) project: ProjectId,
+    pub project: ProjectId,
 }
 
 /// One keystroke the management panel understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ManagementKey {
+pub enum ManagementKey {
     /// Submit the input, or confirm a pending archive.
     Enter,
     /// Close the panel, or cancel a pending archive.
     Escape,
     /// Remove the last grapheme from the input.
-    #[cfg_attr(not(test), allow(dead_code))]
     Backspace,
 }
 
 /// An entity that a successful submit created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ManagementCreated {
+pub enum ManagementCreated {
     /// A project was created.
     Project(ProjectId),
     /// A section was created.
@@ -1174,7 +1170,7 @@ pub(crate) enum ManagementCreated {
 
 /// What the view should do after a management key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ManagementAction {
+pub enum ManagementAction {
     /// An entity was created.
     Created(ManagementCreated),
     /// The named project was archived.
@@ -1192,42 +1188,42 @@ pub(crate) enum ManagementAction {
 /// Project creation opens from the sidebar; [`open_section`](Self::open_section)
 /// narrows the same panel to one project. A failed submit leaves the panel
 /// open with the input intact so the person can correct the name.
-pub(crate) struct ManagementViewModel {
+pub struct ManagementViewModel {
     /// Which panel is showing.
-    pub(crate) mode: ManagementMode,
+    pub mode: ManagementMode,
     /// New project, section, or person name.
-    pub(crate) input: String,
+    pub input: String,
     /// Message from the most recent refusal.
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
     /// Project waiting for an archive confirmation.
-    pub(crate) confirm: Option<Confirm>,
+    pub confirm: Option<Confirm>,
     /// Folder waiting for a delete confirmation.
-    pub(crate) folder_confirm: Option<FolderId>,
+    pub folder_confirm: Option<FolderId>,
     /// Folder whose name is loaded into the input.
-    pub(crate) renaming: Option<FolderId>,
+    pub renaming: Option<FolderId>,
     /// Project whose name is loaded into the input.
-    pub(crate) renaming_project: Option<ProjectId>,
+    pub renaming_project: Option<ProjectId>,
     /// Project whose folder chooser is open.
-    pub(crate) folder_picker: Option<ProjectId>,
+    pub folder_picker: Option<ProjectId>,
     /// Open icon picker, when one is showing over the panel.
-    pub(crate) icon_picker: Option<IconPicker>,
+    pub icon_picker: Option<IconPicker>,
     /// Icons assigned in this session, newest first.
-    pub(crate) recents: Vec<String>,
+    pub recents: Vec<String>,
     target: Option<ProjectId>,
     created: Option<ManagementCreated>,
 }
 
 /// The icon picker's transient state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IconPicker {
+pub struct IconPicker {
     /// Entity receiving the icon.
-    pub(crate) target: IconTarget,
+    pub target: IconTarget,
     /// Search text.
-    pub(crate) query: String,
+    pub query: String,
     /// Index into the current results.
-    pub(crate) selected: usize,
+    pub selected: usize,
     /// Optional category filter.
-    pub(crate) category: Option<String>,
+    pub category: Option<String>,
 }
 
 impl IconPicker {
@@ -1253,7 +1249,7 @@ impl core::fmt::Debug for ManagementViewModel {
 impl ManagementViewModel {
     /// Builds a closed panel.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             mode: ManagementMode::Closed,
             input: String::new(),
@@ -1273,7 +1269,7 @@ impl ManagementViewModel {
     /// Opens the panel on project creation.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn projects() -> Self {
+    pub fn projects() -> Self {
         let mut panel = Self::new();
         panel.open_projects();
         panel
@@ -1282,14 +1278,14 @@ impl ManagementViewModel {
     /// Opens the panel on the people list.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn people() -> Self {
+    pub fn people() -> Self {
         let mut panel = Self::new();
         panel.open_people();
         panel
     }
 
     /// Shows the project tab with a blank new-project input.
-    pub(crate) fn open_projects(&mut self) {
+    pub fn open_projects(&mut self) {
         self.mode = ManagementMode::Projects;
         self.input.clear();
         self.error = None;
@@ -1299,13 +1295,13 @@ impl ManagementViewModel {
     }
 
     /// Shows the section input for `project`.
-    pub(crate) fn open_section(&mut self, project: ProjectId) {
+    pub fn open_section(&mut self, project: ProjectId) {
         self.open_projects();
         self.target = Some(project);
     }
 
     /// Shows the people tab with a blank new-person input.
-    pub(crate) fn open_people(&mut self) {
+    pub fn open_people(&mut self) {
         self.mode = ManagementMode::People;
         self.input.clear();
         self.error = None;
@@ -1320,7 +1316,7 @@ impl ManagementViewModel {
     }
 
     /// Shows the folder list with a blank new-folder input.
-    pub(crate) fn open_folders(&mut self) {
+    pub fn open_folders(&mut self) {
         self.mode = ManagementMode::Folders;
         self.input.clear();
         self.error = None;
@@ -1334,7 +1330,7 @@ impl ManagementViewModel {
     }
 
     /// Shows every section, grouped by project.
-    pub(crate) fn open_sections(&mut self) {
+    pub fn open_sections(&mut self) {
         self.mode = ManagementMode::Sections;
         self.input.clear();
         self.error = None;
@@ -1348,18 +1344,18 @@ impl ManagementViewModel {
     }
 
     /// Opens the icon picker for `target`.
-    pub(crate) fn open_icon_picker(&mut self, target: IconTarget) {
+    pub fn open_icon_picker(&mut self, target: IconTarget) {
         self.icon_picker = Some(IconPicker::new(target));
         self.folder_picker = None;
     }
 
     /// Closes the icon picker without assigning.
-    pub(crate) fn close_icon_picker(&mut self) {
+    pub fn close_icon_picker(&mut self) {
         self.icon_picker = None;
     }
 
     /// Appends a character to the icon search and resets the cursor.
-    pub(crate) fn icon_query_char(&mut self, ch: char) {
+    pub fn icon_query_char(&mut self, ch: char) {
         if let Some(picker) = self.icon_picker.as_mut()
             && !ch.is_control()
         {
@@ -1369,7 +1365,7 @@ impl ManagementViewModel {
     }
 
     /// Removes the last character from the icon search.
-    pub(crate) fn icon_query_backspace(&mut self) {
+    pub fn icon_query_backspace(&mut self) {
         if let Some(picker) = self.icon_picker.as_mut() {
             picker.query.pop();
             picker.selected = 0;
@@ -1377,7 +1373,7 @@ impl ManagementViewModel {
     }
 
     /// Moves the picker cursor by grid cells.
-    pub(crate) fn icon_move(&mut self, dx: i32, dy: i32, columns: usize, results: usize) {
+    pub fn icon_move(&mut self, dx: i32, dy: i32, columns: usize, results: usize) {
         if let Some(picker) = self.icon_picker.as_mut()
             && results > 0
         {
@@ -1389,7 +1385,7 @@ impl ManagementViewModel {
     }
 
     /// Sets or clears the category filter.
-    pub(crate) fn set_icon_category(&mut self, category: Option<&str>) {
+    pub fn set_icon_category(&mut self, category: Option<&str>) {
         if let Some(picker) = self.icon_picker.as_mut() {
             picker.category = category.map(str::to_owned);
             picker.selected = 0;
@@ -1397,52 +1393,52 @@ impl ManagementViewModel {
     }
 
     /// Records an assigned icon in the recents row.
-    pub(crate) fn remember_icon(&mut self, icon: &str) {
+    pub fn remember_icon(&mut self, icon: &str) {
         self.recents.retain(|known| known != icon);
         self.recents.insert(0, icon.to_owned());
         self.recents.truncate(12);
     }
 
     /// Opens the project tab with `id`'s name ready to rename.
-    pub(crate) fn open_project_rename(&mut self, id: ProjectId, name: &str) {
+    pub fn open_project_rename(&mut self, id: ProjectId, name: &str) {
         self.open_projects();
         self.renaming_project = Some(id);
         name.clone_into(&mut self.input);
     }
 
     /// Starts renaming `id` with `name` in the input.
-    pub(crate) fn start_rename(&mut self, id: FolderId, name: &str) {
+    pub fn start_rename(&mut self, id: FolderId, name: &str) {
         self.renaming = Some(id);
         name.clone_into(&mut self.input);
         self.error = None;
     }
 
     /// Cancels a pending rename and clears the input.
-    pub(crate) fn cancel_rename(&mut self) {
+    pub fn cancel_rename(&mut self) {
         self.renaming = None;
         self.input.clear();
     }
 
     /// Opens the folder chooser for `project`.
-    pub(crate) fn open_folder_picker(&mut self, project: ProjectId) {
+    pub fn open_folder_picker(&mut self, project: ProjectId) {
         self.folder_picker = Some(project);
         self.icon_picker = None;
     }
 
     /// Closes the folder chooser.
-    pub(crate) const fn close_folder_picker(&mut self) {
+    pub const fn close_folder_picker(&mut self) {
         self.folder_picker = None;
     }
 
     /// Returns the project a section is being added to, if any.
     #[cfg(test)]
     #[must_use]
-    pub(crate) const fn target(&self) -> Option<ProjectId> {
+    pub const fn target(&self) -> Option<ProjectId> {
         self.target
     }
 
     /// Closes the panel and discards the draft.
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.mode = ManagementMode::Closed;
         self.input.clear();
         self.error = None;
@@ -1457,7 +1453,7 @@ impl ManagementViewModel {
 
     /// Returns whether the panel or an archive confirmation is showing.
     #[must_use]
-    pub(crate) const fn is_open(&self) -> bool {
+    pub const fn is_open(&self) -> bool {
         self.confirm.is_some()
             || self.icon_picker.is_some()
             || !matches!(self.mode, ManagementMode::Closed)
@@ -1476,10 +1472,7 @@ impl ManagementViewModel {
         clippy::too_many_lines,
         reason = "one submit path keeps create, rename, and their errors consistent"
     )]
-    pub(crate) fn submit<S: TaskSink>(
-        &mut self,
-        controller: &mut Controller<S>,
-    ) -> Result<(), String> {
+    pub fn submit<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Result<(), String> {
         if let Some(id) = self.renaming_project {
             return match controller.dispatch(Command::RenameProject {
                 id,
@@ -1600,7 +1593,7 @@ impl ManagementViewModel {
     }
 
     /// Asks for confirmation before archiving `project`.
-    pub(crate) fn request_archive(&mut self, project: ProjectId) {
+    pub fn request_archive(&mut self, project: ProjectId) {
         self.confirm = Some(Confirm { project });
         self.error = None;
     }
@@ -1611,10 +1604,7 @@ impl ManagementViewModel {
     ///
     /// Returns the inline message and keeps the confirmation open when the
     /// controller refuses the write.
-    pub(crate) fn archive<S: TaskSink>(
-        &mut self,
-        controller: &mut Controller<S>,
-    ) -> Result<(), String> {
+    pub fn archive<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Result<(), String> {
         let Some(confirm) = self.confirm else {
             return Err(t("no project is waiting to be archived").to_owned());
         };
@@ -1636,7 +1626,7 @@ impl ManagementViewModel {
     }
 
     /// Handles one key and reports what the view should do next.
-    pub(crate) fn handle_key<S: TaskSink>(
+    pub fn handle_key<S: TaskSink>(
         &mut self,
         key: ManagementKey,
         controller: &mut Controller<S>,
@@ -1682,14 +1672,13 @@ impl ManagementViewModel {
     }
 
     /// Appends a typed character to the input and drops a stale error.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn type_char(&mut self, ch: char) {
+    pub fn type_char(&mut self, ch: char) {
         self.input.push(ch);
         self.error = None;
     }
 
     /// Removes the last grapheme from the input and drops a stale error.
-    pub(crate) fn backspace(&mut self) {
+    pub fn backspace(&mut self) {
         if let Some((offset, _)) = self.input.grapheme_indices(true).next_back() {
             self.input.truncate(offset);
         }
@@ -1698,7 +1687,7 @@ impl ManagementViewModel {
 
     /// Returns the message from the most recent failed action, if any.
     #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 }
@@ -1727,7 +1716,7 @@ fn create_failure(entity: &str, error: &DomainError) -> String {
 
 /// One keystroke the triage screen understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TriageKey {
+pub enum TriageKey {
     /// Accept the current inbox task into the active list.
     Accept,
     /// Drop the current inbox task.
@@ -1754,7 +1743,7 @@ pub(crate) enum TriageKey {
 
 /// What a triage keystroke should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TriageInput<'a> {
+pub enum TriageInput<'a> {
     /// Run a triage command.
     Command(TriageKey),
     /// Delete the last grapheme from an open picker's filter.
@@ -1771,7 +1760,7 @@ pub(crate) enum TriageInput<'a> {
 /// even when the same character is a triage shortcut with the picker closed.
 /// `Enter`, `Escape`, `Up`, `Down`, and `Backspace` remain picker controls.
 /// Otherwise the usual triage shortcuts apply and printable text does nothing.
-pub(crate) fn route_triage_key<'a>(
+pub fn route_triage_key<'a>(
     key: &str,
     key_char: Option<&'a str>,
     picker_open: bool,
@@ -1810,7 +1799,7 @@ pub(crate) fn route_triage_key<'a>(
 
 /// What the view should do after a triage key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TriageAction {
+pub enum TriageAction {
     /// The current task or the queue changed.
     Changed,
     /// Leave triage and return to the list.
@@ -1822,7 +1811,7 @@ pub(crate) enum TriageAction {
 /// A keyboard-driven picker over projects, the current task's sections, or
 /// people to delegate to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Picker {
+pub enum Picker {
     /// Choose one non-archived project.
     Project {
         /// Text typed into the filter.
@@ -1847,21 +1836,21 @@ pub(crate) enum Picker {
 }
 
 impl Picker {
-    pub(crate) const fn project() -> Self {
+    pub const fn project() -> Self {
         Self::Project {
             query: String::new(),
             selected: 0,
         }
     }
 
-    pub(crate) const fn section() -> Self {
+    pub const fn section() -> Self {
         Self::Section {
             query: String::new(),
             selected: 0,
         }
     }
 
-    pub(crate) const fn person() -> Self {
+    pub const fn person() -> Self {
         Self::Person {
             query: String::new(),
             selected: 0,
@@ -1870,7 +1859,7 @@ impl Picker {
 
     /// Returns the text typed into the filter.
     #[must_use]
-    pub(crate) fn query(&self) -> &str {
+    pub fn query(&self) -> &str {
         match self {
             Self::Project { query, .. }
             | Self::Section { query, .. }
@@ -1880,7 +1869,7 @@ impl Picker {
 
     /// Returns the highlighted match index.
     #[must_use]
-    pub(crate) const fn selected(&self) -> usize {
+    pub const fn selected(&self) -> usize {
         match self {
             Self::Project { selected, .. }
             | Self::Section { selected, .. }
@@ -1888,7 +1877,7 @@ impl Picker {
         }
     }
 
-    pub(crate) const fn set_selected(&mut self, index: usize) {
+    pub const fn set_selected(&mut self, index: usize) {
         match self {
             Self::Project { selected, .. }
             | Self::Section { selected, .. }
@@ -1898,7 +1887,7 @@ impl Picker {
         }
     }
 
-    pub(crate) fn push_char(&mut self, ch: char) {
+    pub fn push_char(&mut self, ch: char) {
         match self {
             Self::Project { query, selected }
             | Self::Section { query, selected }
@@ -1909,7 +1898,7 @@ impl Picker {
         }
     }
 
-    pub(crate) fn backspace(&mut self) {
+    pub fn backspace(&mut self) {
         match self {
             Self::Project { query, selected }
             | Self::Section { query, selected }
@@ -1929,13 +1918,13 @@ impl Picker {
 /// and already hides future snoozes. Commands are dispatched through the
 /// controller; a refused write leaves the current task in place and records
 /// the error for the notice.
-pub(crate) struct TriageViewModel {
+pub struct TriageViewModel {
     /// Task currently on screen, if the inbox is not empty.
-    pub(crate) current: Option<TaskId>,
+    pub current: Option<TaskId>,
     /// Tasks still waiting in the inbox, including the current one.
-    pub(crate) remaining: u32,
+    pub remaining: u32,
     /// Open project or section picker, if any.
-    pub(crate) picker: Option<Picker>,
+    pub picker: Option<Picker>,
     error: Option<String>,
 }
 
@@ -1952,7 +1941,7 @@ impl core::fmt::Debug for TriageViewModel {
 impl TriageViewModel {
     /// Builds an empty triage view. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             current: None,
             remaining: 0,
@@ -1966,7 +1955,7 @@ impl TriageViewModel {
     /// The task on screen is always the first task in the inbox queue. A
     /// refresh that moves to a different task closes any open picker, which
     /// belonged to the previous task.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
         let queue = controller.inbox_queue();
         let next = queue.first().map(|task| task.id);
         if next != self.current {
@@ -1982,7 +1971,7 @@ impl TriageViewModel {
     /// Returns the action the view still has to take. Most keys change the
     /// controller and refresh the queue here; `Snooze` is returned for the
     /// view to dispatch through the list's existing tomorrow-09:00 path.
-    pub(crate) fn handle<S: TaskSink>(
+    pub fn handle<S: TaskSink>(
         &mut self,
         key: TriageKey,
         controller: &mut Controller<S>,
@@ -2019,7 +2008,7 @@ impl TriageViewModel {
     }
 
     /// Appends a typed character to an open picker's filter.
-    pub(crate) fn type_char(&mut self, ch: char) {
+    pub fn type_char(&mut self, ch: char) {
         self.error = None;
         if let Some(picker) = self.picker.as_mut() {
             picker.push_char(ch);
@@ -2027,7 +2016,7 @@ impl TriageViewModel {
     }
 
     /// Removes the last grapheme from an open picker's filter.
-    pub(crate) fn backspace(&mut self) {
+    pub fn backspace(&mut self) {
         if let Some(picker) = self.picker.as_mut() {
             picker.backspace();
         }
@@ -2035,19 +2024,19 @@ impl TriageViewModel {
 
     /// Returns the message from the most recent failed action, if any.
     #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Returns a copy of the task on screen, for the rendered card.
     #[must_use]
-    pub(crate) fn current_task<S: TaskSink>(&self, controller: &Controller<S>) -> Option<Task> {
+    pub fn current_task<S: TaskSink>(&self, controller: &Controller<S>) -> Option<Task> {
         self.current.and_then(|id| controller.get(id))
     }
 
     /// Returns the projects matching the open project picker.
     #[must_use]
-    pub(crate) fn project_matches<'a, S: TaskSink>(
+    pub fn project_matches<'a, S: TaskSink>(
         &self,
         controller: &'a Controller<S>,
     ) -> Vec<&'a Project> {
@@ -2059,7 +2048,7 @@ impl TriageViewModel {
 
     /// Returns the sections matching the open section picker.
     #[must_use]
-    pub(crate) fn section_matches<'a, S: TaskSink>(
+    pub fn section_matches<'a, S: TaskSink>(
         &self,
         controller: &'a Controller<S>,
     ) -> Vec<&'a Section> {
@@ -2077,7 +2066,7 @@ impl TriageViewModel {
 
     /// Returns the people matching the open person picker.
     #[must_use]
-    pub(crate) fn person_matches<'a, S: TaskSink>(
+    pub fn person_matches<'a, S: TaskSink>(
         &self,
         controller: &'a Controller<S>,
     ) -> Vec<&'a Person> {
@@ -2282,30 +2271,30 @@ impl Default for TriageViewModel {
 
 /// One block bar in a calendar column, cached for rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CalendarBlock {
+pub struct CalendarBlock {
     /// First minute of the block.
-    pub(crate) start_min: u16,
+    pub start_min: u16,
     /// One past the last minute of the block.
-    pub(crate) end_min: u16,
+    pub end_min: u16,
     /// Kind of work the block is meant to hold.
-    pub(crate) kind: BlockKind,
+    pub kind: BlockKind,
     /// Whether the block may be moved by re-flow.
-    pub(crate) flexibility: Flexibility,
+    pub flexibility: Flexibility,
 }
 
 /// One day in the calendar week, with its cached counts and block bars.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CalendarDay {
+pub struct CalendarDay {
     /// The civil date this column shows.
-    pub(crate) date: LocalDate,
+    pub date: LocalDate,
     /// Blocks on the date, ordered by start and end.
-    pub(crate) blocks: Vec<CalendarBlock>,
+    pub blocks: Vec<CalendarBlock>,
     /// Blocks on the date.
-    pub(crate) block_count: u32,
+    pub block_count: u32,
     /// Non-terminal tasks due on the date.
-    pub(crate) open_count: u32,
+    pub open_count: u32,
     /// Whether this column is today.
-    pub(crate) is_today: bool,
+    pub is_today: bool,
 }
 
 /// The read-only calendar week and its selected day, without GUI types.
@@ -2314,17 +2303,17 @@ pub(crate) struct CalendarDay {
 /// queries once; rendering only reads the cached days. Weeks start on Monday
 /// and the selection is clamped inside the displayed week.
 #[derive(Debug)]
-pub(crate) struct CalendarViewModel {
+pub struct CalendarViewModel {
     /// Monday that starts the displayed week.
-    pub(crate) week_start: LocalDate,
+    pub week_start: LocalDate,
     /// Seven columns, Monday through Sunday, rebuilt by
     /// [`refresh`](Self::refresh).
-    pub(crate) days: Vec<CalendarDay>,
+    pub days: Vec<CalendarDay>,
     /// Whether the displayed week should stay anchored to today's week.
     ///
     /// Starts true, is set again by [`follow_today`](Self::follow_today), and
     /// is cleared by [`move_week`](Self::move_week).
-    pub(crate) following: bool,
+    pub following: bool,
     selected: LocalDate,
 }
 
@@ -2342,7 +2331,7 @@ impl Default for CalendarViewModel {
 impl CalendarViewModel {
     /// Builds a calendar positioned on `today`'s week.
     #[must_use]
-    pub(crate) fn new(today: LocalDate) -> Self {
+    pub fn new(today: LocalDate) -> Self {
         Self {
             week_start: monday_of(today),
             days: Vec::new(),
@@ -2354,7 +2343,7 @@ impl CalendarViewModel {
     /// Anchors the displayed week and selection to `today`'s week.
     ///
     /// Used whenever the calendar is opened or the person jumps back to today.
-    pub(crate) fn follow_today(&mut self, today: LocalDate) {
+    pub fn follow_today(&mut self, today: LocalDate) {
         self.following = true;
         self.week_start = monday_of(today);
         self.selected = today;
@@ -2365,7 +2354,7 @@ impl CalendarViewModel {
     /// A following calendar re-anchors to `today`'s Monday on every refresh, so
     /// it moves across a week boundary at midnight. A calendar moved with
     /// [`move_week`](Self::move_week) keeps the week the person chose.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
         let first = if self.following || self.week_start == LocalDate::MIN {
             monday_of(today)
         } else {
@@ -2414,7 +2403,7 @@ impl CalendarViewModel {
     /// The new week's counts are filled by the next
     /// [`refresh`](Self::refresh). Moving stops the calendar from following
     /// today's week; opening the calendar again anchors it back.
-    pub(crate) fn move_week(&mut self, delta: i32) {
+    pub fn move_week(&mut self, delta: i32) {
         self.following = false;
         if self.week_start == LocalDate::MIN {
             return;
@@ -2425,7 +2414,7 @@ impl CalendarViewModel {
     }
 
     /// Moves the selected day by `delta`, clamped to the displayed week.
-    pub(crate) fn move_day(&mut self, delta: i32) {
+    pub fn move_day(&mut self, delta: i32) {
         if self.week_start == LocalDate::MIN {
             return;
         }
@@ -2438,7 +2427,7 @@ impl CalendarViewModel {
 
     /// Returns the day the calendar cursor is on.
     #[must_use]
-    pub(crate) const fn selected_date(&self) -> LocalDate {
+    pub const fn selected_date(&self) -> LocalDate {
         self.selected
     }
 
@@ -2446,7 +2435,7 @@ impl CalendarViewModel {
     ///
     /// Movement updates the cursor/week immediately. Enter and Escape only
     /// report the screen change; the app opens the Day view or the list.
-    pub(crate) fn handle(&mut self, key: CalendarKey, today: LocalDate) -> CalendarAction {
+    pub fn handle(&mut self, key: CalendarKey, today: LocalDate) -> CalendarAction {
         match key {
             CalendarKey::PrevWeek => {
                 self.move_week(-1);
@@ -2476,7 +2465,7 @@ impl CalendarViewModel {
 
 /// One keystroke the calendar understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CalendarKey {
+pub enum CalendarKey {
     /// Show the previous week.
     PrevWeek,
     /// Show the next week.
@@ -2494,7 +2483,7 @@ pub(crate) enum CalendarKey {
 }
 
 impl CalendarKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         matches!(
             self,
             Self::PrevWeek | Self::NextWeek | Self::PrevDay | Self::NextDay
@@ -2504,7 +2493,7 @@ impl CalendarKey {
 
 /// What the app should do after the calendar handled a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CalendarAction {
+pub enum CalendarAction {
     /// The week changed; rebuild the cached grid.
     Changed,
     /// Only the selected day moved; the cached week is still current.
@@ -2518,7 +2507,7 @@ pub(crate) enum CalendarAction {
 /// Maps a keystroke to a calendar action.
 ///
 /// Control and Alt chords belong to the system, not to the calendar.
-pub(crate) fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<CalendarKey> {
+pub fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<CalendarKey> {
     if control || alt {
         return None;
     }
@@ -2535,7 +2524,7 @@ pub(crate) fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<Ca
 }
 
 /// Legend shown at the bottom of the calendar screen.
-pub(crate) const CALENDAR_FOOTER_HINTS: [&str; 6] = [
+pub const CALENDAR_FOOTER_HINTS: [&str; 6] = [
     "h l week",
     "j k day",
     "↵ open day",
@@ -2546,59 +2535,59 @@ pub(crate) const CALENDAR_FOOTER_HINTS: [&str; 6] = [
 
 /// One task in the Focus view's next-priorities list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FocusItem {
+pub struct FocusItem {
     /// Task this row represents.
-    pub(crate) task_id: TaskId,
+    pub task_id: TaskId,
     /// Title, copied once per refresh.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// Planner explanation; empty for work that is already planned.
-    pub(crate) explanation: String,
+    pub explanation: String,
 }
 
 /// The block containing now, or the next block today.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FocusBlock {
+pub struct FocusBlock {
     /// Block identifier, cached for navigation.
-    pub(crate) id: BlockId,
+    pub id: BlockId,
     /// First minute of the block.
-    pub(crate) start_min: u16,
+    pub start_min: u16,
     /// One past the last minute of the block.
-    pub(crate) end_min: u16,
+    pub end_min: u16,
     /// Kind of work the block is meant to hold.
-    pub(crate) kind: BlockKind,
+    pub kind: BlockKind,
     /// Whether the planner may move the block.
-    pub(crate) flexibility: Flexibility,
+    pub flexibility: Flexibility,
 }
 
 /// Planned work for one section of the focused project.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FocusSection {
+pub struct FocusSection {
     /// Section id, or [`None`] for work with no section.
-    pub(crate) section: Option<SectionId>,
+    pub section: Option<SectionId>,
     /// Section name, or `No section`.
-    pub(crate) name: String,
+    pub name: String,
     /// Planned tasks in day order.
-    pub(crate) tasks: Vec<FocusItem>,
+    pub tasks: Vec<FocusItem>,
 }
 
 /// One project row in the open Focus picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FocusProjectRow {
+pub struct FocusProjectRow {
     /// Project id.
-    pub(crate) id: ProjectId,
+    pub id: ProjectId,
     /// Project name.
-    pub(crate) name: String,
+    pub name: String,
 }
 
 /// A type-to-filter project picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectPicker {
+pub struct ProjectPicker {
     /// Text typed into the filter.
-    pub(crate) query: String,
+    pub query: String,
     /// Index of the highlighted match.
-    pub(crate) selected: usize,
+    pub selected: usize,
 }
 
 impl ProjectPicker {
@@ -2624,23 +2613,23 @@ impl ProjectPicker {
 
 /// One project's current focus, without any GUI types.
 #[derive(Debug)]
-pub(crate) struct FocusViewModel {
+pub struct FocusViewModel {
     /// Project being focused, or [`None`] when the list has no project filter.
-    pub(crate) project: Option<ProjectId>,
+    pub project: Option<ProjectId>,
     /// Cached project name for the header.
-    pub(crate) project_name: Option<String>,
+    pub project_name: Option<String>,
     /// Open project picker, if any.
-    pub(crate) picker: Option<ProjectPicker>,
+    pub picker: Option<ProjectPicker>,
     /// Cached rows for the open picker.
-    pub(crate) picker_rows: Vec<FocusProjectRow>,
+    pub picker_rows: Vec<FocusProjectRow>,
     /// Block containing now, or the next block today.
-    pub(crate) current_block: Option<FocusBlock>,
+    pub current_block: Option<FocusBlock>,
     /// Up to three next priorities from the day's proposal.
-    pub(crate) next: Vec<FocusItem>,
+    pub next: Vec<FocusItem>,
     /// Planned work grouped by section position.
-    pub(crate) sections: Vec<FocusSection>,
+    pub sections: Vec<FocusSection>,
     /// Started task count and cap, for the WIP meter.
-    pub(crate) wip: (u32, u8),
+    pub wip: (u32, u8),
     /// The date the cache was built for.
     refreshed_on: LocalDate,
     /// Next block start or end that changes the current/next block.
@@ -2667,12 +2656,12 @@ impl Default for FocusViewModel {
 impl FocusViewModel {
     /// Builds an empty focus view. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Points the view at `project` and closes any picker.
-    pub(crate) fn show(&mut self, project: Option<ProjectId>) {
+    pub fn show(&mut self, project: Option<ProjectId>) {
         self.project = project;
         self.picker = None;
         self.picker_rows.clear();
@@ -2684,7 +2673,7 @@ impl FocusViewModel {
     /// recomputed here. Planned work is read from today's blocks in day order;
     /// the next list continues through the proposal's unplanned order, so a
     /// task never appears in either list for a different project.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
         self.refreshed_on = today;
         self.wip = {
             let (started, cap) = controller.wip();
@@ -2731,12 +2720,12 @@ impl FocusViewModel {
     /// 09:00, 11:00, and every other block start or end without rebuilding the
     /// proposal on every tick.
     #[must_use]
-    pub(crate) fn needs_refresh(&self, now: Timestamp, today: LocalDate) -> bool {
+    pub fn needs_refresh(&self, now: Timestamp, today: LocalDate) -> bool {
         today != self.refreshed_on || self.next_boundary.is_some_and(|boundary| now >= boundary)
     }
 
     /// Handles one focus key, returning the screen change the app must apply.
-    pub(crate) fn handle<S: TaskSink>(
+    pub fn handle<S: TaskSink>(
         &mut self,
         key: FocusKey,
         controller: &Controller<S>,
@@ -2964,7 +2953,7 @@ fn focus_sections<S: TaskSink>(
 
 /// One keystroke the Focus view understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusKey {
+pub enum FocusKey {
     /// Move the picker highlight down.
     PickerDown,
     /// Move the picker highlight up.
@@ -2982,14 +2971,14 @@ pub(crate) enum FocusKey {
 }
 
 impl FocusKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         matches!(self, Self::PickerDown | Self::PickerUp)
     }
 }
 
 /// What the app should do after the focus view handled a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusAction {
+pub enum FocusAction {
     /// The Focus cache or picker changed.
     Changed,
     /// Open today's Day view without changing the list filter.
@@ -2998,15 +2987,11 @@ pub(crate) enum FocusAction {
     Leave,
 }
 
-/// Maps a keystroke to a Focus action. Text is handled separately by the view
-/// so printable characters filter the picker instead of triggering shortcuts.
+/// Maps a keystroke to a Focus action.
+///
+/// Text is handled separately by the view so printable characters filter the picker instead of triggering shortcuts.
 /// Control and Alt chords belong to the system, not to Focus.
-pub(crate) fn focus_key_for(
-    picker_open: bool,
-    key: &str,
-    control: bool,
-    alt: bool,
-) -> Option<FocusKey> {
+pub fn focus_key_for(picker_open: bool, key: &str, control: bool, alt: bool) -> Option<FocusKey> {
     if control || alt {
         return None;
     }
@@ -3030,47 +3015,47 @@ pub(crate) fn focus_key_for(
 }
 
 /// Legend shown at the bottom of the focus screen.
-pub(crate) const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "↵ day", "esc list"];
+pub const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "↵ day", "esc list"];
 
 /// One project row in the big-picture overview.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectRow {
+pub struct ProjectRow {
     /// Project identifier.
-    pub(crate) project: ProjectId,
+    pub project: ProjectId,
     /// Project name, copied once per refresh.
-    pub(crate) name: String,
+    pub name: String,
     /// Non-terminal tasks in the project.
-    pub(crate) open: u32,
+    pub open: u32,
     /// Open tasks whose due date or deadline is before today.
-    pub(crate) overdue: u32,
+    pub overdue: u32,
     /// Open tasks waiting on someone else.
-    pub(crate) waiting: u32,
+    pub waiting: u32,
 }
 
 /// The week's load, summed from the stored blocks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct WeekSummary {
+pub struct WeekSummary {
     /// Minutes in committed blocks, Monday through Sunday.
-    pub(crate) committed_min: u32,
+    pub committed_min: u32,
     /// Minutes in flexible blocks, Monday through Sunday.
-    pub(crate) flexible_min: u32,
+    pub flexible_min: u32,
     /// Number of blocks, Monday through Sunday.
-    pub(crate) block_count: u32,
+    pub block_count: u32,
 }
 
 /// Every active project and the week's load, without any GUI types.
 #[derive(Debug)]
-pub(crate) struct OverviewViewModel {
+pub struct OverviewViewModel {
     /// Active projects sorted by name.
-    pub(crate) rows: Vec<ProjectRow>,
+    pub rows: Vec<ProjectRow>,
     /// Started task count and cap.
-    pub(crate) wip: (u32, u8),
+    pub wip: (u32, u8),
     /// This week's committed and flexible minutes.
-    pub(crate) week: WeekSummary,
+    pub week: WeekSummary,
     /// Active tasks that have no block, hiding future snoozes.
-    pub(crate) unscheduled: u32,
+    pub unscheduled: u32,
     /// Highlighted project; kept across refreshes when it still exists.
-    pub(crate) selected: Option<ProjectId>,
+    pub selected: Option<ProjectId>,
 }
 
 impl Default for OverviewViewModel {
@@ -3088,12 +3073,12 @@ impl Default for OverviewViewModel {
 impl OverviewViewModel {
     /// Builds an empty overview. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Rebuilds project counts, the WIP meter, and this week's block totals.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
         let previous = self.selected;
         let open = controller.tasks(&Query {
             states: OPEN_STATES.to_vec(),
@@ -3169,7 +3154,7 @@ impl OverviewViewModel {
     ///
     /// Selection is stored by project id, so a refresh that keeps the project
     /// keeps the highlight even when sort order changes.
-    pub(crate) fn move_selection(&mut self, delta: i32) {
+    pub fn move_selection(&mut self, delta: i32) {
         let last = self.rows.len().saturating_sub(1);
         let current = self.selected_index();
         let next = current.saturating_add_signed(delta as isize).min(last);
@@ -3178,7 +3163,7 @@ impl OverviewViewModel {
 
     /// Returns the selected row index, or zero when nothing is selected.
     #[must_use]
-    pub(crate) fn selected_index(&self) -> usize {
+    pub fn selected_index(&self) -> usize {
         self.selected
             .and_then(|project| self.rows.iter().position(|row| row.project == project))
             .unwrap_or(0)
@@ -3186,14 +3171,14 @@ impl OverviewViewModel {
 
     /// Returns the highlighted project, if the table is not empty.
     #[must_use]
-    pub(crate) const fn selected_project(&self) -> Option<ProjectId> {
+    pub const fn selected_project(&self) -> Option<ProjectId> {
         self.selected
     }
 }
 
 /// One keystroke the overview understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OverviewKey {
+pub enum OverviewKey {
     /// Select the next project row.
     Next,
     /// Select the previous project row.
@@ -3205,13 +3190,13 @@ pub(crate) enum OverviewKey {
 }
 
 impl OverviewKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         matches!(self, Self::Next | Self::Prev)
     }
 }
 
 /// Maps a keystroke to an overview action.
-pub(crate) fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<OverviewKey> {
+pub fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<OverviewKey> {
     if control || alt {
         return None;
     }
@@ -3225,49 +3210,48 @@ pub(crate) fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<Ov
 }
 
 /// Legend shown at the bottom of the overview screen.
-pub(crate) const OVERVIEW_FOOTER_HINTS: [&str; 4] =
-    ["j k project", "↵ focus", "esc list", "read-only"];
+pub const OVERVIEW_FOOTER_HINTS: [&str; 4] = ["j k project", "↵ focus", "esc list", "read-only"];
 
 /// One waiting task as the Waiting screen shows it.
 ///
 /// Built once per refresh; rendering reads the cache rather than the
 /// controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WaitingRow {
+pub struct WaitingRow {
     /// Task this row represents.
-    pub(crate) task_id: TaskId,
+    pub task_id: TaskId,
     /// Title, copied once per refresh.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// Name of the person the task waits on.
-    pub(crate) person: String,
+    pub person: String,
     /// Whole local days since delegation, never negative.
-    pub(crate) days_waiting: u32,
+    pub days_waiting: u32,
     /// The date the task is next chased, or `None` for a legacy row without one.
-    pub(crate) chase_on: Option<LocalDate>,
+    pub chase_on: Option<LocalDate>,
     /// Whether `chase_on` is today or earlier.
-    pub(crate) due: bool,
+    pub due: bool,
 }
 
 /// Cached per-person totals for the Waiting screen's headers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct WaitingPersonCount {
+pub struct WaitingPersonCount {
     /// Tasks waiting on this person.
-    pub(crate) total: u32,
+    pub total: u32,
     /// Chases due today or earlier.
-    pub(crate) due: u32,
+    pub due: u32,
 }
 
 /// The Waiting screen's rows and selection, without any GUI types.
 ///
 /// Rows are grouped by person; groups are ordered by their earliest chase and
 /// rows within a group by chase, then title.
-pub(crate) struct WaitingViewModel {
+pub struct WaitingViewModel {
     /// Waiting tasks, in person-group display order.
-    pub(crate) rows: Vec<WaitingRow>,
+    pub rows: Vec<WaitingRow>,
     /// Task the keyboard cursor is on, when the list is not empty.
-    pub(crate) selected: Option<TaskId>,
+    pub selected: Option<TaskId>,
     /// Per-person totals, built with the rows so headers never rescan.
     counts: HashMap<String, WaitingPersonCount>,
     error: Option<String>,
@@ -3281,10 +3265,16 @@ impl core::fmt::Debug for WaitingViewModel {
     }
 }
 
+impl Default for WaitingViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WaitingViewModel {
     /// Builds an empty Waiting view. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             rows: Vec::new(),
             selected: None,
@@ -3294,13 +3284,13 @@ impl WaitingViewModel {
     }
 
     /// Clears the last refusal; used when the screen is left.
-    pub(crate) fn clear_error(&mut self) {
+    pub fn clear_error(&mut self) {
         self.error = None;
     }
 
     /// Returns the cached total and due count for one person.
     #[must_use]
-    pub(crate) fn person_count(&self, person: &str) -> WaitingPersonCount {
+    pub fn person_count(&self, person: &str) -> WaitingPersonCount {
         self.counts.get(person).copied().unwrap_or_default()
     }
 
@@ -3309,7 +3299,7 @@ impl WaitingViewModel {
     /// A resumed task leaves the list, so the selection clamps to the row that
     /// moved into its place. Pushing a chase keeps the row and moves it in the
     /// order, with the same task still selected.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
         let previous = self.selected;
         let previous_index =
             previous.and_then(|id| self.rows.iter().position(|row| row.task_id == id));
@@ -3375,7 +3365,7 @@ impl WaitingViewModel {
     /// controller and returning whether to leave the screen.
     ///
     /// Refusals leave the rows untouched and record the error for the notice.
-    pub(crate) fn handle<S: TaskSink>(
+    pub fn handle<S: TaskSink>(
         &mut self,
         key: WaitingKey,
         controller: &mut Controller<S>,
@@ -3430,13 +3420,13 @@ impl WaitingViewModel {
 
     /// Returns the message from the most recent failed action, if any.
     #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Returns the render index of the selected row, including person headers.
     #[must_use]
-    pub(crate) fn selected_display_index(&self) -> Option<usize> {
+    pub fn selected_display_index(&self) -> Option<usize> {
         let selected = self.selected?;
         let mut headers = 0_usize;
         let mut previous_person: Option<&str> = None;
@@ -3516,7 +3506,7 @@ fn local_date_of(instant: Timestamp) -> LocalDate {
 
 /// One keystroke the Waiting screen understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitingKey {
+pub enum WaitingKey {
     /// Select the next waiting row.
     Next,
     /// Select the previous waiting row.
@@ -3530,14 +3520,14 @@ pub(crate) enum WaitingKey {
 }
 
 impl WaitingKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         matches!(self, Self::Next | Self::Prev)
     }
 }
 
 /// What the app must do after a Waiting key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitingAction {
+pub enum WaitingAction {
     /// The screen changed; repaint it.
     Changed,
     /// Return to the task list.
@@ -3545,7 +3535,7 @@ pub(crate) enum WaitingAction {
 }
 
 /// Maps a keystroke to a Waiting action.
-pub(crate) fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey> {
+pub fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey> {
     if control || alt {
         return None;
     }
@@ -3560,12 +3550,12 @@ pub(crate) fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<Wai
 }
 
 /// Legend shown at the bottom of the Waiting screen.
-pub(crate) const WAITING_FOOTER_HINTS: [&str; 4] =
+pub const WAITING_FOOTER_HINTS: [&str; 4] =
     ["j k waiting work", "r resume", "p chase +2wd", "esc list"];
 
 /// One keystroke the day view understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DayKey {
+pub enum DayKey {
     /// Accept the whole proposal for the day.
     AcceptAll,
     /// Accept the proposal for the selected block.
@@ -3605,7 +3595,7 @@ pub(crate) enum DayKey {
 }
 
 impl DayKey {
-    pub(crate) const fn accepts_repeat(self) -> bool {
+    pub const fn accepts_repeat(self) -> bool {
         matches!(
             self,
             Self::NextBlock
@@ -3619,7 +3609,7 @@ impl DayKey {
 }
 
 /// Legend shown at the bottom of the normal Day view.
-pub(crate) const DAY_FOOTER_HINTS: [&str; 12] = [
+pub const DAY_FOOTER_HINTS: [&str; 12] = [
     "a accept all",
     "↵ accept block",
     "[ ] block",
@@ -3635,7 +3625,7 @@ pub(crate) const DAY_FOOTER_HINTS: [&str; 12] = [
 ];
 
 /// Legend shown instead of [`DAY_FOOTER_HINTS`] while the held panel owns keys.
-pub(crate) const HELD_FOOTER_HINTS: [&str; 5] =
+pub const HELD_FOOTER_HINTS: [&str; 5] =
     ["j k move", "s swap", "f defer", "x dismiss", "esc close"];
 
 /// Maps a keystroke to the Day action for the current focus mode.
@@ -3648,7 +3638,7 @@ pub(crate) const HELD_FOOTER_HINTS: [&str; 5] =
 ///
 /// Normal mode splits navigation: `[`/`]` (and the arrows) move the block
 /// selection, while `j`/`k` move the task cursor inside the selected block.
-pub(crate) fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
+pub fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
     if held_focused {
         match key {
             "h" => Some(DayKey::HoldSelected),
@@ -3682,7 +3672,7 @@ pub(crate) fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
 
 /// What the view should do after a day key was handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DayAction {
+pub enum DayAction {
     /// The plan or a block changed, and the view should repaint.
     Changed,
     /// Return to the task list.
@@ -3693,52 +3683,52 @@ pub(crate) enum DayAction {
 ///
 /// Built once per [`DayViewModel::refresh`]; a frame only copies cached text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DayItemRow {
+pub struct DayItemRow {
     /// Task this row represents.
-    pub(crate) task_id: TaskId,
+    pub task_id: TaskId,
     /// Title, copied once per refresh.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// Estimated minutes the task needs.
-    pub(crate) minutes: u16,
+    pub minutes: u16,
     /// Planner explanation; empty for work that is already planned.
-    pub(crate) explanation: String,
+    pub explanation: String,
     /// Whether this row is a proposal rather than accepted work.
-    pub(crate) proposed: bool,
+    pub proposed: bool,
 }
 
 /// One block on the day's timeline, with cached rows and usage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DayBlockRow {
+pub struct DayBlockRow {
     /// Block this row represents.
-    pub(crate) id: BlockId,
+    pub id: BlockId,
     /// First minute of the block, counted from local midnight.
-    pub(crate) start_min: u16,
+    pub start_min: u16,
     /// One past the last minute of the block.
-    pub(crate) end_min: u16,
+    pub end_min: u16,
     /// Display label such as `09:00–11:00 · Deep · Committed`.
-    pub(crate) label: String,
+    pub label: String,
     /// Minutes already committed to the block.
-    pub(crate) used_min: u16,
+    pub used_min: u16,
     /// The block's whole length in minutes.
-    pub(crate) capacity_min: u16,
+    pub capacity_min: u16,
     /// Planned work followed by the proposal's items, in plan order.
-    pub(crate) items: Vec<DayItemRow>,
+    pub items: Vec<DayItemRow>,
 }
 
 /// The cached day timeline: blocks, their rows, and the work left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct DayTimeline {
+pub struct DayTimeline {
     /// Blocks on the day, in start order.
-    pub(crate) blocks: Vec<DayBlockRow>,
+    pub blocks: Vec<DayBlockRow>,
     /// Candidate work no block could take, in planner order.
-    pub(crate) unplanned: Vec<DayItemRow>,
+    pub unplanned: Vec<DayItemRow>,
 }
 
 /// The cached cost of swapping a held task into today's plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldCost {
+pub enum HeldCost {
     /// No block today can take the task by swapping.
     NoFit,
     /// A block has room without displacing planned work.
@@ -3751,23 +3741,23 @@ pub(crate) enum HeldCost {
 ///
 /// Built once per [`DayViewModel::refresh`]; a frame only copies the fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeldRow {
+pub struct HeldRow {
     /// Held item this row represents.
-    pub(crate) id: HeldId,
+    pub id: HeldId,
     /// Task that arrived.
-    pub(crate) task_id: TaskId,
+    pub task_id: TaskId,
     /// Title, copied once per refresh.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// The action the controller proposes for this item.
-    pub(crate) proposed_action: ProposedAction,
+    pub proposed_action: ProposedAction,
     /// Cached cost of swapping this task into today's plan.
-    pub(crate) cost: HeldCost,
+    pub cost: HeldCost,
     /// Precomputed action label, so a frame does no formatting.
-    pub(crate) action_label: &'static str,
+    pub action_label: &'static str,
     /// Precomputed cost line, so a frame does no formatting.
-    pub(crate) detail_label: String,
+    pub detail_label: String,
 }
 
 impl HeldRow {
@@ -3802,17 +3792,17 @@ impl HeldRow {
 
 /// One displaced task inside the open swap preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeldPreviewRow {
+pub struct HeldPreviewRow {
     /// Task that would leave its block.
-    pub(crate) task_id: TaskId,
+    pub task_id: TaskId,
     /// Title, copied when the preview opens.
-    pub(crate) title: String,
+    pub title: String,
     /// Title parsed once as inline markdown, for styled drawing.
-    pub(crate) title_spans: Vec<InlineSpan>,
+    pub title_spans: Vec<InlineSpan>,
     /// Minutes the task would free.
-    pub(crate) minutes: u16,
+    pub minutes: u16,
     /// Block the task would fit into afterwards, or [`None`] for no fit.
-    pub(crate) next_fit: Option<BlockId>,
+    pub next_fit: Option<BlockId>,
 }
 
 /// The day plan screen, without any GUI types.
@@ -3821,47 +3811,47 @@ pub(crate) struct HeldPreviewRow {
 /// the timeline paints. Rendering then walks that cache, so a frame never scans
 /// the controller or clones a task.
 #[derive(Debug)]
-pub(crate) struct DayViewModel {
+pub struct DayViewModel {
     /// Day this plan covers.
-    pub(crate) date: LocalDate,
+    pub date: LocalDate,
     /// Whether the view should move to the new today at midnight.
     ///
     /// Opening today sets this; opening any other date clears it, so a pinned
     /// date survives any number of midnights.
-    pub(crate) follows_today: bool,
+    pub follows_today: bool,
     /// Current planner proposal for [`DayViewModel::date`].
-    pub(crate) proposal: DayProposal,
+    pub proposal: DayProposal,
     /// Block the keyboard cursor is on, when the day has blocks.
-    pub(crate) selected_block: Option<BlockId>,
+    pub selected_block: Option<BlockId>,
     /// Planned task the cursor is on inside [`DayViewModel::selected_block`].
     ///
     /// Only accepted work takes the task cursor; proposal rows are not
     /// planned yet and cannot be unplanned.
-    pub(crate) selected_task: Option<TaskId>,
+    pub selected_task: Option<TaskId>,
     /// Interruptions waiting in the held lane.
-    pub(crate) held_count: u32,
+    pub held_count: u32,
     /// Cached held rows, oldest arrival first.
-    pub(crate) held: Vec<HeldRow>,
+    pub held: Vec<HeldRow>,
     /// Whether the held panel is open and owns the navigation keys.
-    pub(crate) held_focused: bool,
+    pub held_focused: bool,
     /// Held item the held cursor is on.
-    pub(crate) selected_held: Option<HeldId>,
+    pub selected_held: Option<HeldId>,
     /// The open swap preview and the held item it was built for.
-    pub(crate) held_preview: Option<(HeldId, SwapPreview)>,
+    pub held_preview: Option<(HeldId, SwapPreview)>,
     /// Displaced-task labels cached alongside [`DayViewModel::held_preview`].
-    pub(crate) held_preview_rows: Vec<HeldPreviewRow>,
+    pub held_preview_rows: Vec<HeldPreviewRow>,
     /// Message from the most recent failed action.
-    pub(crate) notice: Option<String>,
+    pub notice: Option<String>,
     /// Rows and labels cached for rendering.
-    pub(crate) timeline: DayTimeline,
+    pub timeline: DayTimeline,
     /// Started task count and cap, for the footer meter.
-    pub(crate) wip: (u32, u8),
+    pub wip: (u32, u8),
 }
 
 impl DayViewModel {
     /// Builds an empty day view. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             date: LocalDate::MAX,
             follows_today: false,
@@ -3897,8 +3887,12 @@ impl DayViewModel {
     ///
     /// Returns `Ok(true)` when an empty date received its template (including
     /// the empty weekend template), `Ok(false)` when it already had blocks or
-    /// is in the past, and the notice to show when a block write failed partway.
-    pub(crate) fn open<S: TaskSink>(
+    /// is in the past.
+    ///
+    /// # Errors
+    ///
+    /// Returns the notice to show when a block write failed partway.
+    pub fn open<S: TaskSink>(
         &mut self,
         date: LocalDate,
         controller: &mut Controller<S>,
@@ -3928,7 +3922,7 @@ impl DayViewModel {
     /// [`follows_today`](Self::follows_today) so the adopted view behaves like
     /// one opened today. This keeps the pre-calendar call sites and tests
     /// behaving as before.
-    pub(crate) fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
         let unopened = self.date == LocalDate::MAX;
         let day = if unopened {
             controller.today()
@@ -4042,7 +4036,7 @@ impl DayViewModel {
     /// Successful writes refresh the cached timeline here. A refusal leaves the
     /// controller untouched and records the message in
     /// [`notice`](Self::notice).
-    pub(crate) fn handle<S: TaskSink>(
+    pub fn handle<S: TaskSink>(
         &mut self,
         key: DayKey,
         controller: &mut Controller<S>,
@@ -4316,7 +4310,7 @@ impl DayViewModel {
     ///
     /// Failures leave the item and its selection in place so the person can
     /// retry or choose a different action.
-    pub(crate) fn resolve_held<S: TaskSink>(
+    pub fn resolve_held<S: TaskSink>(
         &mut self,
         action: HeldResolution,
         controller: &mut Controller<S>,
@@ -4588,7 +4582,7 @@ fn flexibility_label(flexibility: Flexibility) -> &'static str {
 
 /// Returns non-archived projects whose names contain `query`, folded with
 /// Unicode lowercase and sorted by name.
-pub(crate) fn filtered_projects<'a, S: TaskSink>(
+pub fn filtered_projects<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     query: &str,
 ) -> Vec<&'a Project> {
@@ -4609,7 +4603,7 @@ pub(crate) fn filtered_projects<'a, S: TaskSink>(
 
 /// Returns sections of `project` whose names contain `query`, folded with
 /// Unicode lowercase and ordered by their position in the project.
-pub(crate) fn filtered_sections<'a, S: TaskSink>(
+pub fn filtered_sections<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     project: ProjectId,
     query: &str,
@@ -4633,7 +4627,7 @@ pub(crate) fn filtered_sections<'a, S: TaskSink>(
 
 /// Returns people whose names contain `query`, folded with Unicode lowercase
 /// and sorted by name.
-pub(crate) fn filtered_persons<'a, S: TaskSink>(
+pub fn filtered_persons<'a, S: TaskSink>(
     controller: &'a Controller<S>,
     query: &str,
 ) -> Vec<&'a Person> {
@@ -4652,7 +4646,7 @@ pub(crate) fn filtered_persons<'a, S: TaskSink>(
     matches
 }
 
-pub(crate) const fn priority_label(priority: Priority) -> &'static str {
+pub const fn priority_label(priority: Priority) -> &'static str {
     match priority {
         Priority::P1 => "P1",
         Priority::P2 => "P2",

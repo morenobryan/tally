@@ -15,10 +15,10 @@ runtime-shaders = ["gpui/runtime_shaders"]
 async-channel = "2.5.0"
 gpui = { workspace = true }
 jiff = "1.0.3"
-pulldown-cmark = { version = "0.13", default-features = false }
 tally-core = { version = "0.1.0", path = "../tally-core" }
 tally-platform = { version = "0.1.0", path = "../tally-platform" }
 tally-store = { version = "0.1.0", path = "../tally-store" }
+tally-viewmodel = { version = "0.1.0", path = "../tally-viewmodel" }
 unicode-segmentation = "1.12"
 
 [build-dependencies]

@@ -4,11 +4,11 @@ use std::fmt::Display;
 use std::sync::OnceLock;
 
 mod errors;
-pub(crate) use errors::{localized_error, localized_error_in};
+pub use errors::{localized_error, localized_error_in};
 
 /// The interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Lang {
+pub enum Lang {
     /// English, the source language of every string.
     En,
     /// Brazilian Portuguese.
@@ -33,42 +33,42 @@ pub(crate) fn lang_for(tag: Option<&str>) -> Lang {
     clippy::needless_pass_by_value,
     reason = "the launch path hands over an owned tag"
 )]
-pub(crate) fn init(tag: Option<String>) {
+pub fn init(tag: Option<String>) {
     let _ = LANG.set(lang_for(tag.as_deref()));
 }
 
 /// The process language (`En` until `init`).
-pub(crate) fn lang() -> Lang {
+pub fn lang() -> Lang {
     LANG.get().copied().unwrap_or(Lang::En)
 }
 
 /// Formats a civil date using macOS regional settings.
-pub(crate) fn numeric_date(date: jiff::civil::Date) -> String {
+pub fn numeric_date(date: jiff::civil::Date) -> String {
     tally_platform::locale::format_date(date)
 }
 
 /// Parses natural-language and ISO dates as well as the macOS short-date format.
-pub(crate) fn parse_date(input: &str, today: jiff::civil::Date) -> Option<jiff::civil::Date> {
+pub fn parse_date(input: &str, today: jiff::civil::Date) -> Option<jiff::civil::Date> {
     tally_core::parse_date_input(input, today).or_else(|| tally_platform::locale::parse_date(input))
 }
 
 /// Translates a fixed English string.
-pub(crate) fn t(en: &'static str) -> &'static str {
+pub fn t(en: &'static str) -> &'static str {
     t_in(lang(), en)
 }
 
 /// Translates `template` then fills each `{}` in order with `args`.
-pub(crate) fn tf(template: &'static str, args: &[&dyn Display]) -> String {
+pub fn tf(template: &'static str, args: &[&dyn Display]) -> String {
     fill(t(template), args)
 }
 
 /// Same as `tf` but for an explicit language.
-pub(crate) fn tf_in(language: Lang, template: &'static str, args: &[&dyn Display]) -> String {
+pub fn tf_in(language: Lang, template: &'static str, args: &[&dyn Display]) -> String {
     fill(t_in(language, template), args)
 }
 
 /// Formats journal feedback without changing the persisted label.
-pub(crate) fn journal_notice(template: &'static str, label: &str) -> String {
+pub fn journal_notice(template: &'static str, label: &str) -> String {
     journal_notice_in(lang(), template, label)
 }
 
@@ -77,12 +77,12 @@ fn journal_notice_in(language: Lang, template: &'static str, label: &str) -> Str
 }
 
 /// Picks the singular or plural English form, translated, and fills `{}` with `count`.
-pub(crate) fn tn(count: u64, one: &'static str, other: &'static str) -> String {
+pub fn tn(count: u64, one: &'static str, other: &'static str) -> String {
     tn_in(lang(), count, one, other)
 }
 
 /// Same as `t` but for an explicit language.
-pub(crate) fn t_in(lang: Lang, en: &str) -> &str {
+pub fn t_in(lang: Lang, en: &str) -> &str {
     match lang {
         Lang::En => en,
         Lang::PtBr => PT_BR
@@ -126,7 +126,6 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 const EN_WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -136,7 +135,6 @@ const EN_WEEKDAYS: [&str; 7] = [
     "Saturday",
     "Sunday",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
 const PT_WEEKDAYS: [&str; 7] = [
     "segunda-feira",
     "terça-feira",
@@ -146,7 +144,6 @@ const PT_WEEKDAYS: [&str; 7] = [
     "sábado",
     "domingo",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
 const EN_MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -161,7 +158,6 @@ const EN_MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
 const PT_MONTHS: [&str; 12] = [
     "janeiro",
     "fevereiro",
@@ -176,28 +172,23 @@ const PT_MONTHS: [&str; 12] = [
     "novembro",
     "dezembro",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
 const EN_MONTHS_SHORT: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
 const PT_MONTHS_SHORT: [&str; 12] = [
     "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
 ];
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn name(names: &'static [&'static str], index: usize) -> &'static str {
     names.get(index).copied().unwrap_or_default()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn month_index(date: jiff::civil::Date) -> usize {
     usize::try_from(date.month() - 1).unwrap_or_default()
 }
 
 /// "3 Dec" / "3 dez".
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
+pub fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
     let months = match lang {
         Lang::En => &EN_MONTHS_SHORT,
         Lang::PtBr => &PT_MONTHS_SHORT,
@@ -206,8 +197,7 @@ pub(crate) fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
 }
 
 /// "Tuesday, 3 December" / "terça-feira, 3 de dezembro".
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
+pub fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
     let weekday = usize::try_from(date.weekday().to_monday_zero_offset()).unwrap_or_default();
     let (weekdays, months, joiner) = match lang {
         Lang::En => (&EN_WEEKDAYS, &EN_MONTHS, " "),
@@ -225,7 +215,7 @@ const EN_WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", 
 const PT_WEEKDAYS_SHORT: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
 
 /// "Mon" / "seg".
-pub(crate) fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str {
+pub fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str {
     let names = match lang {
         Lang::En => &EN_WEEKDAYS_SHORT,
         Lang::PtBr => &PT_WEEKDAYS_SHORT,
@@ -235,8 +225,7 @@ pub(crate) fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'stat
 }
 
 /// "Dec 3" / "3 dez": the calendar column heading.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
+pub fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
     match lang {
         Lang::En => format!(
             "{} {}",
@@ -1502,11 +1491,14 @@ mod tests {
 
     #[test]
     fn catalog_matches_the_source() {
+        // The catalog serves this crate and the GPUI shell, so both trees count: a key used only
+        // in `tally-app` must not read as unused, nor one used only here as missing.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        rust_files(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
-            &mut files,
-        );
+        for root in [manifest.join("src"), manifest.join("../tally-app/src")] {
+            assert!(root.is_dir(), "i18n scan root missing: {}", root.display());
+            rust_files(&root, &mut files);
+        }
         let mut used: BTreeSet<String> =
             JOURNAL_LABELS.iter().map(|label| (*label).into()).collect();
         let mut needed = BTreeSet::new();

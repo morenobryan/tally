@@ -1,0 +1,26 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+#![allow(
+    clippy::must_use_candidate,
+    reason = "extracted from the binary, where these were `pub(crate)` and the lint did not apply; callers drive state changes and read results selectively"
+)]
+
+//! Tally's view-model layer: everything the desktop shell decides without a
+//! window. Filtering, selection and commands for the task list, the details
+//! draft, drag-and-drop targets, inline markdown and the interface language.
+//!
+//! No UI toolkit is linked here, so the GPUI app and other shells (such as an
+//! FFI bridge) share the same behaviour.
+
+pub mod details;
+pub mod drag;
+pub mod i18n;
+pub mod markdown;
+pub mod view_model;

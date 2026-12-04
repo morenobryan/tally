@@ -11,21 +11,21 @@ use crate::i18n::{localized_error, numeric_date, parse_date, t, tf};
 
 /// A task's editable fields as the details modal holds them before Save.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DetailsDraft {
+pub struct DetailsDraft {
     id: TaskId,
-    pub(crate) original_due: Option<LocalDate>,
-    pub(crate) original_deadline: Option<LocalDate>,
-    pub(crate) title: String,
-    pub(crate) notes: String,
-    pub(crate) due: String,
-    pub(crate) deadline: String,
-    pub(crate) project: Option<ProjectId>,
-    pub(crate) section: Option<SectionId>,
-    pub(crate) priority: Priority,
+    pub original_due: Option<LocalDate>,
+    pub original_deadline: Option<LocalDate>,
+    pub title: String,
+    pub notes: String,
+    pub due: String,
+    pub deadline: String,
+    pub project: Option<ProjectId>,
+    pub section: Option<SectionId>,
+    pub priority: Priority,
 }
 
 impl DetailsDraft {
-    pub(crate) fn from_task(task: &Task) -> Self {
+    pub fn from_task(task: &Task) -> Self {
         Self {
             id: task.id,
             original_due: task.due_on,
@@ -40,7 +40,12 @@ impl DetailsDraft {
         }
     }
 
-    pub(crate) fn command(&self, today: LocalDate) -> Result<Command, String> {
+    /// Builds the `EditTask` command that saves this draft.
+    ///
+    /// # Errors
+    ///
+    /// Returns the localized notice to show when a field fails validation.
+    pub fn command(&self, today: LocalDate) -> Result<Command, String> {
         let (title, notes) = self.text()?;
         let due_on = parse_optional_date(&self.due, today, self.original_due)?;
         let deadline_on = parse_optional_date(&self.deadline, today, self.original_deadline)?;
@@ -65,7 +70,7 @@ impl DetailsDraft {
     /// Dates compare as formatted strings because this takes no `today`, so a
     /// relative word such as "tomorrow" counts as a change; the core's no-op
     /// guard then keeps the save harmless.
-    pub(crate) fn is_unchanged(&self, task: &Task) -> bool {
+    pub fn is_unchanged(&self, task: &Task) -> bool {
         let Ok((title, notes)) = self.text() else {
             return false;
         };
