@@ -39,7 +39,9 @@ struct RootView: View {
         .frame(minWidth: 760, minHeight: 560)
         .background(shortcuts)
         .background(WindowReader { DevEnvironment.configure(window: $0) })
-        .defaultFocus($focus, .list)
+        // No `.defaultFocus($focus, .list)`: it kept pulling focus back to the
+        // list, so `n` and ⌘K never reached the fields (found in E2's
+        // measurement run). `onAppear` gives the list the keyboard instead.
         .onAppear {
             model.reduceMotion = reduceMotion
             searchText = model.query

@@ -17,6 +17,8 @@ final class KeyLatency {
     private var toIdle = Samples()
     private var toDispatch = Samples()
     private var reachedBackend = 0
+    /// key→frame and key→idle per kind of key ("down", "return", "type", …).
+    private var byLabel: [String: (frame: Samples, idle: Samples)] = [:]
     private var reported = 0
     private var finished = false
     private let every: Int = {
@@ -38,14 +40,35 @@ final class KeyLatency {
         let pressed = event.timestamp
         toDispatch.add(Trace.now() - pressed)
         let callsBefore = TimedBackend.callCount
+        let label = Self.label(event)
         FrameClock.shared.nextFrame { [weak self] timing in
             guard let self else { return }
             toFrame.add(timing.presented - pressed)
             toIdle.add(timing.idle - pressed)
+            byLabel[label, default: (Samples(), Samples())].frame.add(timing.presented - pressed)
+            byLabel[label, default: (Samples(), Samples())].idle.add(timing.idle - pressed)
             if TimedBackend.callCount > callsBefore { reachedBackend += 1 }
             if every > 0, toFrame.count % every == 0 { report("every \(every)") }
             onSample?()
         }
+    }
+
+    /// A name for the kind of key: arrows and return by name, ⌘ combinations,
+    /// and "type" for characters going into a text field.
+    private static func label(_ event: NSEvent) -> String {
+        let inField = event.window?.firstResponder is NSText
+        let suffix = inField ? " (field)" : ""
+        switch event.keyCode {
+        case 125: return "down" + suffix
+        case 126: return "up" + suffix
+        case 36: return "return" + suffix
+        case 53: return "esc" + suffix
+        default: break
+        }
+        let characters = event.charactersIgnoringModifiers ?? "?"
+        if event.modifierFlags.contains(.command) { return "cmd+" + characters }
+        if inField { return "type" }
+        return characters
     }
 
     /// Prints the running summary.
@@ -64,6 +87,12 @@ final class KeyLatency {
         guard !finished else { return }
         finished = true
         if toFrame.count != reported { report(reason) }
+        if byLabel.count > 1 {
+            for label in byLabel.keys.sorted() {
+                let samples = byLabel[label]!
+                Trace.log("keys [\(label)]: key→frame \(samples.frame.summary()) · key→idle \(samples.idle.summary())")
+            }
+        }
         if let backend = TimedBackend.report() { Trace.log(backend) }
     }
 }
