@@ -1,10 +1,501 @@
-//! The bridge for the day plan (`DayViewModel`, `Shell::show_day_at`).
+//! The bridge for the day plan: `shell.day` (`DayViewModel`) driven through
+//! the Day orchestration in `tally_shell::screens::day`.
 //!
-//! Placeholder: the wave-3 integration agent adds this screen's records and
-//! a `#[uniffi::export] impl TallySession` block of `day_*` methods here.
-//! See [`super`] for the steps.
+//! - [`day_open`](TallySession::day_open) is `Shell::open_day_at` (the shell's
+//!   `show_day_at`: template materialisation, pinning, the startup template
+//!   notice, the mode switch).
+//! - [`day_handle`](TallySession::day_handle) is `Shell::handle_day`
+//!   (`apply_day`): `Leave` shows the list, a write also rebuilds the list
+//!   rows and sidebar counts.
+//! - [`day_resolve_held`](TallySession::day_resolve_held),
+//!   [`day_refresh`](TallySession::day_refresh) and
+//!   [`day_set_notice`](TallySession::day_set_notice) mirror the view model.
+//!
+//! Every string arrives translated: block labels, planner explanations
+//! (`tally_viewmodel::explain::planning_explanation`), held action and cost
+//! lines, the swap preview's text, and the header date
+//! (`tally_platform::locale::format_date_full`).
+
+use tally_core::{HeldResolution, LocalDate, ProposedAction};
+use tally_shell::Shell;
+use tally_shell::screens::day::{day_date_label, day_preview_text};
+use tally_viewmodel::explain::planning_explanation;
+use tally_viewmodel::view_model::{
+    DayAction as ViewDayAction, DayBlockRow as ViewBlockRow, DayItemRow as ViewItemRow,
+    DayKey as ViewDayKey, HeldCost, HeldRow,
+};
+
+use crate::common::{BridgeSpan, bridge_spans, iso_date};
+use crate::error::BridgeError;
+use crate::session::{STOPPED, TallySession};
+
+/// One task row inside a block or the unplanned column (`DayItemRow`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayItem {
+    /// The task's ULID.
+    pub task_id: String,
+    /// The title as typed.
+    pub title: String,
+    /// The title parsed as inline markdown.
+    pub title_spans: Vec<BridgeSpan>,
+    /// Estimated minutes.
+    pub minutes: u16,
+    /// The planner's explanation, translated; empty for planned work.
+    pub explanation: String,
+    /// A proposal rather than accepted work.
+    pub proposed: bool,
+}
+
+/// One block on the timeline (`DayBlockRow`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayBlock {
+    /// The block's ULID.
+    pub id: String,
+    /// First minute from local midnight.
+    pub start_min: u16,
+    /// One past the last minute.
+    pub end_min: u16,
+    /// `09:00–11:00 · Deep · Committed`, translated.
+    pub label: String,
+    /// Minutes already committed.
+    pub used_min: u16,
+    /// The block's length in minutes.
+    pub capacity_min: u16,
+    /// Planned work, then the proposal's items.
+    pub items: Vec<DayItem>,
+}
+
+/// `tally_core::ProposedAction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DayProposedAction {
+    /// Swap into today's plan.
+    Swap,
+    /// Defer to the next fitting block.
+    Defer,
+}
+
+/// `HeldCost`: what swapping the held task in would cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DayHeldCost {
+    /// No block today can take it.
+    NoFit,
+    /// A block has room.
+    FitsFree,
+    /// Displaces this many planned minutes.
+    Displaces {
+        /// Planned minutes displaced.
+        minutes: u16,
+    },
+}
+
+/// One held interruption (`HeldRow`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayHeld {
+    /// The held item's ULID.
+    pub id: String,
+    /// The task's ULID.
+    pub task_id: String,
+    /// The title as typed.
+    pub title: String,
+    /// The title parsed as inline markdown.
+    pub title_spans: Vec<BridgeSpan>,
+    /// What the controller proposes.
+    pub proposed_action: DayProposedAction,
+    /// The swap cost.
+    pub cost: DayHeldCost,
+    /// `swap` / `defer`, translated.
+    pub action_label: String,
+    /// The cost line, translated.
+    pub detail_label: String,
+}
+
+/// One displaced task in the swap preview (`HeldPreviewRow`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayPreviewRow {
+    /// The task's ULID.
+    pub task_id: String,
+    /// The title as typed.
+    pub title: String,
+    /// The title parsed as inline markdown.
+    pub title_spans: Vec<BridgeSpan>,
+    /// Minutes it would free.
+    pub minutes: u16,
+    /// The block it would move to, or `None` for no fit.
+    pub next_fit: Option<String>,
+    /// That block's label, or "no fit".
+    pub next_label: String,
+}
+
+/// The open swap preview.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayPreview {
+    /// The held item it was built for.
+    pub held_id: String,
+    /// The block the arriving task would enter.
+    pub block_id: String,
+    /// Minutes the displaced tasks free.
+    pub freed_min: u16,
+    /// The target block's label, or "an open block".
+    pub target_label: String,
+    /// "Frees N min" or "fits without displacing".
+    pub cost_label: String,
+    /// The displaced tasks.
+    pub rows: Vec<DayPreviewRow>,
+}
+
+/// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DaySnapshot {
+    /// The open date, `YYYY-MM-DD`.
+    pub date: String,
+    /// The regional full date for the header.
+    pub date_label: String,
+    /// Whether the view moves to the new today at midnight.
+    pub follows_today: bool,
+    /// The selected block's ULID.
+    pub selected_block: Option<String>,
+    /// The planned task under the cursor.
+    pub selected_task: Option<String>,
+    /// Held items.
+    pub held_count: u32,
+    /// Held rows, oldest first.
+    pub held: Vec<DayHeld>,
+    /// Whether the held panel owns the keys.
+    pub held_focused: bool,
+    /// The held selection.
+    pub selected_held: Option<String>,
+    /// The open swap preview.
+    pub held_preview: Option<DayPreview>,
+    /// The view's own notice (a refusal, the startup template notice).
+    pub notice: Option<String>,
+    /// The app notice (undo/redo feedback), which the banner prefers.
+    pub app_notice: Option<String>,
+    /// Blocks in start order.
+    pub blocks: Vec<DayBlock>,
+    /// Candidates no block could take.
+    pub unplanned: Vec<DayItem>,
+    /// Started tasks.
+    pub wip_started: u32,
+    /// The WIP cap.
+    pub wip_cap: u8,
+}
+
+/// A Day key (`DayKey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DayKey {
+    /// `a`.
+    AcceptAll,
+    /// `↵`.
+    AcceptBlock,
+    /// `]` / `↓`.
+    NextBlock,
+    /// `[` / `↑`.
+    PrevBlock,
+    /// `j`.
+    NextTask,
+    /// `k`.
+    PrevTask,
+    /// `u`.
+    UnplanTask,
+    /// `n`.
+    NewBlock,
+    /// `t`.
+    CycleKind,
+    /// `c`.
+    ToggleFlexibility,
+    /// `d`.
+    DeleteBlock,
+    /// `h`.
+    HoldSelected,
+    /// `j` / `↓` in the held panel.
+    NextHeld,
+    /// `k` / `↑` in the held panel.
+    PrevHeld,
+    /// `s`.
+    ResolveSwap,
+    /// `f`.
+    ResolveDefer,
+    /// `x`.
+    ResolveDismiss,
+    /// `esc`.
+    Escape,
+}
+
+impl From<DayKey> for ViewDayKey {
+    fn from(key: DayKey) -> Self {
+        match key {
+            DayKey::AcceptAll => Self::AcceptAll,
+            DayKey::AcceptBlock => Self::AcceptBlock,
+            DayKey::NextBlock => Self::NextBlock,
+            DayKey::PrevBlock => Self::PrevBlock,
+            DayKey::NextTask => Self::NextTask,
+            DayKey::PrevTask => Self::PrevTask,
+            DayKey::UnplanTask => Self::UnplanTask,
+            DayKey::NewBlock => Self::NewBlock,
+            DayKey::CycleKind => Self::CycleKind,
+            DayKey::ToggleFlexibility => Self::ToggleFlexibility,
+            DayKey::DeleteBlock => Self::DeleteBlock,
+            DayKey::HoldSelected => Self::HoldSelected,
+            DayKey::NextHeld => Self::NextHeld,
+            DayKey::PrevHeld => Self::PrevHeld,
+            DayKey::ResolveSwap => Self::ResolveSwap,
+            DayKey::ResolveDefer => Self::ResolveDefer,
+            DayKey::ResolveDismiss => Self::ResolveDismiss,
+            DayKey::Escape => Self::Escape,
+        }
+    }
+}
+
+/// `tally_core::HeldResolution`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DayHeldResolution {
+    /// Swap into today's plan.
+    Swap,
+    /// Defer to the next fitting block.
+    Defer,
+    /// Dismiss without changing the plan.
+    Dismiss,
+}
+
+impl From<DayHeldResolution> for HeldResolution {
+    fn from(resolution: DayHeldResolution) -> Self {
+        match resolution {
+            DayHeldResolution::Swap => Self::Swap,
+            DayHeldResolution::Defer => Self::Defer,
+            DayHeldResolution::Dismiss => Self::Dismiss,
+        }
+    }
+}
+
+/// What the screen does after a key (`DayAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DayAction {
+    /// The plan changed (data other screens show changed too).
+    Changed,
+    /// The shell now shows the list.
+    Leave,
+}
+
+/// A key's answer and the snapshot after it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayOutcome {
+    /// What happened, or `None` for a move or a refusal.
+    pub action: Option<DayAction>,
+    /// The Day screen after the key.
+    pub snapshot: DaySnapshot,
+}
 
 /// Bridge-side state for this screen, kept in
-/// [`Screens::day`](super::Screens::day). Empty until the screen needs some.
+/// [`Screens::day`](super::Screens::day). The Day cache lives in the shell.
 #[derive(Debug, Default)]
 pub struct DayBridge;
+
+fn item(row: &ViewItemRow) -> DayItem {
+    DayItem {
+        task_id: row.task_id.to_string(),
+        title: row.title.clone(),
+        title_spans: bridge_spans(&row.title_spans),
+        minutes: row.minutes,
+        explanation: planning_explanation(&row.explanation),
+        proposed: row.proposed,
+    }
+}
+
+fn block(row: &ViewBlockRow) -> DayBlock {
+    DayBlock {
+        id: row.id.to_string(),
+        start_min: row.start_min,
+        end_min: row.end_min,
+        label: row.label.clone(),
+        used_min: row.used_min,
+        capacity_min: row.capacity_min,
+        items: row.items.iter().map(item).collect(),
+    }
+}
+
+fn held(row: &HeldRow) -> DayHeld {
+    DayHeld {
+        id: row.id.to_string(),
+        task_id: row.task_id.to_string(),
+        title: row.title.clone(),
+        title_spans: bridge_spans(&row.title_spans),
+        proposed_action: match row.proposed_action {
+            ProposedAction::Swap => DayProposedAction::Swap,
+            ProposedAction::Defer => DayProposedAction::Defer,
+        },
+        cost: match row.cost {
+            HeldCost::NoFit => DayHeldCost::NoFit,
+            HeldCost::FitsFree => DayHeldCost::FitsFree,
+            HeldCost::Displaces(minutes) => DayHeldCost::Displaces { minutes },
+        },
+        action_label: row.action_label.to_owned(),
+        detail_label: row.detail_label.clone(),
+    }
+}
+
+/// The Day screen as the shell holds it.
+fn snapshot(shell: &Shell) -> DaySnapshot {
+    let day = &shell.day;
+    let held_preview = day.held_preview.as_ref().and_then(|(held_id, preview)| {
+        let text = day_preview_text(day)?;
+        Some(DayPreview {
+            held_id: held_id.to_string(),
+            block_id: preview.block_id.to_string(),
+            freed_min: preview.freed_min,
+            target_label: text.target_label,
+            cost_label: text.cost_label,
+            rows: day
+                .held_preview_rows
+                .iter()
+                .zip(text.next_labels)
+                .map(|(row, next_label)| DayPreviewRow {
+                    task_id: row.task_id.to_string(),
+                    title: row.title.clone(),
+                    title_spans: bridge_spans(&row.title_spans),
+                    minutes: row.minutes,
+                    next_fit: row.next_fit.map(|id| id.to_string()),
+                    next_label,
+                })
+                .collect(),
+        })
+    });
+    DaySnapshot {
+        date: iso_date(day.date),
+        // A brand-new view has no date yet (`LocalDate::MAX`).
+        date_label: if day.date == LocalDate::MAX {
+            String::new()
+        } else {
+            day_date_label(day.date)
+        },
+        follows_today: day.follows_today,
+        selected_block: day.selected_block.map(|id| id.to_string()),
+        selected_task: day.selected_task.map(|id| id.to_string()),
+        held_count: day.held_count,
+        held: day.held.iter().map(held).collect(),
+        held_focused: day.held_focused,
+        selected_held: day.selected_held.map(|id| id.to_string()),
+        held_preview,
+        notice: day.notice.clone(),
+        app_notice: shell.notice.clone(),
+        blocks: day.timeline.blocks.iter().map(block).collect(),
+        unplanned: day.timeline.unplanned.iter().map(item).collect(),
+        wip_started: day.wip.0,
+        wip_cap: day.wip.1,
+    }
+}
+
+const fn bridge_action(action: ViewDayAction) -> DayAction {
+    match action {
+        ViewDayAction::Changed => DayAction::Changed,
+        ViewDayAction::Leave => DayAction::Leave,
+    }
+}
+
+/// The snapshot returned when the worker has stopped.
+fn stopped_snapshot() -> DaySnapshot {
+    DaySnapshot {
+        date: String::new(),
+        date_label: String::new(),
+        follows_today: false,
+        selected_block: None,
+        selected_task: None,
+        held_count: 0,
+        held: Vec::new(),
+        held_focused: false,
+        selected_held: None,
+        held_preview: None,
+        notice: Some(STOPPED.to_owned()),
+        app_notice: None,
+        blocks: Vec::new(),
+        unplanned: Vec::new(),
+        wip_started: 0,
+        wip_cap: 0,
+    }
+}
+
+fn stopped_outcome() -> DayOutcome {
+    DayOutcome {
+        action: None,
+        snapshot: stopped_snapshot(),
+    }
+}
+
+// `UniFFI` passes strings by value; `#[must_use]` means nothing to Swift.
+#[allow(clippy::needless_pass_by_value, clippy::must_use_candidate)]
+#[uniffi::export]
+impl TallySession {
+    /// The Day screen as it stands.
+    pub fn day_snapshot(&self) -> DaySnapshot {
+        self.run(|state| snapshot(&state.shell))
+            .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// Opens the Day view at `date` (`YYYY-MM-DD`) and shows it: an empty
+    /// today or future date gets its weekday template once, today follows
+    /// the clock, any other date is pinned. Returns whether a template was
+    /// applied.
+    ///
+    /// # Errors
+    ///
+    /// `Refused` with the translated notice when a template block could not
+    /// be written (the banner shows it too) or `date` is malformed.
+    pub fn day_open(&self, date: String) -> Result<bool, BridgeError> {
+        let Ok(date) = date.parse::<LocalDate>() else {
+            return Err(BridgeError::refused(format!("not a date: {date}")));
+        };
+        self.run(move |state| state.shell.open_day_at(date))
+            .unwrap_or_else(|| Err(STOPPED.to_owned()))
+            .map_err(BridgeError::refused)
+    }
+
+    /// Rebuilds the Day cache (clears the notice and any swap preview).
+    pub fn day_refresh(&self) -> DaySnapshot {
+        self.run(|state| {
+            state.shell.refresh_day();
+            snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// Applies one Day key. `Leave` means the shell now shows the list;
+    /// `Changed` means the vault changed (refresh the sidebar and the list).
+    pub fn day_handle(&self, key: DayKey) -> DayOutcome {
+        self.run(move |state| {
+            let action = state.shell.handle_day(key.into()).map(bridge_action);
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// Resolves the selected held item directly (the held panel must be
+    /// open), without the swap preview.
+    pub fn day_resolve_held(&self, resolution: DayHeldResolution) -> DayOutcome {
+        self.run(move |state| {
+            let action = state
+                .shell
+                .resolve_day_held(resolution.into())
+                .map(bridge_action);
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// Replaces the Day view's own notice.
+    pub fn day_set_notice(&self, notice: Option<String>) -> DaySnapshot {
+        self.run(move |state| {
+            state.shell.set_day_notice(notice);
+            snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+}
+
+#[cfg(test)]
+#[path = "day_tests.rs"]
+mod tests;

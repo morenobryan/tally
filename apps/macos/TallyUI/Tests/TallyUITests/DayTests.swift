@@ -378,3 +378,29 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertFalse(DayGallery.fixture(scenario: "pinned").snapshot.followsToday)
     }
 }
+
+@MainActor
+final class DayIntegrationShapeTests: XCTestCase {
+    func testRowsDragTheSharedTaskPayload() {
+        let payload = dayDragPayload("01ABC", title: "Write **report**")
+        XCTAssertEqual(payload, TaskList.DraggedTask(id: "01ABC", title: "Write **report**"))
+    }
+
+    func testAChangedKeyCallsOnChangedAndLeaveCallsOnLeave() {
+        let model = DayScreenModel(backend: DayGallery.fixture(scenario: "full"))
+        var changed = 0
+        var left = 0
+        model.onChanged = { changed += 1 }
+        model.onLeave = { left += 1 }
+        model.send(.acceptAll)
+        XCTAssertEqual(changed, 1)
+        model.send(.escape)
+        XCTAssertEqual(left, 1)
+    }
+
+    func testThePreviewCarriesItsLabels() {
+        let preview = DayGallery.fixture(scenario: "preview").snapshot.heldPreview
+        XCTAssertEqual(preview?.targetLabel.isEmpty, false)
+        XCTAssertEqual(preview?.costLabel.isEmpty, false)
+    }
+}

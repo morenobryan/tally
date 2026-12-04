@@ -123,15 +123,18 @@ public struct DayHeldPreviewRow: Hashable, Sendable, Identifiable {
     public var minutes: Int
     /// Block the task would fit into afterwards; nil means no fit.
     public var nextFit: DayBlockID?
+    /// That block's label, or the localised "no fit" (built by Rust).
+    public var nextLabel: String
 
     public var id: DayTaskID { taskId }
 
-    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, nextFit: DayBlockID?) {
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, nextFit: DayBlockID?, nextLabel: String) {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
         self.minutes = minutes
         self.nextFit = nextFit
+        self.nextLabel = nextLabel
     }
 }
 
@@ -143,12 +146,18 @@ public struct DayHeldPreview: Hashable, Sendable {
     public var blockId: DayBlockID
     /// Total minutes the displaced tasks free.
     public var freedMin: Int
+    /// The target block's label, or "an open block" (built by Rust).
+    public var targetLabel: String
+    /// "Frees N min" or "fits without displacing" (built by Rust).
+    public var costLabel: String
     public var rows: [DayHeldPreviewRow]
 
-    public init(heldId: DayHeldID, blockId: DayBlockID, freedMin: Int, rows: [DayHeldPreviewRow]) {
+    public init(heldId: DayHeldID, blockId: DayBlockID, freedMin: Int, targetLabel: String, costLabel: String, rows: [DayHeldPreviewRow]) {
         self.heldId = heldId
         self.blockId = blockId
         self.freedMin = freedMin
+        self.targetLabel = targetLabel
+        self.costLabel = costLabel
         self.rows = rows
     }
 }
@@ -193,12 +202,6 @@ public struct DaySnapshot: Hashable, Sendable {
         self.timeline = timeline
         self.wipStarted = wipStarted
         self.wipCap = wipCap
-    }
-
-    /// The label of a block on the open day, for preview targets.
-    public func blockLabel(_ id: DayBlockID?) -> String? {
-        guard let id else { return nil }
-        return timeline.blocks.first { $0.id == id }?.label
     }
 }
 
