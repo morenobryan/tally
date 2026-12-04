@@ -195,7 +195,7 @@ final class TallyCore {
         guard overlay != nil else { return }
         dropOverlay()
         dataChanged()
-        // The modal held the keyboard; give it back to the list (GPUI's
+        // The modal held the keyboard; give it back to the list (the former Rust UI's
         // `close_details` refocused the list), or ↓ does nothing until a click.
         if mode == .list {
             listModel?.focus = .list

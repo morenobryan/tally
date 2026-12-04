@@ -139,7 +139,7 @@ struct ComposerRow: View {
 /// Keeps Tab inside the composer while it has the caret.
 // AppKit: the field editor turns Tab into focus navigation before SwiftUI's
 // `onKeyPress` on the field or its row is asked; the focus then lands on the
-// shell, which reads the same Tab as "toggle Triage". GPUI's composer took
+// shell, which reads the same Tab as "toggle Triage". The former Rust UI's composer took
 // every key first (`on_composer_key`), so Tab did nothing there. A local
 // monitor sees the key before the field editor, like the details modal's.
 struct ComposerTabGuard: NSViewRepresentable {

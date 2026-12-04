@@ -3,7 +3,7 @@
 // Each screen takes the keyboard in `onAppear`, which runs once per mode
 // switch. A modal shown over the shell (details, management) takes the first
 // responder; when it closes, nothing hands it back, so the screen's keys are
-// dead until a click (GPUI refocused the screen's own handle). The window
+// dead until a click (the former Rust UI refocused the screen's own handle). The window
 // root posts `ScreenFocus.reclaim()` when its overlay closes; screens that
 // focus on appear also listen with `.reclaimsFocus($focused)`. Only views in
 // the hierarchy receive it, so only the visible screen answers.
