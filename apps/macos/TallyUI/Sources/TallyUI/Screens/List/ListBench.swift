@@ -112,6 +112,8 @@ private struct ProbeRow: View {
 @MainActor
 final class ListAutopilot {
     static var current: ListAutopilot?
+    /// The project `filter:project` opens (the mock's by default).
+    static var projectID: () -> String = { "pr-planning" }
 
     private enum Step {
         case key(code: CGKeyCode, chars: String, flags: CGEventFlags, label: String)
@@ -248,7 +250,7 @@ final class ListAutopilot {
             case "inbox": .inbox
             case "today": .today
             case "waiting": .waiting
-            case "project": .project("pr-planning")
+            case "project": .project(ListAutopilot.projectID())
             default: .all
             }
             model.chooseFilter(filter)
@@ -428,5 +430,19 @@ final class ListAutopilot {
         if !ListGalleryOptions.keepOpen {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
         }
+    }
+}
+
+/// The autopilot for the real app (`TALLY_LIST_KEYS`, see the top of this
+/// file); inert unless that variable is set.
+public enum ListDevPilot {
+    @MainActor
+    public static func start(
+        model: TaskListScreenModel,
+        intents: @escaping () -> [String] = { [] },
+        projectID: (() -> String)? = nil
+    ) {
+        if let projectID { ListAutopilot.projectID = projectID }
+        ListAutopilot.start(model: model, intents: intents)
     }
 }

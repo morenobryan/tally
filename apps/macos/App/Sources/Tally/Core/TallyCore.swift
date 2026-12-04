@@ -26,6 +26,9 @@ final class TallyCore {
     private(set) var shell: TallyFFI.ShellSnapshot
     /// Visible list rows (the temporary root shows the count).
     private(set) var listRowCount = 0
+    /// Advances on every `refresh()`. Screens whose models cache Rust state
+    /// observe it and reload (writes elsewhere, undo, wakes, other screens).
+    private(set) var refreshCount = 0
 
     @ObservationIgnored let list: ListAdapter
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
@@ -48,6 +51,13 @@ final class TallyCore {
         shell = session.shellSnapshot()
         list.refresh()
         listRowCount = list.rows.count
+        refreshCount &+= 1
+    }
+
+    /// A screen wrote data (completion, capture, drop, delegation, …): re-read
+    /// the shell (sidebar counts) and tell every screen to reload.
+    func dataChanged() {
+        refresh()
     }
 
     /// Switches screens with the shell's notice rule (⌘1–⌘6, View menu).

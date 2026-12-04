@@ -1,19 +1,24 @@
-//! The task list over the bridge: `shell.view_model` plus the list window's
-//! own notice, mirroring `TaskListView` in `crates/tally-app/src/ui/task_list.rs`:
+//! The task list over the bridge: `shell.view_model` plus the list
+//! orchestration in `tally_shell::screens::list` (moved out of `TaskListView`
+//! in `crates/tally-app/src/ui/task_list.rs`).
 //!
-//! - [`list_send`](TallySession::list_send) is `TaskListView::apply`
-//!   (`handle_key_in_mode`, a refresh after Complete, Drop, Filter and
-//!   `ClearSearch`, and `TaskListView::snooze` with its exact wording).
-//!   Enter completes at once, as with Reduce Motion; the animated path is
-//!   `list_begin_completion` then `list_finish_completion`.
-//! - `list_select` is `TaskListView::select`, `list_choose_sidebar` is
-//!   `select_sidebar` (it returns to the list from any screen),
-//!   `list_set_query` is `sync_search_input`, `list_capture` is
-//!   `submit_composer`.
+//! Every mutating call returns only its own result (whether it ran, a notice,
+//! an action); read [`list_snapshot`](TallySession::list_snapshot) after it.
+//! The calls mirror `TallyUI`'s `ListBackend` one to one:
 //!
-//! Every call that the app routes through `clear_app_notice` drops the app
-//! notice first. The snapshot's `notice` is what the list paints: the app
-//! notice, else the list's own.
+//! - `list_handle_key` is `TaskListView::apply` without view state: the rows
+//!   are rebuilt after Complete, Drop, Filter and `ClearSearch`; a Snooze is
+//!   returned for the caller to run with `list_snooze`, and `FocusSearch` /
+//!   `FocusList` tell the window where the keyboard goes.
+//! - `list_begin_completion` → 460 ms → `list_finish_completion` is the
+//!   animated completion; `list_flush_completions` commits early.
+//! - `list_drop_task`, `list_act_on_task`, `list_snooze`, `list_capture`,
+//!   `list_adjust_wip_cap`, the delegate picker calls and
+//!   `list_set_project_color` are the `tally_shell` methods of the same names.
+//!
+//! The snapshot's `notice` is what GPUI's list painted: the app notice, else
+//! the list's own (kept here by the same rules). `SwiftUI` keeps the list's
+//! own notice in its model from the returned values; both agree.
 //!
 //! # Row revisions and the row table
 //!
@@ -37,15 +42,20 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use tally_core::{Command, DomainError, TaskId};
-use tally_shell::{AppMode, Shell};
-use tally_viewmodel::i18n::{localized_error, t, tf};
-use tally_viewmodel::view_model::{TaskListRow, ViewAction, ViewFilter, ViewKey};
+use tally_core::{Command, Priority, ProjectId, TaskId};
+use tally_shell::Shell;
+use tally_shell::screens::list::DropOutcome;
+use tally_viewmodel::drag::DropTarget;
+use tally_viewmodel::i18n::t;
+use tally_viewmodel::view_model::{
+    DelegatePickerKey, TaskListRow, ViewAction, ViewFilter, ViewKey,
+};
 
 use crate::common::{
     BridgeSidebarItem, BridgeSpan, bridge_sidebar, bridge_spans, filter_sidebar_id,
     parse_sidebar_id, parse_task_id,
 };
+use crate::error::BridgeError;
 use crate::session::{STOPPED, SessionState, TallySession};
 
 /// One task row, already formatted by the view model.
@@ -57,7 +67,8 @@ pub struct ListRow {
     pub title: String,
     /// The title parsed as inline markdown.
     pub title_spans: Vec<BridgeSpan>,
-    /// Secondary text: dates, project, person. May be empty.
+    /// Secondary text: priority, dates, project, person (`meta_line`). May
+    /// be empty.
     pub meta: String,
     /// 1 (most urgent) through 4.
     pub priority: u8,
@@ -89,10 +100,79 @@ pub struct ListRows {
 pub struct ListHeading {
     /// Index into the rows this heading precedes.
     pub before_index: u32,
+    /// The section's ULID.
+    pub section_id: String,
     /// Display name.
     pub name: String,
     /// Optional icon reference.
     pub icon: Option<String>,
+}
+
+/// Which tasks the list shows (`ViewFilter`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListFilter {
+    /// Every open task.
+    All,
+    /// The triage queue.
+    Inbox,
+    /// Due today or earlier.
+    Today,
+    /// Delegated and waiting.
+    Waiting,
+    /// One project.
+    Project {
+        /// The project's ULID.
+        id: String,
+    },
+}
+
+impl From<ViewFilter> for ListFilter {
+    fn from(filter: ViewFilter) -> Self {
+        match filter {
+            ViewFilter::All => Self::All,
+            ViewFilter::Inbox => Self::Inbox,
+            ViewFilter::Today => Self::Today,
+            ViewFilter::Waiting => Self::Waiting,
+            ViewFilter::Project(id) => Self::Project { id: id.to_string() },
+        }
+    }
+}
+
+/// The project a project view shows, for the header.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ListProjectHeader {
+    /// The project's ULID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// `#RRGGBB`, if set.
+    pub color: Option<String>,
+    /// The stored icon reference, if any.
+    pub icon: Option<String>,
+    /// The folder it is filed in, if any.
+    pub folder: Option<String>,
+}
+
+/// A person the delegate picker offers.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ListPerson {
+    /// The person's ULID.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// The open delegate picker.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ListDelegatePicker {
+    /// The filter text.
+    pub query: String,
+    /// The highlighted match.
+    pub selected: u32,
+    /// People matching `query`, in order.
+    pub matches: Vec<ListPerson>,
+    /// `numeric_date(default_chase_date(today))`.
+    pub chase_on: String,
 }
 
 /// Everything the list column draws.
@@ -111,17 +191,34 @@ pub struct ListSnapshot {
     pub title: String,
     /// The search text.
     pub query: String,
+    /// The current filter.
+    pub filter: ListFilter,
     /// Sidebar rows, in order.
     pub sidebar: Vec<BridgeSidebarItem>,
     /// The sidebar row matching the current filter.
     pub active_sidebar_id: Option<String>,
+    /// Tasks in the triage queue.
+    pub inbox_count: u32,
     /// Started tasks.
     pub wip_started: u32,
     /// The WIP cap.
     pub wip_cap: u8,
+    /// The open delegate picker.
+    pub delegate_picker: Option<ListDelegatePicker>,
+    /// Rows playing their completion animation, oldest first.
+    pub completing: Vec<String>,
+    /// `view_model.error()`: the most recent refusal from a key, the WIP
+    /// meter or the delegate picker.
+    pub error: Option<String>,
+    /// The viewed project, in a project view.
+    pub project_header: Option<ListProjectHeader>,
+    /// `long_date(today)`, the header's kicker.
+    pub today_label: String,
     /// The banner to paint: the app notice, else the list's own (a refusal
     /// such as "could not complete the task: …").
     pub notice: Option<String>,
+    /// The app-wide notice alone (undo feedback, drop results).
+    pub app_notice: Option<String>,
 }
 
 /// A key the list understands.
@@ -131,7 +228,8 @@ pub enum ListKey {
     Up,
     /// Move the selection down.
     Down,
-    /// Complete the selected task at once (no animation).
+    /// Complete the selected task at once (no animation); in search, return
+    /// to the list.
     Enter,
     /// ⌘K: focus the search field.
     CmdK,
@@ -139,7 +237,7 @@ pub enum ListKey {
     Escape,
     /// Start the selected task.
     Start,
-    /// Snooze the selected task until tomorrow.
+    /// Snooze the selected task until tomorrow (returned for `list_snooze`).
     Snooze,
     /// Drop the selected task.
     Drop,
@@ -159,6 +257,157 @@ impl From<ListKey> for ViewKey {
             ListKey::Snooze => Self::Snooze,
             ListKey::Drop => Self::Drop,
             ListKey::Delegate => Self::Delegate,
+        }
+    }
+}
+
+/// What the window still has to do after a key (`ViewAction`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListAction {
+    /// The task was completed (rows already rebuilt).
+    Complete {
+        /// The task's ULID.
+        id: String,
+    },
+    /// The search field takes the keyboard.
+    FocusSearch,
+    /// The search was cleared; the list takes the keyboard.
+    ClearSearch,
+    /// The task was started.
+    Start {
+        /// The task's ULID.
+        id: String,
+    },
+    /// The filter changed.
+    Filter {
+        /// The new filter.
+        filter: ListFilter,
+    },
+    /// Snooze this task: call `list_snooze`.
+    Snooze {
+        /// The task's ULID.
+        id: String,
+    },
+    /// The task was dropped (rows already rebuilt).
+    Drop {
+        /// The task's ULID.
+        id: String,
+    },
+    /// ↵ in search: the list takes the keyboard.
+    FocusList,
+}
+
+impl From<ViewAction> for ListAction {
+    fn from(action: ViewAction) -> Self {
+        match action {
+            ViewAction::Complete(id) => Self::Complete { id: id.to_string() },
+            ViewAction::FocusSearch => Self::FocusSearch,
+            ViewAction::ClearSearch => Self::ClearSearch,
+            ViewAction::Start(id) => Self::Start { id: id.to_string() },
+            ViewAction::Filter(filter) => Self::Filter {
+                filter: filter.into(),
+            },
+            ViewAction::Snooze(id) => Self::Snooze { id: id.to_string() },
+            ViewAction::Drop(id) => Self::Drop { id: id.to_string() },
+            ViewAction::FocusList => Self::FocusList,
+        }
+    }
+}
+
+/// A key while the delegate picker is open.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListPickerKey {
+    /// Highlight the next person.
+    Next,
+    /// Highlight the previous person.
+    Prev,
+    /// Delegate to the highlighted person.
+    Confirm,
+    /// Close without delegating.
+    Cancel,
+    /// Remove one grapheme from the filter.
+    Backspace,
+    /// Typed filter text (control characters are skipped).
+    Text {
+        /// The text.
+        text: String,
+    },
+}
+
+/// A context-menu command (`act_on_task`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ListTaskCommand {
+    /// Complete at once.
+    Complete,
+    /// Due today.
+    SetDueToday,
+    /// Priority 1 through 4.
+    SetPriority {
+        /// 1 (most urgent) through 4; anything else is P4.
+        priority: u8,
+    },
+    /// Snooze to tomorrow.
+    SnoozeTomorrow,
+    /// Drop.
+    Drop,
+}
+
+impl ListTaskCommand {
+    const fn command(self, id: TaskId) -> Command {
+        match self {
+            Self::Complete => Command::Complete(id),
+            Self::SetDueToday => Command::SetDueToday(id),
+            Self::SetPriority { priority } => Command::SetPriority {
+                id,
+                priority: match priority {
+                    1 => Priority::P1,
+                    2 => Priority::P2,
+                    3 => Priority::P3,
+                    _ => Priority::P4,
+                },
+            },
+            Self::SnoozeTomorrow => Command::SnoozeTomorrow(id),
+            Self::Drop => Command::Drop(id),
+        }
+    }
+}
+
+/// Where a dragged task lands.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListDropTarget {
+    /// A project, by ULID.
+    Project {
+        /// The project's ULID.
+        id: String,
+    },
+    /// The inbox: the task leaves its project.
+    Inbox,
+}
+
+/// What a drop did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListDropOutcome {
+    /// A command ran; `notice` is the app notice it set ("Removed from
+    /// {project}; still open under All" for a drop on Inbox).
+    Moved {
+        /// The notice, if any.
+        notice: Option<String>,
+    },
+    /// The task is gone or already there.
+    Unchanged,
+    /// Refused; the message is also the app notice.
+    Refused {
+        /// The localized reason.
+        message: String,
+    },
+}
+
+impl From<DropOutcome> for ListDropOutcome {
+    fn from(outcome: DropOutcome) -> Self {
+        match outcome {
+            DropOutcome::Moved { notice } => Self::Moved { notice },
+            DropOutcome::Unchanged => Self::Unchanged,
+            DropOutcome::Refused(message) => Self::Refused { message },
         }
     }
 }
@@ -256,6 +505,7 @@ impl ListBridge {
                 .iter()
                 .map(|heading| ListHeading {
                     before_index: u32::try_from(heading.at).unwrap_or(u32::MAX),
+                    section_id: heading.section.to_string(),
                     name: heading.name.clone(),
                     icon: heading.icon.clone(),
                 })
@@ -263,138 +513,123 @@ impl ListBridge {
             selected_id: view_model.selected.map(|id| id.to_string()),
             title: title(shell),
             query: view_model.query.clone(),
+            filter: view_model.view_filter.into(),
             sidebar: bridge_sidebar(&view_model.sidebar),
             active_sidebar_id: Some(filter_sidebar_id(view_model.view_filter)),
+            inbox_count: view_model.inbox_count,
             wip_started: view_model.wip.0,
             wip_cap: view_model.wip.1,
+            delegate_picker: shell
+                .list_delegate_picker()
+                .map(|picker| ListDelegatePicker {
+                    query: picker.query,
+                    selected: u32::try_from(picker.selected).unwrap_or(u32::MAX),
+                    matches: picker
+                        .matches
+                        .into_iter()
+                        .map(|(id, name)| ListPerson {
+                            id: id.to_string(),
+                            name,
+                        })
+                        .collect(),
+                    chase_on: picker.chase_on,
+                }),
+            completing: view_model
+                .completing()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            error: view_model.error().map(str::to_owned),
+            project_header: shell.list_project_header().map(|header| ListProjectHeader {
+                id: header.id.to_string(),
+                name: header.name,
+                color: header.color,
+                icon: header.icon,
+                folder: header.folder,
+            }),
+            today_label: shell.list_today_label(),
             notice: shell.notice.clone().or_else(|| self.notice.clone()),
+            app_notice: shell.notice.clone(),
         }
     }
 
-    /// `TaskListView::refresh`: rebuild the rows and drop the notice.
-    fn refresh(&mut self, shell: &mut Shell) {
-        shell.refresh_rows();
-        self.notice = None;
-    }
-
-    /// `TaskListView::apply` for one key.
-    pub fn send(&mut self, shell: &mut Shell, key: ListKey, search_focused: bool) {
-        shell.clear_notice();
-        let action = match shell.controller.as_mut() {
-            Some(controller) => {
-                shell
-                    .view_model
-                    .handle_key_in_mode(key.into(), search_focused, controller)
-            }
-            None => None,
-        };
+    /// `TaskListView::apply` for one key, keeping the list notice as GPUI
+    /// did. Snooze is returned undone.
+    fn handle_key(
+        &mut self,
+        shell: &mut Shell,
+        key: ListKey,
+        search_focused: bool,
+    ) -> Option<ViewAction> {
+        let action = shell.list_handle_key(key.into(), search_focused);
         match action {
             Some(
                 ViewAction::Complete(_)
                 | ViewAction::Drop(_)
                 | ViewAction::Filter(_)
                 | ViewAction::ClearSearch,
-            ) => self.refresh(shell),
-            Some(ViewAction::Snooze(id)) => self.snooze(shell, id),
+            ) => self.notice = None,
+            Some(ViewAction::Snooze(_)) => {}
             Some(ViewAction::Start(_) | ViewAction::FocusSearch | ViewAction::FocusList) | None => {
                 self.notice = shell.view_model.error().map(str::to_owned);
             }
         }
+        action
     }
 
-    /// `TaskListView::snooze`: until tomorrow, then rebuild list and triage.
-    fn snooze(&mut self, shell: &mut Shell, id: TaskId) {
-        shell.clear_notice();
-        let Some(controller) = shell.controller.as_mut() else {
-            return;
-        };
-        match controller.dispatch(Command::SnoozeTomorrow(id)) {
-            Ok(_) => {
-                shell.refresh_rows();
-                shell.refresh_triage();
-                self.notice = None;
-            }
-            // R18: the exact wording, without the generic command prefix.
-            Err(DomainError::SnoozeWaiting) => {
-                self.notice = Some(localized_error(&DomainError::SnoozeWaiting));
-            }
-            Err(error) => {
-                self.notice = Some(tf(
-                    "could not snooze the task: {}",
-                    &[&localized_error(&error)],
-                ));
-            }
-        }
+    /// `TaskListView::snooze`.
+    fn snooze(&mut self, shell: &mut Shell, id: &str) -> Option<String> {
+        let id = parse_task_id(id)?;
+        let notice = shell.list_snooze(id);
+        self.notice.clone_from(&notice);
+        notice
     }
 
-    /// `TaskListView::select`: a visible row only.
-    pub fn select(shell: &mut Shell, id: &str) {
-        shell.clear_notice();
-        if let Some(id) = parse_task_id(id)
-            && shell.view_model.rows.contains(&id)
-        {
-            shell.view_model.selected = Some(id);
-        }
-    }
-
-    /// `TaskListView::select_sidebar`: returns to the list first.
-    pub fn choose_sidebar(&mut self, shell: &mut Shell, id: &str) {
+    /// `TaskListView::select_sidebar`.
+    fn choose_sidebar(&mut self, shell: &mut Shell, id: &str) -> bool {
         shell.clear_notice();
         let Some(kind) = parse_sidebar_id(id) else {
-            return;
+            return false;
         };
-        let switched = shell.mode != AppMode::List;
-        if switched {
-            shell.show_list();
+        let changed = shell.list_choose_sidebar(kind);
+        if changed {
+            self.notice = None;
         }
-        let action = match shell.controller.as_ref() {
-            Some(controller) => shell.view_model.handle_sidebar(kind, controller),
-            None => None,
-        };
-        if switched || matches!(action, Some(ViewAction::Filter(_))) {
+        changed
+    }
+
+    /// `TaskListView::sync_search_input`.
+    fn set_query(&mut self, shell: &mut Shell, query: &str) {
+        if shell.list_set_query(query) {
             self.notice = None;
         }
     }
 
-    /// `TaskListView::sync_search_input`.
-    pub fn set_query(&mut self, shell: &mut Shell, query: String) {
-        if shell.view_model.query != query {
-            shell.view_model.query = query;
-            self.refresh(shell);
-        }
-    }
-
     /// `TaskListView::submit_composer`: a refusal becomes the list notice.
-    pub fn capture(&mut self, shell: &mut Shell, text: &str) {
+    fn capture(
+        &mut self,
+        shell: &mut Shell,
+        text: &str,
+        project: Option<&str>,
+    ) -> Result<(), String> {
         if text.trim().is_empty() {
             // The composer ignores an idle (empty) draft.
-            return;
+            return Ok(());
         }
-        self.notice = shell.capture_from_composer(text).err();
+        let project = project.and_then(|id| id.parse::<ProjectId>().ok());
+        let result = shell.capture(text, project);
+        self.notice = result.clone().err();
+        result
     }
 
     /// The end of the completion animation; a refusal becomes the notice.
-    pub fn finish_completion(&mut self, shell: &mut Shell, id: &str) {
-        let Some(id) = parse_task_id(id) else {
-            return;
-        };
-        if let Some(notice) = shell.finish_completion(id) {
-            self.notice = Some(notice);
+    fn finish_completion(&mut self, shell: &mut Shell, id: &str) -> Option<String> {
+        let id = parse_task_id(id)?;
+        let notice = shell.finish_completion(id);
+        if notice.is_some() {
+            self.notice.clone_from(&notice);
         }
-    }
-
-    /// `TaskListView::act_on_task` with Complete: the Reduce Motion path.
-    pub fn complete_now(shell: &mut Shell, id: &str) {
-        let Some(id) = parse_task_id(id) else {
-            return;
-        };
-        let done = shell
-            .controller
-            .as_mut()
-            .is_some_and(|controller| controller.dispatch(Command::Complete(id)).is_ok());
-        if done {
-            shell.refresh_rows();
-        }
+        notice
     }
 }
 
@@ -447,26 +682,32 @@ fn stopped_snapshot() -> ListSnapshot {
         selected_id: None,
         title: String::new(),
         query: String::new(),
+        filter: ListFilter::All,
         sidebar: Vec::new(),
         active_sidebar_id: None,
+        inbox_count: 0,
         wip_started: 0,
         wip_cap: 0,
+        delegate_picker: None,
+        completing: Vec::new(),
+        error: None,
+        project_header: None,
+        today_label: String::new(),
         notice: Some(STOPPED.to_owned()),
+        app_notice: Some(STOPPED.to_owned()),
     }
 }
 
 impl TallySession {
-    /// Runs `job` on the list and returns the next snapshot.
-    fn list(
+    /// Runs `job` on the list's state, or returns `fallback` when the worker
+    /// has stopped.
+    fn on_list<R: Send + 'static>(
         &self,
-        known_revision: u64,
-        job: impl FnOnce(&mut SessionState) + Send + 'static,
-    ) -> ListSnapshot {
-        self.run(move |state| {
-            job(state);
-            state.screens.list.build(&state.shell, known_revision)
-        })
-        .unwrap_or_else(stopped_snapshot)
+        fallback: R,
+        job: impl FnOnce(&mut Shell, &mut ListBridge) -> R + Send + 'static,
+    ) -> R {
+        self.run(move |state: &mut SessionState| job(&mut state.shell, &mut state.screens.list))
+            .unwrap_or(fallback)
     }
 }
 
@@ -477,53 +718,51 @@ impl TallySession {
     /// The list as it stands. Rows are included only when they changed since
     /// `known_revision` (0 always includes them and resets the table).
     pub fn list_snapshot(&self, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, |_| {})
+        self.run(move |state| state.screens.list.build(&state.shell, known_revision))
+            .unwrap_or_else(stopped_snapshot)
     }
 
-    /// Applies one list key. `search_focused` is whether the search field
-    /// owns the keyboard (it changes what Up, Down and Escape mean).
-    pub fn list_send(
-        &self,
-        key: ListKey,
-        search_focused: bool,
-        known_revision: u64,
-    ) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            state
-                .screens
-                .list
-                .send(&mut state.shell, key, search_focused);
+    /// `handle_key_in_mode` for one key, with GPUI's refresh rules.
+    /// `search_focused` is whether the search field owns the keyboard (it
+    /// changes what ↵ and esc mean). A `Snooze` action is not run: call
+    /// [`Self::list_snooze`].
+    pub fn list_handle_key(&self, key: ListKey, search_focused: bool) -> Option<ListAction> {
+        self.on_list(None, move |shell, list| {
+            list.handle_key(shell, key, search_focused).map(Into::into)
         })
     }
 
-    /// Selects the visible task with this ULID; anything else changes nothing.
-    pub fn list_select(&self, id: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            ListBridge::select(&mut state.shell, &id);
+    /// Selects the visible task with this ULID; returns false (and changes
+    /// nothing) for anything else.
+    pub fn list_select(&self, id: String) -> bool {
+        self.on_list(false, move |shell, _| {
+            parse_task_id(&id).is_some_and(|id| shell.list_select(id))
         })
     }
 
     /// Chooses a sidebar row by id (see [`crate::common`]); from another
-    /// screen this returns to the list.
-    pub fn list_choose_sidebar(&self, id: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            state.screens.list.choose_sidebar(&mut state.shell, &id);
-        })
+    /// screen this returns to the list. Returns whether the filter changed
+    /// or the screen switched.
+    pub fn list_choose_sidebar(&self, id: String) -> bool {
+        self.on_list(false, move |shell, list| list.choose_sidebar(shell, &id))
     }
 
     /// Replaces the search text and refilters.
-    pub fn list_set_query(&self, query: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            state.screens.list.set_query(&mut state.shell, query);
-        })
+    pub fn list_set_query(&self, query: String) {
+        self.on_list((), move |shell, list| list.set_query(shell, &query));
     }
 
-    /// Files the composer's text into the project on screen (else the
-    /// inbox). A refusal becomes the snapshot's notice.
-    pub fn list_capture(&self, text: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            state.screens.list.capture(&mut state.shell, &text);
+    /// Files composer text, `CaptureIn` the project when given (else a plain
+    /// capture). Blank text is ignored.
+    ///
+    /// # Errors
+    ///
+    /// `Refused` with "could not capture the task: …".
+    pub fn list_capture(&self, text: String, project: Option<String>) -> Result<(), BridgeError> {
+        self.on_list(Err(STOPPED.to_owned()), move |shell, list| {
+            list.capture(shell, &text, project.as_deref())
         })
+        .map_err(BridgeError::refused)
     }
 
     /// Starts the completion animation for a visible row: the cursor moves on
@@ -531,25 +770,106 @@ impl TallySession {
     /// visible or already completing (play no animation then). Call
     /// [`Self::list_finish_completion`] after 460 ms.
     pub fn list_begin_completion(&self, id: String) -> bool {
-        self.run(move |state| {
-            state.shell.clear_notice();
-            parse_task_id(&id).is_some_and(|id| state.shell.begin_completion(id))
+        self.on_list(false, move |shell, _| {
+            shell.clear_notice();
+            parse_task_id(&id).is_some_and(|id| shell.begin_completion(id))
         })
-        .unwrap_or(false)
     }
 
     /// Commits a completion whose animation has finished (a no-op when undo,
-    /// redo or quit already committed it). A refusal becomes the notice.
-    pub fn list_finish_completion(&self, id: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            state.screens.list.finish_completion(&mut state.shell, &id);
+    /// redo or quit already committed it). Returns the refusal notice.
+    pub fn list_finish_completion(&self, id: String) -> Option<String> {
+        self.on_list(None, move |shell, list| list.finish_completion(shell, &id))
+    }
+
+    /// Commits every animating completion now (before undo, quit or a mode
+    /// switch).
+    pub fn list_flush_completions(&self) {
+        self.on_list((), |shell, _| shell.flush_completions());
+    }
+
+    /// Snoozes a task until tomorrow. Returns the notice, or `None` on
+    /// success: exactly "waiting tasks keep their chase date" for a waiting
+    /// task, else "could not snooze the task: …".
+    pub fn list_snooze(&self, id: String) -> Option<String> {
+        self.on_list(None, move |shell, list| list.snooze(shell, &id))
+    }
+
+    /// One context-menu command; refusals are silent. Returns whether it ran.
+    pub fn list_act_on_task(&self, id: String, command: ListTaskCommand) -> bool {
+        self.on_list(false, move |shell, _| {
+            parse_task_id(&id).is_some_and(|id| shell.list_act_on_task(command.command(id)))
         })
     }
 
-    /// Completes a task at once, for Reduce Motion.
-    pub fn list_complete_now(&self, id: String, known_revision: u64) -> ListSnapshot {
-        self.list(known_revision, move |state| {
-            ListBridge::complete_now(&mut state.shell, &id);
+    /// Moves the WIP cap by `delta` within 1…32. Returns whether it changed;
+    /// a refusal is the snapshot's `error`.
+    pub fn list_adjust_wip_cap(&self, delta: i8) -> bool {
+        self.on_list(false, move |shell, list| {
+            let changed = shell.list_adjust_wip_cap(delta);
+            list.notice = shell.view_model.error().map(str::to_owned);
+            changed
+        })
+    }
+
+    /// One key for the open delegate picker. Returns whether a task was
+    /// delegated; a refusal is the snapshot's `error`.
+    pub fn list_delegate_picker_key(&self, key: ListPickerKey) -> bool {
+        self.on_list(false, move |shell, list| {
+            let delegated = match key {
+                ListPickerKey::Next => shell.list_delegate_picker_key(DelegatePickerKey::Next),
+                ListPickerKey::Prev => shell.list_delegate_picker_key(DelegatePickerKey::Prev),
+                ListPickerKey::Confirm => {
+                    shell.list_delegate_picker_key(DelegatePickerKey::Confirm)
+                }
+                ListPickerKey::Cancel => shell.list_delegate_picker_key(DelegatePickerKey::Cancel),
+                ListPickerKey::Backspace => {
+                    shell.list_delegate_picker_key(DelegatePickerKey::Backspace)
+                }
+                ListPickerKey::Text { text } => {
+                    shell.list_delegate_picker_text(&text);
+                    false
+                }
+            };
+            list.notice = shell.view_model.error().map(str::to_owned);
+            delegated
+        })
+    }
+
+    /// Closes the delegate picker (on a mode switch).
+    pub fn list_close_delegate_picker(&self) {
+        self.on_list((), |shell, _| shell.view_model.close_delegate_picker());
+    }
+
+    /// Files a dragged task into a sidebar target (`drop_task`).
+    pub fn list_drop_task(&self, id: String, target: ListDropTarget) -> ListDropOutcome {
+        self.on_list(ListDropOutcome::Unchanged, move |shell, list| {
+            list.notice = None;
+            let Some(id) = parse_task_id(&id) else {
+                return ListDropOutcome::Unchanged;
+            };
+            let target = match target {
+                ListDropTarget::Inbox => DropTarget::Inbox,
+                ListDropTarget::Project { id } => match id.parse() {
+                    Ok(project) => DropTarget::Project(project),
+                    Err(_) => return ListDropOutcome::Unchanged,
+                },
+            };
+            shell.list_drop_task(id, target).into()
+        })
+    }
+
+    /// The project menu's colour row. Returns the refusal, if any.
+    pub fn list_set_project_color(&self, project: String, color: Option<String>) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let project = project.parse::<ProjectId>().ok()?;
+            match shell.list_set_project_color(project, color) {
+                Ok(()) => None,
+                Err(message) => {
+                    list.notice = None;
+                    Some(message)
+                }
+            }
         })
     }
 }
