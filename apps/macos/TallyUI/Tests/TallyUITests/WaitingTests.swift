@@ -1,0 +1,159 @@
+import XCTest
+@testable import TallyUI
+
+@MainActor
+final class WaitingTests: XCTestCase {
+    private let day = TriageWaitingDay(2026, 11, 25)
+
+    /// The Rust `waiting_controller` fixture.
+    private func backend() -> MockWaitingBackend {
+        MockWaitingBackend(tasks: [
+            .init(id: "S0", title: "sam overdue", person: "Sam", delegatedOn: day.adding(days: -10), chaseOn: day.adding(days: -2)),
+            .init(id: "P1", title: "priya overdue", person: "Priya", delegatedOn: day.adding(days: -5), chaseOn: day.adding(days: -1)),
+            .init(id: "S2", title: "sam today", person: "Sam", delegatedOn: day.adding(days: -1), chaseOn: day),
+            .init(id: "P3", title: "priya later", person: "Priya", delegatedOn: day.adding(days: -2), chaseOn: day.adding(days: 2)),
+        ], today: day)
+    }
+
+    private func key(_ k: String, repeat isRepeat: Bool = false, control: Bool = false) -> TriageWaitingKeystroke {
+        TriageWaitingKeystroke(key: k, keyChar: k, control: control, isRepeat: isRepeat)
+    }
+
+    func testKeysMapAndIgnoreChords() {
+        XCTAssertEqual(waitingKey(for: "j", control: false, alt: false), .next)
+        XCTAssertEqual(waitingKey(for: "down", control: false, alt: false), .next)
+        XCTAssertEqual(waitingKey(for: "k", control: false, alt: false), .prev)
+        XCTAssertEqual(waitingKey(for: "up", control: false, alt: false), .prev)
+        XCTAssertEqual(waitingKey(for: "r", control: false, alt: false), .resume)
+        XCTAssertEqual(waitingKey(for: "p", control: false, alt: false), .push)
+        XCTAssertEqual(waitingKey(for: "escape", control: false, alt: false), .escape)
+        XCTAssertNil(waitingKey(for: "j", control: true, alt: false))
+        XCTAssertNil(waitingKey(for: "r", control: false, alt: true))
+        XCTAssertNil(waitingKey(for: "x", control: false, alt: false))
+        XCTAssertTrue(WaitingKey.next.acceptsRepeat)
+        XCTAssertFalse(WaitingKey.resume.acceptsRepeat)
+    }
+
+    func testRowsGroupByPersonAndOrderGroupsByEarliestChase() {
+        let snap = backend().snapshot()
+        XCTAssertEqual(snap.rows.map(\.id), ["S0", "S2", "P1", "P3"], "Sam's day-2 chase beats Priya's day-1 chase")
+        XCTAssertEqual(snap.groups.map(\.person), ["Sam", "Priya"])
+        XCTAssertEqual(snap.personCount("Sam"), WaitingPersonCount(total: 2, due: 2))
+        XCTAssertEqual(snap.personCount("Priya"), WaitingPersonCount(total: 2, due: 1))
+        XCTAssertEqual(snap.dueCount, 3)
+        XCTAssertEqual(snap.rows[0].daysWaiting, 10)
+        XCTAssertEqual(snap.rows[0].chase, .overdue(day.adding(days: -2).formatted))
+        XCTAssertEqual(snap.rows[1].chase, .today)
+        XCTAssertEqual(snap.rows[3].chase, .upcoming(day.adding(days: 2).formatted))
+        XCTAssertEqual(snap.selected, "S0")
+    }
+
+    func testSelectionClampsAndWraps() {
+        let mock = backend()
+        _ = mock.handle(.prev)
+        XCTAssertEqual(mock.snapshot().selected, "S0", "clamped at the first row")
+        for _ in 0..<6 { _ = mock.handle(.next) }
+        XCTAssertEqual(mock.snapshot().selected, "P3", "clamped at the last row")
+    }
+
+    func testPushChaseMovesTheRowAndKeepsTheSelection() {
+        let mock = backend()
+        _ = mock.handle(.next)
+        _ = mock.handle(.next)
+        XCTAssertEqual(mock.snapshot().selected, "P1")
+        XCTAssertEqual(mock.handle(.push).action, .changed)
+        XCTAssertEqual(mock.task("P1")?.chaseOn, day.defaultChaseDate)
+        let snap = mock.snapshot()
+        XCTAssertEqual(snap.rows.map(\.id), ["S0", "S2", "P3", "P1"])
+        XCTAssertEqual(snap.selected, "P1")
+        XCTAssertEqual(snap.rows.last?.due, false)
+    }
+
+    func testResumeMovesTheSelectionToTheRowThatTookItsPlace() {
+        let mock = backend()
+        _ = mock.handle(.next)
+        _ = mock.handle(.resume)
+        XCTAssertEqual(mock.task("S2")?.state, .active)
+        XCTAssertEqual(mock.snapshot().rows.map(\.id), ["S0", "P1", "P3"])
+        XCTAssertEqual(mock.snapshot().selected, "P1")
+    }
+
+    func testResumeOfTheLastRowClearsTheSelection() {
+        let mock = MockWaitingBackend(tasks: [.init(id: "A", title: "only", person: "Priya", delegatedOn: day, chaseOn: day)], today: day)
+        _ = mock.handle(.resume)
+        XCTAssertTrue(mock.snapshot().rows.isEmpty)
+        XCTAssertNil(mock.snapshot().selected)
+    }
+
+    func testChaseLessRowIsKeptAndCounted() {
+        let mock = MockWaitingBackend(tasks: [.init(id: "A", title: "legacy", person: "Priya", delegatedOn: day, chaseOn: nil)], today: day)
+        let snap = mock.snapshot()
+        XCTAssertEqual(snap.rows.count, 1)
+        XCTAssertEqual(snap.rows[0].chase, WaitingChase.none)
+        XCTAssertFalse(snap.rows[0].due)
+        XCTAssertEqual(snap.personCount("Priya"), WaitingPersonCount(total: 1, due: 0))
+        XCTAssertEqual(snap.selected, "A")
+    }
+
+    func testResumeAtTheWipCapRefusesAndKeepsTheRow() {
+        let mock = MockWaitingBackend(tasks: [.init(id: "A", title: "started", person: "Priya", delegatedOn: day, chaseOn: day, started: true)], today: day, startedElsewhere: 3, wipCap: 3)
+        _ = mock.handle(.resume)
+        XCTAssertEqual(mock.snapshot().rows.count, 1)
+        XCTAssertEqual(mock.snapshot().error, "could not resume the task: cannot start another task: 3 already started, cap is 3")
+        _ = mock.handle(.next)
+        XCTAssertNil(mock.snapshot().error, "any key clears the refusal")
+    }
+
+    func testRefusedPushReportsTheError() {
+        let mock = backend()
+        mock.refuseWritesWith = "disk full"
+        _ = mock.handle(.push)
+        XCTAssertEqual(mock.snapshot().error, "could not push the chase: disk full")
+        XCTAssertEqual(mock.task("S0")?.chaseOn, day.adding(days: -2))
+    }
+
+    // MARK: Screen model (on_waiting_key / handle_waiting / show_waiting)
+
+    func testScreenModelEscapeLeavesAndClearsTheRefusal() {
+        let mock = backend()
+        mock.refuseWritesWith = "disk full"
+        let model = WaitingScreenModel(backend: mock)
+        var left = 0
+        model.onLeave = { left += 1 }
+        model.enter()
+        XCTAssertTrue(model.press(key("r")))
+        XCTAssertNotNil(model.snapshot.error)
+        XCTAssertTrue(model.press(key("escape")))
+        XCTAssertEqual(left, 1)
+        XCTAssertNil(mock.snapshot().error, "the list never inherits the refusal")
+    }
+
+    func testScreenModelEnterNeverReusesAnEarlierRefusal() {
+        let mock = backend()
+        mock.refuseWritesWith = "disk full"
+        _ = mock.handle(.push)
+        let model = WaitingScreenModel(backend: mock)
+        model.enter()
+        XCTAssertNil(model.snapshot.error)
+    }
+
+    func testScreenModelRepeatsMovesButNotResumeOrPush() {
+        let model = WaitingScreenModel(backend: backend())
+        model.enter()
+        XCTAssertTrue(model.press(key("j", repeat: true)))
+        XCTAssertEqual(model.snapshot.selected, "S2")
+        XCTAssertTrue(model.press(key("r", repeat: true)))
+        XCTAssertEqual(model.snapshot.rows.count, 4, "a held r does not resume")
+        XCTAssertTrue(model.press(key("p", repeat: true)))
+        XCTAssertEqual(model.snapshot.rows.map(\.id), ["S0", "S2", "P1", "P3"], "a held p does not push")
+    }
+
+    func testScreenModelIgnoresChordsAndUnknownKeys() {
+        let model = WaitingScreenModel(backend: backend())
+        model.enter()
+        XCTAssertFalse(model.press(key("j", control: true)))
+        XCTAssertFalse(model.press(TriageWaitingKeystroke(key: "j", keyChar: "j", command: true)))
+        XCTAssertFalse(model.press(key("x")))
+        XCTAssertFalse(model.press(key("tab")))
+    }
+}
