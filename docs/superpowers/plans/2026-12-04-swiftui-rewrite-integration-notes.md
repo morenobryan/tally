@@ -131,3 +131,18 @@ integration agents (wave 3) work through this list.
 - Icons: `TablerIcons` (Swift port of icons.rs, tests vs assets) backs
   Management's `ManagementIconCatalog`; no Rust needed.
 - Shell must call management `close()` entering Day/Triage (see Management).
+
+## Details (merged f20b4f1)
+- Adapter over tally-viewmodel: `DetailsDraft::from_task`, `command`,
+  `is_unchanged`; `filtered_projects/sections/persons`; name lookups including
+  archived; `i18n::parse_date`, `numeric_date`, `locale::format_month_year`,
+  `default_chase_date`; `markdown::parse_title/parse_notes` →
+  `InlineSpanModel` / `DetailsNoteBlock`.
+- Dispatch `EditTask`; delegation = `person_commands` (`EditTask` then
+  `Delegate`) with localised errors. Move `DetailsEditor::person_commands` and
+  `open_person_picker` out of GPUI tally-app into tally-shell/viewmodel.
+- List hosts it: `details = DetailsEditor(backend:taskID:)` on double-click /
+  "Open details…"; `DetailsOverlay(editor:openLink:onClose:)` covering the
+  whole window; on `.saved`/`.delegated` refresh rows + Waiting, clear notice,
+  reveal selection. While open, list keys and undo/redo stand aside.
+- Fold `DetailsInline` into the shared `Shared/Markdown` view.
