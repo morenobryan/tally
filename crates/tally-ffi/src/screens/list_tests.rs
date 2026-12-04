@@ -1,6 +1,9 @@
 //! Tests for the list exports, driven through [`TallySession`] over seeded
 //! temporary dev vaults by a client that mirrors the Swift adapter.
 
+use tally_core::DomainError;
+use tally_viewmodel::i18n::localized_error;
+
 use super::*;
 use crate::screens::shell::BridgeAppMode;
 use crate::session::tests::open_seeded;
@@ -105,45 +108,51 @@ impl Client {
         self.apply(snap)
     }
 
+    /// `TaskListView::apply` with the list owning the keyboard: the key,
+    /// then a snooze when the key asks for one.
     fn send(&mut self, key: ListKey) -> View {
-        let snap = self.session.list_send(key, false, self.revision);
-        self.apply(snap)
+        if let Some(ListAction::Snooze { id }) = self.session.list_handle_key(key, false) {
+            self.session.list_snooze(id);
+        }
+        self.snapshot()
     }
 
     fn select(&mut self, id: &str) -> View {
-        let snap = self.session.list_select(id.to_owned(), self.revision);
-        self.apply(snap)
+        self.session.list_select(id.to_owned());
+        self.snapshot()
     }
 
     fn choose(&mut self, id: &str) -> View {
-        let snap = self
-            .session
-            .list_choose_sidebar(id.to_owned(), self.revision);
-        self.apply(snap)
+        self.session.list_choose_sidebar(id.to_owned());
+        self.snapshot()
     }
 
     fn query(&mut self, query: &str) -> View {
-        let snap = self.session.list_set_query(query.to_owned(), self.revision);
-        self.apply(snap)
+        self.session.list_set_query(query.to_owned());
+        self.snapshot()
     }
 
+    /// The composer: files into the viewed project, as the Swift model does.
     fn capture(&mut self, text: &str) -> View {
-        let snap = self.session.list_capture(text.to_owned(), self.revision);
-        self.apply(snap)
+        let project = match self.session.list_snapshot(self.revision).filter {
+            ListFilter::Project { id } => Some(id),
+            _ => None,
+        };
+        let _ = self.session.list_capture(text.to_owned(), project);
+        self.snapshot()
     }
 
     /// The animated completion: begin, then finish.
     fn complete(&mut self, id: &str) -> View {
         self.session.list_begin_completion(id.to_owned());
-        let snap = self
-            .session
-            .list_finish_completion(id.to_owned(), self.revision);
-        self.apply(snap)
+        self.session.list_finish_completion(id.to_owned());
+        self.snapshot()
     }
 
     fn complete_now(&mut self, id: &str) -> View {
-        let snap = self.session.list_complete_now(id.to_owned(), self.revision);
-        self.apply(snap)
+        self.session
+            .list_act_on_task(id.to_owned(), ListTaskCommand::Complete);
+        self.snapshot()
     }
 }
 
@@ -224,11 +233,11 @@ fn an_animated_completion_moves_on_at_once_and_commits_at_the_end() {
         Some(all[4].id.as_str()),
         "the cursor moves on"
     );
-    let view = client.apply(
-        client
-            .session
-            .list_finish_completion(all[3].id.clone(), client.revision),
+    assert_eq!(
+        client.session.list_finish_completion(all[3].id.clone()),
+        None
     );
+    let view = client.snapshot();
     assert!(view.sent);
     assert_eq!(view.added, 0, "the remaining rows are already in the table");
     assert_eq!(view.rows.len(), all.len() - 1);
@@ -254,11 +263,11 @@ fn undo_commits_an_animating_completion_first_then_reverses_it() {
     assert_eq!(view.rows, all, "the completion was committed, then undone");
     assert!(view.snap.notice.as_deref().unwrap().starts_with("undid: "));
     // Finishing the animation afterwards is a no-op.
-    let view = client.apply(
-        client
-            .session
-            .list_finish_completion(all[0].id.clone(), client.revision),
+    assert_eq!(
+        client.session.list_finish_completion(all[0].id.clone()),
+        None
     );
+    let view = client.snapshot();
     assert_eq!(view.rows.len(), all.len());
 }
 
@@ -362,6 +371,218 @@ fn capture_files_into_the_project_on_screen() {
     assert_eq!(view.snap.notice, None);
 }
 
+#[test]
+fn keys_return_their_actions_and_snooze_is_left_to_the_caller() {
+    let mut client = Client::new(100);
+    let all = client.fresh().rows;
+    assert_eq!(client.session.list_handle_key(ListKey::Down, false), None);
+    let selected = all[1].id.clone();
+    assert_eq!(
+        client.session.list_handle_key(ListKey::Snooze, false),
+        Some(ListAction::Snooze {
+            id: selected.clone()
+        })
+    );
+    let view = client.snapshot();
+    assert!(!view.sent, "snooze was not run");
+    assert_eq!(
+        client.session.list_handle_key(ListKey::CmdK, false),
+        Some(ListAction::FocusSearch)
+    );
+    assert_eq!(
+        client.session.list_handle_key(ListKey::Enter, true),
+        Some(ListAction::FocusList)
+    );
+    assert_eq!(
+        client.snapshot().rows.len(),
+        all.len(),
+        "↵ in search completes nothing"
+    );
+    assert_eq!(client.session.list_snooze(selected.clone()), None);
+    let view = client.snapshot();
+    assert!(view.rows.iter().all(|row| row.id != selected));
+    assert_eq!(
+        client.session.list_handle_key(ListKey::Drop, false),
+        Some(ListAction::Drop {
+            id: view.selected().unwrap().to_owned()
+        })
+    );
+    assert_eq!(client.snapshot().rows.len(), all.len() - 2);
+}
+
+#[test]
+fn the_snapshot_carries_the_header_picker_and_completion_state() {
+    let mut client = Client::new(300);
+    let all = client.fresh();
+    assert_eq!(all.snap.filter, ListFilter::All);
+    assert_eq!(all.snap.project_header, None);
+    assert_ne!(all.snap.today_label.len(), 0);
+    assert_eq!(all.snap.inbox_count, all.count_of("inbox"));
+    assert!(all.snap.wip_cap >= 1);
+    assert_eq!(all.snap.completing, Vec::<String>::new());
+
+    let first = all.rows[0].id.clone();
+    assert!(client.session.list_begin_completion(first.clone()));
+    assert_eq!(client.snapshot().snap.completing, vec![first.clone()]);
+    client.session.list_flush_completions();
+    let view = client.snapshot();
+    assert_eq!(view.snap.completing, Vec::<String>::new());
+    assert!(view.rows.iter().all(|row| row.id != first), "flushed");
+    assert!(
+        client.session.list_finish_completion(first).is_none(),
+        "no-op"
+    );
+
+    let home = all.sidebar_id("Home");
+    let project = client.choose(&home);
+    let header = project.snap.project_header.clone().unwrap();
+    assert_eq!(format!("project:{}", header.id), home);
+    assert_eq!(header.name, "Home");
+    assert!(
+        project
+            .snap
+            .headings
+            .iter()
+            .all(|heading| heading.section_id.parse::<tally_core::SectionId>().is_ok())
+    );
+
+    // The delegate picker, with its people and chase date.
+    client.send(ListKey::Down);
+    client.send(ListKey::Delegate);
+    let picker = client.snapshot().snap.delegate_picker.unwrap();
+    assert_ne!(picker.matches.len(), 0);
+    assert_ne!(picker.chase_on.len(), 0);
+    let name = picker.matches[0].name.clone();
+    let prefix: String = name.chars().take(2).collect();
+    client
+        .session
+        .list_delegate_picker_key(ListPickerKey::Text {
+            text: prefix.clone(),
+        });
+    let picker = client.snapshot().snap.delegate_picker.unwrap();
+    assert_eq!(picker.query, prefix);
+    assert!(picker.matches.iter().any(|person| person.name == name));
+    let before = client.snapshot();
+    let waiting_before = before.count_of("waiting");
+    assert!(
+        client
+            .session
+            .list_delegate_picker_key(ListPickerKey::Confirm)
+    );
+    let after = client.snapshot();
+    assert_eq!(after.snap.delegate_picker, None);
+    assert_eq!(after.count_of("waiting"), waiting_before + 1);
+
+    // The delegated task stays selected: it is waiting now, so d refuses.
+    client.send(ListKey::Delegate);
+    let refused = client.snapshot();
+    assert_eq!(
+        refused.snap.error.as_deref(),
+        Some("that task is already waiting on someone")
+    );
+    assert_eq!(refused.snap.notice, refused.snap.error);
+    client.choose("inbox");
+    client.send(ListKey::Down);
+    client.send(ListKey::Delegate);
+    assert!(client.snapshot().snap.delegate_picker.is_some());
+    client.session.list_close_delegate_picker();
+    assert_eq!(client.snapshot().snap.delegate_picker, None);
+}
+
+#[test]
+fn drops_set_the_app_notice_with_the_previous_project() {
+    let mut client = Client::new(300);
+    let all = client.fresh();
+    let home = all.sidebar_id("Home");
+    let home_id = home.trim_start_matches("project:").to_owned();
+    let project = client.choose(&home);
+    let id = project.rows[0].id.clone();
+    let outcome = client
+        .session
+        .list_drop_task(id.clone(), ListDropTarget::Inbox);
+    assert_eq!(
+        outcome,
+        ListDropOutcome::Moved {
+            notice: Some("Removed from Home; still open under All".to_owned())
+        }
+    );
+    let view = client.snapshot();
+    assert_eq!(
+        view.snap.app_notice.as_deref(),
+        Some("Removed from Home; still open under All")
+    );
+    assert!(
+        view.rows.iter().all(|row| row.id != id),
+        "left the project view"
+    );
+    assert_eq!(
+        client
+            .session
+            .list_drop_task(id.clone(), ListDropTarget::Inbox),
+        ListDropOutcome::Unchanged
+    );
+    assert_eq!(client.snapshot().snap.app_notice, None);
+    assert_eq!(
+        client
+            .session
+            .list_drop_task(id, ListDropTarget::Project { id: home_id }),
+        ListDropOutcome::Moved { notice: None }
+    );
+    assert_eq!(
+        client.snapshot().count_of(&home),
+        project.count_of(&home),
+        "back in Home"
+    );
+}
+
+#[test]
+fn menu_commands_colour_and_wip_go_through_the_shell() {
+    let mut client = Client::new(100);
+    let all = client.fresh();
+    let id = all.rows[0].id.clone();
+    assert!(
+        client
+            .session
+            .list_act_on_task(id.clone(), ListTaskCommand::SetPriority { priority: 1 })
+    );
+    let view = client.snapshot();
+    let row = view.rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row.priority, 1);
+    assert_eq!(view.added, 1, "only the changed row crosses again");
+
+    let home = all.sidebar_id("Home");
+    let project = home.trim_start_matches("project:").to_owned();
+    assert_eq!(
+        client
+            .session
+            .list_set_project_color(project.clone(), Some("#A9483A".to_owned())),
+        None
+    );
+    let colour = client
+        .snapshot()
+        .snap
+        .sidebar
+        .iter()
+        .find(|item| item.id == home)
+        .unwrap()
+        .color
+        .clone();
+    assert_eq!(colour.as_deref(), Some("#A9483A"));
+    assert!(
+        client
+            .session
+            .list_set_project_color(project, Some("red".to_owned()))
+            .is_some()
+    );
+
+    let cap = client.snapshot().snap.wip_cap;
+    assert!(client.session.list_adjust_wip_cap(1));
+    assert_eq!(client.snapshot().snap.wip_cap, cap + 1);
+
+    let refusal = client.session.list_capture("   ".to_owned(), None);
+    assert_eq!(refusal, Ok(()), "blank text is ignored");
+}
+
 /// Splits a completion at 50k rows into its Rust-side phases. Run with
 /// `cargo test --release -p tally-ffi -- --ignored --nocapture phases`.
 #[test]
@@ -391,9 +612,80 @@ fn phases_of_a_completion_at_50k() {
                 rows.added.len()
             ));
         }
+        // The same commit split into its parts: the store write, the list
+        // refresh, and the other screens `refresh_all_screens` rebuilds.
+        for round in 0..3 {
+            let id = state.shell.view_model.rows[round * 11];
+            let started = Instant::now();
+            let _ = state
+                .shell
+                .controller
+                .as_mut()
+                .unwrap()
+                .dispatch(Command::Complete(id));
+            let write = ms(started);
+            let started = Instant::now();
+            state.shell.refresh_rows();
+            let list = ms(started);
+            let started = Instant::now();
+            state.shell.refresh_all_screens();
+            let all = ms(started);
+            lines.push(format!(
+                "split: write {write:.2}ms · list refresh {list:.2}ms · all screens {all:.2}ms"
+            ));
+        }
         lines
     });
     for line in report.unwrap() {
         eprintln!("phases: {line}");
     }
+}
+
+/// Times the calls a held ↓ makes at 50k rows, inside the worker and over
+/// the bridge. Run with
+/// `cargo test --release -p tally-ffi -- --ignored --nocapture held_down`.
+#[test]
+#[ignore = "a measurement, not a check; slow in debug builds"]
+fn held_down_at_50k() {
+    use std::time::Instant;
+    let mut client = Client::new(50_000);
+    client.fresh();
+    let report = client.session.run(|state| {
+        let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+        let mut lines = Vec::new();
+        let revision = state.screens.list.rows_revision;
+        let started = Instant::now();
+        for _ in 0..100 {
+            state
+                .shell
+                .list_handle_key(tally_viewmodel::view_model::ViewKey::Down, false);
+        }
+        lines.push(format!("handle_key down {:.3}ms each", ms(started) / 100.0));
+        let started = Instant::now();
+        for _ in 0..100 {
+            state.screens.list.build(&state.shell, revision);
+        }
+        lines.push(format!(
+            "build without rows {:.3}ms each",
+            ms(started) / 100.0
+        ));
+        let started = Instant::now();
+        for _ in 0..100 {
+            state.shell.list_today_label();
+        }
+        lines.push(format!("today label {:.3}ms each", ms(started) / 100.0));
+        lines
+    });
+    for line in report.unwrap() {
+        eprintln!("held: {line}");
+    }
+    let started = Instant::now();
+    for _ in 0..100 {
+        client.session.list_handle_key(ListKey::Down, false);
+        client.session.list_snapshot(client.revision);
+    }
+    eprintln!(
+        "held: over the bridge, key + snapshot {:.3}ms each",
+        started.elapsed().as_secs_f64() * 10.0
+    );
 }
