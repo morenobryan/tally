@@ -6111,6 +6111,8 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "tally-core",
+ "tally-platform",
+ "tally-shell",
  "tally-store",
  "tally-viewmodel",
  "tempfile",

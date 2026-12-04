@@ -94,7 +94,10 @@ pub fn t_in(lang: Lang, en: &str) -> &str {
 }
 
 /// Same as `tn` but for an explicit language.
-pub(crate) fn tn_in(lang: Lang, count: u64, one: &'static str, other: &'static str) -> String {
+///
+/// Takes borrowed forms so a bridge can pass strings that arrive at runtime;
+/// a form missing from the catalog falls back to the English text.
+pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
     let singular = match lang {
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,

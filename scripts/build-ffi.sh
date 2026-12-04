@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the SwiftUI spike's Rust bridge and its Swift bindings.
+# Builds the Rust bridge (crates/tally-ffi) and its Swift bindings.
 #
-# Outputs, all in apps/macos-spike/Generated/ (git-ignored):
+# Outputs, all in apps/macos/App/Generated/ (git-ignored):
 #   lib/libtally_ffi.a              the static library to link
 #   Sources/tally_ffi.swift         UniFFI's generated Swift bindings
 #   include/tally_ffiFFI.h          the C header the bindings call into
@@ -26,7 +26,7 @@ fi
 
 crate="tally-ffi"
 lib_name="tally_ffi"
-out_dir="$repo_root/apps/macos-spike/Generated"
+out_dir="$repo_root/apps/macos/App/Generated"
 target_dir="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 static_lib="$target_dir/$profile/lib$lib_name.a"
 
