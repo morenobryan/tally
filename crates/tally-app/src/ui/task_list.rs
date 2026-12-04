@@ -664,6 +664,35 @@ impl TaskListView {
         }
     }
 
+    /// The details draft as it would save now, plus the focused field.
+    #[cfg(test)]
+    pub(crate) fn details_draft(&self) -> Option<(crate::details::DetailsDraft, DetailsField)> {
+        self.details
+            .as_ref()
+            .map(|editor| (editor.draft(), editor.focus))
+    }
+
+    /// Whether the details modal has a picker open.
+    #[cfg(test)]
+    pub(crate) fn details_picker_open(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|editor| editor.picker().is_some())
+    }
+
+    /// Closes the details picker or calendar after a click elsewhere in the
+    /// modal. Triggers and popovers stop that click, so they still toggle.
+    pub(crate) fn dismiss_details_popovers(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(editor) = self.details.as_mut() else {
+            return;
+        };
+        let had_picker = editor.picker().is_some();
+        editor.close_picker();
+        if editor.close_calendar() || had_picker {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn shift_details_calendar(&mut self, delta: i32, cx: &mut Context<'_, Self>) {
         if let Some(editor) = self.details.as_mut() {
             editor.shift_calendar(delta);
@@ -871,8 +900,16 @@ impl TaskListView {
             return;
         }
 
+        if self.on_details_navigation_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
+
         let handled = self.text_field_active
             && self.details.as_mut().is_some_and(|editor| {
+                if !editor.focus.is_text() {
+                    return false;
+                }
                 let old_text = editor.active_state().text.clone();
                 let multiline = editor.focus == DetailsField::Notes;
                 let handled =
@@ -990,6 +1027,102 @@ impl TaskListView {
     }
 
     /// Applies an edit to the open editor, clearing its inline error.
+    /// Handles the keys that move around the details modal without editing
+    /// text: the open calendar's day cursor, and the non-text fields
+    /// (Project, Section, Person, Priority). Returns whether it took the key.
+    fn on_details_navigation_key(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(editor) = self.details.as_ref() else {
+            return false;
+        };
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.platform || modifiers.alt || modifiers.control || modifiers.shift {
+            return false;
+        }
+        let repeat = event.is_held || native_key_is_repeat();
+        let key = keystroke.key.as_str();
+        let focus = editor.focus;
+        let today = self
+            .app
+            .read(cx)
+            .controller
+            .as_ref()
+            .map(tally_core::Controller::today);
+
+        if matches!(focus, DetailsField::Due | DetailsField::Deadline) {
+            let Some(today) = today else {
+                return false;
+            };
+            if !editor.calendar_is_open() {
+                if key == "down" {
+                    self.open_details_calendar(focus, false, cx);
+                    return true;
+                }
+                return false;
+            }
+            let step = match key {
+                "left" => (0, -1),
+                "right" => (0, 1),
+                "up" => (0, -7),
+                "down" => (0, 7),
+                "pageup" => (-1, 0),
+                "pagedown" => (1, 0),
+                "enter" => {
+                    if !repeat {
+                        self.edit_details(cx, |editor| editor.choose_calendar_cursor(today));
+                    }
+                    return true;
+                }
+                _ => return false,
+            };
+            self.edit_details(cx, |editor| {
+                editor.move_calendar_cursor(today, step.0, step.1);
+            });
+            return true;
+        }
+
+        match (focus, key) {
+            (
+                DetailsField::Project | DetailsField::Section | DetailsField::Person,
+                "enter" | "space",
+            ) => {
+                if !repeat {
+                    match focus {
+                        DetailsField::Project => self.open_details_project_picker(cx),
+                        DetailsField::Section => self.open_details_section_picker(cx),
+                        _ => self.open_details_person_picker(cx),
+                    }
+                }
+                true
+            }
+            (DetailsField::Priority, "left" | "up") => {
+                self.edit_details(cx, |editor| editor.step_priority(-1));
+                true
+            }
+            (DetailsField::Priority, "right" | "down") => {
+                self.edit_details(cx, |editor| editor.step_priority(1));
+                true
+            }
+            (DetailsField::Priority, "1" | "2" | "3" | "4") => {
+                let priority = match key {
+                    "1" => Priority::P1,
+                    "2" => Priority::P2,
+                    "3" => Priority::P3,
+                    _ => Priority::P4,
+                };
+                self.set_details_priority(priority, cx);
+                true
+            }
+            // Text keys do nothing on a row; Tab, Escape and ⌘↵ fall through.
+            (focus, key) if !focus.is_text() => !matches!(key, "tab" | "escape"),
+            _ => false,
+        }
+    }
+
     fn edit_details(&mut self, cx: &mut Context<'_, Self>, edit: impl FnOnce(&mut DetailsEditor)) {
         if let Some(editor) = self.details.as_mut() {
             edit(editor);
@@ -2400,16 +2533,12 @@ fn composer_row(theme: Theme, entity: Entity<TaskListView>, focused: bool) -> im
         .flex()
         .items_center()
         .gap(px(10.0))
-        .mx(px(GUTTER))
         .mb(px(6.0))
-        .pb(px(8.0))
-        .border_b_1()
-        .border_color(if focused { theme.accent } else { theme.border })
-        .cursor_text()
+        .map(|this| inline_field(this, theme, focused))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             click_entity.update(cx, |this, cx| this.focus_composer(window, cx));
         })
-        .child(div().text_size(px(13.0)).text_color(theme.faint).child("+"))
+        .child(div().text_size(px(13.0)).text_color(theme.muted).child("+"))
         .child(TextField {
             view: entity,
             placeholder: t("New task…").into(),
@@ -3060,12 +3189,8 @@ fn search_bar(
         .flex()
         .items_center()
         .gap(px(10.0))
-        .mx(px(GUTTER))
         .mb(px(6.0))
-        .pb(px(8.0))
-        .border_b_1()
-        .border_color(if focused { theme.accent } else { theme.border })
-        .cursor_text()
+        .map(|this| inline_field(this, theme, focused))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             focus_entity.update(cx, |this, cx| {
                 this.search_focused = true;
@@ -3078,7 +3203,7 @@ fn search_bar(
             div()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.faint)
+                .text_color(theme.muted)
                 .child("⌘K"),
         )
         .child(div().flex_1().child(TextField {
@@ -3097,6 +3222,38 @@ fn search_bar(
             )
         })
 }
+
+/// The frame shared by the search bar and the new-task composer.
+///
+/// At rest it is bare text on the paper, with only a faint wash on hover. With
+/// the caret it becomes a text box: a raised surface with a sage border. The
+/// padding is the same in both states, and the negative margin keeps the text
+/// on the gutter, so nothing moves when the box appears.
+fn inline_field(
+    field: gpui::Stateful<gpui::Div>,
+    theme: Theme,
+    focused: bool,
+) -> gpui::Stateful<gpui::Div> {
+    field
+        .mx(px(GUTTER - INLINE_FIELD_INSET))
+        .px(px(INLINE_FIELD_INSET))
+        .py(px(7.0))
+        .rounded(px(7.0))
+        .border_1()
+        .cursor_text()
+        .when(focused, |this| {
+            this.border_color(theme.accent)
+                .bg(theme.surface)
+                .shadow(theme.raised_shadow())
+        })
+        .when(!focused, |this| {
+            this.border_color(gpui::transparent_black())
+                .hover(move |this| this.bg(theme.hover))
+        })
+}
+
+/// Horizontal padding inside the search and composer boxes, in points.
+const INLINE_FIELD_INSET: f32 = 10.0;
 
 fn notice_banner(theme: Theme, message: &str) -> impl IntoElement {
     div()
@@ -3321,6 +3478,15 @@ impl EntityInputHandler for TaskListView {
             }
             return;
         }
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| !editor.focus.is_text())
+        {
+            // A focused row such as Priority takes its keys on key-down;
+            // typed text has nowhere to go.
+            return;
+        }
         self.text_field_state_mut()
             .replace_committed(range_utf16, new_text);
         self.clear_details_error();
@@ -3350,6 +3516,15 @@ impl EntityInputHandler for TaskListView {
         {
             // Composition is ignored while a details picker is open.
             cx.notify();
+            return;
+        }
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|editor| !editor.focus.is_text())
+        {
+            // A focused row such as Priority takes its keys on key-down;
+            // typed text has nowhere to go.
             return;
         }
         self.text_field_state_mut()

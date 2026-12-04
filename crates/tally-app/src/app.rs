@@ -2852,6 +2852,103 @@ mod tests {
     }
 
     #[test]
+    fn clicking_elsewhere_in_details_closes_an_open_picker_but_keeps_the_modal() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let id = task.id;
+        let (cx, list) = list_shell_with(stored_controller_with(&dir, vec![task]));
+        let view = list.downcast::<TaskListView>().unwrap();
+        cx.update(|cx| {
+            view.update(cx, |view, window, cx| {
+                view.open_details(id, window, cx);
+                view.open_details_project_picker(cx);
+            })
+            .unwrap();
+        });
+        let picker_open = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                view.update(cx, |view, _, _| view.details_picker_open())
+                    .unwrap()
+            })
+        };
+        assert!(picker_open(&mut cx.clone()));
+
+        let mut visual = gpui::VisualTestContext::from_window(list, &cx);
+        let inside = gpui::point(gpui::px(512.0), gpui::px(150.0));
+        visual.simulate_mouse_move(inside, None, gpui::Modifiers::none());
+        visual.simulate_click(inside, gpui::Modifiers::none());
+
+        assert!(!picker_open(&mut cx.clone()));
+        assert!(cx.update(|cx| view.update(cx, |view, _, _| view.details_open()).unwrap()));
+    }
+
+    #[test]
+    fn the_details_modal_is_fully_keyboard_driven() {
+        use crate::ui::DetailsField;
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new("draft", ts(1)).unwrap();
+        let id = task.id;
+        let (mut cx, list) = list_shell_with(stored_controller_with(&dir, vec![task]));
+        let view = list.downcast::<TaskListView>().unwrap();
+        cx.update(|cx| {
+            view.update(cx, |view, window, cx| view.open_details(id, window, cx))
+                .unwrap();
+        });
+        let today = cx.update(|cx| {
+            cx.global::<ShellState>()
+                .app
+                .read(cx)
+                .controller
+                .as_ref()
+                .unwrap()
+                .today()
+        });
+        let draft = |cx: &mut TestAppContext| {
+            cx.update(|cx| view.update(cx, |view, _, _| view.details_draft().unwrap()))
+                .unwrap()
+        };
+
+        // Title → Notes → Due; ↓ opens the month grid on today, → moves a
+        // day, ↵ picks it and closes the grid.
+        cx.simulate_keystrokes(list, "tab tab");
+        assert_eq!(draft(&mut cx).1, DetailsField::Due);
+        cx.simulate_keystrokes(list, "down right enter");
+        assert_eq!(
+            draft(&mut cx).0.due,
+            crate::i18n::numeric_date(today.tomorrow().unwrap())
+        );
+
+        // Deadline → Project; ↵ opens its picker and esc closes it again.
+        cx.simulate_keystrokes(list, "tab tab");
+        assert_eq!(draft(&mut cx).1, DetailsField::Project);
+        cx.simulate_keystrokes(list, "enter");
+        assert!(cx.update(|cx| {
+            view.update(cx, |view, _, _| view.details_picker_open())
+                .unwrap()
+        }));
+        cx.simulate_keystrokes(list, "escape");
+        assert!(!cx.update(|cx| {
+            view.update(cx, |view, _, _| view.details_picker_open())
+                .unwrap()
+        }));
+        assert!(cx.update(|cx| view.update(cx, |view, _, _| view.details_open()).unwrap()));
+
+        // Section → Person → Priority; digits and arrows choose a priority.
+        cx.simulate_keystrokes(list, "tab tab tab");
+        assert_eq!(draft(&mut cx).1, DetailsField::Priority);
+        cx.simulate_keystrokes(list, "1");
+        assert_eq!(draft(&mut cx).0.priority, Priority::P1);
+        cx.simulate_keystrokes(list, "right right");
+        assert_eq!(draft(&mut cx).0.priority, Priority::P3);
+
+        // Tab wraps back to the title, which still holds its text.
+        cx.simulate_keystrokes(list, "tab");
+        let (draft, focus) = draft(&mut cx);
+        assert_eq!(focus, DetailsField::Title);
+        assert_eq!(draft.title, "draft");
+    }
+
+    #[test]
     fn details_fields_receive_modified_arrow_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut task = Task::new("alpha beta", ts(1)).unwrap();
