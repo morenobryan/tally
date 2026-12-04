@@ -15,5 +15,7 @@ enum RustLocalization {
         Localization.pluralizer = { count, one, other in
             plural(count: Int64(count), one: one, other: other)
         }
+        let tag = interfaceLanguage()
+        Localization.languageTag = { tag }
     }
 }

@@ -50,6 +50,15 @@ public enum Localization {
     nonisolated public static func plural(_ count: Int, _ one: String, _ other: String) -> String {
         pluralizer(count, one, other)
     }
+
+    /// The interface language's BCP 47 tag ("en", "pt-BR"), installed by the
+    /// app from Rust `interface_language`. Only for the rare string whose
+    /// shape differs by language in the GPUI app (Triage's summary).
+    nonisolated(unsafe) public static var languageTag: () -> String = { "en" }
+
+    nonisolated public static var isPortuguese: Bool {
+        languageTag().lowercased().hasPrefix("pt")
+    }
 }
 
 // MARK: - Fonts

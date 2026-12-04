@@ -202,12 +202,14 @@ struct TriageHeader: View {
         .padding(.bottom, 14)
     }
 
-    /// The summary through the Rust plural rules (`tn`; pt-BR treats 1 as
-    /// singular): "{} task remaining" / "{} tasks remaining".
+    /// As GPUI's `header`: English says "{} remaining"; pt-BR uses the
+    /// plural rules ("{} task remaining" / "{} tasks remaining").
     private var summary: String {
-        remaining == 0
-            ? L("Inbox empty")
-            : LN(Int(remaining), "{} task remaining", "{} tasks remaining")
+        if remaining == 0 { return L("Inbox empty") }
+        if Localization.isPortuguese {
+            return LN(Int(remaining), "{} task remaining", "{} tasks remaining")
+        }
+        return LF("{} remaining", String(remaining))
     }
 }
 
