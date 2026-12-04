@@ -13,7 +13,10 @@ struct HotkeySpec: Equatable, CustomStringConvertible {
     var keyCode: UInt32
     var spelling: String
 
-    static let defaultCapture = HotkeySpec.parse("alt+space")!
+    /// ⌃⌥⌘Space, not Tally's ⌥Space: Carbon accepts a duplicate registration
+    /// silently and the running Tally keeps receiving the presses, so the spike
+    /// must never share its hotkey. Override with TALLY_SPIKE_HOTKEY.
+    static let defaultCapture = HotkeySpec.parse("ctrl+alt+cmd+space")!
 
     /// Parses `mod+mod+key`; only `space` is supported as the key, like v0.
     static func parse(_ spec: String) -> HotkeySpec? {

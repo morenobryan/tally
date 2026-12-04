@@ -13,6 +13,8 @@
 //   TALLY_SPIKE_LATENCY_EVERY=N     print key latency every N keys (default 100, 0 = only on quit)
 //   TALLY_SPIKE_TRACE=0             silence the timing lines
 //   TALLY_SPIKE_SELFTEST=1          check and time the mock backend, then exit (no window)
+//   TALLY_SPIKE_DEMO=details        show the details-modal prototype instead of the list
+//   TALLY_SPIKE_CAPTURE=1           install the capture-overlay prototype and its global hotkey
 
 import SwiftUI
 
@@ -26,12 +28,19 @@ struct TallySpikeApp: App {
         if MockSelfTest.requested { exit(MockSelfTest.run()) }
         if BridgeCheck.requested { exit(BridgeCheck.run()) }
         Fonts.registerBundled()
+        if ProcessInfo.processInfo.environment["TALLY_SPIKE_CAPTURE"] == "1" {
+            CaptureController.install()
+        }
         _backend = State(initialValue: makeBackend())
     }
 
     var body: some Scene {
         Window("Tally Spike", id: "main") {
-            ShellView(backend: backend)
+            if ProcessInfo.processInfo.environment["TALLY_SPIKE_DEMO"] == "details" {
+                DetailsDemoView()
+            } else {
+                ShellView(backend: backend)
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: WindowMetrics.defaultSize.width, height: WindowMetrics.defaultSize.height)
