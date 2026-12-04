@@ -26,11 +26,6 @@ final class TallyCore {
     private(set) var shell: TallyFFI.ShellSnapshot
     /// Visible list rows (the temporary root shows the count).
     private(set) var listRowCount = 0
-    /// Advances on every `refresh()`, so screens that cache their own
-    /// snapshot (Calendar, Focus, Overview) re-read it after a wake, undo,
-    /// capture or navigation.
-    private(set) var revision = 0
-
     @ObservationIgnored let list: ListAdapter
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
@@ -48,7 +43,9 @@ final class TallyCore {
     var mode: AppMode { AppMode(shell.mode) }
 
     /// Advances on every `refresh()`: screens holding their own adapter
-    /// observe it to re-read their snapshot after a wake, undo or mode switch.
+    /// (Calendar, Focus, Overview, Day, …) observe it to re-read their
+    /// snapshot after a wake, undo, capture, navigation or another screen's
+    /// write.
     private(set) var revision: UInt64 = 0
 
     /// A screen wrote to the vault: refresh the sidebar, the list and every
@@ -57,7 +54,6 @@ final class TallyCore {
 
     /// Re-reads every snapshot the window shows.
     func refresh() {
-        revision &+= 1
         shell = session.shellSnapshot()
         list.refresh()
         listRowCount = list.rows.count
