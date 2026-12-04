@@ -172,3 +172,9 @@ integration agents (wave 3) work through this list.
 - Fold `DetailsInline` into `InlineMarkdownText`; screens swap their local
   plain-text title helpers (`dayTitle`, `focusTitle`, `triageWaitingTitle`)
   for `InlineMarkdownText`.
+
+## Bugs found in shared code (fix before release)
+- Date parsing: under a `dd.MM.yy` region, `parse_date("06.12.2")` returns
+  0002-12-04 instead of refusing; deleting one digit of a date and saving
+  files the task in year 2. In `tally_core::parse_date_input` or
+  `tally_platform::locale::parse_date`; present in GPUI too. (Details agent.)
