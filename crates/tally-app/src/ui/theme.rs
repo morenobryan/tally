@@ -134,7 +134,7 @@ impl Theme {
             surface: rgb(0xFC_FA_F5),
             border: rgb(0xD8_CE_BC),
             text: rgb(0x1D_1B_18),
-            muted: rgb(0x6E_6A_63),
+            muted: rgb(0x67_63_5C),
             faint: rgb(0xA3_9C_90),
             selected: rgb(0xE9_E2_D2),
             selected_text: rgb(0x26_31_1F),

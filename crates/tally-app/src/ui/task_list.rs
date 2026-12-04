@@ -2574,6 +2574,10 @@ fn heading_element(
 ///
 /// Selection is a wash plus a two-point rule at the window edge, with real
 /// padding between the rule and the check so the row breathes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one row layout reads best as a single builder chain"
+)]
 fn row_element(
     row: &TaskListRow,
     index: usize,
