@@ -1266,9 +1266,12 @@ fn undo_and_redo_name_the_entry_and_refresh_rows_and_triage() {
     );
     assert_eq!(app.view_model.rows, [id]);
     assert_eq!(app.view_model.sidebar[0].count, 1, "Inbox badge refreshed");
+    // The hidden triage queue is rebuilt when it is entered.
+    app.toggle_triage();
     assert_eq!(app.triage.current, Some(id));
     assert!(app.can_redo());
 
+    // Redo from the visible triage screen rebuilds it at once.
     assert!(app.redo());
     assert_eq!(app.notice.as_deref(), Some("redid: accept task"));
     assert_eq!(
@@ -1334,6 +1337,7 @@ fn undo_refreshes_the_day_timeline_for_a_completed_planned_task() {
         app.controller.as_ref().unwrap().get(id).unwrap().block_id,
         Some(block_id)
     );
+    app.show_day();
     assert!(
         app.day.timeline.blocks[0]
             .items

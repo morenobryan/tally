@@ -42,6 +42,13 @@ final class OverviewAdapter: OverviewBackend {
         return nil
     }
 
+    func leave() -> OverviewIntent? {
+        // Through Rust, so the key clears the list's notice like every other
+        // overview key (GPUI `on_overview_key`).
+        let outcome = session.overviewSend(command: .escape, repeat: false)
+        return outcome == .leave ? .leave : nil
+    }
+
     static func convert(_ table: OverviewTableSnapshot) -> OverviewSnapshot {
         OverviewSnapshot(
             rows: table.rows.map {

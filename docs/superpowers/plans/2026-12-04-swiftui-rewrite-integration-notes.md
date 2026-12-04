@@ -178,6 +178,9 @@ integration agents (wave 3) work through this list.
   0002-12-04 instead of refusing; deleting one digit of a date and saving
   files the task in year 2. In `tally_core::parse_date_input` or
   `tally_platform::locale::parse_date`; present in GPUI too. (Details agent.)
+  Fixed in wave 4: `locale::parse_date` accepts a year only as four digits,
+  or two where the regional format is `yy`; `parse_date_input` only takes
+  four-digit years.
 
 ## App root (wave 3, App agent): how integrations plug in
 - Root: `Views/AppRootView.swift` = TallyUI `ShellView(backend: ShellAdapter,
@@ -192,8 +195,8 @@ integration agents (wave 3) work through this list.
   `show(_:)`, `toggleTriage()`, `clearNotice()`, `dataChanged()`.
 - List: call `core.registerList(model)` with the `TaskListScreenModel`; it
   routes `TaskListIntent`s to `core.handle(_:)` (project-menu flows open the
-  management overlay and leave `core.managementRequest`, read once with
-  `takeManagementRequest()`), and gives the sidebar `chooseFilter`, `drop`,
+  management overlay straight on their `ManagementEntry`: section, rename,
+  archive, icon), and gives the sidebar `chooseFilter`, `drop`,
   `editingText` and `closeDelegatePicker`.
 - Undo gate: an editor AppKit does not see as first responder calls
   `core.setTextEditor("<name>", active:)`.

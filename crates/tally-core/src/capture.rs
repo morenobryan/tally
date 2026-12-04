@@ -409,12 +409,12 @@ pub fn parse_date_input(input: &str, today: LocalDate) -> Option<LocalDate> {
         [month, day, year] if month_number(month).is_some() => (
             month_number(month)?,
             parse_day(day)?,
-            Some(year.parse::<i16>().ok()?),
+            Some(parse_year(year)?),
         ),
         [day, month, year] => (
             month_number(month)?,
             parse_day(day)?,
-            Some(year.parse::<i16>().ok()?),
+            Some(parse_year(year)?),
         ),
         _ => return None,
     };
@@ -431,6 +431,15 @@ pub fn parse_date_input(input: &str, today: LocalDate) -> Option<LocalDate> {
         }
     }
     None
+}
+
+/// A year written out in four digits. "dec 18 2" or "dec 18 202" is a
+/// shortened year, not year 2 or 202, so it is refused.
+fn parse_year(word: &str) -> Option<i16> {
+    if word.len() != 4 || word.starts_with('0') || !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok()
 }
 
 fn full_weekday(word: &str) -> Option<Weekday> {
@@ -558,7 +567,20 @@ mod tests {
         ] {
             assert_eq!(parse_date_input(text, today), Some(expected), "{text}");
         }
-        for text in ["feb 30", "dec 40", "in -2 days", "dec 18 2026 extra"] {
+        for text in [
+            "feb 30",
+            "dec 40",
+            "in -2 days",
+            "dec 18 2026 extra",
+            // Shortened or padded years are refused, not filed in year 2.
+            "dec 18 2",
+            "dec 18 26",
+            "dec 18 202",
+            "18 dec 2",
+            "December 18th, 0026",
+            "dec 18 +2026",
+            "06.12.2",
+        ] {
             assert_eq!(parse_date_input(text, today), None, "{text}");
         }
     }

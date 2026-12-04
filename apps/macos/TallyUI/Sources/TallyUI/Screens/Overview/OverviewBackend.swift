@@ -96,6 +96,10 @@ public protocol OverviewBackend: AnyObject {
     /// ↵: what the app does with the selected project. The default asks for
     /// Focus on `snapshot.selected`; the real app lets Rust decide.
     func open() -> OverviewIntent?
+    /// esc: whether to leave. The default always leaves; the real app sends
+    /// the key through Rust (`overview_send(.escape)`), which also clears
+    /// the list's own notice, as GPUI's key handler did.
+    func leave() -> OverviewIntent?
 }
 
 public extension OverviewBackend {
@@ -103,6 +107,7 @@ public extension OverviewBackend {
     func open() -> OverviewIntent? {
         snapshot.selected.map { .openFocus(project: $0) }
     }
+    func leave() -> OverviewIntent? { .leave }
 }
 
 /// Screen changes the overview asks the shell for.
@@ -177,7 +182,8 @@ public final class OverviewModel {
         case .prev: backend.moveSelection(-1)
         case .open:
             if let intent = backend.open() { onIntent(intent) }
-        case .escape: onIntent(.leave)
+        case .escape:
+            if let intent = backend.leave() { onIntent(intent) }
         }
         snapshot = backend.snapshot
     }

@@ -86,3 +86,31 @@ fn an_empty_vault_selects_nothing_and_enter_is_ignored() {
         assert!(table.selected.is_some());
     }
 }
+
+#[test]
+fn esc_through_the_bridge_clears_the_list_notice_like_gpui() {
+    let (_temp, session) = open_seeded(300);
+    // A refused snooze leaves the list's own notice.
+    session.list_choose_sidebar("waiting".into());
+    let waiting = session
+        .run(|state| state.shell.view_model.rows.first().copied())
+        .flatten()
+        .expect("the fixture delegates some tasks");
+    assert!(session.list_snooze(waiting.to_string()).is_some());
+    assert!(session.list_snapshot(0).notice.is_some());
+    session.shell_show(BridgeAppMode::Overview);
+
+    assert_eq!(
+        session.overview_send(OverviewCommand::Escape, true),
+        OverviewOutcome::Ignored,
+        "a held esc does nothing"
+    );
+    assert!(session.list_snapshot(0).notice.is_some());
+
+    assert_eq!(
+        session.overview_send(OverviewCommand::Escape, false),
+        OverviewOutcome::Leave
+    );
+    session.shell_show(BridgeAppMode::List);
+    assert_eq!(session.list_snapshot(0).notice, None);
+}

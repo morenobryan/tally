@@ -101,6 +101,34 @@ final class OverviewTests: XCTestCase {
         XCTAssertFalse(model.press(Key(key: "5", command: true)))
     }
 
+    /// esc asks the backend (Rust in the real app) before leaving, so the
+    /// key reaches the same handler as j/k/↵.
+    func testEscapeLeavesThroughTheBackend() {
+        final class Recording: OverviewBackend {
+            let inner: MockOverviewBackend
+            var leaves = 0
+            var refuse = false
+            init(_ inner: MockOverviewBackend) { self.inner = inner }
+            var snapshot: OverviewSnapshot { inner.snapshot }
+            func refresh() { inner.refresh() }
+            func moveSelection(_ delta: Int) { inner.moveSelection(delta) }
+            func leave() -> OverviewIntent? {
+                leaves += 1
+                return refuse ? nil : .leave
+            }
+        }
+        var intents: [OverviewIntent] = []
+        let backend = Recording(MockOverviewBackend(today: today, projects: []))
+        let model = OverviewModel(backend: backend) { intents.append($0) }
+        model.press(Key(key: "escape"))
+        XCTAssertEqual(backend.leaves, 1)
+        XCTAssertEqual(intents, [.leave])
+        backend.refuse = true
+        model.press(Key(key: "escape"))
+        XCTAssertEqual(backend.leaves, 2)
+        XCTAssertEqual(intents, [.leave], "a refused esc stays on the screen")
+    }
+
     func testEnterOnAnEmptyTableDoesNothing() {
         var intents: [OverviewIntent] = []
         let model = OverviewModel(backend: MockOverviewBackend(today: today, projects: [])) { intents.append($0) }

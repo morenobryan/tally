@@ -88,26 +88,48 @@ impl Shell {
         action
     }
 
-    /// `TaskListView::snooze`: until tomorrow at 09:00, then the list and the
+    /// The one snooze-until-tomorrow write, shared by the list
+    /// ([`list_snooze`](Self::list_snooze)) and triage
+    /// ([`snooze_from_triage`](Self::snooze_from_triage)), which each apply
+    /// their own refresh afterwards.
+    ///
+    /// Returns `Ok(true)` when the task was snoozed and `Ok(false)` when the
+    /// vault is closed (nothing happens and nothing is reported).
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal: exactly "waiting tasks keep their chase date"
+    /// for a waiting task (R18, without the generic prefix), otherwise
+    /// "could not snooze the task: {reason}". Nothing changes then.
+    pub fn snooze_tomorrow(&mut self, id: TaskId) -> Result<bool, String> {
+        let Some(controller) = self.controller.as_mut() else {
+            return Ok(false);
+        };
+        match controller.dispatch(Command::SnoozeTomorrow(id)) {
+            Ok(_) => Ok(true),
+            Err(DomainError::SnoozeWaiting) => Err(localized_error(&DomainError::SnoozeWaiting)),
+            Err(error) => Err(tf(
+                "could not snooze the task: {}",
+                &[&localized_error(&error)],
+            )),
+        }
+    }
+
+    /// `TaskListView::snooze`: until tomorrow at 09:00
+    /// ([`snooze_tomorrow`](Self::snooze_tomorrow)), then the list and the
     /// triage queue are rebuilt.
     ///
-    /// Returns the notice to show, or `None` on success. A waiting task gets
-    /// exactly "waiting tasks keep their chase date" (R18), without the
-    /// generic prefix; anything else "could not snooze the task: …".
+    /// Returns the notice to show, or `None` on success.
     pub fn list_snooze(&mut self, id: TaskId) -> Option<String> {
         self.clear_notice();
-        let controller = self.controller.as_mut()?;
-        match controller.dispatch(Command::SnoozeTomorrow(id)) {
-            Ok(_) => {
+        match self.snooze_tomorrow(id) {
+            Ok(true) => {
                 self.refresh_rows();
                 self.refresh_triage();
                 None
             }
-            Err(DomainError::SnoozeWaiting) => Some(localized_error(&DomainError::SnoozeWaiting)),
-            Err(error) => Some(tf(
-                "could not snooze the task: {}",
-                &[&localized_error(&error)],
-            )),
+            Ok(false) => None,
+            Err(notice) => Some(notice),
         }
     }
 
@@ -222,7 +244,8 @@ impl Shell {
 
     /// `TaskListView::drop_task`: files a dragged task into `target`.
     ///
-    /// On success every screen is rebuilt, and a drop on Inbox out of a
+    /// On success the list, sidebar and visible screen are rebuilt
+    /// ([`Shell::refresh_after_write`]), and a drop on Inbox out of a
     /// project sets "Removed from {project}; still open under All" as the app
     /// notice. A refusal becomes the app notice. The window drops its own
     /// notice either way.
@@ -243,7 +266,7 @@ impl Shell {
         });
         match apply_drop(controller, id, target) {
             Ok(true) => {
-                self.refresh_all_screens();
+                self.refresh_after_write();
                 let notice = match target {
                     DropTarget::Inbox => previous.as_deref().map(inbox_drop_notice),
                     DropTarget::Project(_) => None,
