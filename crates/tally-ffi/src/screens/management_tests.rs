@@ -172,7 +172,7 @@ fn row_edits_file_move_delete_colour_and_icon() {
 fn archive_confirmation_names_the_project_and_clears_the_filter() {
     let (_dir, session) = open();
     let project = session.management_snapshot().projects[0].clone();
-    session.list_choose_sidebar(format!("project:{}", project.id), 0);
+    session.list_choose_sidebar(format!("project:{}", project.id));
     assert_eq!(
         list_filter(&session),
         Some(format!("project:{}", project.id))

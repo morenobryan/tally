@@ -586,7 +586,7 @@ impl ListBridge {
     }
 
     /// `TaskListView::select_sidebar`.
-    fn choose_sidebar(&mut self, shell: &mut Shell, id: &str) -> bool {
+    pub(crate) fn choose_sidebar(&mut self, shell: &mut Shell, id: &str) -> bool {
         shell.clear_notice();
         let Some(kind) = parse_sidebar_id(id) else {
             return false;

@@ -178,7 +178,7 @@ fn a_save_dispatches_rebuilds_rows_and_clears_the_list_notice() {
     let (_temp, session) = open_seeded(30);
     let task = open_undated_task(&session);
     let before = session.list_snapshot(0);
-    session.list_send(crate::screens::list::ListKey::Down, false, 0);
+    let _ = session.list_handle_key(crate::screens::list::ListKey::Down, false);
 
     let mut draft = draft_of_task(&task);
     draft.title = "  Renamed over the bridge  ".into();
