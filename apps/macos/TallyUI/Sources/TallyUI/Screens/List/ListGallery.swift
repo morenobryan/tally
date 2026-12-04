@@ -1,11 +1,126 @@
-// Gallery entry for the List screen. Owned by the List screen agent: replace the
-// placeholder with the real screen running on its mock backend.
+// Gallery entry for the List screen: the list column on `MockListBackend`,
+// beside a plain stand-in sidebar (the Shell owns the real one) whose rows
+// switch filters and accept dropped tasks, so drag and drop can be tried.
+// Env switches: see ListBench.swift.
 
+import AppKit
 import SwiftUI
 
 enum ListGallery {
+    /// The gallery's App body can be evaluated again (activation changes do
+    /// it); keep one model so state survives instead of resetting mid-run.
+    @MainActor private static var cached: AnyView?
+
     @MainActor
     static func make() -> AnyView {
-        AnyView(Text("List (not built yet)").foregroundStyle(PaperInk.muted))
+        if let cached { return cached }
+        let backend: MockListBackend
+        switch ListGalleryOptions.filter {
+        case "empty": backend = .empty()
+        case "project": backend = MockListBackend(taskCount: ListGalleryOptions.rowCount, filter: .project("pr-planning"))
+        case "inbox": backend = MockListBackend(taskCount: ListGalleryOptions.rowCount, filter: .inbox)
+        case "today": backend = MockListBackend(taskCount: ListGalleryOptions.rowCount, filter: .today)
+        case "waiting": backend = MockListBackend(taskCount: ListGalleryOptions.rowCount, filter: .waiting)
+        default: backend = MockListBackend(taskCount: ListGalleryOptions.rowCount)
+        }
+        let model = TaskListScreenModel(backend: backend)
+        let log = IntentLog()
+        model.onIntent = { intent in
+            if intent != .clearAppNotice { log.items.append("\(intent)") }
+        }
+        let view = AnyView(ListGalleryView(model: model, backend: backend, log: log))
+        cached = view
+        return view
+    }
+}
+
+@MainActor
+final class IntentLog {
+    var items: [String] = []
+}
+
+private struct ListGalleryView: View {
+    let model: TaskListScreenModel
+    let backend: MockListBackend
+    let log: IntentLog
+
+    var body: some View {
+        HStack(spacing: 0) {
+            StandInSidebar(model: model, backend: backend)
+            TaskListScreen(model: model)
+        }
+        .background(PaperInk.background)
+        .ignoresSafeArea()
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if let window = NSApp.windows.first(where: { $0.isVisible }) {
+                    print("list-gallery window=\(window.windowNumber)")
+                    fflush(stdout)
+                }
+            }
+            ListAutopilot.start(model: model) { [log] in log.items }
+        }
+    }
+}
+
+/// Not the real sidebar: just enough rows to switch filters and to be drop
+/// targets (`drop_target`: only Inbox and projects accept drops).
+private struct StandInSidebar: View {
+    let model: TaskListScreenModel
+    let backend: MockListBackend
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("GALLERY SIDEBAR")
+                .font(TallyType.label)
+                .foregroundStyle(PaperInk.faint)
+                .padding(.bottom, 6)
+            row("Inbox", .inbox, drop: .inbox)
+            row("Today", .today, drop: nil)
+            row("Waiting", .waiting, drop: nil)
+            row("All", .all, drop: nil)
+            Text("PROJECTS")
+                .font(TallyType.label)
+                .foregroundStyle(PaperInk.faint)
+                .padding(.top, 10)
+            ForEach(backend.projects.filter { !$0.archived }, id: \.id) { project in
+                row(project.name, .project(project.id), drop: .project(project.id))
+                    .contextMenu {
+                        ProjectContextMenu(
+                            project: TaskList.ProjectHeader(id: project.id, name: project.name, color: project.color, icon: project.icon, folder: project.folder),
+                            model: model
+                        )
+                    }
+            }
+            Spacer()
+        }
+        .padding(.top, PaperInk.titleStrip + 8)
+        .padding(.horizontal, 10)
+        .frame(width: 168)
+        .frame(maxHeight: .infinity)
+        .background(PaperInk.panel)
+    }
+
+    private func row(_ label: String, _ filter: TaskList.ViewFilter, drop: TaskList.DropTarget?) -> some View {
+        StandInRow(label: label, active: model.viewFilter == filter) { model.chooseFilter(filter) }
+            .taskDropDestination(drop, model: model)
+    }
+}
+
+private struct StandInRow: View {
+    let label: String
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Text(label)
+            .font(TallyType.sans(13))
+            .foregroundStyle(PaperInk.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(active ? PaperInk.selected : .clear))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
     }
 }

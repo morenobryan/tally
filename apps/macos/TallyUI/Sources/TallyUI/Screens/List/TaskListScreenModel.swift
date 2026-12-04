@@ -1,0 +1,428 @@
+// The list column's view state: the last backend snapshot, split into fields
+// so a selection move only invalidates what reads the selection, plus the
+// UI-only state of `TaskListView` (focus, field text, the notice, completion
+// timers, menus' targets, drag).
+//
+// Every method mirrors one `TaskListView` method in task_list.rs; the names
+// say which. Domain decisions stay in the backend.
+
+import Foundation
+import Observation
+
+/// Which part of the list column owns the keyboard (`search_focused`,
+/// `composer_focused`, or neither).
+public enum ListFocus: Hashable, Sendable {
+    case list, search, composer
+}
+
+@MainActor
+@Observable
+public final class TaskListScreenModel {
+    @ObservationIgnored public let backend: any ListBackend
+    /// Receives intents for the Shell, Details and Management.
+    @ObservationIgnored public var onIntent: (TaskListIntent) -> Void = { _ in }
+    /// Schedules the commit at the end of a completion animation. Tests
+    /// replace it to fire the commit by hand.
+    @ObservationIgnored public var scheduleCompletion: (@escaping @MainActor () -> Void) -> Void = { commit in
+        Task { @MainActor in
+            try? await Task.sleep(for: CompletionTiming.duration)
+            commit()
+        }
+    }
+
+    // MARK: Snapshot fields (assigned only when they change)
+
+    public private(set) var rows: [TaskList.Row] = []
+    public private(set) var headings: [TaskList.HeadingRow] = []
+    /// `rows` interleaved with `headings`, in draw order.
+    public private(set) var slots: [TaskList.Slot] = []
+    public private(set) var rowsRevision: UInt64 = .max
+    public private(set) var selected: String?
+    public private(set) var query = ""
+    public private(set) var viewFilter: TaskList.ViewFilter = .all
+    public private(set) var wip = TaskList.Wip(started: 0, cap: 0)
+    public private(set) var delegatePicker: TaskList.DelegatePicker?
+    public private(set) var completing: Set<String> = []
+    public private(set) var projectHeader: TaskList.ProjectHeader?
+    public private(set) var todayLabel = ""
+    public private(set) var inboxCount: UInt32 = 0
+
+    // MARK: View state
+
+    /// Who owns the keyboard; nil when focus is outside the column (the
+    /// sidebar, a modal). The view mirrors this into `@FocusState`.
+    public var focus: ListFocus? = .list
+    /// The search field's text; edits go to the backend's `query`.
+    public var searchText = ""
+    /// The composer's text.
+    public var composerText = ""
+    /// This view's notice (`TaskListView::notice`).
+    public private(set) var listNotice: String?
+    /// The app-wide notice (undo feedback, drop results). The Shell may set
+    /// it; the list shows it in preference to its own, like GPUI.
+    public var appNotice: String?
+    /// When each completing row's animation started, for cell reuse.
+    public private(set) var completionStarts: [String: Date] = [:]
+    /// Mirrors `accessibilityReduceMotion`.
+    public var reduceMotion = false
+    /// The task being dragged, while a drag is in flight.
+    public var draggingTaskID: String?
+
+    public init(backend: any ListBackend) {
+        self.backend = backend
+        reload()
+        searchText = query
+    }
+
+    // MARK: Derived
+
+    /// The banner text: the app notice wins (`app.notice.or(self.notice)`).
+    public var notice: String? { appNotice ?? listNotice }
+    public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
+    /// The header count counts visual slots, headings included, as GPUI does.
+    public var summary: String { TaskList.summary(count: slots.count) }
+    public var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// Whether a list text editor owns the keyboard, so the Shell must not
+    /// run undo/redo (`editing_text` plus the delegate picker gate).
+    public var editingText: Bool { focus == .search || focus == .composer || delegatePicker != nil }
+
+    // MARK: Snapshots
+
+    /// Reads the backend's snapshot and applies it.
+    public func reload() {
+        apply(backend.snapshot())
+    }
+
+    func apply(_ snapshot: TaskList.Snapshot) {
+        if snapshot.rowsRevision != rowsRevision {
+            rowsRevision = snapshot.rowsRevision
+            rows = snapshot.rows
+            headings = snapshot.headings
+            slots = TaskList.slots(rows: snapshot.rows.count, headings: snapshot.headings)
+        }
+        if snapshot.selected != selected { selected = snapshot.selected }
+        if snapshot.query != query {
+            query = snapshot.query
+            if searchText != query { searchText = query }
+        }
+        if snapshot.viewFilter != viewFilter { viewFilter = snapshot.viewFilter }
+        if snapshot.wip != wip { wip = snapshot.wip }
+        if snapshot.delegatePicker != delegatePicker { delegatePicker = snapshot.delegatePicker }
+        let completingNow = Set(snapshot.completing)
+        if completingNow != completing {
+            completing = completingNow
+            completionStarts = completionStarts.filter { completingNow.contains($0.key) }
+            for id in completingNow where completionStarts[id] == nil { completionStarts[id] = Date() }
+        }
+        if snapshot.projectHeader != projectHeader { projectHeader = snapshot.projectHeader }
+        if snapshot.todayLabel != todayLabel { todayLabel = snapshot.todayLabel }
+        if snapshot.inboxCount != inboxCount { inboxCount = snapshot.inboxCount }
+        lastError = snapshot.error
+    }
+
+    @ObservationIgnored private var lastError: String?
+
+    private func clearAppNotice() {
+        if appNotice != nil { appNotice = nil }
+        onIntent(.clearAppNotice)
+    }
+
+    private func setNotice(_ message: String?) {
+        if listNotice != message { listNotice = message }
+    }
+
+    // MARK: Keys
+
+    /// A key pressed while the list owns the keyboard. Returns whether it was
+    /// consumed.
+    @discardableResult
+    public func handleListKey(_ event: ListKeyEvent) -> Bool {
+        perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
+    }
+
+    /// A key the search field passed on (↑/↓, ⌘K).
+    @discardableResult
+    public func handleSearchKey(_ event: ListKeyEvent) -> Bool {
+        perform(ListKeyRouting.routeSearch(event))
+    }
+
+    @discardableResult
+    func perform(_ command: ListKeyCommand) -> Bool {
+        switch command {
+        case .pass:
+            return false
+        case .swallow:
+            return true
+        case let .view(key):
+            apply(key)
+        case .focusComposer:
+            clearAppNotice()
+            focusComposer()
+        case .toggleShortcuts:
+            onIntent(.toggleShortcuts)
+        case .toggleTriage:
+            onIntent(.toggleTriage)
+        case let .picker(key):
+            delegatePickerKey(key)
+        case let .pickerText(text):
+            clearAppNotice()
+            for ch in text { _ = backend.handleDelegatePicker(.char(ch)) }
+            afterDelegatePicker(delegated: false)
+        }
+        return true
+    }
+
+    /// `TaskListView::apply`: sends one interpreted key and applies the answer.
+    public func apply(_ key: TaskList.ViewKey) {
+        clearAppNotice()
+        let searchFocused = focus == .search
+        if key == .enter, !searchFocused, !reduceMotion {
+            if let selected { complete(selected) }
+            return
+        }
+        let action = backend.handleKeyInMode(key, searchFocused: searchFocused)
+        switch action {
+        case .complete, .drop:
+            reload()
+            setNotice(nil)
+            onIntent(.dataChanged)
+            return
+        case .filter:
+            reload()
+            setNotice(nil)
+            return
+        case .start:
+            reload()
+            setNotice(lastError)
+            onIntent(.dataChanged)
+            return
+        case .focusSearch:
+            focus = .search
+        case .clearSearch:
+            if focus == .search { focus = .list }
+            reload()
+            setNotice(nil)
+            return
+        case let .snooze(id):
+            snooze(id)
+            return
+        case .focusList:
+            focus = .list
+        case nil:
+            break
+        }
+        reload()
+        setNotice(lastError)
+    }
+
+    // MARK: Search and composer
+
+    /// The search field's text changed (`sync_search_input`).
+    public func searchTextChanged(_ text: String) {
+        guard text != query else { return }
+        clearAppNotice()
+        backend.setQuery(text)
+        reload()
+        setNotice(nil)
+    }
+
+    /// ↵ in the search field: back to the list, never a completion (R26).
+    public func submitSearch() { apply(.enter) }
+
+    /// esc in the search field: clear and back to the list.
+    public func cancelSearch() { apply(.escape) }
+
+    /// ⌘K, or a click on the search line.
+    public func focusSearch() { focus = .search }
+
+    /// `focus_composer`: n, "+ New task", or a click on the composer.
+    public func focusComposer() { focus = .composer }
+
+    /// `submit_composer`: files the text, filing into the viewed project, and
+    /// stays ready for the next line. `isComposing` is true while an input
+    /// method has marked text (`is_idle`).
+    public func submitComposer(isComposing: Bool = false) {
+        guard !isComposing, !composerText.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        clearAppNotice()
+        let text = composerText
+        do {
+            try backend.capture(text, project: viewFilter.projectID)
+            setNotice(nil)
+            onIntent(.dataChanged)
+        } catch let error as BackendError {
+            setNotice(error.message)
+        } catch {
+            setNotice(error.localizedDescription)
+        }
+        composerText = ""
+        reload()
+    }
+
+    /// esc in the composer: clear it and give the list the keyboard.
+    public func cancelComposer() {
+        clearAppNotice()
+        composerText = ""
+        focus = .list
+    }
+
+    // MARK: Rows
+
+    /// `TaskListView::select`: a click on a row.
+    public func select(_ id: String) {
+        clearAppNotice()
+        if backend.select(id) {
+            if focus == .search { focus = .list }
+            reload()
+        }
+    }
+
+    /// A click anywhere on the list: the list takes the keyboard.
+    public func activateList() {
+        if focus != .list { focus = .list }
+    }
+
+    /// Double-click or "Open details…" (`open_details`).
+    public func openDetails(_ id: String) {
+        clearAppNotice()
+        focus = .list
+        onIntent(.openDetails(taskID: id))
+    }
+
+    /// `complete_task`: the ink strike, committing when it ends. With Reduce
+    /// Motion the task completes at once.
+    public func complete(_ id: String) {
+        clearAppNotice()
+        if reduceMotion {
+            if backend.actOnTask(id, .complete) { onIntent(.dataChanged) }
+            reload()
+            return
+        }
+        guard backend.beginComplete(id) else { return }
+        reload()
+        completionStarts[id] = completionStarts[id] ?? Date()
+        scheduleCompletion { [weak self] in self?.finishCompletion(id) }
+    }
+
+    private func finishCompletion(_ id: String) {
+        let notice = backend.finishCompletion(id)
+        if let notice { setNotice(notice) }
+        reload()
+        onIntent(.dataChanged)
+    }
+
+    /// `flush_completions`: the Shell calls this before undo, quit or a mode
+    /// switch. A timer that fires later finds nothing pending.
+    public func flushCompletions() {
+        backend.flushCompletions()
+        reload()
+    }
+
+    /// `TaskListView::snooze`.
+    public func snooze(_ id: String) {
+        clearAppNotice()
+        let notice = backend.snooze(id)
+        reload()
+        setNotice(notice)
+        if notice == nil { onIntent(.dataChanged) }
+    }
+
+    /// A task context-menu command (`act_on_task`); Complete animates.
+    public func taskMenu(_ id: String, _ command: TaskList.TaskCommand) {
+        if command == .complete {
+            complete(id)
+            return
+        }
+        clearAppNotice()
+        if backend.actOnTask(id, command) { onIntent(.dataChanged) }
+        reload()
+    }
+
+    /// `adjust_cap`: the WIP meter's − and +.
+    public func adjustCap(_ delta: Int8) {
+        clearAppNotice()
+        let changed = backend.adjustWipCap(delta)
+        reload()
+        setNotice(lastError)
+        if changed { onIntent(.dataChanged) }
+    }
+
+    // MARK: Delegate picker
+
+    func delegatePickerKey(_ key: TaskList.DelegatePickerKey) {
+        clearAppNotice()
+        let delegated = backend.handleDelegatePicker(key)
+        afterDelegatePicker(delegated: delegated)
+    }
+
+    private func afterDelegatePicker(delegated: Bool) {
+        if delegated { onIntent(.dataChanged) }
+        if focus == .search { focus = .list }
+        reload()
+        setNotice(lastError)
+    }
+
+    /// The Shell closes the picker when the mode changes.
+    public func closeDelegatePicker() {
+        backend.closeDelegatePicker()
+        reload()
+    }
+
+    // MARK: Shell hooks
+
+    /// `select_sidebar` for a filter row; the Shell's sidebar calls this.
+    public func chooseFilter(_ filter: TaskList.ViewFilter) {
+        clearAppNotice()
+        if case .filter = backend.handleSidebar(filter) {
+            if focus == .search { focus = .list }
+            setNotice(nil)
+        }
+        reload()
+    }
+
+    /// `drop_task`: files a dragged task into a sidebar target. The Shell's
+    /// drop destinations call this (see `taskDropDestination`).
+    @discardableResult
+    public func drop(taskID: String, on target: TaskList.DropTarget) -> TaskList.DropOutcome {
+        clearAppNotice()
+        setNotice(nil)
+        let outcome = backend.dropTask(taskID, on: target)
+        switch outcome {
+        case let .moved(notice):
+            appNotice = notice
+            onIntent(.dataChanged)
+        case .unchanged:
+            break
+        case let .refused(message):
+            appNotice = message
+        }
+        draggingTaskID = nil
+        reload()
+        return outcome
+    }
+
+    /// The project menu's colour row.
+    public func setProjectColor(_ project: String, color: String?) {
+        clearAppNotice()
+        let refusal = backend.setProjectColor(project, color: color)
+        reload()
+        setNotice(refusal)
+        if refusal == nil { onIntent(.dataChanged) }
+    }
+
+    /// Raises an intent for the host (menus and header actions).
+    public func send(_ intent: TaskListIntent) {
+        clearAppNotice()
+        onIntent(intent)
+    }
+}
+
+/// Timing of the completion animation, from `task_list.rs`.
+public enum CompletionTiming {
+    /// `COMPLETE_ANIMATION`.
+    public static let seconds: Double = 0.46
+    public static let duration: Duration = .milliseconds(460)
+    /// `STRIKE_SHARE`: the share of the animation the strike takes to cross the title.
+    public static let strikeShare: Double = 0.55
+    /// `FADE_FROM`: where in the animation the row starts to fade.
+    public static let fadeFrom: Double = 0.45
+}
