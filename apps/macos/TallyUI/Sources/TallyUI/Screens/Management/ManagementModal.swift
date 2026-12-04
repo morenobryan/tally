@@ -104,10 +104,10 @@ public struct ManagementModal: View {
 
     private func tabs(_ mode: ManagementMode) -> some View {
         HStack(spacing: 14) {
-            ManagementTab(title: L("Folders"), active: mode == .folders) { model.openTab(.folders) }
-            ManagementTab(title: L("Projects"), active: mode == .projects || mode == .sections) { model.openTab(.projects) }
-            ManagementTab(title: L("Sections"), active: mode == .sections) { model.openTab(.sections) }
-            ManagementTab(title: L("People"), active: mode == .people) { model.openTab(.people) }
+            ManagementTabButton(title: L("Folders"), active: mode == .folders) { model.openTab(.folders) }
+            ManagementTabButton(title: L("Projects"), active: mode == .projects || mode == .sections) { model.openTab(.projects) }
+            ManagementTabButton(title: L("Sections"), active: mode == .sections) { model.openTab(.sections) }
+            ManagementTabButton(title: L("People"), active: mode == .people) { model.openTab(.people) }
         }
     }
 
@@ -349,7 +349,7 @@ public struct ManagementModal: View {
 }
 
 /// One tab: 11 pt, underlined in text colour when active.
-private struct ManagementTab: View {
+private struct ManagementTabButton: View {
     let title: String
     let active: Bool
     let action: () -> Void
