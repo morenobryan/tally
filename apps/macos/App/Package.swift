@@ -13,7 +13,7 @@
 //
 // Development runs need TALLY_DEV_VAULT_DIR (see Sources/Tally/Core/SessionLauncher.swift):
 //   TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=500 swift run Tally
-// Release bundles: scripts/package-macos.sh.
+// Release bundles: scripts/package.sh (--dev for Tally Dev.app).
 
 import Foundation
 import PackageDescription

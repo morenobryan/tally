@@ -12,7 +12,8 @@ blocks with accept-or-refuse proposals, handle urgent interruptions in a held
 lane, browse the week read-only, focus one project, see every project at a
 glance, and back up the vault without quitting — while still completing,
 snoozing and searching the fast list from v0. There are no accounts, no sync,
-and no network calls. Vaults created by v0 or v1 are
+and no network calls. The app is native SwiftUI over a Rust core (see
+[Architecture](#architecture)). Vaults created by v0 or v1 are
 upgraded automatically to schema v5 (see
 [Upgrading older vaults](#upgrading-older-vaults)). The MCP server is a
 separate process; see
@@ -20,20 +21,13 @@ separate process; see
 
 ## Requirements
 
-- macOS on Apple silicon or Intel.
+- **macOS 14 (Sonoma) or later**, on Apple silicon or Intel. The Swift packages
+  target macOS 14.
+- **Xcode** with Swift 6 (Swift tools 6.0), for `swift build`, `actool` (the
+  app icon) and `codesign`. The Command Line Tools alone build the Swift
+  packages; packaging the app icon needs the full Xcode.
 - Rust **1.100.0**, pinned by `rust-toolchain.toml`. `rustup` installs it
   automatically on first build.
-- Xcode Command Line Tools, for the macOS frameworks GPUI and the keychain code
-  link against.
-- Xcode's Metal Toolchain, for the GPUI Metal shaders that the release build
-  compiles and embeds:
-
-  ```sh
-  xcodebuild -downloadComponent MetalToolchain
-  ```
-
-  On a machine without it, build with `--features runtime-shaders` to compile
-  the shaders at launch instead (see [Startup cost](#startup-cost-and-acceptance)).
 - For the full gate only: `cargo-nextest` and `cargo-deny`.
 
 ```sh
@@ -45,20 +39,68 @@ Homebrew libraries are not required.
 
 ## Build and run
 
-```sh
-cargo run --locked -p tally-app --release
-```
-
-The first build compiles GPUI and the bundled SQLCipher, which takes a while.
-Later builds are incremental. The binary lands at
-`target/release/tally-app`; run it directly to open the release build:
+The app is two Swift packages over a Rust static library. Build the Rust bridge
+and its Swift bindings first, then the app:
 
 ```sh
-./target/release/tally-app
+scripts/build-ffi.sh                       # crates/tally-ffi → apps/macos/App/Generated/
+swift build --package-path apps/macos/App
 ```
 
-The MCP server is a separate binary in the same workspace. It does
-not link GPUI, so the Metal toolchain is not needed for it:
+Re-run `scripts/build-ffi.sh` after any change to the Rust crates. The first
+build compiles the bundled SQLCipher, which takes a while; later builds are
+incremental. `scripts/build-ffi.sh --debug` builds the Rust library without
+optimisations (faster to compile, not representative for timing).
+
+For daily use, build the app bundle (see [Install as a Mac app](#install-as-a-mac-app)):
+
+```sh
+scripts/package.sh            # build/Tally.app
+```
+
+On first launch the packaged app creates its database and a random 256-bit
+key. It opens a single task-list window and registers the capture hotkey.
+
+### Development runs and the dev vault
+
+A development run never touches the real vault. Point it at a throwaway one:
+
+```sh
+TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=500 swift run --package-path apps/macos/App Tally
+```
+
+- `TALLY_DEV_VAULT_DIR=<dir>` opens (and creates) a vault in `<dir>` with a
+  fixed development key, never the Keychain. The folder may not be
+  `~/Library/Application Support/Tally`. The appearance preference lives in the
+  same folder.
+- `TALLY_DEV_SEED=N` seeds an empty dev vault with N synthetic tasks.
+- **The DEBUG guard:** a debug build (`swift build`, `swift run`) refuses to
+  start without `TALLY_DEV_VAULT_DIR` and shows a startup error instead; the
+  code path that opens the real vault is not compiled into debug builds.
+- A **release** build (`swift build -c release`, `scripts/package.sh`) opens
+  the real vault unless `TALLY_DEV_VAULT_DIR` is set, so set it whenever you
+  try a release binary on throwaway data:
+
+  ```sh
+  TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_HOTKEY=none "build/Tally Dev.app/Contents/MacOS/Tally"
+  ```
+
+- `TALLY_DEV_HOTKEY=<spec|none>` picks a dev run's capture hotkey (default
+  ⌃⌥⌘Space; `none` registers nothing). A dev run refuses ⌥Space so it never
+  takes the real app's shortcut.
+- `TALLY_DEV_SCREEN=<mode>` opens on a screen (`list`, `day`, `calendar`,
+  `focus`, `overview`, `waiting`, `triage`); `TALLY_DEV_QUIT_AFTER=<seconds>`
+  quits on a timer for scripted runs.
+
+Each screen also runs alone on a mock backend, with no Rust at all:
+
+```sh
+TALLY_GALLERY=list swift run --package-path apps/macos/TallyUI TallyGallery
+```
+
+### The MCP server
+
+The MCP server is a separate Rust binary in the same workspace:
 
 ```sh
 cargo build --locked --release -p tally-mcp
@@ -69,18 +111,30 @@ Without a client on the other end of stdin, `tally-mcp` waits silently. See
 [Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp) for the
 client configuration.
 
-Without Xcode's Metal Toolchain, use the fallback feature. It compiles shaders
-at launch and is for development only, not startup acceptance:
+## Architecture
 
-```sh
-cargo run --locked -p tally-app --release --features runtime-shaders
+```text
+apps/macos/App        the app: SwiftUI entry, one adapter per screen over the bridge
+apps/macos/TallyUI    every SwiftUI screen, with a protocol backend and a mock each
+crates/tally-ffi      the UniFFI bridge: snapshots out, intents in (libtally_ffi.a)
+crates/tally-shell    app orchestration: startup, vault lock and Keychain key,
+                      capture, undo/redo, wakes, rollover, backups, per-screen logic
+crates/tally-viewmodel  per-screen view models and the pt-BR catalog
+crates/tally-core     domain: tasks, planning, delegation, the controller
+crates/tally-store    the SQLCipher store, migrations, the undo journal
+crates/tally-platform macOS pieces Rust needs: Keychain, vault paths, date formats
+crates/tally-mcp      the stand-alone MCP server
 ```
 
-A debug build works too, but use the release binary for
-[startup acceptance](docs/qa/v1-checklist.md#2-v0-startup-and-latency-gates).
-
-On first launch Tally creates its database and a random 256-bit key. It opens a
-single task-list window and registers the capture hotkey.
+Logic stays in Rust: Swift renders snapshots and forwards intents. Each TallyUI
+screen defines a `<Screen>Backend` protocol mirroring its Rust view model; the
+app implements it over the bridge, and a mock implements it for the gallery and
+`swift test`. AppKit appears only where SwiftUI cannot meet a behaviour or a
+performance need, each marked with an `// AppKit:` comment: the large task list
+(`NSTableView`), the capture panel (a non-activating `NSPanel`), the global
+hotkey (Carbon `RegisterEventHotKey`), and key monitoring around input methods.
+User-visible Swift strings go through `L("…")`, `LF("…", …)` and `LN(n, "…",
+"…")`, backed by the Rust pt-BR catalog, so translations have one source.
 
 ## Language
 
@@ -118,15 +172,26 @@ macOS versions use the static fallback icon compiled alongside it.
 ### Install as a Mac app
 
 ```sh
-scripts/package.sh --install          # Tally.app in /Applications
-scripts/package.sh --dev --install    # Tally Dev.app, graphite + amber icon
+scripts/package.sh                    # build/Tally.app
+scripts/package.sh --dev              # build/Tally Dev.app, graphite + amber icon
+scripts/package.sh --install          # also copy Tally.app into /Applications
+scripts/package.sh --dev --install    # Tally Dev.app into /Applications
 ```
 
-The script builds the release binary (precompiled Metal shaders), writes the
-bundle and `Info.plist`, installs the matching `.icns`, and ad-hoc signs it.
-The two bundles share the same vault and lock, so run one at a time. A new build
-changes the ad-hoc signature, so macOS may ask once for keychain access to the
-vault key.
+The script runs `scripts/build-ffi.sh` (release), builds the Swift app in
+release, writes the bundle and its `Info.plist` (bundle id `dev.tally`, or
+`dev.tally.dev` for the dev variant), copies the fonts (loaded through
+`ATSApplicationFontsPath`) and the SwiftPM resource bundles, compiles the
+layered icon with `actool`, and ad-hoc signs everything. When `/Applications`
+is not writable, `--install` uses `~/Applications`.
+
+The two bundles share the same vault and lock, so run one at a time. Both read
+the vault key from the same Keychain item (service `dev.tally`, account
+`db-key`), so a vault created by an earlier Tally build keeps opening. A new
+build changes the ad-hoc signature, so macOS may ask once for keychain access to
+the vault key. A packaged release build opens the real vault unless
+`TALLY_DEV_VAULT_DIR` is set (see
+[Development runs and the dev vault](#development-runs-and-the-dev-vault)).
 
 ### Folders, icons, and shortcuts
 
@@ -350,8 +415,7 @@ model provider.
 cargo build --release -p tally-mcp
 ```
 
-The binary is `target/release/tally-mcp`. It does not link GPUI, so the Metal
-toolchain is not needed. Point a stdio MCP client at its absolute path:
+The binary is `target/release/tally-mcp`. Point a stdio MCP client at its absolute path:
 
 ```json
 {
@@ -639,10 +703,11 @@ exit from the list.
 
 If the hotkey cannot be registered — usually because another app already owns
 `⌥Space` — Tally prints
-`tally: global hotkey alt+space is unavailable: …` to stderr and the list stays
-fully usable, including local **Capture…**. Free the shortcut in the other app
-and relaunch to restore the global hotkey; v2a has no hotkey-remapping UI.
-The Carbon hotkey does not require Accessibility permission.
+`tally: capture hotkey unavailable (…); ⇧⌘N still opens capture` to stderr and
+the list stays fully usable, including local **Capture…**. Free the shortcut in
+the other app and relaunch to restore the global hotkey; there is no
+hotkey-remapping UI. The Carbon hotkey does not require Accessibility
+permission.
 
 #### Drag to file
 
@@ -670,7 +735,7 @@ closes the modal without saving, as do **Cancel** and **Esc**.
 | Field | Behavior |
 | --- | --- |
 | Title | Opens focused with everything selected. Up to 500 graphemes. |
-| Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. There is no mouse drag-selection. |
+| Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. |
 | Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Dates display in the macOS regional format. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
 | Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
@@ -1086,11 +1151,10 @@ the row cache on refresh, not scanned from the controller every frame.
 
 ## Known limitations
 
-- **The revised <200 ms launch-to-interactive target is not yet externally
-  measured.** A warm in-process proxy is 134–136 ms to first render, within the
-  target but not acceptance evidence. See
-  [startup cost](#startup-cost-and-acceptance); the external checklist
-  procedure remains the release acceptance method.
+- **The <200 ms launch-to-interactive target is not met by the SwiftUI app.**
+  The SwiftUI spike measured about 370 ms (p50) on this Mac, where even a bare
+  AppKit window takes about 256 ms; the SwiftUI app has not been measured
+  externally. See [startup cost](#startup-cost-and-acceptance).
 - **Backup is local and manual.** Each **Back Up Vault** writes one timestamped
   file under Application Support; there is no schedule, retention policy,
   rotation, or in-app restore, and the backup never includes the Keychain key.
@@ -1129,8 +1193,6 @@ the row cache on refresh, not scanned from the controller every frame.
   triage, not from capture.
 - **Focus restore is best-effort.** Tally asks the previous app to activate
   after closing the overlay; a slow or unresponsive app may take a moment.
-- **Text editing.** Capture, search, management names, and task details share
-  keyboard selection and clipboard shortcuts. Click-to-position remains limited.
 - **Snooze has one target:** tomorrow at 09:00 local. There is no snooze menu
   or custom wake time in v2c.
 - **The MCP surface is metadata-first.** Writes require Tally to be closed;
@@ -1140,25 +1202,19 @@ the row cache on refresh, not scanned from the controller every frame.
 
 ## Startup cost and acceptance
 
-The release build compiles GPUI's Metal shaders at build time and embeds the
-resulting library; that is the release default. On this Mac (Mac14,2, macOS
-27.2.1), five matched warm pairs measured no warm startup difference between
-precompiled shaders and `--features runtime-shaders`: medians of 134 ms
-precompiled versus 136 ms runtime, with a median paired difference of −4 ms.
-Precompiled shaders removed a one-time ~350–510 ms Metal shader-cache fill on
-the first launch of each new binary; later launches of that binary did not
-repeat it.
+The launch-to-interactive release target is **<200 ms** (revised from 100 ms on
+2026-11-30). The SwiftUI app does not meet it. The SwiftUI spike
+([results](docs/superpowers/handover/2026-12-04-swiftui-spike-results.md))
+measured launch-to-interactive at about 370 ms (p50) with 200 to 5,000 tasks and
+about 640 ms with 50,000 on this Mac (Mac14,2), where a bare AppKit window
+already takes about 256 ms by the same method. The previous Rust-drawn interface
+reached its first task-list render 134–136 ms after `main` (an in-process
+proxy, not launch-to-interactive). Native controls were chosen over that gap
+on 2026-12-04.
 
-The launch-to-interactive release target is **<200 ms**, revised from 100 ms on
-2026-11-30. Measurement showed GPUI 0.2.2/AppKit initialization alone takes
-~55 ms before Tally's callback: 37 ms querying the keyboard layout and 18 ms in
-AppKit `sharedApplication`. A warm in-process proxy reaches entry into the
-first task-list render at 134–136 ms. That proxy is within 200 ms, but it
-excludes pre-main launch, presentation, and input, so it is not
-launch-to-interactive evidence. The [external launch
+The SwiftUI app itself has not been measured externally. The [external launch
 procedure](docs/qa/v0-checklist.md#1-launch-to-interactive-release-acceptance)
-remains the release acceptance method and has not been run for this build; the
-v2a checklist carries the same gate forward.
+remains the release acceptance method and has not been run for this build.
 
 ## Tests, lints, and benchmarks
 
@@ -1168,12 +1224,22 @@ The single verification entry point is:
 ./scripts/check.sh
 ```
 
-It runs, in order: `cargo fmt --all --check`,
-`cargo clippy --locked --workspace --all-targets -- -D warnings`,
-`cargo nextest run --locked --workspace --no-tests=fail`, and
-`cargo deny --locked check`. It must exit 0 before a release. The workspace
-includes `tally-mcp`; its transport, tool, report, audit, and snapshot tests run
-in the same gate.
+It runs, in order, and stops at the first failure:
+
+1. Rust: `cargo fmt --all --check`,
+   `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+   `cargo nextest run --locked --workspace --no-tests=fail`, and
+   `cargo deny --locked check`. The workspace includes `tally-mcp`; its
+   transport, tool, report, audit, and snapshot tests run in the same gate.
+2. The bridge: `scripts/build-ffi.sh` (the release static library and its
+   Swift bindings).
+3. Swift: `swift build` and `swift test` in `apps/macos/TallyUI` (key routing,
+   snapshot handling, screen models on their mocks), then `swift build` in
+   `apps/macos/App`.
+
+It must exit 0 before a release. The i18n catalog test in `tally-viewmodel`
+scans the Swift sources too: every `L`, `LF` and `LN` literal needs a pt-BR
+entry, and every entry must still be used.
 
 The index benchmark is deliberately **not** part of `check.sh` (it is a
 measurement, not a correctness gate). Run it on the machine whose cold start
@@ -1191,36 +1257,22 @@ is separate; its detailed procedure is in the v0 checklist.
 
 ### Startup phase diagnostic
 
-Set `TALLY_TRACE=1` to print one diagnostic line to stderr after startup
-setup and first task-list render entry have both been observed:
-
-```sh
-TALLY_TRACE=1 ./target/release/tally-app
-```
+Every launch writes the vault-opening phases to stderr:
 
 ```text
-tally startup phases: vault=Nms key=Nms open=Nms index=Nms template=Nms view_model=Nms gpui_init=Nms gpui_ready=Nms list_window=Nms capture_setup=Nms render_entry=Nms
+tally: startup: vault Nms · key Nms · open Nms · index Nms · template Nms · view model Nms
 ```
 
-`index` includes task loading/decoding and controller/index construction.
-`gpui_init` times `Application::new`; `gpui_ready` times `run` to its callback.
-`list_window` covers list window/options setup and may include render entry.
-`vault` covers vault path preparation and locking; `key` includes validation
-of the database path and Keychain work. `capture_setup` covers menu/hotkey
-registration and scheduling, not hidden overlay creation. The initial hidden
-panel is prewarmed after a list frame opportunity; its separate `tally capture
-prewarm` line times window setup. A capture request that arrives first can pay
-window creation on demand and must be included in early-open measurements.
-`render_entry` is elapsed from inside `main` to entry
-into the first list render. It excludes pre-main work and does not establish
-that any pixels are visible or that input responds. Fields can overlap that
-milestone; do not sum them or treat `render_entry` as an acceptance
-measurement.
-No phase trace is printed without `TALLY_TRACE=1`.
+`vault` covers vault path preparation and locking; `key` the Keychain read (or
+the dev key); `open` SQLCipher, key verification, and migrations; `index` task
+loading/decoding and controller/index construction; `template` materialising
+today's template blocks; `view model` building the first view models. These are
+in-process phases from inside `main`; they exclude pre-main work, window
+presentation, and input, so do not treat them as an acceptance measurement.
+`TALLY_TRACE=1` adds a line confirming the bundled fonts resolved.
 
-The app loads the key, store, and index synchronously. It uses GPUI's event
-loop and executor, including an async hotkey listener; the app does not
-start a separate async runtime. This is not an async-free startup.
+The app loads the key, store, and index synchronously on the main thread
+before the first window; it runs no async runtime.
 
 The manual acceptance pass for a release starts with
 [`docs/qa/v5-checklist.md`](docs/qa/v5-checklist.md) for encrypted backups,
@@ -1263,11 +1315,14 @@ Deliberately **not** in Tally:
 - An app-hosted Unix socket for writes while Tally is running, and in-app
   diagnostics screens.
 
-**Release status.** The automated gate is `./scripts/check.sh` (format, clippy,
-nextest, deny); it must exit 0 before a release. The last recorded local run was
-on 2026-12-01: exit 0, **846 tests passed, 0 skipped**, and it has not been
-independently reproduced. The **v5 manual QA checklist
-has not been run for this build**. The v5 checklist is the current acceptance
+**Release status.** The automated gate is `./scripts/check.sh` (Rust format,
+clippy, nextest, deny; the bridge; Swift build and test); it must exit 0 before
+a release. The last recorded local run was on 2026-12-05, after the SwiftUI
+rewrite: exit 0, **1,063 Rust tests passed (2 skipped) and 273 Swift tests
+passed (1 skipped)**, and it has not been independently reproduced. The **v5
+manual QA checklist has not been run for this build**; the per-screen parity
+checklists in `docs/superpowers/parity/` record what was verified against the
+SwiftUI app. The v5 checklist is the current acceptance
 pass; the v0–v4 checklists remain the records for their slices, and the external
 <200 ms launch acceptance remains unrun (see
 [Startup cost and acceptance](#startup-cost-and-acceptance)). See the
