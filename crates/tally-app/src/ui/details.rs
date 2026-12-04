@@ -667,8 +667,8 @@ pub(crate) fn details_modal<S: TaskSink>(
         "tabler:calendar",
         div()
             .flex()
-            .when(!compact_layout, |this| this.flex_row())
-            .when(compact_layout, |this| this.flex_col())
+            .when(!compact_layout, gpui::Styled::flex_row)
+            .when(compact_layout, gpui::Styled::flex_col)
             .gap(px(8.0))
             .child(date_control(
                 theme,
@@ -766,12 +766,12 @@ pub(crate) fn details_modal<S: TaskSink>(
     let columns = div()
         .flex()
         .gap(px(14.0))
-        .when(wide_layout, |this| this.flex_row())
-        .when(!wide_layout, |this| this.flex_col())
+        .when(wide_layout, gpui::Styled::flex_row)
+        .when(!wide_layout, gpui::Styled::flex_col)
         .child(
             div()
                 .min_w_0()
-                .when(wide_layout, |this| this.flex_1())
+                .when(wide_layout, gpui::Styled::flex_1)
                 .child(task_group),
         )
         .child(
@@ -781,7 +781,7 @@ pub(crate) fn details_modal<S: TaskSink>(
                 .gap(px(12.0))
                 .min_w_0()
                 .when(wide_layout, |this| this.w(px(300.0)).flex_shrink_0())
-                .when(!wide_layout, |this| this.w_full())
+                .when(!wide_layout, gpui::Styled::w_full)
                 .child(dates_group)
                 .child(organization_group)
                 .child(assignment_group),
@@ -938,7 +938,7 @@ fn modal_scrollbar(
         .child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
+                move |bounds, (), window, _| {
                     if let Some((thumb_top, thumb_height, _)) =
                         scrollbar_thumb(&scroll_for_paint, bounds)
                     {

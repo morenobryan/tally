@@ -2726,7 +2726,7 @@ mod tests {
         visual.simulate_input("hello");
         cx.update(|cx| {
             view.update(cx, |view, _, _| {
-                assert_eq!(view.composer_state().text, "hello")
+                assert_eq!(view.composer_state().text, "hello");
             })
             .unwrap();
         });

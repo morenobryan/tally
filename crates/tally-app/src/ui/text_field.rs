@@ -520,6 +520,10 @@ impl<E: TextFieldHost> Element for TextField<E> {
         (line, window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "paint is one sequential pass: background, selection, text, caret"
+    )]
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
