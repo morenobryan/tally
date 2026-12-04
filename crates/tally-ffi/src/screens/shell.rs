@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use tally_shell::{AppMode, Shell, ThemeMode};
 
-use crate::common::{BridgeSidebarItem, bridge_sidebar, filter_sidebar_id, iso_date};
+use tally_viewmodel::view_model::SidebarKind;
+
+use crate::common::{
+    BridgeSidebarItem, bridge_sidebar, filter_sidebar_id, iso_date, parse_sidebar_id,
+};
 use crate::error::BridgeError;
 use crate::session::{STOPPED, SessionState, TallySession};
 
@@ -78,6 +82,10 @@ pub struct ShellSnapshot {
     pub active_sidebar_id: Option<String>,
     /// Whether the vault has been closed for quit; every command now refuses.
     pub closed: bool,
+    /// Whether the management panel is open in shared state, so the window
+    /// hosts its overlay (it can be opened from the list's project menu and
+    /// is closed by every `show_*` but the list's).
+    pub management_open: bool,
 }
 
 /// What one wake tick did.
@@ -103,6 +111,7 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
         sidebar: bridge_sidebar(&shell.view_model.sidebar),
         active_sidebar_id: Some(filter_sidebar_id(shell.view_model.view_filter)),
         closed: shell.controller.is_none(),
+        management_open: shell.management.is_open(),
     }
 }
 
@@ -119,6 +128,7 @@ fn stopped_snapshot() -> ShellSnapshot {
         sidebar: Vec::new(),
         active_sidebar_id: None,
         closed: true,
+        management_open: false,
     }
 }
 
@@ -205,6 +215,53 @@ impl TallySession {
         .unwrap_or_else(stopped_snapshot)
     }
 
+    /// Commits every animating completion now. The window calls it before a
+    /// mode switch, so a completion started in the list is never lost with
+    /// the list's animation timer (undo, redo and quit flush in Rust).
+    pub fn shell_flush_completions(&self) {
+        let _ = self.run(|state| state.shell.flush_completions());
+    }
+
+    /// A sidebar row was clicked (`select_sidebar`): returns to the list,
+    /// then a folder toggles and a filter row applies its filter. The list's
+    /// own screen uses `list_choose_sidebar`; this is the shell's path for
+    /// when the list screen is not built.
+    pub fn shell_choose_sidebar(&self, id: String) -> ShellSnapshot {
+        self.run(move |state| {
+            state.screens.list.choose_sidebar(&mut state.shell, &id);
+            shell_snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// Collapses or expands one folder (by ULID) without changing screens.
+    pub fn shell_toggle_folder(&self, id: String) -> ShellSnapshot {
+        self.run(move |state| {
+            if let Some(SidebarKind::Folder(folder)) = parse_sidebar_id(&format!("folder:{id}")) {
+                state.shell.view_model.toggle_folder(folder);
+                state.shell.refresh_rows();
+            }
+            shell_snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// The remembered sidebar width in points (`parse_sidebar_width`).
+    pub fn shell_sidebar_width(&self) -> f64 {
+        self.run(|state| f64::from(state.shell.sidebar_width()))
+            .unwrap_or_else(|| f64::from(tally_shell::screens::app::SIDEBAR_WIDTH))
+    }
+
+    /// Remembers the sidebar width after a resize.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a width in points; the value is clamped to 150..=440"
+    )]
+    pub fn shell_save_sidebar_width(&self, width: f64) {
+        let width = width as f32;
+        let _ = self.run(move |state| state.shell.save_sidebar_width(width));
+    }
+
     /// Drops the app notice (undo/redo feedback) before another message.
     pub fn shell_clear_notice(&self) {
         let _ = self.run(|state| state.shell.clear_notice());
@@ -279,3 +336,7 @@ impl TallySession {
             .map_err(BridgeError::refused)
     }
 }
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;

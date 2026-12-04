@@ -15,23 +15,35 @@ Legend: `[x]` observed working (gallery screenshot, the in-process menu and
 key probe, or `swift test`), `[~]` built but not observed (reason given),
 `[ ]` not done (reason given).
 
+**Wave 3 (App integration):** re-checked in the real app
+(`apps/macos/App`, `.build/debug/Tally`) on a seeded dev vault
+(`TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=300`), driven in process
+by `TALLY_DEV_DRIVE` (DEBUG only, `Core/DevDriver.swift`: menu items, key
+events delivered to the app's own key window, screenshots of its window).
+Items so marked say "verified on Rust backend". Screens other than the shell
+were still the other agents' stubs during this pass.
+
 Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 `Sources/TallyUI/Shared/Icons/`; tests `Tests/TallyUITests/Shell*.swift`.
 
 ## Window
 
-- [~] Opens 1040×720 centred, minimum 760×560 (`open_list`). The sizes are
-      `ShellWindowMetrics` and the chrome sets `contentMinSize`; the scene
-      (`.defaultSize`) belongs to the wave 2 app. The gallery opens at 1040×720.
+- [x] Opens 1040×720 centred, minimum 760×560 (`open_list`): the scene uses
+      `ShellWindowMetrics.defaultSize` and the chrome `contentMinSize`.
+      Verified on Rust backend: window 1040×720 (CGWindowList) on a first run;
+      later runs restore the frame SwiftUI saved.
 - [x] Title "Tally"; title bar transparent; content paints to the top edge.
 - [x] Traffic lights float over the sidebar at (16, 14) (screenshots).
 - [~] A 36 pt transparent strip across the whole top edge drags the window
       (`drag_strip`), above every screen including Triage; double-click
       follows the system title-bar preference. Not exercised: it needs real
       mouse drags on the user's machine.
-- [ ] Reopening (dock click) shows the existing window. Belongs to the wave 2
-      app entry (`applicationShouldHandleReopen` or a `Window` scene, which
-      already reuses its one window).
+- [x] Reopening (dock click) shows the existing window, or reopens it after
+      it was closed; closing the window does not quit (GPUI's
+      `show_list_menu_action_reopens_a_closed_list`). Show List also brings it
+      back. Verified on Rust backend: closed the window, called the delegate's
+      `applicationShouldHandleReopen`, the window came back key and ⌘3 worked.
+      A real dock click was not performed.
 
 ## Layout per mode
 
@@ -53,7 +65,11 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
       in-process mouse events, so the gesture itself is unobserved.
 - [x] The width persists through the backend (`loadSidebarWidth` /
       `saveSidebarWidth`); invalid stored values fall back to 208,
-      out-of-range ones clamp to [150, 440] (tests).
+      out-of-range ones clamp to [150, 440] (tests). Verified on Rust backend:
+      `parse_sidebar_width` and the `sidebar-width` file moved to
+      `tally-shell/src/screens/app.rs` (beside `appearance`, so the real app
+      reads the GPUI file and a dev run its dev folder); bridge tests
+      `shell_sidebar_width` / `shell_save_sidebar_width`.
 
 ## Sidebar
 
@@ -63,6 +79,7 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 - [x] Day row first: calendar icon, "Day", hint "⌘2"; active when the Day
       screen shows; click shows Day.
 - [x] Fixed rows in order with icons: Inbox, Today, Waiting, All, with counts.
+      Verified on Rust backend (screenshots: 23 / 8 / 12 / 300, "1 due").
 - [x] Waiting shows "{} due" in danger 10 pt when `due > 0`.
 - [x] Counts always show, including 0.
 - [x] Hairline after the fixed rows, only when more rows follow.
@@ -77,9 +94,14 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
       Waiting row (tests and banner screenshot).
 - [x] Clicking a filter row switches to List from any screen and applies the
       filter; choosing the current filter changes nothing (mock, tests).
+      Verified on Rust backend: from Triage, Today → list, 8 rows; Waiting →
+      12 rows (through the list model's `chooseFilter` once the List
+      integration registers it, else `shell_choose_sidebar`).
 - [x] Actions row "+ Project", "+ Folder", "People" raise
       `openManagement(.projects / .folders / .people)` (tests). The panel is
-      the Management agent's.
+      the Management agent's. Verified on Rust backend: the root hosts
+      `ManagementIntegration.makeOverlay`; undo stands aside while it is open;
+      ⌘2 closes it (the panel itself was still a stub).
 - [~] Right-click on a project opens the project menu: `ShellView(projectMenu:)`
       attaches a native context menu built by the caller. The real content
       (Rename…, Change icon…, Colour, Add section…) is the Management / List
@@ -96,6 +118,9 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 - [x] Dropping on a project files the task; on Inbox removes its project and
       posts "Removed from {}; still open under All"; dropping where it already
       is does nothing (mock and tests; the real rule is Rust's `drop_command`).
+      [~] On the Rust backend the sidebar forwards to the list model's `drop`
+      (`TaskListScreenModel.drop`, as `taskDropDestination` does); not
+      observed, the list screen was not wired yet.
 - [x] Only Project and Inbox accept drops (`SidebarKind.dropTarget`, tests).
 - Contract for the List agent: rows are `.draggable(TaskDragItem(taskID:))`
   and call `ShellModel.beginTaskDrag()` when a drag starts (read
@@ -106,6 +131,15 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 
 - [x] Tally menu: About and Quit come from the system app menu (the bundle
       name gives "About Tally" / "Quit Tally" in the real app).
+- [x] Verified on Rust backend: a capture, then ⌘Z → "undid: capture task"
+      and the row gone; Edit → Redo → "redid: capture task". Fixed on the way:
+      SwiftUI applies Commands changes to NSMenu only when a menu opens, so
+      ⌘Z kept its launch-time disabled state; `MenuRefresher` (ShellModel.swift)
+      refreshes the menus before each command-key press. Synthetic ⇧⌘ key
+      events still do not match (the probe artefact below); menu clicks do.
+      Undo is also disabled while an overlay is open, the list edits text, a
+      screen reported an editor, Rust has one open, or the Focus picker
+      filters (`focusPickerFiltering`).
 - [x] Undo (⌘Z) and Redo (⇧⌘Z) in the Edit menu forward to the backend;
       disabled when the journal side is empty; repeats ignored (backend
       contract, tests). ⌘Z observed in the probe; Redo observed through its
@@ -113,12 +147,23 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
       Inside a text field they go to the field (`undo:` / `redo:`): not
       exercised, no text field in the gallery.
 - [x] Show List ⌘1, Show Day ⌘2, Show Calendar ⌘3, Show Focus ⌘4, Show
-      Overview ⌘5, Show Waiting ⌘6 (probe).
+      Overview ⌘5, Show Waiting ⌘6 (probe). Verified on Rust backend (keys and
+      menu items). Fixed: the items were disabled in the real app
+      (`.disabled(target == nil)` never re-evaluated); the target is now
+      resolved when the command runs. Mode switches flush animating
+      completions (`shell_flush_completions`) and close the delegate picker
+      and any overlay.
 - [x] Show Triage (no shortcut). New: GPUI reached Triage only by Tab.
 - [x] Capture… ⇧⌘N raises `capture()` (probe).
 - [x] Back Up Vault ⇧⌘B; posts "backed up to {}" (probe) or "could not back
-      up: {}" (tests); repeats ignored (tests).
+      up: {}" (tests); repeats ignored (tests). Verified on Rust backend: two
+      backups written to `<dev dir>/Backups`, notice shown as the Calendar
+      banner (screenshot).
 - [x] Keyboard Shortcuts ⌘/ toggles the sheet (probe).
+- [x] Verified on Rust backend: Light / Dark / Follow System switch the
+      window (`windowAppearance` aqua / darkAqua / nil) and are saved through
+      `shell_set_theme_mode`. Fixed: the traffic lights jumped back to the
+      corner after a scheme change; the chrome re-places them.
 - [x] Appearance submenu Follow System / Light / Dark, with a checkmark on
       the current choice (new); applies at once through the window
       appearance (probe screenshot after choosing Dark); remembering it is
@@ -133,6 +178,9 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 - [x] "?" opens the reference in List mode; "?" or esc closes it; other keys
       are swallowed while it is open (probe).
 - [x] Tab toggles List ⇄ Triage; key repeats ignored (`phases: .down`) (probe).
+      Verified on Rust backend (Tab in, Tab out; Show Triage menu).
+- [x] Verified on Rust backend: esc after a backup cleared the notice; ⌘/
+      kept it.
 - [~] A plain key press dismisses the app notice (`clearNotice()` on every
       unmodified key that reaches the shell; screens that consume a key must
       call it themselves, as GPUI's root handler saw every key first).
@@ -150,9 +198,12 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 
 ## Startup error (`run_startup_error`)
 
-- [~] 640×280 window titled "Tally — startup problem", only About and Quit in
-      the menu: `StartupErrorView.windowTitle`, `ShellWindowMetrics.startupErrorSize`;
-      the scene is the wave 2 app's (no ShellCommands on it).
+- [x] 640×280 window titled "Tally — startup problem", only the standard app
+      menu (no ShellCommands). Verified on Rust backend with a corrupt
+      `tally.db`: 640×280, "The database key does not unlock the task
+      database." and its recovery (screenshot). The title bar is hidden like
+      the main window's (one scene style), so the title shows only in the
+      Window menu.
 - [x] "Tally could not start" (serif 28 semibold), the message (18), the
       recovery (14, muted), 32 padding, 16 gaps, follows the system
       appearance (screenshot). Text is selectable (new).

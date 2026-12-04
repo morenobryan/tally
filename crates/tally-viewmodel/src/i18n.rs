@@ -522,6 +522,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Show Focus", "Mostrar Foco"),
     ("Show List", "Mostrar lista"),
     ("Show Overview", "Mostrar visão geral"),
+    ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
     ("Swap into {}", "Trocar com {}"),
@@ -1337,6 +1338,13 @@ mod tests {
             ],
             ["0 aberta", "1 aberta", "2 abertas"]
         );
+    }
+
+    #[test]
+    fn swift_menu_keys_are_translated() {
+        // Used only by the SwiftUI menu (TallyUI ShellCommands) until the
+        // catalog test scans Swift sources.
+        assert_eq!(t_in(Lang::PtBr, "Show Triage"), "Mostrar triagem");
     }
 
     #[test]

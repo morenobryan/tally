@@ -1,5 +1,6 @@
 //! One module per screen; each owner adds `impl Shell` blocks in its own file.
 
+pub mod app;
 pub mod calendar;
 pub mod day;
 pub mod details;

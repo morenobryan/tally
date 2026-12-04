@@ -1,0 +1,55 @@
+// TallyUI's ShellBackend over TallyCore (the window shell: sidebar, menus,
+// mode switching, undo/redo, backup, appearance, sidebar width).
+
+import Foundation
+import TallyFFI
+import TallyUI
+
+@MainActor
+final class ShellAdapter: ShellBackend {
+    let core: TallyCore
+    /// The global capture controller, for ⇧⌘N.
+    var captureController: CaptureController?
+
+    init(core: TallyCore) {
+        self.core = core
+    }
+
+    /// Built from the core's observable state, so the shell redraws (and the
+    /// menus re-validate) when any of it changes.
+    var snapshot: TallyUI.ShellSnapshot {
+        let shell = core.shell
+        let blocked = core.undoBlocked
+        return TallyUI.ShellSnapshot(
+            sidebar: shell.sidebar.map { item in
+                SidebarItem(kind: SidebarKind(item.kind), label: item.label, count: item.count, due: item.due,
+                            icon: item.icon, depth: item.depth, collapsed: item.collapsed, color: item.color)
+            },
+            viewFilter: ViewFilter(sidebarID: shell.activeSidebarId),
+            mode: AppMode(shell.mode),
+            // Waiting paints its own refusal; the banner shows the app notice only.
+            notice: shell.notice,
+            canUndo: shell.canUndo && !blocked,
+            canRedo: shell.canRedo && !blocked,
+            themeMode: ThemeMode.parse(shell.themeMode)
+        )
+    }
+
+    func chooseSidebar(_ kind: SidebarKind) { core.chooseSidebar(kind) }
+    func toggleFolder(_ id: String) { core.toggleFolder(id) }
+    func showMode(_ mode: AppMode) {
+        core.show(mode)
+        AppLaunch.showMainWindow()
+    }
+    func toggleTriage() { core.toggleTriage() }
+    func undo(isRepeat: Bool) { core.undo(isRepeat: isRepeat) }
+    func redo(isRepeat: Bool) { core.redo(isRepeat: isRepeat) }
+    func backUp(isRepeat: Bool) { core.backUpVault(isRepeat: isRepeat) }
+    func setAppearance(_ mode: ThemeMode) { core.setAppearance(mode) }
+    func openManagement(_ tab: ManagementTab) { core.openManagement(tab) }
+    func dropTask(_ taskID: String, on target: DropTarget) { core.dropTask(taskID, on: target) }
+    func capture() { captureController?.requestLocal() }
+    func clearNotice() { core.clearNotice() }
+    func loadSidebarWidth() -> Double { core.sidebarWidth }
+    func saveSidebarWidth(_ width: Double) { core.saveSidebarWidth(width) }
+}

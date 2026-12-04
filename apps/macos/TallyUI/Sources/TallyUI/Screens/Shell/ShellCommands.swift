@@ -1,8 +1,12 @@
 // The menu bar (app.rs `install_menu`), as SwiftUI commands. The app adds
 // `.commands { ShellCommands() }` to its main scene; the commands act on the
 // key window's ShellView through the `tallyShell` focused value, falling back
-// to the last shell shown (ShellRegistry); with no shell at all (the startup
-// error window) they are disabled.
+// to the last shell shown (ShellRegistry), resolved when the command runs.
+//
+// Refresh: SwiftUI applies a changed Commands body to the NSMenu lazily, when
+// the menu next opens; key equivalents in between used the stale enabled
+// state (⌘Z stayed disabled after the first undoable change). ShellRegistry
+// refreshes the menus before each command-key press (`MenuRefresher`).
 //
 // Placement: Undo and Redo replace the Edit menu's pair so text fields keep
 // native undo; everything else sits in the Tally menu in GPUI's order.
@@ -13,11 +17,13 @@ import SwiftUI
 public struct ShellCommands: Commands {
     @FocusedValue(\.tallyShell) private var shell: ShellModel?
     @ObservedObject private var registry = ShellRegistry.shared
+    /// The Focus picker is filtering: its text owns ⌘Z (Calendar/Focus agent).
+    @FocusedValue(\.focusPickerFiltering) private var focusPickerFiltering: Bool?
 
     public init() {}
 
     /// The key window's shell, else the last one shown.
-    private var target: ShellModel? { shell ?? registry.active }
+    private var target: ShellModel? { shell ?? ShellRegistry.shared.active }
     /// The snapshot the menu's enabled and checked states follow.
     private var state: ShellSnapshot? { registry.snapshot }
 
@@ -25,10 +31,10 @@ public struct ShellCommands: Commands {
         CommandGroup(replacing: .undoRedo) {
             Button(L("Undo")) { journal(undo: true) }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(!(state?.canUndo ?? false) && !Self.textFieldFocused)
+                .disabled(!(state?.canUndo ?? false) && !Self.textFieldFocused || focusPickerFiltering == true)
             Button(L("Redo")) { journal(undo: false) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!(state?.canRedo ?? false) && !Self.textFieldFocused)
+                .disabled(!(state?.canRedo ?? false) && !Self.textFieldFocused || focusPickerFiltering == true)
         }
         CommandGroup(after: .appInfo) {
             Divider()
@@ -41,13 +47,10 @@ public struct ShellCommands: Commands {
             screen(L("Show Triage"), .triage, key: nil)
             Button(L("Capture…")) { target?.backend.capture() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(target == nil)
             Button(L("Back Up Vault")) { target?.backend.backUp(isRepeat: Self.isRepeat) }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
-                .disabled(target == nil)
             Button(L("Keyboard Shortcuts")) { target?.toggleShortcuts() }
                 .keyboardShortcut("/", modifiers: .command)
-                .disabled(target == nil)
             Divider()
             Picker(L("Appearance"), selection: Binding(
                 get: { state?.themeMode ?? .system },
@@ -57,13 +60,12 @@ public struct ShellCommands: Commands {
                     Text(mode.label).tag(mode)
                 }
             }
-            .disabled(target == nil)
         }
     }
 
     @ViewBuilder
     private func screen(_ title: String, _ mode: AppMode, key: KeyEquivalent?) -> some View {
-        let button = Button(title) { target?.backend.showMode(mode) }.disabled(target == nil)
+        let button = Button(title) { target?.backend.showMode(mode) }
         if let key {
             button.keyboardShortcut(key, modifiers: .command)
         } else {
@@ -74,6 +76,12 @@ public struct ShellCommands: Commands {
     /// Undo / Redo: a focused text field undoes its own typing; otherwise the
     /// journal does, ignoring auto-repeat (`undo_action`, `undo_shortcut`).
     private func journal(undo: Bool) {
+        // The capture panel is key: an empty draft forwards to the journal
+        // (`undo_keys_available`); otherwise the field undoes its typing.
+        if let capture = registry.capture, capture.isKey, capture.undoKeysAvailable {
+            if undo { capture.undo(isRepeat: Self.isRepeat) } else { capture.redo(isRepeat: Self.isRepeat) }
+            return
+        }
         if Self.textFieldFocused {
             // AppKit: SwiftUI has no way to send Undo to the focused field's own
             // undo manager once the Edit menu's pair is replaced.

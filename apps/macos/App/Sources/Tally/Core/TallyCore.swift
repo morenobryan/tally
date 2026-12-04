@@ -1,5 +1,6 @@
 // The main-actor wrapper over the Rust session: the one place the app talks
-// to TallySession, publishing the shell snapshot for SwiftUI.
+// to TallySession for window-level state, and the router screens use to talk
+// to the window root.
 //
 // Rules from tally-shell (docs/superpowers/plans/2026-12-04-swiftui-rewrite-integration-notes.md):
 // - The shell never repaints: re-read snapshots after every mutating call.
@@ -10,11 +11,40 @@
 //
 // Bridge calls are synchronous (each a hop to the Rust worker thread and
 // back, well under a millisecond for shell calls).
+//
+// HOW SCREENS FIT IN (wave 3 integrations)
+//
+// - `makeScreen(core:)` is called ONCE per mode for the life of the app; the
+//   returned view is cached and reused across mode switches. Keep the
+//   screen's model in the view you return (or in your Integration), not in
+//   a fresh object per call.
+// - Refresh: observe `core.revision` (for example
+//   `.onChange(of: core.revision) { model.reload() }`). It moves after
+//   every change that can affect other screens: undo/redo, capture, a wake
+//   that changed data, backup, a mode switch, an overlay closing, and every
+//   `dataChanged()` a screen raises. Re-read your snapshot when it moves.
+// - After a mutation in your screen that other screens or the sidebar
+//   counts can see, call `core.dataChanged()`.
+// - Intents to the root: `openDetails(taskID:)`, `openManagement(_:)`,
+//   `closeOverlay()`, `show(_:)`, `toggleTriage()`, `clearNotice()`,
+//   `dataChanged()`. The list registers its screen model with
+//   `registerList(_:)`, which routes its `TaskListIntent`s to `handle(_:)`.
+// - Undo/redo gate: a screen with its own text editor that AppKit does not
+//   see as first responder calls `setTextEditor("<name>", active:)`.
 
 import AppKit
 import Observation
+import SwiftUI
 import TallyFFI
 import TallyUI
+
+/// What covers the whole window above the shell.
+enum AppOverlay: Equatable {
+    /// The details modal for one task.
+    case details(taskID: String)
+    /// The management panel, opened on a tab.
+    case management(ManagementTab)
+}
 
 @MainActor
 @Observable
@@ -24,9 +54,25 @@ final class TallyCore {
     let devVaultPath: String?
     /// Window-level state: mode, notices, undo availability, sidebar.
     private(set) var shell: TallyFFI.ShellSnapshot
-    /// Visible list rows (the temporary root shows the count).
-    private(set) var listRowCount = 0
+    /// Moves after every change other screens must re-read (see the header).
+    private(set) var revision: UInt64 = 0
+    /// The modal covering the window, if any.
+    private(set) var overlay: AppOverlay?
+    /// The list's project-menu request that opened the management panel
+    /// (rename, change icon, add section, archive), for the Management
+    /// integration to act on. Read it with `takeManagementRequest()`.
+    private(set) var managementRequest: TaskListIntent?
+    /// Text editors screens reported open (`setTextEditor`).
+    private(set) var textEditors: Set<String> = []
+    /// The list screen's model, once the List integration registered it.
+    private(set) var listModel: TaskListScreenModel?
+
+    /// The list's bridge adapter (List integration).
     @ObservationIgnored let list: ListAdapter
+    /// The overlay's view, built once when it opens.
+    @ObservationIgnored private(set) var overlayView: AnyView?
+    /// Each mode's screen, built once.
+    @ObservationIgnored private var screens: [AppMode: AnyView] = [:]
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closed = false
@@ -36,50 +82,224 @@ final class TallyCore {
         devVaultPath = opened.devVaultPath
         list = ListAdapter(session: opened.session)
         shell = opened.session.shellSnapshot()
-        refresh()
+        list.refresh()
     }
 
     /// The current screen, as TallyUI's AppMode.
     var mode: AppMode { AppMode(shell.mode) }
 
-    /// Advances on every `refresh()`: screens holding their own adapter
-    /// (Calendar, Focus, Overview, Day, …) observe it to re-read their
-    /// snapshot after a wake, undo, capture, navigation or another screen's
-    /// write.
-    private(set) var revision: UInt64 = 0
+    // MARK: - Screens
 
-    /// A screen wrote to the vault: refresh the sidebar, the list and every
-    /// screen observing `revision`.
-    func dataChanged() { refresh() }
+    /// The screen for `mode`, built on first use and then reused.
+    func screen(for mode: AppMode) -> AnyView {
+        if let built = screens[mode] { return built }
+        let built: AnyView = switch mode {
+        case .list: ListIntegration.makeScreen(core: self)
+        case .day: DayIntegration.makeScreen(core: self)
+        case .calendar: CalendarIntegration.makeScreen(core: self)
+        case .focus: FocusIntegration.makeScreen(core: self)
+        case .overview: OverviewIntegration.makeScreen(core: self)
+        case .waiting: WaitingIntegration.makeScreen(core: self)
+        case .triage: TriageIntegration.makeScreen(core: self)
+        }
+        screens[mode] = built
+        return built
+    }
 
-    /// Re-reads every snapshot the window shows.
-    func refresh() {
-        shell = session.shellSnapshot()
+    // MARK: - Refresh
+
+    /// Re-reads the window-level snapshot only.
+    func refreshShell() {
+        let next = session.shellSnapshot()
+        let managementClosed = shell.managementOpen && !next.managementOpen
+        if next != shell { shell = next }
+        // Rust closes the panel on every `show_*` but the list's.
+        if managementClosed, case .management = overlay { dropOverlay() }
+    }
+
+    /// Something changed that other screens or the sidebar counts can see:
+    /// re-read the shell and tell every screen to re-read its snapshot.
+    func dataChanged() {
+        refreshShell()
         list.refresh()
-        listRowCount = list.rows.count
         revision &+= 1
     }
 
-    /// Switches screens with the shell's notice rule (⌘1–⌘6, View menu).
-    func show(_ mode: AppMode) {
-        shell = session.shellShow(mode: BridgeAppMode(mode))
-        refresh()
+    /// Kept for callers from wave 2: same as `dataChanged()`.
+    func refresh() { dataChanged() }
+
+    // MARK: - Intents from screens
+
+    /// The list registers its screen model so the sidebar can choose filters
+    /// and accept drops through it, and so undo knows when the list is
+    /// editing text. Its intents are routed to `handle(_:)`; set `onIntent`
+    /// after this call to intercept some of them first.
+    func registerList(_ model: TaskListScreenModel) {
+        listModel = model
+        model.onIntent = { [weak self] intent in self?.handle(intent) }
     }
 
-    /// ⌘Z. A refusal still changes the notice, so always re-read.
+    /// What the list asks of the window.
+    func handle(_ intent: TaskListIntent) {
+        switch intent {
+        case let .openDetails(taskID):
+            openDetails(taskID: taskID)
+        case .clearAppNotice:
+            clearNotice()
+        case .toggleTriage:
+            toggleTriage()
+        case .toggleShortcuts:
+            ShellRegistry.shared.active?.toggleShortcuts()
+        case .dataChanged:
+            dataChanged()
+        case .openSectionEditor, .requestArchive, .renameProject, .changeIcon:
+            // The management panel owns these flows (GPUI `edit_management`).
+            managementRequest = intent
+            openManagement(.projects)
+        }
+    }
+
+    /// Hands the pending project-menu request to the Management integration once.
+    func takeManagementRequest() -> TaskListIntent? {
+        defer { managementRequest = nil }
+        return managementRequest
+    }
+
+    /// Opens the details modal over the window. Does nothing when the task
+    /// no longer exists.
+    func openDetails(taskID: String) {
+        guard let view = DetailsIntegration.makeOverlay(core: self, taskID: taskID, onClose: { [weak self] in
+            self?.closeOverlay()
+        }) else { return }
+        overlayView = view
+        overlay = .details(taskID: taskID)
+    }
+
+    /// Opens the management panel on `tab` ("+ Project", "+ Folder", "People",
+    /// the project menu).
+    func openManagement(_ tab: ManagementTab) {
+        clearNotice()
+        overlayView = ManagementIntegration.makeOverlay(core: self, tab: tab, onClose: { [weak self] in
+            self?.closeOverlay()
+        })
+        overlay = .management(tab)
+        refreshShell()
+    }
+
+    /// Drops the overlay; whatever it saved is re-read everywhere.
+    func closeOverlay() {
+        guard overlay != nil else { return }
+        dropOverlay()
+        dataChanged()
+    }
+
+    private func dropOverlay() {
+        overlay = nil
+        overlayView = nil
+    }
+
+    /// A screen's text editor opened or closed (undo/redo stand aside while
+    /// any is open). Name it after the screen: "focus-picker", "day-input".
+    func setTextEditor(_ name: String, active: Bool) {
+        if active { textEditors.insert(name) } else { textEditors.remove(name) }
+    }
+
+    /// Whether ⌘Z / ⇧⌘Z must not reach the journal: a modal is open, a
+    /// screen reported a text editor, the list is editing text, or Rust has
+    /// an editor open in shared state.
+    var undoBlocked: Bool {
+        overlay != nil || !textEditors.isEmpty || (listModel?.editingText ?? false) || shell.appTextEditorOpen
+    }
+
+    // MARK: - Window intents
+
+    /// Switches screens with the shell's notice rule (⌘1–⌘6, menu, Day row).
+    /// Animating completions commit first, so leaving the list never loses
+    /// one with its timer; the delegate picker and any overlay close.
+    func show(_ mode: AppMode) {
+        if mode != self.mode {
+            session.shellFlushCompletions()
+            listModel?.closeDelegatePicker()
+            if overlay != nil { dropOverlay() }
+        }
+        shell = session.shellShow(mode: BridgeAppMode(mode))
+        dataChanged()
+    }
+
+    /// Tab: list ⇄ triage.
+    func toggleTriage() {
+        if mode == .list { session.shellFlushCompletions() }
+        shell = session.shellToggleTriage()
+        dataChanged()
+    }
+
+    /// A sidebar row was clicked: through the list's model when it exists
+    /// (so its search focus and notice follow), else straight to the shell.
+    func chooseSidebar(_ kind: SidebarKind) {
+        guard let id = kind.sidebarID else { return }
+        if mode != .list { session.shellFlushCompletions() }
+        if let listModel, let filter = kind.filter {
+            listModel.chooseFilter(TaskList.ViewFilter(filter))
+            if AppMode(session.shellSnapshot().mode) != .list {
+                _ = session.shellShow(mode: .list)
+            }
+        } else {
+            shell = session.shellChooseSidebar(id: id)
+        }
+        dataChanged()
+    }
+
+    /// Collapses or expands a folder.
+    func toggleFolder(_ id: String) {
+        shell = session.shellToggleFolder(id: id)
+        dataChanged()
+    }
+
+    /// A task dropped on a sidebar row: the list's drop (`taskDropDestination`
+    /// semantics), which posts its notice and raises `dataChanged`.
+    func dropTask(_ taskID: String, on target: DropTarget) {
+        guard let listModel else {
+            AppLaunch.log("drop ignored: the list screen is not registered")
+            return
+        }
+        listModel.drop(taskID: taskID, on: TaskList.DropTarget(target))
+        dataChanged()
+    }
+
+    /// Drops undo/redo feedback before an unrelated key or message.
+    func clearNotice() {
+        guard shell.notice != nil else { return }
+        session.shellClearNotice()
+        dataChanged()
+    }
+
+    /// ⌘Z from the window. A refusal still changes the notice, so always re-read.
     func undo(isRepeat: Bool = false) {
+        guard !undoBlocked else { return }
         _ = session.shellUndo(repeat: isRepeat)
-        refresh()
+        dataChanged()
     }
 
     func redo(isRepeat: Bool = false) {
+        guard !undoBlocked else { return }
         _ = session.shellRedo(repeat: isRepeat)
-        refresh()
+        dataChanged()
     }
 
+    /// ⇧⌘B. A dev vault backs up into `<dev dir>/Backups`.
     func backUpVault(isRepeat: Bool = false) {
-        if session.shellBackUpVault(repeat: isRepeat) { refresh() }
+        if session.shellBackUpVault(repeat: isRepeat) { dataChanged() }
     }
+
+    /// The Appearance menu: saved by Rust, applied to the window by the shell.
+    func setAppearance(_ mode: ThemeMode) {
+        session.shellSetThemeMode(mode: mode.rawValue)
+        refreshShell()
+    }
+
+    var sidebarWidth: Double { session.shellSidebarWidth() }
+
+    func saveSidebarWidth(_ width: Double) { session.shellSaveSidebarWidth(width: width) }
 
     /// Files one line from the global capture panel into the inbox.
     func capture(_ text: String) throws {
@@ -88,7 +308,7 @@ final class TallyCore {
         } catch let BridgeError.Refused(message) {
             throw BackendError(message: message)
         }
-        refresh()
+        dataChanged()
     }
 
     // MARK: - Wakes
@@ -111,7 +331,7 @@ final class TallyCore {
     func wakeTick() {
         guard !closed else { return }
         let wake = session.shellCheckWakes()
-        if wake.changed { refresh() }
+        if wake.changed { dataChanged() }
         wakeTask?.cancel()
         let delay = max(wake.delayMs, 50)
         wakeTask = Task { [weak self] in
@@ -133,6 +353,8 @@ final class TallyCore {
         session.shellCloseForQuit()
     }
 }
+
+// MARK: - Conversions
 
 extension AppMode {
     init(_ mode: BridgeAppMode) {
@@ -158,6 +380,67 @@ extension BridgeAppMode {
         case .overview: self = .overview
         case .waiting: self = .waiting
         case .triage: self = .triage
+        }
+    }
+}
+
+extension SidebarKind {
+    /// The bridge's sidebar id (crates/tally-ffi/src/common.rs); nil for headings.
+    var sidebarID: String? {
+        switch self {
+        case .inbox: "inbox"
+        case .today: "today"
+        case .waiting: "waiting"
+        case .all: "all"
+        case let .project(id): "project:\(id)"
+        case let .folder(id): "folder:\(id)"
+        case .heading: nil
+        }
+    }
+
+    init(_ kind: BridgeSidebarKind) {
+        switch kind {
+        case .inbox: self = .inbox
+        case .today: self = .today
+        case .waiting: self = .waiting
+        case .all: self = .all
+        case let .project(id): self = .project(id)
+        case let .folder(id): self = .folder(id)
+        case .heading: self = .heading
+        }
+    }
+}
+
+extension ViewFilter {
+    /// Parses the bridge's active sidebar id; anything else is All.
+    init(sidebarID: String?) {
+        switch sidebarID {
+        case "inbox": self = .inbox
+        case "today": self = .today
+        case "waiting": self = .waiting
+        case let id? where id.hasPrefix("project:"): self = .project(String(id.dropFirst("project:".count)))
+        default: self = .all
+        }
+    }
+}
+
+extension TaskList.ViewFilter {
+    init(_ filter: ViewFilter) {
+        switch filter {
+        case .all: self = .all
+        case .inbox: self = .inbox
+        case .today: self = .today
+        case .waiting: self = .waiting
+        case let .project(id): self = .project(id)
+        }
+    }
+}
+
+extension TaskList.DropTarget {
+    init(_ target: DropTarget) {
+        switch target {
+        case let .project(id): self = .project(id)
+        case .inbox: self = .inbox
         }
     }
 }

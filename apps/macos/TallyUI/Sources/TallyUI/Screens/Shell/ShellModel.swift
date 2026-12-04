@@ -103,8 +103,12 @@ public final class ShellRegistry: ObservableObject {
     public static let shared = ShellRegistry()
     @Published public private(set) var active: ShellModel?
     @Published public private(set) var snapshot: ShellSnapshot?
+    /// The app's global capture panel, so Undo/Redo from the menu reach the
+    /// journal while the panel is key and its draft is empty.
+    public weak var capture: CaptureController?
 
     func register(_ model: ShellModel) {
+        MenuRefresher.install()
         if active !== model { active = model }
         publish(model)
     }
@@ -126,5 +130,30 @@ public extension FocusedValues {
     var tallyShell: ShellModel? {
         get { self[ShellFocusedKey.self] }
         set { self[ShellFocusedKey.self] = newValue }
+    }
+}
+
+/// Brings the menu bar's enabled states up to date before AppKit matches a
+/// command-key press against it.
+// AppKit: SwiftUI pushes Commands changes into NSMenu only from the menu's
+// `menuNeedsUpdate`, which a key equivalent does not trigger; without this,
+// ⌘Z / ⇧⌘Z kept the enabled state from launch.
+@MainActor
+enum MenuRefresher {
+    private static var monitor: Any?
+
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.modifierFlags.contains(.command) { refresh() }
+            return event
+        }
+    }
+
+    static func refresh() {
+        for item in NSApp.mainMenu?.items ?? [] {
+            guard let submenu = item.submenu else { continue }
+            submenu.delegate?.menuNeedsUpdate?(submenu)
+        }
     }
 }
