@@ -26,9 +26,10 @@ SwiftUI views ──▶ TallyBackend (Swift protocol, Contract/Backend.swift)
                  tally-core · tally-store
 ```
 
-- **Bridge:** UniFFI in proc-macro mode (no UDL). The bridge crate is the one
-  documented exception to the workspace's `unsafe_code = "forbid"`, because
-  UniFFI's generated scaffolding exports `extern "C"` symbols.
+- **Bridge:** UniFFI 0.33 in proc-macro mode (no UDL). The bridge crate keeps
+  the workspace lints, `unsafe_code = "forbid"` included: rustc does not report
+  `unsafe_code` for tokens from an external proc macro, so UniFFI's generated
+  scaffolding needs no exception (verified in wave 1).
 - **Spike vault:** `~/Library/Application Support/TallySpike/spike.db`, opened
   with `TaskStore::open(path, key)` and a fixed, documented dev key. Never
   `VaultLock::resolve_key`/`MacKeychain`. Fixture seeding writes N tasks
