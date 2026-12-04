@@ -15,6 +15,9 @@ public final class DayScreenModel: ObservableObject {
     @Published public var appNotice: String?
     /// Called for `DayAction.leave` (the shell shows the list).
     public var onLeave: () -> Void
+    /// Called for `DayAction.changed`: the vault changed, so the app
+    /// refreshes the sidebar counts and the other screens.
+    public var onChanged: () -> Void = {}
 
     public init(backend: DayBackend, onLeave: @escaping () -> Void = {}) {
         self.backend = backend
@@ -28,7 +31,11 @@ public final class DayScreenModel: ObservableObject {
         appNotice = nil
         let action = backend.handle(key)
         snapshot = backend.snapshot
-        if action == .leave { onLeave() }
+        switch action {
+        case .leave: onLeave()
+        case .changed: onChanged()
+        case nil: break
+        }
         return action
     }
 
@@ -96,20 +103,20 @@ public struct DayScreen: View {
     }
 }
 
-// MARK: - Title rendering
+// MARK: - Titles and drags
 
-/// Renders a task title. Plain text until the List agent's shared inline
-/// markdown view (Shared/Markdown/) lands; swap the body here only.
+/// A task title as inline markdown (the shared `InlineMarkdownText`), one
+/// line, truncated at the tail like GPUI's `styled_inline` rows.
 @MainActor
-func dayTitle(_ title: String, spans: [InlineSpanModel]) -> some View {
-    Text(title)
-        .lineLimit(1)
-        .truncationMode(.tail)
+func dayTitle(_ spans: [InlineSpanModel], size: CGFloat = 12.5) -> some View {
+    InlineMarkdownText(spans, look: .title(size: size, color: PaperInk.text))
 }
 
-/// Drag payload for a task row. Drop targets live in the sidebar (Shell);
-/// the shared drag type is unified in wave 2.
-func dayDragPayload(_ taskId: DayTaskID) -> String { "tally-task:" + taskId }
+/// The shared task drag payload (`TaskList.DraggedTask`, `UTType.tallyTask`):
+/// the sidebar's Inbox and project rows accept it (`draggable_task`).
+func dayDragPayload(_ taskId: DayTaskID, title: String) -> TaskList.DraggedTask {
+    TaskList.DraggedTask(id: taskId, title: title)
+}
 
 // MARK: - Header
 
@@ -247,9 +254,7 @@ struct DayItemRowView: View {
                 Capsule()
                     .fill(selected || item.proposed ? PaperInk.accent : PaperInk.faint)
                     .frame(width: 2, height: 14)
-                dayTitle(item.title, spans: item.titleSpans)
-                    .font(TallyType.sans(12.5))
-                    .foregroundStyle(PaperInk.text)
+                dayTitle(item.titleSpans)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: "\(item.minutes) min")
                     .font(TallyType.sans(11))
@@ -271,7 +276,7 @@ struct DayItemRowView: View {
         .padding(.horizontal, 8)
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(selected ? PaperInk.hover : Color.clear))
         .contentShape(Rectangle())
-        .draggable(dayDragPayload(item.taskId))
+        .draggable(dayDragPayload(item.taskId, title: item.title))
     }
 }
 
@@ -330,9 +335,7 @@ struct DayUnplannedRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
-                dayTitle(item.title, spans: item.titleSpans)
-                    .font(TallyType.sans(12.5))
-                    .foregroundStyle(PaperInk.text)
+                dayTitle(item.titleSpans)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: "\(item.minutes) min")
                     .font(TallyType.sans(11))
@@ -348,7 +351,7 @@ struct DayUnplannedRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(PaperInk.border).frame(height: 1) }
         .contentShape(Rectangle())
-        .draggable(dayDragPayload(item.taskId))
+        .draggable(dayDragPayload(item.taskId, title: item.title))
     }
 }
 
@@ -389,9 +392,7 @@ struct DayHeldCard: View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
-                dayTitle(row.title, spans: row.titleSpans)
-                    .font(TallyType.sans(12.5))
-                    .foregroundStyle(PaperInk.text)
+                dayTitle(row.titleSpans)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(row.actionLabel)
                     .font(TallyType.sans(10.5))
@@ -407,7 +408,7 @@ struct DayHeldCard: View {
         .background(shape.fill(selected ? PaperInk.selected : PaperInk.surface))
         .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border, lineWidth: 1))
         .contentShape(shape)
-        .draggable(dayDragPayload(row.taskId))
+        .draggable(dayDragPayload(row.taskId, title: row.title))
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
     }
@@ -419,27 +420,24 @@ struct DayHeldPreviewBox: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        let target = day.blockLabel(preview.blockId) ?? L("an open block")
         VStack(alignment: .leading, spacing: 6) {
-            Text(LF("Swap into {}", target))
+            Text(LF("Swap into {}", preview.targetLabel))
                 .font(TallyType.serif(25, weight: .bold))
                 .foregroundStyle(PaperInk.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
-            Text(preview.freedMin > 0 ? LF("Frees {} min", String(preview.freedMin)) : L("fits without displacing"))
+            Text(preview.costLabel)
                 .font(TallyType.sans(11.5))
                 .foregroundStyle(PaperInk.muted)
             ForEach(preview.rows) { row in
                 VStack(alignment: .leading, spacing: 1) {
-                    dayTitle(row.title, spans: row.titleSpans)
-                        .font(TallyType.sans(12.5))
-                        .foregroundStyle(PaperInk.text)
-                    Text(verbatim: "\(row.minutes) min → \(day.blockLabel(row.nextFit) ?? L("no fit"))")
+                    dayTitle(row.titleSpans)
+                    Text(verbatim: "\(row.minutes) min → \(row.nextLabel)")
                         .font(TallyType.sans(11))
                         .foregroundStyle(PaperInk.muted)
                 }
                 .contentShape(Rectangle())
-                .draggable(dayDragPayload(row.taskId))
+                .draggable(dayDragPayload(row.taskId, title: row.title))
             }
             Text(L("s confirm swap · esc cancel"))
                 .font(TallyType.sans(10.5))

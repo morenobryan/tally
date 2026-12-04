@@ -547,7 +547,8 @@ public final class MockDayBackend: DayBackend {
         for block in ahead where fits(task, block) {
             let free = block.duration - plannedMinutes(block.id)
             if free >= task.minutes {
-                return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: 0, rows: [])
+                return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: 0, targetLabel: label(block),
+                                      costLabel: L("fits without displacing"), rows: [])
             }
             let planned = tasks.filter { $0.blockId == block.id }.sorted { $0.minutes < $1.minutes }
             var freed = 0
@@ -561,9 +562,11 @@ public final class MockDayBackend: DayBackend {
             let rows = displaced.map { moved -> DayHeldPreviewRow in
                 let next = ahead.first { $0.id != block.id && fits(moved, $0) && room[$0.id]! >= moved.minutes }
                 if let next { room[next.id]! -= moved.minutes }
-                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, minutes: moved.minutes, nextFit: next?.id)
+                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, minutes: moved.minutes, nextFit: next?.id,
+                                         nextLabel: next.map(label) ?? L("no fit"))
             }
-            return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: freed, rows: rows)
+            return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: freed, targetLabel: label(block),
+                                  costLabel: LF("Frees {} min", String(freed)), rows: rows)
         }
         return nil
     }
@@ -598,7 +601,7 @@ public final class MockDayBackend: DayBackend {
 
     // MARK: Dates (ISO strings, Gregorian, UTC to stay timezone-free)
 
-    nonisolated(unsafe) static let calendar: Calendar = {
+    static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         return calendar

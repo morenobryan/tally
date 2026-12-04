@@ -43,8 +43,17 @@ final class TallyCore {
     /// The current screen, as TallyUI's AppMode.
     var mode: AppMode { AppMode(shell.mode) }
 
+    /// Advances on every `refresh()`: screens holding their own adapter
+    /// observe it to re-read their snapshot after a wake, undo or mode switch.
+    private(set) var revision: UInt64 = 0
+
+    /// A screen wrote to the vault: refresh the sidebar, the list and every
+    /// screen observing `revision`.
+    func dataChanged() { refresh() }
+
     /// Re-reads every snapshot the window shows.
     func refresh() {
+        revision &+= 1
         shell = session.shellSnapshot()
         list.refresh()
         listRowCount = list.rows.count
