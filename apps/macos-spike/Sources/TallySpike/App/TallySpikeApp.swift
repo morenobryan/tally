@@ -3,7 +3,10 @@
 // first render, and the backend chosen by makeBackend().
 //
 // Environment:
-//   TALLY_SPIKE_BACKEND=mock|rust   which backend (rust falls back to the mock until wave 2)
+//   TALLY_SPIKE_BACKEND=mock|rust   which backend (rust: the spike vault over the UniFFI bridge)
+//   TALLY_SPIKE_SEED=N              rust: tasks to seed an empty vault with (default 200)
+//   TALLY_SPIKE_RESEED=1            rust: replace the spike vault with a fresh seed first
+//   TALLY_SPIKE_BRIDGECHECK=1       time scripted bridge calls at 200/5k/50k, then exit (no window)
 //   TALLY_SPIKE_ROWS=N              mock task count (default 60)
 //   TALLY_SPIKE_AUTOPILOT=1         press a fixed key sequence, print latency, quit
 //   TALLY_SPIKE_AUTOPILOT_KEYS=...  override the sequence ("100xdown,100xup,50xj,50xk")
@@ -21,6 +24,7 @@ struct TallySpikeApp: App {
     init() {
         LaunchTimer.markMain()
         if MockSelfTest.requested { exit(MockSelfTest.run()) }
+        if BridgeCheck.requested { exit(BridgeCheck.run()) }
         Fonts.registerBundled()
         _backend = State(initialValue: makeBackend())
     }

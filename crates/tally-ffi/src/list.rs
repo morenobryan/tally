@@ -17,16 +17,27 @@
 //! - [`ListState::complete`] is `TallyApp::finish_completion`. The Swift view
 //!   plays the ink-strike animation first, then calls this.
 //!
-//! # Row revisions
+//! # Row revisions and the row table
 //!
 //! Serialising every row on every call is what makes a large vault slow over
-//! the boundary, and most calls (arrow keys, clicks) only move the selection.
-//! So the rows carry a revision: it advances whenever the view model rebuilds
-//! its row cache, and a snapshot includes the rows only when the caller's
-//! `known_revision` differs from the current one. The Swift adapter keeps the
-//! rows it last received and reuses them when `rows` is `None`. Passing
-//! `known_revision = 0` always returns the rows.
+//! the boundary (about 70 ms for 50k rows). Two mechanisms avoid it:
+//!
+//! - **Revisions.** The rows carry a revision that advances whenever the view
+//!   model rebuilds its row cache. A snapshot includes rows only when the
+//!   caller's `known_revision` differs, so selection moves and clicks send
+//!   none and the adapter reuses its cached rows.
+//! - **The row table.** When rows are sent, each formatted row crosses at
+//!   most once: it gets a slot number in a table the session and the adapter
+//!   both keep, and [`BridgeRows`] carries only the rows new since the last
+//!   send plus the visible order as slot numbers. Completing, capturing,
+//!   filtering and searching then send a few kilobytes of `u32`s instead of
+//!   every title. A row whose text changed gets a fresh slot.
+//!
+//! `known_revision = 0` means the caller has nothing: the table is reset and
+//! every row is sent. The scheme assumes one adapter per session that applies
+//! every snapshot it receives, which is how the Swift side uses it.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tally_core::{Command, Controller, DomainError, FolderId, ProjectId, TaskId};
@@ -49,6 +60,27 @@ pub struct BridgeRow {
     pub meta: String,
     /// 1 (most urgent) through 4.
     pub priority: u8,
+}
+
+/// A row entering the shared row table.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeRowEntry {
+    /// The slot it occupies. Slots are handed out in order, so each entry's
+    /// slot is the table's length when it arrives.
+    pub slot: u32,
+    /// The row.
+    pub row: BridgeRow,
+}
+
+/// The visible rows, as changes to the shared row table plus an order.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeRows {
+    /// Empty the table before applying `added`.
+    pub reset: bool,
+    /// Rows new to the table, in slot order.
+    pub added: Vec<BridgeRowEntry>,
+    /// The visible rows, top to bottom, as table slots.
+    pub order: Vec<u32>,
 }
 
 /// A section heading drawn before row `before_index` in a project view.
@@ -110,7 +142,7 @@ pub struct BridgeSnapshot {
     pub rows_revision: u64,
     /// The rows, or `None` when they are unchanged since the caller's
     /// `known_revision` (reuse the cached rows).
-    pub rows: Option<Vec<BridgeRow>>,
+    pub rows: Option<BridgeRows>,
     /// Section headings, by row index.
     pub headings: Vec<BridgeHeading>,
     /// The selected task's ULID.
@@ -179,6 +211,24 @@ pub struct ListState {
     /// allocation alive, so a pointer comparison cannot be fooled by reuse.
     revision_rows: Rc<Vec<TaskListRow>>,
     rows_revision: u64,
+    /// The row table the adapter mirrors: each task's current slot, and what
+    /// each slot holds.
+    slot_of: HashMap<TaskId, u32>,
+    slots: Vec<SlotRow>,
+}
+
+/// What one table slot holds, to tell whether a refreshed row still matches.
+#[derive(Debug)]
+struct SlotRow {
+    title: String,
+    meta: String,
+    priority: &'static str,
+}
+
+impl SlotRow {
+    fn matches(&self, row: &TaskListRow) -> bool {
+        self.priority == row.priority && self.title == row.title && self.meta == row.meta
+    }
 }
 
 impl ListState {
@@ -192,6 +242,47 @@ impl ListState {
             notice: None,
             revision_rows: Rc::new(Vec::new()),
             rows_revision: 0,
+            slot_of: HashMap::new(),
+            slots: Vec::new(),
+        }
+    }
+
+    /// The visible rows against the row table, adding the rows it lacks.
+    /// `reset` starts the table over (the caller has nothing).
+    fn table_rows(&mut self, reset: bool) -> BridgeRows {
+        if reset {
+            self.slot_of.clear();
+            self.slots.clear();
+        }
+        let mut added = Vec::new();
+        let mut order = Vec::with_capacity(self.revision_rows.len());
+        for row in self.revision_rows.iter() {
+            let current = self.slot_of.get(&row.id).copied().filter(|slot| {
+                usize::try_from(*slot)
+                    .ok()
+                    .and_then(|at| self.slots.get(at))
+                    .is_some_and(|held| held.matches(row))
+            });
+            let slot = current.unwrap_or_else(|| {
+                let slot = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+                self.slots.push(SlotRow {
+                    title: row.title.clone(),
+                    meta: row.meta.clone(),
+                    priority: row.priority,
+                });
+                self.slot_of.insert(row.id, slot);
+                added.push(BridgeRowEntry {
+                    slot,
+                    row: bridge_row(row),
+                });
+                slot
+            });
+            order.push(slot);
+        }
+        BridgeRows {
+            reset,
+            added,
+            order,
         }
     }
 
@@ -339,13 +430,13 @@ impl ListState {
     }
 
     fn build(&mut self, known_revision: u64) -> BridgeSnapshot {
-        let view_model = &self.view_model;
-        if !Rc::ptr_eq(&self.revision_rows, &view_model.display_rows) {
-            self.revision_rows = Rc::clone(&view_model.display_rows);
+        if !Rc::ptr_eq(&self.revision_rows, &self.view_model.display_rows) {
+            self.revision_rows = Rc::clone(&self.view_model.display_rows);
             self.rows_revision = self.rows_revision.saturating_add(1);
         }
-        let rows = (known_revision != self.rows_revision)
-            .then(|| self.revision_rows.iter().map(bridge_row).collect());
+        let rows =
+            (known_revision != self.rows_revision).then(|| self.table_rows(known_revision == 0));
+        let view_model = &self.view_model;
         BridgeSnapshot {
             rows_revision: self.rows_revision,
             rows,

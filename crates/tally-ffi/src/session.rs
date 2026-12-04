@@ -22,7 +22,7 @@ use tally_core::{Controller, Query, State};
 use tally_store::TaskStore;
 
 use crate::error::SpikeError;
-use crate::list::{BridgeKey, BridgeSnapshot, ListState};
+use crate::list::{BridgeKey, BridgeRows, BridgeSnapshot, ListState};
 use crate::load::build_controller;
 use crate::seed::seed_vault;
 use crate::vault;
@@ -160,7 +160,11 @@ const STOPPED: &str = "the Rust session stopped";
 fn stopped_snapshot() -> BridgeSnapshot {
     BridgeSnapshot {
         rows_revision: 0,
-        rows: Some(Vec::new()),
+        rows: Some(BridgeRows {
+            reset: true,
+            added: Vec::new(),
+            order: Vec::new(),
+        }),
         headings: Vec::new(),
         selected_id: None,
         title: String::new(),
