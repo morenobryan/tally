@@ -299,7 +299,7 @@ impl CaptureOverlayView {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self
             .state
-            .submit(|text| self.app.update(cx, |app, cx| app.capture(text, cx)))
+            .submit(|text| self.app.update(cx, |app, cx| app.capture(text, None, cx)))
         {
             Ok(true) => self.finish(window),
             Ok(false) => {}

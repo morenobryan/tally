@@ -7,18 +7,20 @@
 use crate::i18n::{localized_error, t, tf, tn};
 use crate::ui::markdown::{TextLook, styled_inline};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, FontWeight,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, ScrollHandle, ScrollStrategy, Styled, UTF16Selection,
-    UniformListScrollHandle, Window, WindowControlArea, div, prelude::*, px, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, ElementId, Entity,
+    EntityInputHandler, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle,
+    ScrollStrategy, Styled, UTF16Selection, UniformListScrollHandle, Window, WindowControlArea,
+    div, prelude::*, px, relative, uniform_list,
 };
 use tally_core::{
     Command, DomainError, LocalDate, PersonId, Priority, ProjectId, TaskId, TaskSink,
     default_chase_date,
 };
-use tally_platform::native_key_is_repeat;
+use tally_platform::{native_key_is_repeat, reduce_motion};
 
 use crate::app::{AppMode, Redo, TallyApp, Undo};
 use crate::drag::{DraggedTask, DropTarget, drop_command, inbox_drop_notice};
@@ -53,6 +55,13 @@ struct ListOverlays<'a> {
     notice: Option<&'a str>,
     delegate_picker: Option<AnyElement>,
 }
+
+/// How long a completed row's ink strike and fade play before it leaves.
+const COMPLETE_ANIMATION: Duration = Duration::from_millis(460);
+/// The share of the animation the strike takes to cross the title.
+const STRIKE_SHARE: f32 = 0.55;
+/// Where in the animation the row starts to fade.
+const FADE_FROM: f32 = 0.45;
 
 /// The root view of the task-list window.
 #[derive(Debug)]
@@ -1043,6 +1052,37 @@ impl TaskListView {
         cx.notify();
     }
 
+    /// Completes `task` with the ink-strike animation, committing at its end.
+    ///
+    /// The row keeps its place while the strike plays and the cursor moves on
+    /// at once. With Reduce Motion on, the task completes immediately.
+    pub(crate) fn complete_task(&self, task: TaskId, cx: &mut Context<'_, Self>) {
+        if reduce_motion() {
+            self.act_on_task(task, Command::Complete(task), cx);
+            return;
+        }
+        let started = self
+            .app
+            .update(cx, |app, _| app.view_model.begin_complete(task));
+        if !started {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COMPLETE_ANIMATION).await;
+            let _ = this.update(cx, |this, cx| {
+                let notice = this.app.update(cx, |app, _| app.finish_completion(task));
+                if notice.is_some() {
+                    this.notice = notice;
+                }
+                this.reveal_selection(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.reveal_selection(cx);
+        cx.notify();
+    }
+
     /// Opens or closes the keyboard reference.
     pub(crate) fn toggle_shortcuts(&mut self, cx: &mut Context<'_, Self>) {
         self.shortcuts_open = !self.shortcuts_open;
@@ -1129,7 +1169,15 @@ impl TaskListView {
             return;
         }
         let text = self.composer.text.clone();
-        let result = self.app.update(cx, |app, cx| app.capture(&text, cx));
+        let result = self.app.update(cx, |app, cx| {
+            // The composer files into the project on screen; the global
+            // capture overlay keeps sending work to the inbox.
+            let project = match app.view_model.view_filter {
+                ViewFilter::Project(project) => Some(project),
+                _ => None,
+            };
+            app.capture(&text, project, cx)
+        });
         self.composer.clear();
         self.notice = result.err();
         self.reveal_selection(cx);
@@ -1691,6 +1739,12 @@ impl TaskListView {
     fn apply(&mut self, key: ViewKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.clear_app_notice(cx);
         let search_focused = self.search_focused;
+        if key == ViewKey::Enter && !search_focused && !reduce_motion() {
+            if let Some(task) = self.app.read(cx).view_model.selected {
+                self.complete_task(task, cx);
+            }
+            return;
+        }
         let action = self.app.update(cx, |app, _| {
             let controller = app.controller.as_mut()?;
             app.view_model
@@ -2430,6 +2484,7 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
     } = overlays;
     let rows = Rc::clone(&view_model.display_rows);
     let selected = view_model.selected;
+    let completing: Rc<[TaskId]> = view_model.completing().into();
     let slots: Rc<Vec<Slot>> = {
         let mut slots = Vec::with_capacity(rows.len() + view_model.headings.len());
         let mut headings = view_model.headings.iter().peekable();
@@ -2485,11 +2540,13 @@ fn list_panel(panel: ListPanel<'_>) -> gpui::Div {
                                 row_element(
                                     row,
                                     *index,
-                                    selected == Some(row.id),
+                                    RowLook {
+                                        selected: selected == Some(row.id),
+                                        completing: completing.contains(&row.id),
+                                    },
                                     theme,
                                     entity.clone(),
                                 )
-                                .into_any_element()
                             },
                         ),
                     })
@@ -2581,10 +2638,14 @@ fn heading_element(
 fn row_element(
     row: &TaskListRow,
     index: usize,
-    selected: bool,
+    look: RowLook,
     theme: Theme,
     entity: Entity<TaskListView>,
-) -> gpui::Stateful<gpui::Div> {
+) -> AnyElement {
+    let RowLook {
+        selected,
+        completing,
+    } = look;
     let id = row.id;
     let menu_entity = entity.clone();
     let complete_entity = entity.clone();
@@ -2621,7 +2682,8 @@ fn row_element(
                 });
             },
         );
-    draggable_task(base, id, &row.title_spans, theme)
+    let title_spans = &row.title_spans;
+    let element = draggable_task(base, id, title_spans, theme)
         .on_drop::<DraggedTask>(move |dragged, window: &mut Window, cx: &mut App| {
             // A click whose pointer moved past GPUI's drag threshold becomes a
             // drag, so a drop back on the source row stands in for the click.
@@ -2661,18 +2723,19 @@ fn row_element(
                 .hover(move |this| this.bg(theme.hover))
                 .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     cx.stop_propagation();
-                    complete_entity.update(cx, |this, cx| {
-                        this.act_on_task(id, Command::Complete(id), cx);
-                    });
+                    complete_entity.update(cx, |this, cx| this.complete_task(id, cx));
                 })
-                .child(
+                .child(if completing {
+                    completed_check(theme)
+                } else {
                     div()
                         .size(px(15.0))
                         .rounded_full()
                         .border_1()
                         .border_color(if selected { theme.accent } else { theme.faint })
-                        .hover(move |this| this.bg(theme.accent).border_color(theme.accent)),
-                ),
+                        .hover(move |this| this.bg(theme.accent).border_color(theme.accent))
+                        .into_any_element()
+                }),
         )
         .child(
             div()
@@ -2681,7 +2744,9 @@ fn row_element(
                 .rounded_full()
                 .bg(theme.priority(row.priority)),
         )
-        .child(
+        .child(if completing {
+            struck_title(row, id, theme, title_color)
+        } else {
             div()
                 .flex_1()
                 .min_w_0()
@@ -2691,8 +2756,9 @@ fn row_element(
                 .child(styled_inline(
                     &row.title_spans,
                     TextLook::title(theme, title_color),
-                )),
-        )
+                ))
+                .into_any_element()
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -2704,7 +2770,102 @@ fn row_element(
                 })
                 .opacity(if selected { 0.7 } else { 1.0 })
                 .child(row_meta(row)),
+        );
+    if !completing {
+        return element.into_any_element();
+    }
+    // The row holds still while the strike crosses the title, then fades.
+    // The list is uniform, so the row cannot collapse; it leaves when the
+    // completion commits at the end of the animation.
+    element
+        .with_animation(
+            completion_animation_id("row", id),
+            Animation::new(COMPLETE_ANIMATION),
+            |element, delta| {
+                let fade = ((delta - FADE_FROM) / (1.0 - FADE_FROM)).clamp(0.0, 1.0);
+                element.opacity(fade.mul_add(-fade, 1.0))
+            },
         )
+        .into_any_element()
+}
+
+/// How one task row is drawn this frame.
+#[derive(Debug, Clone, Copy)]
+struct RowLook {
+    /// The keyboard cursor is on this row.
+    selected: bool,
+    /// The row is playing its completion animation.
+    completing: bool,
+}
+
+/// An animation id tied to the task, not the row index, so a row that moves
+/// up when an earlier completion commits keeps its place in the animation.
+fn completion_animation_id(part: &str, id: TaskId) -> ElementId {
+    ElementId::Name(format!("complete-{part}-{id}").into())
+}
+
+/// The filled sage check a completing row shows in place of its circle.
+fn completed_check(theme: Theme) -> AnyElement {
+    div()
+        .size(px(15.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.accent)
+        .text_size(px(10.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.surface)
+        .child("✓")
+        .into_any_element()
+}
+
+/// The title of a completing row, with an ink rule drawn across its text.
+///
+/// The text sits in a box sized to its content so the rule stops where the
+/// words do, and the rule grows from the left with an ease-out, like a pen
+/// stroke that slows as it lands.
+fn struck_title(
+    row: &TaskListRow,
+    id: TaskId,
+    theme: Theme,
+    title_color: gpui::Rgba,
+) -> AnyElement {
+    let strike = div()
+        .absolute()
+        .left_0()
+        .top(relative(0.5))
+        .h(px(1.5))
+        .rounded_full()
+        .bg(theme.text)
+        .with_animation(
+            completion_animation_id("strike", id),
+            Animation::new(COMPLETE_ANIMATION),
+            |strike, delta| {
+                let progress = (delta / STRIKE_SHARE).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                strike.w(relative(eased))
+            },
+        );
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .relative()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(theme.muted)
+                .child(styled_inline(
+                    &row.title_spans,
+                    TextLook::title(theme, title_color),
+                ))
+                .child(strike),
+        )
+        .into_any_element()
 }
 
 /// The row's metadata without its priority label: the dot already says P1–P4.
@@ -3495,7 +3656,7 @@ fn task_menu(theme: Theme, menu: &TaskMenu, entity: Entity<TaskListView>) -> Any
             complete,
             move |this, cx| {
                 this.task_menu = None;
-                this.act_on_task(task, Command::Complete(task), cx);
+                this.complete_task(task, cx);
             },
         ))
         .child(menu_item(theme, t("Due today"), due, move |this, cx| {

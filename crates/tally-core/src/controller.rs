@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::capture::{NameResolver, Resolved, parse_capture};
+use crate::capture::{NameResolver, Resolved, parse_capture_in};
 use crate::day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
 };
@@ -56,6 +56,14 @@ use crate::wip::{self, WipCap};
 pub enum Command {
     /// Parse one line of capture text and add the task it describes.
     Capture(String),
+    /// Parse one line of capture text and file the task in `project`, unless
+    /// the text names a project of its own.
+    CaptureIn {
+        /// The capture text, in the same grammar as [`Command::Capture`].
+        input: String,
+        /// The project the composer is showing; it must be active.
+        project: ProjectId,
+    },
     /// Mark the task with this id done.
     Complete(TaskId),
     /// Abandon the task with this id.
@@ -277,6 +285,11 @@ impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capture(_) => f.write_str("Capture(<redacted>)"),
+            Self::CaptureIn { project, .. } => f
+                .debug_struct("CaptureIn")
+                .field("input", &"<redacted>")
+                .field("project", project)
+                .finish(),
             Self::Complete(id) => f.debug_tuple("Complete").field(id).finish(),
             Self::Drop(id) => f.debug_tuple("Drop").field(id).finish(),
             Self::Snooze { id, until } => f
@@ -411,7 +424,7 @@ impl Command {
     /// Returns the label recorded with this command's undo entry.
     const fn undo_label(&self) -> &'static str {
         match self {
-            Self::Capture(_) => "capture task",
+            Self::Capture(_) | Self::CaptureIn { .. } => "capture task",
             Self::Complete(_) => "complete task",
             Self::Drop(_) => "drop task",
             Self::Snooze { .. } | Self::SnoozeTomorrow(_) => "snooze task",
@@ -843,7 +856,11 @@ impl<S: TaskSink> Controller<S> {
     )]
     fn dispatch_inner(&mut self, cmd: Command, now: Timestamp) -> Result<Change, DomainError> {
         match cmd {
-            Command::Capture(input) => self.capture(&input, now),
+            Command::Capture(input) => self.capture(&input, None, now),
+            Command::CaptureIn { input, project } => {
+                self.require_active_project(project)?;
+                self.capture(&input, Some(project), now)
+            }
             Command::Complete(id) => {
                 let day = self.block_date(id);
                 let change = self.transition(
@@ -2277,7 +2294,12 @@ impl<S: TaskSink> Controller<S> {
         Ok(Change::BlockDeleted(id))
     }
 
-    fn capture(&mut self, input: &str, now: Timestamp) -> Result<Change, DomainError> {
+    fn capture(
+        &mut self,
+        input: &str,
+        default_project: Option<ProjectId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
         let today = self.clock.local_calendar(now).0;
         let draft = {
             let resolver = IndexResolver {
@@ -2285,7 +2307,7 @@ impl<S: TaskSink> Controller<S> {
                 sections: &self.sections,
                 persons: &self.persons,
             };
-            parse_capture(input, today, &resolver)?.draft
+            parse_capture_in(input, today, &resolver, default_project)?.draft
         };
 
         let mut task = Task::new(&draft.title, now)?;
@@ -4777,6 +4799,99 @@ mod tests {
         let task = c.get(id).unwrap();
         assert_eq!(task.project_id, Some(project));
         assert_eq!(task.section_id, None);
+    }
+
+    #[test]
+    fn capture_in_files_the_task_in_the_composer_s_project_and_keeps_it_in_triage() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        let Change::Captured(id) = c
+            .dispatch(Command::CaptureIn {
+                input: "write plan !p2".into(),
+                project: work,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "write plan");
+        assert_eq!(task.project_id, Some(work));
+        assert_eq!(task.state, State::Inbox);
+    }
+
+    #[test]
+    fn capture_in_lets_an_explicit_project_token_win() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        let home = add_project(&mut c, "Home");
+        let Change::Captured(id) = c
+            .dispatch(Command::CaptureIn {
+                input: "buy milk @home".into(),
+                project: work,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(c.get(id).unwrap().project_id, Some(home));
+    }
+
+    #[test]
+    fn capture_in_resolves_sections_inside_the_default_project() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        let home = add_project(&mut c, "Home");
+        let ops = add_section(&mut c, work, "Ops");
+        add_section(&mut c, home, "Ops");
+        let Change::Captured(id) = c
+            .dispatch(Command::CaptureIn {
+                input: "rotate keys #ops".into(),
+                project: work,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "rotate keys");
+        assert_eq!(task.project_id, Some(work));
+        assert_eq!(task.section_id, Some(ops));
+    }
+
+    #[test]
+    fn capture_in_refuses_archived_and_unknown_projects() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        c.dispatch(Command::ArchiveProject(work)).unwrap();
+        assert_eq!(
+            c.dispatch(Command::CaptureIn {
+                input: "x".into(),
+                project: work,
+            }),
+            Err(DomainError::ArchivedProject)
+        );
+        let ghost = ProjectId::new();
+        assert_eq!(
+            c.dispatch(Command::CaptureIn {
+                input: "x".into(),
+                project: ghost,
+            }),
+            Err(DomainError::ProjectNotFound(ghost))
+        );
+    }
+
+    #[test]
+    fn capture_in_redacts_its_text_in_debug_output() {
+        let project = ProjectId::new();
+        let shown = format!(
+            "{:?}",
+            Command::CaptureIn {
+                input: "private salary review".into(),
+                project,
+            }
+        );
+        assert!(!shown.contains("salary"), "{shown}");
     }
 
     #[test]
