@@ -100,6 +100,7 @@ public struct DayScreen: View {
                         isRepeat: press.phase == .repeat) ? .handled : .ignored
         }
         .onAppear { focused = true }
+        .reclaimsFocus($focused)
     }
 }
 

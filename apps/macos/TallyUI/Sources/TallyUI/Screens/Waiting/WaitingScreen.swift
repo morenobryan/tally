@@ -130,6 +130,7 @@ public struct WaitingScreen: View {
             afterAppear(model)
             focused = true
         }
+        .reclaimsFocus($focused)
         .onChange(of: revision) { model.reload() }
     }
 }

@@ -195,7 +195,13 @@ final class TallyCore {
         dataChanged()
         // The modal held the keyboard; give it back to the list (GPUI's
         // `close_details` refocused the list), or ↓ does nothing until a click.
-        if mode == .list { listModel?.focus = .list }
+        if mode == .list {
+            listModel?.focus = .list
+        } else {
+            // Day, Calendar, Focus, Overview, Waiting (the sidebar's
+            // management actions open the panel over any of them).
+            ScreenFocus.reclaim()
+        }
     }
 
     private func dropOverlay() {
