@@ -2789,10 +2789,12 @@ fn row_element(
         .flex()
         .items_center()
         .gap(px(12.0))
-        .w_full()
-        .h(px(ROW_HEIGHT))
-        .pl(px(14.0))
-        .pr(px(GUTTER))
+        .size_full()
+        .rounded(px(6.0))
+        // With the inset below, content keeps its old place: 14pt from the
+        // window edge on the left and on the gutter on the right.
+        .pl(px(14.0 - ROW_INSET))
+        .pr(px(GUTTER - ROW_INSET))
         .cursor_pointer()
         .when(selected, |this| this.bg(theme.selected))
         .when(!selected, |this| {
@@ -2900,23 +2902,33 @@ fn row_element(
                 .opacity(if selected { 0.7 } else { 1.0 })
                 .child(row_meta(row)),
         );
+    // Like the sidebar, the selection and hover washes are inset, rounded
+    // pills; a one-point gap keeps neighbouring washes from touching.
+    let inset = div()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .px(px(ROW_INSET))
+        .py(px(1.0));
     if !completing {
-        return element.into_any_element();
+        return inset.child(element).into_any_element();
     }
     // The row holds still while the strike crosses the title, then fades.
     // The list is uniform, so the row cannot collapse; it leaves when the
     // completion commits at the end of the animation.
-    element
-        .with_animation(
+    inset
+        .child(element.with_animation(
             completion_animation_id("row", id),
             Animation::new(COMPLETE_ANIMATION),
             |element, delta| {
                 let fade = ((delta - FADE_FROM) / (1.0 - FADE_FROM)).clamp(0.0, 1.0);
                 element.opacity(fade.mul_add(-fade, 1.0))
             },
-        )
+        ))
         .into_any_element()
 }
+
+/// How far task rows sit in from the list's edges, matching the sidebar.
+const ROW_INSET: f32 = 8.0;
 
 /// How one task row is drawn this frame.
 #[derive(Debug, Clone, Copy)]
