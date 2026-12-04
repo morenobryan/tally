@@ -331,6 +331,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Day", "Dia"),
     ("Deadline", "Prazo"),
     ("Deep", "Foco profundo"),
+    ("Delegate to", "Delegar para"),
     ("Delegated", "Delegadas"),
     ("Delegate…", "Delegar…"),
     ("Delete", "Excluir"),
@@ -375,6 +376,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Keyboard Shortcuts", "Atalhos de teclado"),
     ("Light", "Claro"),
     ("List", "Lista"),
+    ("Lower the WIP cap", "Diminuir o limite de WIP"),
     ("Missing task", "Tarefa não encontrada"),
     (
         "Move the file aside and relaunch Tally to create a new vault.",
@@ -456,11 +458,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Project name", "Nome do projeto"),
     ("Project: {}", "Projeto: {}"),
     ("Projects", "Projetos"),
-    ("Quit Tally", "Encerrar Tally"),
     (
         "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
         "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
     ),
+    ("Raise the WIP cap", "Aumentar o limite de WIP"),
     ("Reactive", "Reativo"),
     ("Redo", "Refazer"),
     (
@@ -610,6 +612,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Task details", "Detalhes da tarefa"),
     ("Task title", "Título da tarefa"),
+    ("Tasks", "Tarefas"),
     (
         "The backup destination could not be resolved to a regular file.",
         "O destino do backup não pôde ser resolvido para um arquivo comum.",
@@ -663,6 +666,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
     ),
+    ("WIP", "WIP"),
     (
         "WIP cap {} is outside 1..=32",
         "o limite de WIP {} está fora de 1..=32",
@@ -933,6 +937,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("f defer", "f adiar"),
     ("file project", "mover projeto para pasta"),
     ("fits without displacing", "cabe sem deslocar nada"),
+    ("folder", "pasta"),
     ("h held", "h urgentes"),
     ("h l week", "h l semana"),
     ("held lane", "faixa de urgentes"),
@@ -957,6 +962,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("new block", "novo bloco"),
     ("new task", "nova tarefa"),
     ("next task", "próxima tarefa"),
+    (
+        "no block today can take this task",
+        "nenhum bloco de hoje comporta esta tarefa",
+    ),
     ("no block with id {}", "nenhum bloco com o id {}"),
     ("no chase date", "sem data de cobrança"),
     (
@@ -1006,6 +1015,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "past dates are read-only; nothing was changed",
         "datas passadas são somente leitura; nada foi alterado",
     ),
+    ("person", "pessoa"),
     ("pick a project first", "escolha um projeto primeiro"),
     ("planned", "planejada"),
     ("previous / next block", "bloco anterior / seguinte"),
@@ -1341,13 +1351,6 @@ mod tests {
     }
 
     #[test]
-    fn swift_menu_keys_are_translated() {
-        // Used only by the SwiftUI menu (TallyUI ShellCommands) until the
-        // catalog test scans Swift sources.
-        assert_eq!(t_in(Lang::PtBr, "Show Triage"), "Mostrar triagem");
-    }
-
-    #[test]
     fn planning_carryover_translations_cover_counts_and_hints() {
         assert_eq!(t_in(Lang::PtBr, "h l week"), "h l semana");
         assert_eq!(
@@ -1391,9 +1394,22 @@ mod tests {
         assert_eq!(weekday_short(Lang::PtBr, sunday), "dom");
     }
 
+    /// Which source language a scanned file is written in.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Syntax {
+        Rust,
+        Swift,
+    }
+
     /// Reads one string literal at the start of `text` (after whitespace); returns it and the rest.
-    fn literal(text: &str) -> Option<(String, &str)> {
+    ///
+    /// A Swift interpolation (`\(...)`) or multi-line literal (`"""`) is not a plain literal, so
+    /// it reads as `None`, like any other key the scan cannot see through.
+    fn literal(text: &str, syntax: Syntax) -> Option<(String, &str)> {
         let rest = text.trim_start().strip_prefix('"')?;
+        if syntax == Syntax::Swift && rest.starts_with("\"\"") {
+            return None;
+        }
         let mut out = String::new();
         let mut chars = rest.char_indices();
         while let Some((at, c)) = chars.next() {
@@ -1401,6 +1417,19 @@ mod tests {
                 '"' => return Some((out, &rest[at + 1..])),
                 '\\' => match chars.next()?.1 {
                     'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    '(' if syntax == Syntax::Swift => return None,
+                    'u' if syntax == Syntax::Swift => {
+                        let (_, '{') = chars.next()? else { return None };
+                        let mut hex = String::new();
+                        loop {
+                            match chars.next()?.1 {
+                                '}' => break,
+                                digit => hex.push(digit),
+                            }
+                        }
+                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    }
                     other => out.push(other),
                 },
                 other => out.push(other),
@@ -1411,14 +1440,24 @@ mod tests {
 
     /// Key literals of calls to the identifier `name` in `source`, plus a `line: text` entry for
     /// every call whose key argument is not a plain `"..."` literal (a variable, a constant,
-    /// `concat!`, a raw string, ...), since the catalog scan could not see through those.
-    fn calls(source: &str, name: &str, skip: usize, literals: usize) -> (Vec<String>, Vec<String>) {
+    /// `concat!`, a raw string, a Swift interpolation, ...), since the catalog scan could not see
+    /// through those. A Swift `func name(` declaration is not a call.
+    fn calls(
+        source: &str,
+        syntax: Syntax,
+        name: &str,
+        skip: usize,
+        literals: usize,
+    ) -> (Vec<String>, Vec<String>) {
         let mut found = Vec::new();
         let mut violations = Vec::new();
         let pattern = format!("{name}(");
         for (at, _) in source.match_indices(&pattern) {
             let before = source[..at].chars().next_back();
             if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            if syntax == Syntax::Swift && source[..at].trim_end().ends_with("func") {
                 continue;
             }
             let line = source[..at].matches('\n').count() + 1;
@@ -1442,7 +1481,7 @@ mod tests {
                     };
                     rest = after;
                 }
-                let Some((text, after)) = literal(rest) else {
+                let Some((text, after)) = literal(rest, syntax) else {
                     ok = false;
                     break;
                 };
@@ -1454,6 +1493,51 @@ mod tests {
             }
         }
         (found, violations)
+    }
+
+    /// `source` with Swift comments blanked out (newlines kept, so line numbers still match), so
+    /// an example such as `L("Save")` in a doc comment is neither a use nor a requirement.
+    fn strip_swift_comments(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut chars = source.chars().peekable();
+        let mut in_string = false;
+        while let Some(c) = chars.next() {
+            if in_string {
+                out.push(c);
+                match c {
+                    '\\' => out.extend(chars.next()),
+                    '"' | '\n' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match (c, chars.peek()) {
+                ('"', _) => {
+                    in_string = true;
+                    out.push(c);
+                }
+                ('/', Some('/')) => {
+                    while chars.peek().is_some_and(|&next| next != '\n') {
+                        chars.next();
+                    }
+                }
+                ('/', Some('*')) => {
+                    chars.next();
+                    let mut previous = ' ';
+                    for inner in chars.by_ref() {
+                        if inner == '\n' {
+                            out.push('\n');
+                        }
+                        if previous == '*' && inner == '/' {
+                            break;
+                        }
+                        previous = inner;
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
     }
 
     /// `use ... t as x` style aliases of the translation functions, as `line: text` entries.
@@ -1476,81 +1560,156 @@ mod tests {
 
     #[test]
     fn scanner_rejects_non_literal_keys_and_aliases() {
-        let (_, bad) = calls("fn f() { t(name); }", "t", 0, 1);
+        let rust = |source, name, skip, literals| calls(source, Syntax::Rust, name, skip, literals);
+        let (_, bad) = rust("fn f() { t(name); }", "t", 0, 1);
         assert_eq!(bad.len(), 1);
         for source in ["t(CONST)", "t(r\"raw\")", "t(concat!(\"a\", \"b\"))"] {
-            assert_eq!(calls(source, "t", 0, 1).1.len(), 1, "{source}");
+            assert_eq!(rust(source, "t", 0, 1).1.len(), 1, "{source}");
         }
-        assert_eq!(calls("tn_in(l, 2, x, \"b\")", "tn_in", 2, 2).1.len(), 1);
-        let (keys, bad) = calls("tn_in(l, n, \"a\", \"b\")", "tn_in", 2, 2);
+        assert_eq!(rust("tn_in(l, 2, x, \"b\")", "tn_in", 2, 2).1.len(), 1);
+        let (keys, bad) = rust("tn_in(l, n, \"a\", \"b\")", "tn_in", 2, 2);
         assert_eq!((keys, bad.len()), (vec!["a".into(), "b".into()], 0));
-        assert_eq!(calls("x.set(1); at(2)", "t", 0, 1).1.len(), 0);
+        assert_eq!(rust("x.set(1); at(2)", "t", 0, 1).1.len(), 0);
         assert_eq!(aliases("use crate::i18n::{t as tr};").len(), 1);
         assert_eq!(aliases("use crate::i18n::t;").len(), 0);
     }
 
-    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    #[test]
+    fn swift_scanner_reads_plain_literals_only() {
+        let swift = |source, name, skip, literals| {
+            calls(
+                &strip_swift_comments(source),
+                Syntax::Swift,
+                name,
+                skip,
+                literals,
+            )
+        };
+        let (keys, bad) = swift("Text(L(\"Save\")); URL(x)", "L", 0, 1);
+        assert_eq!((keys, bad.len()), (vec!["Save".into()], 0));
+        let (keys, bad) = swift("LF(\n    \"Moved to {}\",\n    name)", "LF", 0, 1);
+        assert_eq!((keys, bad.len()), (vec!["Moved to {}".into()], 0));
+        let (keys, bad) = swift("LN(count, \"{} task\", \"{} tasks\")", "LN", 1, 2);
+        assert_eq!(keys, vec!["{} task".to_owned(), "{} tasks".to_owned()]);
+        assert_eq!(bad.len(), 0);
+        let (keys, _) = swift("L(\"\\u{2318}\\\"q\\\"\")", "L", 0, 1);
+        assert_eq!(keys, vec!["\u{2318}\"q\"".to_owned()]);
+        for source in ["L(name)", "L(\"Hi \\(name)\")", "L(\"\"\"\nx\n\"\"\")"] {
+            assert_eq!(swift(source, "L", 0, 1).1.len(), 1, "{source}");
+        }
+        let declaration = "public func L(_ english: String) -> String {}";
+        assert_eq!(swift(declaration, "L", 0, 1), (vec![], vec![]));
+        let commented = "// L(\"Gone\")\n/* L(\"Gone\") */ let url = \"a//b\"; L(\"Kept\")";
+        assert_eq!(swift(commented, "L", 0, 1).0, vec!["Kept".to_owned()]);
+    }
+
+    fn source_files(dir: &Path, extension: &str, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                rust_files(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                source_files(&path, extension, out);
+            } else if path.extension().is_some_and(|ext| ext == extension) {
                 out.push(path);
+            }
+        }
+    }
+
+    /// What the sources ask of the catalog.
+    #[derive(Default)]
+    struct Scan {
+        /// Keys some source (or this file's tests) uses: an entry nobody uses is stale.
+        used: BTreeSet<String>,
+        /// Keys a call site translates: each must have an entry.
+        needed: BTreeSet<String>,
+        /// Calls the scan could not read, as `path:line: text`.
+        violations: Vec<String>,
+    }
+
+    const RUST_CALLS: [(&str, usize, usize); 7] = [
+        ("t", 0, 1),
+        ("tf", 0, 1),
+        ("journal_notice", 0, 1),
+        ("tn", 1, 2),
+        ("t_in", 1, 1),
+        ("tf_in", 1, 1),
+        ("tn_in", 2, 2),
+    ];
+    const SWIFT_CALLS: [(&str, usize, usize); 3] = [("L", 0, 1), ("LF", 0, 1), ("LN", 1, 2)];
+
+    impl Scan {
+        fn file(&mut self, path: &Path, syntax: Syntax) {
+            let raw = std::fs::read_to_string(path).unwrap();
+            let shown = path.display();
+            if path.ends_with("tally-viewmodel/src/i18n.rs") {
+                // The implementation itself passes variables through; only this file's own
+                // tests count, and only to keep entries in use until real call sites exist.
+                let (_, tests) = raw.split_once("#[cfg(test)]").unwrap();
+                for (name, skip, literals) in [("t_in", 1, 1), ("tn_in", 2, 2)] {
+                    self.used
+                        .extend(calls(tests, Syntax::Rust, name, skip, literals).0);
+                }
+                return;
+            }
+            if path.ends_with("tally-ffi/src/i18n.rs") {
+                // The bridge's translator for Swift: it passes Swift's keys through.
+                return;
+            }
+            let (source, names) = match syntax {
+                Syntax::Rust => (raw, &RUST_CALLS[..]),
+                Syntax::Swift => (strip_swift_comments(&raw), &SWIFT_CALLS[..]),
+            };
+            for &(name, skip, literals) in names {
+                let (found, bad) = calls(&source, syntax, name, skip, literals);
+                self.needed.extend(found.iter().cloned());
+                self.used.extend(found);
+                self.violations
+                    .extend(bad.into_iter().map(|bad| format!("{shown}:{bad}")));
+            }
+            if syntax == Syntax::Rust {
+                self.violations.extend(
+                    aliases(&source)
+                        .into_iter()
+                        .map(|bad| format!("{shown}:{bad}")),
+                );
             }
         }
     }
 
     #[test]
     fn catalog_matches_the_source() {
-        // The catalog serves this crate, the app orchestration and the GPUI shell, so every tree
-        // counts: a key used only in `tally-shell` or `tally-app` must not read as unused, nor
-        // one used only here as missing.
+        // The catalog serves this crate, the app orchestration, the bridge and the SwiftUI app,
+        // so every tree counts: a key used only in Swift or `tally-shell` must not read as
+        // unused, nor one used only here as missing.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = Vec::new();
-        for root in [
-            manifest.join("src"),
-            manifest.join("../tally-shell/src"),
-            manifest.join("../tally-app/src"),
+        let mut scan = Scan {
+            used: JOURNAL_LABELS.iter().map(|label| (*label).into()).collect(),
+            ..Scan::default()
+        };
+        for (root, syntax) in [
+            ("src", Syntax::Rust),
+            ("../tally-shell/src", Syntax::Rust),
+            ("../tally-ffi/src", Syntax::Rust),
+            ("../../apps/macos/TallyUI/Sources", Syntax::Swift),
+            ("../../apps/macos/App/Sources", Syntax::Swift),
         ] {
+            let root = manifest.join(root);
             assert!(root.is_dir(), "i18n scan root missing: {}", root.display());
-            rust_files(&root, &mut files);
-        }
-        let mut used: BTreeSet<String> =
-            JOURNAL_LABELS.iter().map(|label| (*label).into()).collect();
-        let mut needed = BTreeSet::new();
-        let mut violations = Vec::new();
-        for path in files {
-            let source = std::fs::read_to_string(&path).unwrap();
-            let shown = path.display();
-            if path.ends_with("i18n.rs") {
-                // The implementation itself passes variables through; only this file's own
-                // tests count, and only to keep entries in use until real call sites exist.
-                let (_, tests) = source.split_once("#[cfg(test)]").unwrap();
-                for (name, skip, literals) in [("t_in", 1, 1), ("tn_in", 2, 2)] {
-                    used.extend(calls(tests, name, skip, literals).0);
-                }
-                continue;
+            let mut files = Vec::new();
+            let extension = if syntax == Syntax::Rust {
+                "rs"
+            } else {
+                "swift"
+            };
+            source_files(&root, extension, &mut files);
+            for path in files {
+                scan.file(&path, syntax);
             }
-            for (name, skip, literals) in [
-                ("t", 0, 1),
-                ("tf", 0, 1),
-                ("journal_notice", 0, 1),
-                ("tn", 1, 2),
-                ("t_in", 1, 1),
-                ("tf_in", 1, 1),
-                ("tn_in", 2, 2),
-            ] {
-                let (found, bad) = calls(&source, name, skip, literals);
-                needed.extend(found.iter().cloned());
-                used.extend(found);
-                violations.extend(bad.into_iter().map(|bad| format!("{shown}:{bad}")));
-            }
-            violations.extend(
-                aliases(&source)
-                    .into_iter()
-                    .map(|bad| format!("{shown}:{bad}")),
-            );
         }
+        let Scan {
+            used,
+            needed,
+            violations,
+        } = scan;
         assert!(
             violations.is_empty(),
             "unscannable i18n calls: {violations:#?}"
@@ -1560,15 +1719,17 @@ mod tests {
             keys.windows(2).all(|pair| pair[0] < pair[1]),
             "PT_BR must be sorted by English key (byte order) with no duplicates"
         );
-        for text in &needed {
-            assert!(
-                keys.contains(&text.as_str()),
-                "missing from PT_BR: {text:?}"
-            );
-        }
-        for key in keys {
-            assert!(used.contains(key), "unused PT_BR key: {key:?}");
-        }
+        let missing: Vec<&String> = needed
+            .iter()
+            .filter(|text| !keys.contains(&text.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "missing from PT_BR: {missing:#?}");
+        let unused: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| !used.contains(*key))
+            .collect();
+        assert!(unused.is_empty(), "unused PT_BR keys: {unused:#?}");
         for (en, pt) in PT_BR {
             assert_eq!(
                 en.matches("{}").count(),

@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-# Fixtures (a movable clock, temp-dir shells) for downstream GPUI and bridge
+# Fixtures (a movable clock, temp-dir shells) for downstream bridge
 # tests. Never enabled in a release build.
 test-support = ["dep:tempfile", "tally-core/test-support"]
 

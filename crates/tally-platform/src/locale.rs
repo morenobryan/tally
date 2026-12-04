@@ -1,17 +1,9 @@
-//! The user's preferred interface language.
+//! Dates in the system's regional formats, and parsing them back.
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSLocale, NSString, NSTimeZone,
 };
-
-/// The first entry of `NSLocale.preferredLanguages` (e.g. `"pt-BR"`), or `None`.
-#[must_use]
-pub fn preferred_language() -> Option<String> {
-    NSLocale::preferredLanguages()
-        .firstObject()
-        .map(|language| language.to_string())
-}
 
 /// Formats a civil date using the operating system's regional short-date format.
 #[must_use]

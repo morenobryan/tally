@@ -8,18 +8,11 @@
     )
 )]
 
-//! macOS integration for Tally: Keychain, global hotkeys, and focus/input.
+//! macOS integration for Tally: Keychain, vault paths, and locale formatting.
 
-pub mod frontmost;
-pub mod hotkey;
-mod keyboard;
 pub mod keychain;
 pub mod locale;
-mod motion;
 pub mod paths;
 
-pub use frontmost::FrontmostApp;
-pub use keyboard::native_key_is_repeat;
 pub use keychain::MacKeychain;
-pub use motion::reduce_motion;
 pub use paths::{backup_directory, support_directory, vault_path};

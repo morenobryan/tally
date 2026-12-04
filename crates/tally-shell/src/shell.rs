@@ -33,9 +33,8 @@ use crate::i18n::{localized_error, t, tf};
 use crate::startup::StartupTrace;
 use crate::theme::{ThemeMode, appearance_path, load_theme_mode, save_theme_mode};
 use crate::view_model::{
-    CalendarAction, CalendarKey, CalendarViewModel, DayViewModel, FocusAction, FocusKey,
-    FocusViewModel, ManagementViewModel, OverviewKey, OverviewViewModel, TaskListViewModel,
-    TriageViewModel, ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
+    CalendarViewModel, DayViewModel, FocusViewModel, ManagementViewModel, OverviewViewModel,
+    TaskListViewModel, TriageViewModel, ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
 };
 
 #[cfg(test)]
@@ -652,18 +651,6 @@ impl Shell {
         self.mode = AppMode::Calendar;
     }
 
-    /// Applies one calendar key, opening Day or leaving for the list as asked.
-    pub fn handle_calendar(&mut self, key: CalendarKey) {
-        let today = self.today();
-        match self.calendar.handle(key, today) {
-            CalendarAction::Changed => self.refresh_calendar(),
-            // The week's data is unchanged when only the cursor moves.
-            CalendarAction::SelectionChanged => {}
-            CalendarAction::OpenDay(date) => self.show_day_at(date),
-            CalendarAction::Leave => self.show_list(),
-        }
-    }
-
     fn refresh_calendar(&mut self) {
         if let Some(controller) = &self.controller {
             self.calendar.refresh(controller, controller.today());
@@ -696,20 +683,6 @@ impl Shell {
         self.mode = AppMode::Focus;
     }
 
-    /// Applies one Focus key and performs the screen change it asked for.
-    pub fn handle_focus(&mut self, key: FocusKey) {
-        let today = self.today();
-        let action = match self.controller.as_mut() {
-            Some(controller) => self.focus.handle(key, controller, today),
-            None => FocusAction::Changed,
-        };
-        match action {
-            FocusAction::Changed => {}
-            FocusAction::OpenDay => self.show_day(),
-            FocusAction::Leave => self.show_list(),
-        }
-    }
-
     fn refresh_focus(&mut self) {
         if let Some(controller) = &self.controller {
             self.focus.refresh(controller, controller.today());
@@ -722,20 +695,6 @@ impl Shell {
         self.view_model.close_delegate_picker();
         self.refresh_overview();
         self.mode = AppMode::Overview;
-    }
-
-    /// Applies one overview key.
-    pub fn handle_overview(&mut self, key: OverviewKey) {
-        match key {
-            OverviewKey::Next => self.overview.move_selection(1),
-            OverviewKey::Prev => self.overview.move_selection(-1),
-            OverviewKey::Open => {
-                if let Some(project) = self.overview.selected_project() {
-                    self.show_focus_for(Some(project));
-                }
-            }
-            OverviewKey::Escape => self.show_list(),
-        }
     }
 
     fn refresh_overview(&mut self) {
