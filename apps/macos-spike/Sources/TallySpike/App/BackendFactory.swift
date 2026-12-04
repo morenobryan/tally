@@ -1,8 +1,10 @@
 // Chooses the backend. TALLY_SPIKE_BACKEND=mock (default) or rust.
 //
-// Wave 2 plugs the Rust adapter in here: replace the `.rust` branch with
-// `RustBackend(...)`. Whatever is returned is wrapped in TimedBackend so every
-// call's cost is measured.
+// rust opens the spike vault (~/Library/Application Support/TallySpike)
+// through the UniFFI bridge; see Bridge/RustBackend.swift for TALLY_SPIKE_SEED,
+// TALLY_SPIKE_RESEED and TALLY_SPIKE_BRIDGE_FULL. If it cannot be opened, the
+// error is logged and the mock is used. Whatever is returned is wrapped in
+// TimedBackend so every call's cost is measured.
 
 import Foundation
 
@@ -16,9 +18,12 @@ func makeBackend() -> any TallyBackend {
     case "mock":
         backend = MockBackend(rowCount: MockBackend.requestedRowCount())
     case "rust":
-        // Wave 2: return RustBackend(...) here.
-        Trace.log("backend: rust is not linked yet; using the mock")
-        backend = MockBackend(rowCount: MockBackend.requestedRowCount())
+        do {
+            backend = try RustBackend.open(.fromEnvironment())
+        } catch {
+            Trace.log("backend: could not open the Rust bridge (\(RustBackend.message(of: error))); using the mock")
+            backend = MockBackend(rowCount: MockBackend.requestedRowCount())
+        }
     default:
         Trace.log("backend: unknown TALLY_SPIKE_BACKEND=\(choice); using the mock")
         backend = MockBackend(rowCount: MockBackend.requestedRowCount())

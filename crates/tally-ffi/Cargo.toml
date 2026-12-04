@@ -29,6 +29,7 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 jiff = "1.0.3"
 tally-core = { version = "0.1.0", path = "../tally-core" }
 tally-store = { version = "0.1.0", path = "../tally-store" }
+tally-viewmodel = { version = "0.1.0", path = "../tally-viewmodel" }
 thiserror = "2.0.21"
 # Proc-macro mode only: no UDL file and no build script. `cargo-metadata` is
 # off by default here because only the bindgen CLI needs it.

@@ -19,10 +19,13 @@
 //!   `tally-app` does at startup, with per-phase timings.
 //! - [`seed`]: writes synthetic fixture data in one transaction.
 //! - [`session`]: the exported [`SpikeSession`] object.
+//! - [`list`]: the list window's records and operations over
+//!   `tally-viewmodel`, mirroring the Swift contract.
 //!
 //! Generate the Swift side with `scripts/build-ffi.sh`.
 
 pub mod error;
+pub mod list;
 pub mod load;
 pub mod seed;
 pub mod session;

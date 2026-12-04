@@ -26,6 +26,13 @@ pub enum SpikeError {
         /// What went wrong, for display.
         message: String,
     },
+    /// The controller refused capture text. The message is the app's
+    /// wording ("could not capture the task: …").
+    #[error("{message}")]
+    Capture {
+        /// What went wrong, for display.
+        message: String,
+    },
 }
 
 impl SpikeError {
@@ -43,6 +50,12 @@ impl SpikeError {
 
     pub(crate) fn load(error: impl std::fmt::Display) -> Self {
         Self::Load {
+            message: error.to_string(),
+        }
+    }
+
+    pub(crate) fn capture(error: impl std::fmt::Display) -> Self {
+        Self::Capture {
             message: error.to_string(),
         }
     }
