@@ -20,6 +20,7 @@ struct SidebarView: View {
     /// Reports whether any row is the current drop target.
     let onTargetChange: (Bool) -> Void
     let projectMenu: ((String) -> AnyView)?
+    let folderMenu: ((String) -> AnyView)?
 
     var body: some View {
         let snapshot = model.snapshot
@@ -53,7 +54,8 @@ struct SidebarView: View {
                                 model.endTaskDrag()
                             },
                             onTargetChange: onTargetChange,
-                            projectMenu: projectMenu
+                            projectMenu: projectMenu,
+                            folderMenu: folderMenu
                         )
                     }
                 }
@@ -203,6 +205,7 @@ private struct SidebarRow: View {
     let drop: (String, DropTarget) -> Void
     let onTargetChange: (Bool) -> Void
     let projectMenu: ((String) -> AnyView)?
+    let folderMenu: ((String) -> AnyView)?
 
     @State private var targeted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -235,6 +238,8 @@ private struct SidebarRow: View {
     private func withMenu(_ view: some View) -> some View {
         if case let .project(id) = item.kind, let projectMenu {
             view.contextMenu { projectMenu(id) }
+        } else if case let .folder(id) = item.kind, let folderMenu {
+            view.contextMenu { folderMenu(id) }
         } else {
             view
         }

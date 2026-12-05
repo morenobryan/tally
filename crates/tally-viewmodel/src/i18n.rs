@@ -356,6 +356,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Delete this folder? Its projects move to unfiled.",
         "Excluir esta pasta? Os projetos dela ficam sem pasta.",
     ),
+    ("Delete…", "Excluir…"),
     ("Design", "Design gráfico"),
     ("Development", "Desenvolvimento"),
     ("Devices", "Dispositivos"),

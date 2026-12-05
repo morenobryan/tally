@@ -187,3 +187,18 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(groups[5].rows[3], ShortcutRow(keys: "p", action: "chase +2 working days"))
     }
 }
+
+// MARK: Folder right-click menu
+
+@MainActor
+final class FolderMenuTests: XCTestCase {
+    func testEachFolderMenuActionReachesTheManagementBackend() {
+        let backend = MockManagementBackend.sample()
+        FolderMenuAction.rename.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.renamingFolder, "f1")
+        FolderMenuAction.changeIcon.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.iconPicker?.target, .folder("f1"))
+        FolderMenuAction.delete.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.folderConfirm, "f1")
+    }
+}

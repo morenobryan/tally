@@ -40,6 +40,9 @@ enum ManagementEntry: Equatable {
     case archive(project: String)
     /// "Change icon…" / a section icon: the picker straight away.
     case icon(ManagementIconTarget)
+    /// A folder row's menu: the Folders tab with rename, the icon picker or
+    /// the delete confirmation open on that folder.
+    case folder(String, FolderMenuAction)
 }
 
 @MainActor
@@ -76,6 +79,9 @@ enum ManagementIntegration {
         case let .rename(project): backend.openProjectRename(project: project)
         case let .archive(project): backend.requestArchive(project: project)
         case let .icon(target): backend.openIconPicker(target: target)
+        case let .folder(folder, action):
+            backend.openFolders()
+            action.apply(to: backend, folder: folder)
         }
     }
 

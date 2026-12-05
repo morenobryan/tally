@@ -47,6 +47,8 @@ enum ShellGallery {
                 Button(L("Change icon…")) {}
                 Button(L("Add section…")) {}
             })
+        }, folderMenu: { id in
+            AnyView(FolderContextMenu(folder: id) { _, _ in })
         }))
     }
 

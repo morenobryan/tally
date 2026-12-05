@@ -10,6 +10,7 @@ public struct ShellView: View {
     @State private var model: ShellModel
     private let content: (AppMode) -> AnyView
     private let projectMenu: ((String) -> AnyView)?
+    private let folderMenu: ((String) -> AnyView)?
 
     @State private var rootTargeted = false
     @State private var rowTargeted = false
@@ -22,21 +23,27 @@ public struct ShellView: View {
     ///     can read `@Environment(ShellModel.self)`.
     ///   - projectMenu: the right-click menu for a project row, by project id
     ///     (Rename…, Change icon…, Colour, Add section…), or nil for none.
+    ///   - folderMenu: the right-click menu for a folder row, by folder id
+    ///     (Rename…, Change icon…, Delete…), or nil for none.
     public init(backend: any ShellBackend,
                 content: @escaping (AppMode) -> AnyView,
-                projectMenu: ((String) -> AnyView)? = nil) {
+                projectMenu: ((String) -> AnyView)? = nil,
+                folderMenu: ((String) -> AnyView)? = nil) {
         _model = State(initialValue: ShellModel(backend: backend))
         self.content = content
         self.projectMenu = projectMenu
+        self.folderMenu = folderMenu
     }
 
     /// Builds the shell around an existing model (the gallery forces states through it).
     public init(model: ShellModel,
                 content: @escaping (AppMode) -> AnyView,
-                projectMenu: ((String) -> AnyView)? = nil) {
+                projectMenu: ((String) -> AnyView)? = nil,
+                folderMenu: ((String) -> AnyView)? = nil) {
         _model = State(initialValue: model)
         self.content = content
         self.projectMenu = projectMenu
+        self.folderMenu = folderMenu
     }
 
     private var dragging: Bool { model.taskDragActive || rootTargeted || rowTargeted }
@@ -56,7 +63,8 @@ public struct ShellView: View {
                             width: SidebarWidth.displayed(model.sidebarWidth, windowWidth: geometry.size.width),
                             dragging: dragging,
                             onTargetChange: { rowTargeted = $0 },
-                            projectMenu: projectMenu
+                            projectMenu: projectMenu,
+                            folderMenu: folderMenu
                         )
                         resizeHandle(windowWidth: geometry.size.width)
                         main(snapshot)
