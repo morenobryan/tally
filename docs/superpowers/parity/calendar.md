@@ -34,7 +34,7 @@ the Rust tests remain the authority for the real counts.
 ## Layout
 
 - [x] Header: uppercase label "<week start> – <week end>" (short dates) above
-      the 38pt bold serif title "Calendar"; right-aligned meta
+      the 38pt medium serif title "Calendar"; right-aligned meta
       "read-only · move blocks in Day".
 - [x] Seven equal columns, Monday through Sunday, 10pt gaps, 24pt gutters.
 - [x] Column header: uppercase short weekday (9.5pt, muted) and the month-day

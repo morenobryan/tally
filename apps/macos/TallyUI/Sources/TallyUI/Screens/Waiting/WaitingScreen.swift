@@ -194,7 +194,7 @@ struct WaitingPersonHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(verbatim: person)
-                .font(TallyType.serif(25, weight: .bold))
+                .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
             Spacer(minLength: 0)
             Text(LF("{} waiting", String(count)))

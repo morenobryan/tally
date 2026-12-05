@@ -218,7 +218,7 @@ struct DayBlockCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(block.label)
-                    .font(TallyType.serif(25, weight: .bold))
+                    .font(TallyType.cardTitle)
                     .foregroundStyle(PaperInk.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -423,7 +423,7 @@ struct DayHeldPreviewBox: View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             Text(LF("Swap into {}", preview.targetLabel))
-                .font(TallyType.serif(25, weight: .bold))
+                .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)

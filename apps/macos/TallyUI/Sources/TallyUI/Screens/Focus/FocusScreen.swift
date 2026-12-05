@@ -239,7 +239,7 @@ private struct FocusSectionColumn: View {
                         FocusCard(padding: 14) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text(section.name)
-                                    .font(TallyType.serif(25, weight: .bold))
+                                    .font(TallyType.cardTitle)
                                     .foregroundStyle(PaperInk.text)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)

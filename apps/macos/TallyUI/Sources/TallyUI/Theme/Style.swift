@@ -13,8 +13,14 @@ public enum TallyType {
         .custom(PaperInk.serif, size: size).weight(weight)
     }
 
-    /// `screen_title`: 38pt bold serif.
-    public static let screenTitle = serif(38, weight: .bold)
+    /// The serif titles' weight. Medium, lighter than the former Rust UI's
+    /// bold, at the user's request (2026-12-05).
+    public static let titleWeight: Font.Weight = .medium
+    /// `screen_title`: the 38pt serif screen title.
+    public static let screenTitle = serif(38, weight: titleWeight)
+    /// The 25pt serif title of cards and panels (Day, Focus, Triage, Waiting,
+    /// Management).
+    public static let cardTitle = serif(25, weight: titleWeight)
     /// `label`: uppercase 10pt semibold.
     public static let label = sans(10, weight: .semibold)
     /// `meta`: 12pt body-scale secondary text.

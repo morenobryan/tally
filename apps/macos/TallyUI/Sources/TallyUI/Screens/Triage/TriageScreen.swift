@@ -342,7 +342,7 @@ struct TriageEmptyState: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(L("Inbox empty"))
-                .font(TallyType.serif(25, weight: .bold))
+                .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
             Text(L("Nothing left to triage. Press tab to return to the list."))
                 .font(TallyType.sans(12))

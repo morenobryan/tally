@@ -41,10 +41,10 @@ item below is **verified on Rust backend** unless it says otherwise.
 ## Layout
 
 - [ ] Shown inside the sidebar shell (Shell owns the sidebar and the `TITLE_STRIP`; the gallery pads the top to stand in).
-- [x] Header: uppercase label "DELEGATED" over the 38pt bold serif "Waiting" title; right meta "{} waiting · {} due". (gallery)
+- [x] Header: uppercase label "DELEGATED" over the 38pt medium serif "Waiting" title; right meta "{} waiting · {} due". (gallery)
 - [x] Notice banner above the content when the app notice or the Waiting refusal is set. (gallery, `TALLY_GALLERY_WAITING=refusal`) The screen paints it itself, so the Shell must not paint the Waiting refusal a second time.
 - [x] Scrolling list with gutter padding. (gallery)
-- [x] Person header per group: 25pt bold serif name, right "{} waiting" (10.5pt faint), bottom border, 20pt top / 6pt bottom padding. (gallery)
+- [x] Person header per group: 25pt medium serif name, right "{} waiting" (10.5pt faint), bottom border, 20pt top / 6pt bottom padding. (gallery)
 - [x] Row: 40pt high, 5pt rounded, title (13pt, truncated), "{}d waiting" (11pt muted, 90pt column), chase text (11pt, 190pt column). (gallery) Title is plain text until the List agent's inline-markdown view lands.
 - [x] Chase text: "no chase date" (muted), "chase {} · overdue" (danger), "chase today" (text colour), "chase {}" (muted). (gallery)
 - [x] Selected row: `selected` background and `selectedText` title. (gallery)

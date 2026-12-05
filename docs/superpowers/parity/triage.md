@@ -48,7 +48,7 @@ Every item below is **verified on Rust backend** unless it says otherwise.
 ## Layout
 
 - [x] Full-window screen, no sidebar, `TITLE_STRIP` (36pt) top padding, window background. (gallery)
-- [x] Header: uppercase label "ONE AT A TIME" over the 38pt bold serif "Triage" title; right-aligned meta summary. (gallery)
+- [x] Header: uppercase label "ONE AT A TIME" over the 38pt medium serif "Triage" title; right-aligned meta summary. (gallery)
 - [x] Summary: `0` → "Inbox empty"; otherwise "{} remaining". (gallery) pt-BR's plural form ("{} task(s) remaining" via `tn`) is **not** reproduced: `L`/`LF` have no plural helper; see the report.
 - [x] Notice banner (danger text on danger background, 12pt, gutter padding) between header and card when there is a refusal. (gallery: due-after-deadline refusal)
 - [x] Card centred: uppercase context line, 34pt serif title max 680pt wide and centred, then priority dot + label (P1–P4 colour) and the date line. (gallery) The title is plain text until the List agent's shared inline-markdown view lands (`triageWaitingTitle` is the one swap point).
@@ -56,7 +56,7 @@ Every item below is **verified on Rust backend** unless it says otherwise.
 - [x] Date line: "due {} · by {}", "due {}", "by {}", or "no date" (locale short format). (gallery: "due …", "by …", "no date"; the both-dates form by code reading)
 - [x] Picker panel above the footer: top border, panel background, title line ("Project: {query}", "Section: {query}", "Person: {query} · chase {default chase date}"), up to 8 rows windowed around the highlight, highlighted row on `selected`, "No matches." when empty. (gallery + test for the window; "No matches." by code reading) Note: in light mode `selected` (#E9E2D2) on `panel` (#E9E1D4) is nearly invisible; this is inherited from the Rust theme, not introduced here.
 - [x] Footer hints: "↵ accept", "x drop", "n snooze", "t due today", "1–4 priority", "p project", "s section", "d delegate", "↑↓ move", "esc back", "tab list" (11pt faint, top border, wraps). (gallery)
-- [x] Empty state: "Inbox empty" (25pt bold serif) and "Nothing left to triage. Press tab to return to the list." (gallery, `TALLY_GALLERY_TRIAGE=empty`)
+- [x] Empty state: "Inbox empty" (25pt medium serif) and "Nothing left to triage. Press tab to return to the list." (gallery, `TALLY_GALLERY_TRIAGE=empty`)
 - [x] Light and dark appearance use PaperInk. (gallery)
 
 ## Queue

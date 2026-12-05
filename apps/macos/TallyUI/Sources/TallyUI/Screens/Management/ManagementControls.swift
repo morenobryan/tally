@@ -35,7 +35,7 @@ struct ManagementTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(TallyType.serif(25, weight: .bold)).foregroundStyle(PaperInk.text)
+        Text(text).font(TallyType.cardTitle).foregroundStyle(PaperInk.text)
     }
 }
 

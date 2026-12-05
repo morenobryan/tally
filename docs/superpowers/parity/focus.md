@@ -50,7 +50,7 @@ authority.
       title 13pt truncated, the planner explanation under it (11pt faint,
       indented 22pt) when not empty; empty: "Nothing proposed for this
       project today."; the panel scrolls past 280pt.
-- [x] Section cards: section name (25pt bold serif) and task count (11pt
+- [x] Section cards: section name (25pt medium serif) and task count (11pt
       faint); one truncated title per planned task (12.5pt); empty column:
       "No planned work yet."; the column scrolls.
 - [x] Titles render through the shared `InlineMarkdownText`

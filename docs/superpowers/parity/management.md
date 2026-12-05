@@ -129,7 +129,7 @@ Tabler catalog (`TablerManagementIconCatalog`). Evidence:
 
 ## Icon picker
 
-- [x] Replaces the panel: 620 pt card, title "Choose an icon" (serif 25 bold), meta "{} icons" (catalog size).
+- [x] Replaces the panel: 620 pt card, title "Choose an icon" (serif 25 medium), meta "{} icons" (catalog size).
 - [x] Search box shows "Search icons…" in faint when empty, else the query with a ▌ caret; typing (no ⌘/⌃) appends and resets the selection; ⌫ removes the last character.
 - [x] *(click)* "No icon" clears the target's icon and closes the picker.
 - [x] *(click)* Category chips: All plus the first 14 categories, translated captions, active chip accent-bordered on `selected`; choosing one filters and resets the selection.

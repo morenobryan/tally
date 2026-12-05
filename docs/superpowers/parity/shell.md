@@ -26,6 +26,8 @@ were still the other agents' stubs during this pass.
 Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 `Sources/TallyUI/Shared/Icons/`; tests `Tests/TallyUITests/Shell*.swift`.
 
+- Titles: the 38pt screen titles and 25pt card titles are Newsreader Medium (`TallyType.titleWeight`), lighter than GPUI's bold, on request (2026-12-05).
+
 ## Window
 
 - [x] Opens 1040×720 centred, minimum 760×560 (`open_list`): the scene uses

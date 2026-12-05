@@ -30,7 +30,7 @@ that shape.
 
 ## Layout
 
-- [x] Header: uppercase long date label (locale full date) above a 38pt bold serif "Day" title. — verified on Rust backend: app.
+- [x] Header: uppercase long date label (locale full date) above a 38pt medium serif "Day" title. — verified on Rust backend: app.
 - [x] Header right: "Held N" chip (pill, 11pt; border accent + selected fill while the held panel is focused; muted text when N = 0) and "WIP n / cap" meta. — verified on Rust backend: app (Held 0 muted, Held 2/3, accent while focused).
 - [x] Notice banner under the header (danger text on danger background); an app-level notice (undo/redo) takes precedence over the view's notice. — verified on Rust backend: app (refusals); app notice precedence: shell `day_banner` test, adapter maps `app_notice`.
 - [x] Timeline column: one card per block in start order, 16pt padding, 8pt radius, border; selected card has accent border and selected fill, others surface fill. — verified on Rust backend: app.
