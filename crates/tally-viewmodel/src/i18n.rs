@@ -102,8 +102,10 @@ pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,
     };
-    let template = if lang == Lang::PtBr && singular && one == "{} open" && other == one {
+    let template = if lang == Lang::PtBr && singular && one == other && one == "{} open" {
         "{} open (singular)"
+    } else if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
+        "· {} snoozed (singular)"
     } else if singular {
         one
     } else {
@@ -214,6 +216,24 @@ pub fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
     )
 }
 
+/// Relative day wording without a prefix: "yesterday", "today", "tomorrow",
+/// a weekday 2 to 6 days ahead, otherwise `short_date`.
+pub fn relative_date(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    let days = (date - today).get_days();
+    match days {
+        -1 => t_in(lang, "yesterday").to_owned(),
+        0 => t_in(lang, "today").to_owned(),
+        1 => t_in(lang, "tomorrow").to_owned(),
+        2..=6 => weekday_short(lang, date.weekday()).to_owned(),
+        _ => short_date(lang, date),
+    }
+}
+
+/// "due yesterday" / "due Fri" / "due 12 Dec": the row's due label.
+pub fn due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    tf_in(lang, "due {}", &[&relative_date(lang, date, today)])
+}
+
 const EN_WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PT_WEEKDAYS_SHORT: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
 
@@ -255,7 +275,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "\"{}\" não é um ícone tabler:<slug>",
     ),
     ("+ Folder", "+ Pasta"),
-    ("+ New task", "+ Nova tarefa"),
     ("+ Project", "+ Projeto"),
     ("+ Section", "+ Seção"),
     ("1–4 priority", "1–4 prioridade"),
@@ -339,6 +358,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Delete this folder? Its projects move to unfiled.",
         "Excluir esta pasta? Os projetos dela ficam sem pasta.",
     ),
+    ("Delete…", "Excluir…"),
     ("Design", "Design gráfico"),
     ("Development", "Desenvolvimento"),
     ("Devices", "Dispositivos"),
@@ -513,6 +533,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
         "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
     ),
+    (
+        "Right-click to change the limit",
+        "Clique com o botão direito para mudar o limite",
+    ),
     ("Save", "Salvar"),
     ("Search icons…", "Buscar ícones…"),
     ("Search tasks…", "Buscar tarefas…"),
@@ -528,6 +552,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Show Focus", "Mostrar Foco"),
     ("Show List", "Mostrar lista"),
     ("Show Overview", "Mostrar visão geral"),
+    ("Show Snoozed", "Mostrar adiadas"),
     ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
@@ -670,7 +695,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
     ),
-    ("WIP", "WIP"),
     (
         "WIP cap {} is outside 1..=32",
         "o limite de WIP {} está fora de 1..=32",
@@ -808,6 +832,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível alterar o tipo do bloco",
     ),
     (
+        "could not change the priority: {}",
+        "não foi possível mudar a prioridade: {}",
+    ),
+    (
         "could not complete the task: {}",
         "não foi possível concluir a tarefa: {}",
     ),
@@ -903,6 +931,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível remover a tarefa do plano",
     ),
     (
+        "could not wake the task: {}",
+        "não foi possível reativar a tarefa: {}",
+    ),
+    (
         "could not work out tomorrow's local snooze time",
         "não foi possível calcular o horário local de adiamento para amanhã",
     ),
@@ -946,7 +978,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("h l week", "h l semana"),
     ("held lane", "faixa de urgentes"),
     ("hold task", "suspender tarefa"),
-    ("j / k or ↑ ↓ move", "j / k ou ↑ ↓ mover"),
+    ("j / k move", "j / k mover"),
     ("j k day", "j k dia"),
     ("j k move", "j k mover"),
     ("j k project", "j k projeto"),
@@ -1073,6 +1105,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("snoozed less than a day ago", "adiada há menos de um dia"),
     ("snoozed over a day ago", "adiada há mais de um dia"),
+    ("snoozed until {} {}", "adiada até {} {}"),
     (
         "space or ↓ to choose · type to filter",
         "espaço ou ↓ para escolher · digite para filtrar",
@@ -1080,6 +1113,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
     ("start task", "iniciar tarefa"),
+    ("started", "iniciada"),
     ("swap", "trocar"),
     ("t due today", "t vence hoje"),
     ("t kind", "t tipo"),
@@ -1109,6 +1143,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "a data é posterior ao prazo",
     ),
     ("the held lane is full", "a faixa de urgentes está cheia"),
+    ("the task is not snoozed", "a tarefa não está adiada"),
     ("there is nothing to redo", "não há nada para refazer"),
     ("there is nothing to undo", "não há nada para desfazer"),
     ("this project", "este projeto"),
@@ -1118,6 +1153,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "o título tem {} caracteres; o máximo é {}",
     ),
     ("today", "hoje"),
+    ("tomorrow", "amanhã"),
     ("triage", "triagem"),
     ("type filter", "digitar para filtrar"),
     ("type to filter", "digite para filtrar"),
@@ -1151,9 +1187,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "waiting tasks keep their chase date",
         "tarefas aguardando mantêm a data de cobrança",
     ),
+    ("wake task", "reativar tarefa"),
     ("week calendar", "calendário da semana"),
     ("x dismiss", "x dispensar"),
     ("x drop", "x descartar"),
+    ("yesterday", "ontem"),
     ("{} block", "{} bloco"),
     ("{} blocks", "{} blocos"),
     ("{} day active", "ativa há {} dia"),
@@ -1174,6 +1212,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "{} min committed · {} min flexible · {} blocks",
         "{} min comprometidos · {} min flexíveis · {} blocos",
     ),
+    ("{} of {} in progress", "{} de {} em andamento"),
     ("{} open", "{} abertas"),
     ("{} open (singular)", "{} aberta"),
     ("{} open task", "{} tarefa aberta"),
@@ -1186,9 +1225,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} waiting", "{} aguardando"),
     ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
     ("{} · by {}", "{} · prazo {}"),
-    ("{} · due {}", "{} · data {}"),
-    ("{} · due {} · by {}", "{} · data {} · prazo {}"),
     ("{}d waiting", "{}d aguardando"),
+    ("· {} snoozed", "· {} adiadas"),
+    ("· {} snoozed (singular)", "· {} adiada"),
     ("“{}” is not a date", "“{}” não é uma data"),
     ("↑↓ move", "↑↓ mover"),
     ("↵ accept", "↵ aceitar"),
@@ -1202,7 +1241,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("↵ rename · esc cancel", "↵ renomear · esc cancelar"),
     ("↵ select", "↵ selecionar"),
     ("⌘1 list", "⌘1 lista"),
-    ("⌘K search", "⌘K buscar"),
     (
         "⌘↵ to save · esc to close",
         "⌘↵ para salvar · esc para fechar",
@@ -1242,6 +1280,7 @@ mod tests {
         "complete task",
         "drop task",
         "snooze task",
+        "wake task",
         "accept task",
         "start task",
         "assign project",
@@ -1303,6 +1342,16 @@ mod tests {
             journal_notice_in(Lang::PtBr, "undid: {}", "unknown historic label"),
             "desfeito: unknown historic label"
         );
+    }
+
+    #[test]
+    fn snoozed_header_suffix_follows_each_language() {
+        let snoozed = |language, count| tn_in(language, count, "· {} snoozed", "· {} snoozed");
+        assert_eq!(snoozed(Lang::En, 1), "· 1 snoozed");
+        assert_eq!(snoozed(Lang::En, 3), "· 3 snoozed");
+        assert_eq!(t_in(Lang::PtBr, "· {} snoozed (singular)"), "· {} adiada");
+        assert_eq!(snoozed(Lang::PtBr, 1), "· 1 adiada");
+        assert_eq!(snoozed(Lang::PtBr, 3), "· 3 adiadas");
     }
 
     #[test]
@@ -1368,6 +1417,44 @@ mod tests {
         assert_eq!(
             tn_in(Lang::PtBr, 2, "{} task remaining", "{} tasks remaining"),
             "2 tarefas para triar"
+        );
+    }
+
+    #[test]
+    fn relative_dates_read_as_days_then_weekdays_then_dates() {
+        use super::{due_label, relative_date};
+
+        let today = date(2026, 12, 2);
+        let due = |lang, day| due_label(lang, date(2026, 12, day), today);
+        assert_eq!(due(Lang::En, 1), "due yesterday");
+        assert_eq!(due(Lang::En, 2), "due today");
+        assert_eq!(due(Lang::En, 3), "due tomorrow");
+        assert_eq!(due(Lang::En, 4), "due Fri");
+        assert_eq!(
+            due(Lang::En, 8),
+            "due Tue",
+            "six days ahead is still a weekday"
+        );
+        assert_eq!(due(Lang::En, 9), "due 9 Dec", "a week out is a date");
+        assert_eq!(due(Lang::En, 12), "due 12 Dec");
+        assert_eq!(
+            due_label(Lang::En, date(2026, 11, 20), today),
+            "due 20 Nov",
+            "past beyond yesterday is a date"
+        );
+        assert_eq!(due(Lang::PtBr, 1), "vence ontem");
+        assert_eq!(due(Lang::PtBr, 2), "vence hoje");
+        assert_eq!(due(Lang::PtBr, 3), "vence amanhã");
+        assert_eq!(due(Lang::PtBr, 4), "vence sex");
+        assert_eq!(due(Lang::PtBr, 12), "vence 12 dez");
+        // The scan counts a key as used only from literal `t_in` calls in these tests.
+        assert_eq!(t_in(Lang::PtBr, "yesterday"), "ontem");
+        assert_eq!(t_in(Lang::PtBr, "tomorrow"), "amanhã");
+        assert_eq!(relative_date(Lang::En, date(2026, 12, 4), today), "Fri");
+        assert_eq!(relative_date(Lang::En, date(2026, 12, 12), today), "12 Dec");
+        assert_eq!(
+            relative_date(Lang::PtBr, date(2026, 12, 3), today),
+            "amanhã"
         );
     }
 

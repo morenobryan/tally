@@ -28,7 +28,7 @@ struct ManagementIconPickerView: View {
             HStack {
                 Text(L("type to filter · arrows move · ↵ assign · esc close"))
                     .font(TallyType.sans(11))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
                 Spacer()
                 Button(L("Close")) { model.perform { $0.closeIconPicker() } }.buttonStyle(ManagementQuietButtonStyle())
             }
@@ -41,7 +41,7 @@ struct ManagementIconPickerView: View {
     private func searchBox(query: String) -> some View {
         Text(query.isEmpty ? L("Search icons…") : query + "▌")
             .font(TallyType.sans(13))
-            .foregroundStyle(query.isEmpty ? PaperInk.faint : PaperInk.text)
+            .foregroundStyle(query.isEmpty ? PaperInk.muted : PaperInk.text)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
@@ -260,7 +260,7 @@ public struct ManagementProjectColourRow: View {
             Button(action: action) {
                 Text(L("none"))
                     .font(TallyType.sans(9.5))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: 4))

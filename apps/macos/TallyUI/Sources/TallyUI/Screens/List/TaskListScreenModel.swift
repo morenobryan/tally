@@ -46,6 +46,10 @@ public final class TaskListScreenModel {
     public private(set) var projectHeader: TaskList.ProjectHeader?
     public private(set) var todayLabel = ""
     public private(set) var inboxCount: UInt32 = 0
+    /// View ▸ Show Snoozed is on (per session; starts off).
+    public private(set) var showSnoozed = false
+    /// Snoozed rows in the list; counted only while `showSnoozed`.
+    public private(set) var snoozedCount: UInt32 = 0
 
     // MARK: View state
 
@@ -80,7 +84,13 @@ public final class TaskListScreenModel {
     public var notice: String? { appNotice ?? listNotice }
     public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
     /// The header count counts visual slots, headings included.
-    public var summary: String { TaskList.summary(count: slots.count) }
+    /// Snoozed rows are not open work, so they are not in the open count; while
+    /// they are shown the line adds "· N snoozed".
+    public var summary: String {
+        let open = TaskList.summary(count: slots.count - Int(snoozedCount))
+        guard showSnoozed else { return open }
+        return open + " " + LN(Int(snoozedCount), "· {} snoozed", "· {} snoozed")
+    }
     public var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     /// Whether a list text editor owns the keyboard, so the Shell must not
     /// run undo/redo (`editing_text` plus the delegate picker gate).
@@ -117,6 +127,8 @@ public final class TaskListScreenModel {
         if snapshot.projectHeader != projectHeader { projectHeader = snapshot.projectHeader }
         if snapshot.todayLabel != todayLabel { todayLabel = snapshot.todayLabel }
         if snapshot.inboxCount != inboxCount { inboxCount = snapshot.inboxCount }
+        if snapshot.showSnoozed != showSnoozed { showSnoozed = snapshot.showSnoozed }
+        if snapshot.snoozedCount != snoozedCount { snoozedCount = snapshot.snoozedCount }
         lastError = snapshot.error
     }
 
@@ -181,6 +193,10 @@ public final class TaskListScreenModel {
             return
         }
         let action = backend.handleKeyInMode(key, searchFocused: searchFocused)
+        if case .priority = key, selected != nil { onIntent(.dataChanged) }
+        // `s` on a snoozed row wakes it in the backend (no action comes back);
+        // the sidebar counts change with it.
+        if key == .snooze, action == nil, selected != nil { onIntent(.dataChanged) }
         switch action {
         case .complete, .drop:
             reload()
@@ -213,6 +229,15 @@ public final class TaskListScreenModel {
         }
         reload()
         setNotice(lastError)
+    }
+
+    // MARK: Show Snoozed
+
+    /// View ▸ Show Snoozed (⇧⌘S): lists snoozed rows after the awake ones.
+    public func toggleShowSnoozed() {
+        backend.setShowSnoozed(!showSnoozed)
+        reload()
+        onIntent(.dataChanged)
     }
 
     // MARK: Search and composer

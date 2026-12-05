@@ -103,7 +103,7 @@ private struct OverviewTableHeader: View {
             Text(L("Waiting").uppercased()).frame(width: 100, alignment: .leading)
         }
         .font(TallyType.sans(9.5))
-        .foregroundStyle(PaperInk.faint)
+        .foregroundStyle(PaperInk.muted)
         .lineLimit(1)
         .padding(.vertical, 6)
         .padding(.leading, 8)
@@ -128,10 +128,10 @@ private struct OverviewRow: View {
                 .foregroundStyle(PaperInk.muted)
                 .frame(width: 56, alignment: .leading)
             Text(String(row.overdue))
-                .foregroundStyle(row.overdue > 0 ? PaperInk.danger : PaperInk.faint)
+                .foregroundStyle(row.overdue > 0 ? PaperInk.danger : PaperInk.muted)
                 .frame(width: 64, alignment: .leading)
             Text(String(row.waiting))
-                .foregroundStyle(row.waiting > 0 ? PaperInk.text : PaperInk.faint)
+                .foregroundStyle(row.waiting > 0 ? PaperInk.text : PaperInk.muted)
                 .frame(width: 100, alignment: .leading)
         }
         .font(TallyType.sans(12.5))

@@ -69,7 +69,7 @@ private struct CalendarDayColumn: View {
                     if day.blocks.isEmpty {
                         Text(L("No blocks"))
                             .font(TallyType.sans(11))
-                            .foregroundStyle(PaperInk.faint)
+                            .foregroundStyle(PaperInk.muted)
                             .padding(.horizontal, 4)
                     } else {
                         ForEach(Array(day.blocks.enumerated()), id: \.offset) { _, block in
@@ -86,10 +86,10 @@ private struct CalendarDayColumn: View {
 
             HStack(spacing: 8) {
                 Text(LN(day.openCount, "{} open", "{} open"))
-                    .foregroundStyle(day.openCount > 0 ? PaperInk.text : PaperInk.faint)
+                    .foregroundStyle(day.openCount > 0 ? PaperInk.text : PaperInk.muted)
                 Spacer(minLength: 0)
                 Text(LN(day.blockCount, "{} block", "{} blocks"))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
             }
             .font(TallyType.sans(10))
             .lineLimit(1)

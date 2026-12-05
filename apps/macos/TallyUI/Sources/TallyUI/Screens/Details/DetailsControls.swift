@@ -145,7 +145,7 @@ private struct DetailsDayCell: View {
     var body: some View {
         Text("\(day)")
             .font(TallyType.sans(12))
-            .foregroundStyle(inMonth ? PaperInk.text : PaperInk.faint)
+            .foregroundStyle(inMonth ? PaperInk.text : PaperInk.muted)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
             .background(isSelected ? PaperInk.selected : hovering ? PaperInk.hover : .clear,

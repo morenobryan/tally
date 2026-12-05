@@ -36,6 +36,13 @@ public struct ShellCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!(state?.canRedo ?? false) && !Self.textFieldFocused || focusPickerFiltering == true)
         }
+        CommandGroup(before: .toolbar) {
+            Toggle(L("Show Snoozed"), isOn: Binding(
+                get: { state?.showSnoozed ?? false },
+                set: { _ in target?.backend.toggleShowSnoozed() }
+            ))
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+        }
         CommandGroup(after: .appInfo) {
             Divider()
             screen(L("Show List"), .list, key: "1")

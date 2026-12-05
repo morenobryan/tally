@@ -199,7 +199,7 @@ struct WaitingPersonHeader: View {
             Spacer(minLength: 0)
             Text(LF("{} waiting", String(count)))
                 .font(TallyType.sans(10.5))
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
         }
         .padding(.top, 20)
         .padding(.bottom, 6)

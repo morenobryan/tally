@@ -25,7 +25,7 @@ mark were not re-checked against Rust; the reason is given where it matters.
 ## Layout and look
 
 - [x] The column sits below the 36 pt title strip, which the shell adds once (the screen adds none of its own; until 2026-12-05 both did, leaving 72 pt). Top to bottom: header, search line, picker (when open), notice (when set), rows or the empty state, composer, footer. **G** **R**
-- [x] Header: an uppercase date kicker (`long_date(today)`, sent by the backend as `todayLabel`) over a 38pt medium serif title. **G** **R** (`format_date_full`, e.g. "FRIDAY, 4. DECEMBER 2026")
+- [x] Header: an uppercase date kicker (`long_date(today)`, sent by the backend as `todayLabel`) over a 38pt medium serif title. **G** **R** (`format_weekday_date`, e.g. "FRIDAY, 4. DECEMBER 2026")
 - [x] The title names the filter: "All tasks", "Inbox", "Today", "Waiting". A project view shows the project's name. **G T** **R** **RT**
 - [x] Header right: "{n} open task(s)" or "No open tasks", then the "+ New task" pill and the WIP meter. The count is of visual slots, headings included, as in GPUI. **G T** **R**
 - [x] "+ New task" focuses the composer. **G** (click)

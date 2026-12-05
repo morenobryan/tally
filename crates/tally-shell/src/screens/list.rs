@@ -184,6 +184,17 @@ impl Shell {
         true
     }
 
+    /// View ▸ Show Snoozed: lists snoozed rows after the awake ones, or hides
+    /// them, and rebuilds the rows. Returns whether the toggle changed.
+    pub fn list_set_show_snoozed(&mut self, on: bool) -> bool {
+        if self.view_model.show_snoozed() == on {
+            return false;
+        }
+        self.view_model.set_show_snoozed(on);
+        self.refresh_rows();
+        true
+    }
+
     /// `TaskListView::adjust_cap`: the WIP meter's − and +, clamped to 1…32.
     /// A refused write leaves `view_model.error()` for the notice. Returns
     /// whether the cap changed.
@@ -339,7 +350,7 @@ impl Shell {
 
     /// The header's date kicker: `long_date(today)` in the app language.
     pub fn list_today_label(&self) -> String {
-        tally_platform::locale::format_date_full(self.today())
+        tally_platform::locale::format_weekday_date(self.today(), self.today())
     }
 }
 

@@ -76,7 +76,7 @@ private struct ManagementGalleryHost: View {
                     ManagementProjectColourRow(current: model.snapshot.projects.first { $0.id == "p-work" }?.color) { color in
                         model.perform { $0.setProjectColor("p-work", color: color) }
                     }
-                    Text(verbatim: lastAction).font(TallyType.meta).foregroundStyle(PaperInk.faint)
+                    Text(verbatim: lastAction).font(TallyType.meta).foregroundStyle(PaperInk.muted)
                     Spacer()
                 }
                 .padding(PaperInk.gutter)

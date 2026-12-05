@@ -53,7 +53,7 @@ private struct BareTextField: View {
                 if text.isEmpty {
                     Text(placeholder)
                         .font(TallyType.sans(size))
-                        .foregroundStyle(PaperInk.faint)
+                        .foregroundStyle(PaperInk.muted)
                         .allowsHitTesting(false)
                 }
             }

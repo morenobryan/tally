@@ -121,7 +121,7 @@ public struct ManagementModal: View {
         TextField(
             "",
             text: Binding(get: { model.snapshot.input }, set: { model.setInput($0) }),
-            prompt: Text(placeholder).foregroundStyle(PaperInk.faint)
+            prompt: Text(placeholder).foregroundStyle(PaperInk.muted)
         )
         .textFieldStyle(.plain)
         .font(TallyType.sans(13))
@@ -138,7 +138,7 @@ public struct ManagementModal: View {
         HStack {
             Text(snap.isRenaming ? L("↵ rename · esc cancel") : L("↵ create · esc close"))
                 .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 Button(L("Cancel")) { model.cancel() }.buttonStyle(ManagementQuietButtonStyle())
@@ -165,7 +165,7 @@ public struct ManagementModal: View {
                 if snap.folders.isEmpty {
                     Text(L("No folders yet. Type a name above."))
                         .font(TallyType.sans(12))
-                        .foregroundStyle(PaperInk.faint)
+                        .foregroundStyle(PaperInk.muted)
                         .padding(8)
                 } else {
                     ForEach(Array(snap.folders.enumerated()), id: \.element.id) { index, folder in

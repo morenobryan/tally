@@ -104,6 +104,10 @@ pub enum DomainError {
     #[error("waiting tasks keep their chase date")]
     SnoozeWaiting,
 
+    /// A task that is not snoozed was asked to wake.
+    #[error("the task is not snoozed")]
+    NotSnoozed,
+
     /// Snooze was asked to wake a task at or before the last recorded instant.
     #[error("snooze time {until} is not in the future")]
     SnoozeNotInFuture {

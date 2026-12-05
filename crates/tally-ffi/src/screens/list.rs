@@ -48,7 +48,7 @@ use tally_shell::screens::list::DropOutcome;
 use tally_viewmodel::drag::DropTarget;
 use tally_viewmodel::i18n::t;
 use tally_viewmodel::view_model::{
-    DelegatePickerKey, TaskListRow, ViewAction, ViewFilter, ViewKey,
+    DelegatePickerKey, DueTone, TaskListRow, ViewAction, ViewFilter, ViewKey,
 };
 
 use crate::common::{
@@ -72,6 +72,35 @@ pub struct ListRow {
     pub meta: String,
     /// 1 (most urgent) through 4.
     pub priority: u8,
+    /// Active and started: the rows the WIP meter counts.
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty without a due date.
+    pub due_label: String,
+    /// How the due label is toned.
+    pub due_tone: ListDueTone,
+    /// "snoozed until Mon 09:00" for a snoozed row; empty when awake.
+    pub snoozed_label: String,
+}
+
+/// How urgent a row's due date is (`DueTone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ListDueTone {
+    /// No due date, or one after today.
+    None,
+    /// Due today.
+    Today,
+    /// Due before today.
+    Overdue,
+}
+
+impl From<DueTone> for ListDueTone {
+    fn from(tone: DueTone) -> Self {
+        match tone {
+            DueTone::None => Self::None,
+            DueTone::Today => Self::Today,
+            DueTone::Overdue => Self::Overdue,
+        }
+    }
 }
 
 /// A row entering the shared row table.
@@ -210,6 +239,10 @@ pub struct ListSnapshot {
     /// `view_model.error()`: the most recent refusal from a key, the WIP
     /// meter or the delegate picker.
     pub error: Option<String>,
+    /// View ▸ Show Snoozed is on.
+    pub show_snoozed: bool,
+    /// Snoozed rows in the list; counted only while the toggle is on.
+    pub snoozed_count: u32,
     /// The viewed project, in a project view.
     pub project_header: Option<ListProjectHeader>,
     /// `long_date(today)`, the header's kicker.
@@ -243,6 +276,11 @@ pub enum ListKey {
     Drop,
     /// Delegate the selected task (opens the delegate picker).
     Delegate,
+    /// Set the selected task's priority (the 1 to 4 keys).
+    Priority {
+        /// 1 (most urgent) through 4; anything else is P4.
+        level: u8,
+    },
 }
 
 impl From<ListKey> for ViewKey {
@@ -257,6 +295,12 @@ impl From<ListKey> for ViewKey {
             ListKey::Snooze => Self::Snooze,
             ListKey::Drop => Self::Drop,
             ListKey::Delegate => Self::Delegate,
+            ListKey::Priority { level } => Self::Priority(match level {
+                1 => Priority::P1,
+                2 => Priority::P2,
+                3 => Priority::P3,
+                _ => Priority::P4,
+            }),
         }
     }
 }
@@ -434,11 +478,21 @@ struct SlotRow {
     title: String,
     meta: String,
     priority: &'static str,
+    started: bool,
+    due_label: String,
+    due_tone: DueTone,
+    snoozed_label: String,
 }
 
 impl SlotRow {
     fn matches(&self, row: &TaskListRow) -> bool {
-        self.priority == row.priority && self.title == row.title && self.meta == row.meta
+        self.priority == row.priority
+            && self.title == row.title
+            && self.meta == row.meta
+            && self.started == row.started
+            && self.due_label == row.due_label
+            && self.due_tone == row.due_tone
+            && self.snoozed_label == row.snoozed_label
     }
 }
 
@@ -470,6 +524,10 @@ impl ListBridge {
                     title: row.title.clone(),
                     meta: row.meta.clone(),
                     priority: row.priority,
+                    started: row.started,
+                    due_label: row.due_label.clone(),
+                    due_tone: row.due_tone,
+                    snoozed_label: row.snoozed_label.clone(),
                 });
                 self.slot_of.insert(row.id, slot);
                 added.push(ListRowEntry {
@@ -540,6 +598,8 @@ impl ListBridge {
                 .map(ToString::to_string)
                 .collect(),
             error: view_model.error().map(str::to_owned),
+            show_snoozed: view_model.show_snoozed(),
+            snoozed_count: view_model.snoozed_count,
             project_header: shell.list_project_header().map(|header| ListProjectHeader {
                 id: header.id.to_string(),
                 name: header.name,
@@ -666,6 +726,10 @@ fn list_row(row: &TaskListRow) -> ListRow {
             "P3" => 3,
             _ => 4,
         },
+        started: row.started,
+        due_label: row.due_label.clone(),
+        due_tone: row.due_tone.into(),
+        snoozed_label: row.snoozed_label.clone(),
     }
 }
 
@@ -691,6 +755,8 @@ fn stopped_snapshot() -> ListSnapshot {
         delegate_picker: None,
         completing: Vec::new(),
         error: None,
+        show_snoozed: false,
+        snoozed_count: 0,
         project_header: None,
         today_label: String::new(),
         notice: Some(STOPPED.to_owned()),
@@ -750,6 +816,14 @@ impl TallySession {
     /// Replaces the search text and refilters.
     pub fn list_set_query(&self, query: String) {
         self.on_list((), move |shell, list| list.set_query(shell, &query));
+    }
+
+    /// View ▸ Show Snoozed: lists snoozed rows after the awake ones (or hides
+    /// them again) and rebuilds the rows. Per session; it starts off.
+    pub fn list_set_show_snoozed(&self, on: bool) {
+        self.on_list((), move |shell, _| {
+            shell.list_set_show_snoozed(on);
+        });
     }
 
     /// Files composer text, `CaptureIn` the project when given (else a plain

@@ -1,25 +1,31 @@
 // The list column's furniture, ported from task_list.rs: `header`,
-// `header_action`, `wip_meter`, `step_button`, `new_task_button`,
+// `header_action`, `wip_status`,
 // `delegate_picker_element`, `notice_banner`, `empty_state`, `footer`, and
 // the project menu (`project_menu`, `colour_row`).
 
 import SwiftUI
 
-/// A dated kicker over the serif screen title, with quiet controls right.
+/// The serif screen title, with quiet status right. On Today the date sits
+/// beside the title; a project's folder does the same.
 struct ListHeader: View {
     let model: TaskListScreenModel
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                kicker
+        HStack(alignment: .lastTextBaseline, spacing: 24) {
+            HStack(alignment: .lastTextBaseline, spacing: 12) {
                 if let project = model.projectHeader {
                     ProjectTitle(project: project, model: model)
+                    if let folder = project.folder {
+                        sideText(folder)
+                    }
                 } else {
                     Text(model.title)
                         .font(TallyType.screenTitle)
                         .foregroundStyle(PaperInk.text)
                         .lineLimit(1)
+                    if model.viewFilter == .today, !model.todayLabel.isEmpty {
+                        sideText(model.todayLabel)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -28,10 +34,8 @@ struct ListHeader: View {
                     .font(TallyType.meta)
                     .foregroundStyle(PaperInk.muted)
                     .fixedSize()
-                NewTaskButton { model.focusComposer() }
-                WipMeter(wip: model.wip) { model.adjustCap($0) }
+                WipStatus(wip: model.wip) { model.adjustCap($0) }
             }
-            .padding(.bottom, 8)
             .fixedSize()
         }
         .padding(.horizontal, PaperInk.gutter)
@@ -39,17 +43,11 @@ struct ListHeader: View {
         .padding(.bottom, 14)
     }
 
-    private var kicker: some View {
-        HStack(spacing: 6) {
-            Text(model.todayLabel.uppercased())
-            if let folder = model.projectHeader?.folder {
-                Text("·")
-                Text(folder.uppercased())
-            }
-        }
-        .font(TallyType.label)
-        .foregroundStyle(PaperInk.muted)
-        .lineLimit(1)
+    private func sideText(_ text: String) -> some View {
+        Text(text)
+            .font(TallyType.sans(13))
+            .foregroundStyle(PaperInk.muted)
+            .lineLimit(1)
     }
 }
 
@@ -108,72 +106,28 @@ private struct PressableStyle<S: Shape>: ButtonStyle {
     }
 }
 
-/// `new_task_button`.
-private struct NewTaskButton: View {
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        let shape = Capsule()
-        Button(action: action) {
-            Text(L("+ New task"))
-                .font(TallyType.sans(11.5))
-                .foregroundStyle(PaperInk.text)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
-                .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
-                .contentShape(shape)
-        }
-        .buttonStyle(PressableStyle(shape: shape))
-        .onHover { hovered = $0 }
-    }
-}
-
-/// `wip_meter`: `started / cap` with single-step adjustments.
-struct WipMeter: View {
+/// The WIP status text: `started of cap in progress`. The cap changes from a
+/// right-click menu, which calls the same adjustments the stepper used.
+struct WipStatus: View {
     let wip: TaskList.Wip
     let adjust: (Int8) -> Void
 
     var body: some View {
-        let shape = Capsule()
-        HStack(spacing: 6) {
-            Text(L("WIP")).font(TallyType.label).foregroundStyle(PaperInk.muted)
-            StepButton(label: "−", accessibility: L("Lower the WIP cap")) { adjust(-1) }
-            Text("\(wip.started) / \(wip.cap)")
-                .font(TallyType.sans(11.5))
-                .foregroundStyle(PaperInk.muted)
-                .monospacedDigit()
-            StepButton(label: "+", accessibility: L("Raise the WIP cap")) { adjust(1) }
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 5)
-        .padding(.vertical, 2)
-        .background(shape.fill(PaperInk.panel).raisedShadow(shape))
-        .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
-    }
-}
-
-/// `step_button`.
-private struct StepButton: View {
-    let label: String
-    let accessibility: String
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
-        Button(action: action) {
-            Text(label)
-                .font(TallyType.sans(12))
-                .foregroundStyle(hovered ? PaperInk.text : PaperInk.muted)
-                .frame(width: 20, height: 20)
-                .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
-                .contentShape(shape)
-        }
-        .buttonStyle(PressableStyle(shape: shape))
-        .onHover { hovered = $0 }
-        .accessibilityLabel(accessibility)
+        let status = LF("{} of {} in progress", String(wip.started), String(wip.cap))
+        Text(status)
+            .font(TallyType.sans(12))
+            .foregroundStyle(wip.started >= UInt32(wip.cap) ? PaperInk.danger : PaperInk.muted)
+            .monospacedDigit()
+            .lineLimit(1)
+            .help(L("Right-click to change the limit"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(status)
+            .accessibilityAction(named: L("Raise the WIP cap")) { adjust(1) }
+            .accessibilityAction(named: L("Lower the WIP cap")) { adjust(-1) }
+            .contextMenu {
+                Button(L("Raise the WIP cap")) { adjust(1) }
+                Button(L("Lower the WIP cap")) { adjust(-1) }
+            }
     }
 }
 
@@ -251,7 +205,7 @@ struct EmptyListState: View {
                 .foregroundStyle(PaperInk.muted)
             Text(searching ? L("Try a shorter search, or clear it with esc.") : L("Press ⌥Space anywhere, or type a task below."))
                 .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
         }
         .multilineTextAlignment(.center)
         .padding(32)
@@ -271,7 +225,7 @@ struct ListFooter: View {
             Spacer(minLength: 0)
         }
         .font(TallyType.sans(11))
-        .foregroundStyle(PaperInk.faint)
+        .foregroundStyle(PaperInk.muted)
         .padding(.horizontal, PaperInk.gutter)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -281,8 +235,8 @@ struct ListFooter: View {
 
     static var hints: [String] {
         [
-            L("j / k or ↑ ↓ move"), L("space start"), L("↵ complete"), L("s snooze"),
-            L("x drop"), L("tab triage"), L("⌘K search"),
+            L("↵ complete"), L("space start"), L("j / k move"), L("s snooze"),
+            L("x drop"), L("tab triage"),
         ]
     }
 }

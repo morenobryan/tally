@@ -149,7 +149,7 @@ struct ManagementEntityIconButton: View {
                 if let stored {
                     TallyIcon(stored, size: 14, color: PaperInk.muted)
                 } else {
-                    Text(verbatim: "◇").font(TallyType.sans(12)).foregroundStyle(PaperInk.faint)
+                    Text(verbatim: "◇").font(TallyType.sans(12)).foregroundStyle(PaperInk.muted)
                 }
             }
             .frame(width: 24, height: 24)

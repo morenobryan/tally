@@ -180,10 +180,26 @@ final class ShellTests: XCTestCase {
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
         XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Calendar", "Focus, Overview, Waiting"])
-        XCTAssertEqual(groups.map(\.rows.count), [12, 11, 11, 11, 5, 5])
+        XCTAssertEqual(groups.map(\.rows.count), [12, 12, 11, 11, 5, 5])
         XCTAssertEqual(groups[0].rows.map(\.keys),
                        ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "?"])
+        XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[3].rows[4], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[5].rows[3], ShortcutRow(keys: "p", action: "chase +2 working days"))
+    }
+}
+
+// MARK: Folder right-click menu
+
+@MainActor
+final class FolderMenuTests: XCTestCase {
+    func testEachFolderMenuActionReachesTheManagementBackend() {
+        let backend = MockManagementBackend.sample()
+        FolderMenuAction.rename.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.renamingFolder, "f1")
+        FolderMenuAction.changeIcon.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.iconPicker?.target, .folder("f1"))
+        FolderMenuAction.delete.apply(to: backend, folder: "f1")
+        XCTAssertEqual(backend.snapshot.folderConfirm, "f1")
     }
 }

@@ -56,7 +56,7 @@ private struct CaptureGalleryView: View {
             }
             Text(verbatim: status)
                 .font(TallyType.meta)
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
             Divider()
             ForEach(Array(backend.captured.enumerated()), id: \.offset) { _, title in
                 Text(verbatim: title)

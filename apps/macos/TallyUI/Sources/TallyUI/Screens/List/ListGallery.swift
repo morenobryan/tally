@@ -23,6 +23,23 @@ enum ListGallery {
         case "waiting": backend = MockListBackend(taskCount: ListGalleryOptions.rowCount, filter: .waiting)
         default: backend = MockListBackend(taskCount: ListGalleryOptions.rowCount)
         }
+        if let snoozed = ListGalleryOptions.snoozed, !snoozed.isEmpty, snoozed != "0" {
+            // Few rows, so the snoozed ones sit in view under the awake ones.
+            let short = MockListBackend(taskCount: 7)
+            let napping = [
+                short.addTask("Renew the passport", priority: 1, dueOn: 2, snoozedUntilDay: 5),
+                short.addTask("Read the lease before signing", priority: 2, snoozedUntilDay: 1),
+                short.addTask("Sort the **photo archive**", priority: 4, snoozedUntilDay: 12),
+            ]
+            short.setShowSnoozed(true)
+            if snoozed == "select" { short.select(napping[0]) }
+            return makeView(short)
+        }
+        return makeView(backend)
+    }
+
+    @MainActor
+    private static func makeView(_ backend: MockListBackend) -> AnyView {
         let model = TaskListScreenModel(backend: backend)
         let log = IntentLog()
         model.onIntent = { intent in
@@ -74,15 +91,15 @@ private struct StandInSidebar: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("GALLERY SIDEBAR")
                 .font(TallyType.label)
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
                 .padding(.bottom, 6)
             row("Inbox", .inbox, drop: .inbox)
             row("Today", .today, drop: nil)
             row("Waiting", .waiting, drop: nil)
-            row("All", .all, drop: nil)
+            row("All tasks", .all, drop: nil)
             Text("PROJECTS")
                 .font(TallyType.label)
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
                 .padding(.top, 10)
             ForEach(backend.projects.filter { !$0.archived }, id: \.id) { project in
                 row(project.name, .project(project.id), drop: .project(project.id))

@@ -1537,6 +1537,8 @@ fn closing_for_quit_flushes_completions_and_hands_back_the_lock() {
         .unwrap()
         .dispatch(Command::Accept(id))
         .unwrap();
+    // The launch lands on Today, which hides this undated task.
+    app.view_model.view_filter = crate::view_model::ViewFilter::All;
     app.refresh_rows();
     assert!(app.begin_completion(id));
 

@@ -14,18 +14,45 @@ public enum TaskList {
         public var title: String
         /// The title parsed once as inline markdown (`parse_title`).
         public var titleSpans: [InlineSpanModel]
-        /// Priority and date hint, formatted by Rust (`meta_line`), e.g.
-        /// "P2 · due 05/12 · Work".
+        /// Priority and hint, formatted by Rust (`meta_line`), e.g.
+        /// "P2 · by Fri · Work". The due date is `dueLabel`, not part of this.
         public var meta: String
         /// "P1" through "P4".
         public var priority: String
+        /// `started`: active and started, the rows the WIP meter counts.
+        public var started: Bool
+        /// `due_label`: relative due wording ("due Fri"); empty without a due date.
+        public var dueLabel: String
+        /// `due_tone`: how the due label is coloured.
+        public var dueTone: DueTone
+        /// `snoozed_label`: "snoozed until Mon 09:00" for a task snoozed into
+        /// the future; empty when awake. A non-empty label dims the row.
+        public var snoozedLabel: String
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String) {
+        /// `DueTone`: how urgent a row's due date is.
+        public enum DueTone: Hashable, Sendable {
+            /// No due date, or one after today.
+            case none
+            /// Due today.
+            case today
+            /// Due before today.
+            case overdue
+        }
+
+        public init(
+            id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String,
+            started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none,
+            snoozedLabel: String = ""
+        ) {
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
             self.meta = meta
             self.priority = priority
+            self.started = started
+            self.dueLabel = dueLabel
+            self.dueTone = dueTone
+            self.snoozedLabel = snoozedLabel
         }
 
         /// 1 (most urgent) through 4, for `PaperInk.priority`.
@@ -76,12 +103,20 @@ public enum TaskList {
     /// `ViewKey`: one keystroke the list understands.
     public enum ViewKey: CaseIterable, Hashable, Sendable {
         case up, down, enter, cmdK, escape, start, snooze, drop, delegate
+        /// 1–4: set the selected task's priority (1 is the most urgent).
+        case priority(Int)
+
+        /// The payload-free cases; the four priority keys are listed once each.
+        public static let allCases: [ViewKey] = [
+            .up, .down, .enter, .cmdK, .escape, .start, .snooze, .drop, .delegate,
+            .priority(1), .priority(2), .priority(3), .priority(4),
+        ]
 
         /// `ViewKey::accepts_repeat`: destructive keys act once per press.
         public var acceptsRepeat: Bool {
             switch self {
-            case .enter, .snooze, .start, .drop, .delegate: false
-            default: true
+            case .enter, .snooze, .start, .drop, .delegate, .priority: false
+            case .up, .down, .cmdK, .escape: true
             }
         }
     }
@@ -224,6 +259,10 @@ public enum TaskList {
         public var projectHeader: ProjectHeader?
         /// `long_date(today)`, e.g. "Thursday, 4 December".
         public var todayLabel: String
+        /// View ▸ Show Snoozed is on.
+        public var showSnoozed: Bool
+        /// Snoozed rows in the list; counted only while `showSnoozed`.
+        public var snoozedCount: UInt32
 
         public init(
             query: String = "",
@@ -238,7 +277,9 @@ public enum TaskList {
             completing: [String] = [],
             error: String? = nil,
             projectHeader: ProjectHeader? = nil,
-            todayLabel: String = ""
+            todayLabel: String = "",
+            showSnoozed: Bool = false,
+            snoozedCount: UInt32 = 0
         ) {
             self.query = query
             self.selected = selected
@@ -253,6 +294,8 @@ public enum TaskList {
             self.error = error
             self.projectHeader = projectHeader
             self.todayLabel = todayLabel
+            self.showSnoozed = showSnoozed
+            self.snoozedCount = snoozedCount
         }
     }
 

@@ -263,7 +263,7 @@ struct DayItemRowView: View {
                     .fixedSize()
                 Text(item.proposed ? L("proposed") : L("planned"))
                     .font(TallyType.sans(10))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
                     .fixedSize()
             }
             if !item.explanation.isEmpty {
@@ -295,7 +295,7 @@ struct DaySideColumnHeader: View {
             Spacer(minLength: 0)
             Text(String(count))
                 .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
         }
         .padding(.horizontal, 18)
         .padding(.top, 18)
@@ -479,7 +479,7 @@ struct DayFooter: View {
             }
         }
         .font(TallyType.sans(10.5))
-        .foregroundStyle(PaperInk.faint)
+        .foregroundStyle(PaperInk.muted)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PaperInk.gutter)
         .padding(.vertical, 10)

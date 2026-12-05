@@ -228,7 +228,7 @@ struct TaskTable: NSViewRepresentable {
             let header = NSMenuItem()
             header.attributedTitle = InlineMarkdown.nsAttributedString(
                 row.titleSpans, size: 11,
-                color: NSColor(PaperInk.faint), codeBackground: NSColor(PaperInk.hover), link: NSColor(PaperInk.accent)
+                color: NSColor(PaperInk.muted), codeBackground: NSColor(PaperInk.hover), link: NSColor(PaperInk.accent)
             )
             header.isEnabled = false
             menu.addItem(header)

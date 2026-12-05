@@ -411,6 +411,48 @@ fn keys_return_their_actions_and_snooze_is_left_to_the_caller() {
 }
 
 #[test]
+fn show_snoozed_lists_snoozed_rows_last_and_s_wakes_one() {
+    let mut client = Client::new(100);
+    let all = client.fresh();
+    assert!(!all.snap.show_snoozed);
+    assert_eq!(all.snap.snoozed_count, 0);
+    let napping = all.rows[1].id.clone();
+    assert_eq!(client.session.list_snooze(napping.clone()), None);
+    let awake = client.snapshot().rows.len();
+
+    client.session.list_set_show_snoozed(true);
+    let view = client.snapshot();
+    assert!(view.snap.show_snoozed);
+    assert_eq!(view.snap.snoozed_count, 1);
+    assert_eq!(view.rows.len(), awake + 1);
+    let last = view.rows.last().unwrap();
+    assert_eq!(last.id, napping);
+    assert!(
+        last.snoozed_label.starts_with("snoozed until "),
+        "{}",
+        last.snoozed_label
+    );
+    assert!(
+        view.rows[..awake]
+            .iter()
+            .all(|row| row.snoozed_label.is_empty())
+    );
+
+    // `s` on the snoozed row wakes it; it becomes a plain row.
+    client.select(&napping);
+    assert_eq!(client.session.list_handle_key(ListKey::Snooze, false), None);
+    let view = client.snapshot();
+    assert_eq!(view.snap.snoozed_count, 0);
+    assert!(view.rows.iter().all(|row| row.snoozed_label.is_empty()));
+    assert_eq!(view.rows.len(), awake + 1);
+
+    client.session.list_set_show_snoozed(false);
+    let view = client.snapshot();
+    assert!(!view.snap.show_snoozed);
+    assert_eq!(view.rows.len(), awake + 1);
+}
+
+#[test]
 fn the_snapshot_carries_the_header_picker_and_completion_state() {
     let mut client = Client::new(300);
     let all = client.fresh();

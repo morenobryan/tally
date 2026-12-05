@@ -17,7 +17,7 @@ struct CaptureView: View {
                 Spacer()
                 Text(L("↵ add · esc cancel"))
                     .font(TallyType.sans(10))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
             }
             CaptureField(model: model)
                 .frame(height: CaptureMetrics.fieldHeight)

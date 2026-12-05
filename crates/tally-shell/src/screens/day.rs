@@ -36,8 +36,8 @@ pub struct DayPreviewText {
 
 /// The header's long date, in the system's regional format.
 #[must_use]
-pub fn day_date_label(date: LocalDate) -> String {
-    tally_platform::locale::format_date_full(date)
+pub fn day_date_label(date: LocalDate, today: LocalDate) -> String {
+    tally_platform::locale::format_weekday_date(date, today)
 }
 
 /// The label of a block on the open day.
@@ -353,9 +353,9 @@ mod tests {
     #[test]
     fn the_date_label_is_the_regional_full_date() {
         assert_eq!(
-            day_date_label(friday()),
-            tally_platform::locale::format_date_full(friday())
+            day_date_label(friday(), friday()),
+            tally_platform::locale::format_weekday_date(friday(), friday())
         );
-        assert_ne!(day_date_label(friday()), "");
+        assert_ne!(day_date_label(friday(), friday()), "");
     }
 }

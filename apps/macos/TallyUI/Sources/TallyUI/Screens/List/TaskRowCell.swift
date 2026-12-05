@@ -40,13 +40,21 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let marker = CALayer()
     private let checkWash = CALayer()
     private let circle = CAShapeLayer()
-    private let dot = CALayer()
+    private let startedHalf = CAShapeLayer()
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
+    private let dueField = TaskRowCell.label()
     private let checkMark = TaskRowCell.label()
 
     static let titleSize: CGFloat = 13
+    /// A snoozed row's ring and marks draw at this opacity, and the ring is
+    /// dashed, so the row never reads as active work. The text keeps its
+    /// contrast: title and label are `muted` (5.07:1 light, 6.58:1 dark on the
+    /// background), and on the selected pill `selectedText` at
+    /// `snoozedSelectedAlpha` (5.67:1 light, 8.46:1 dark).
+    static let snoozedMarkOpacity: Float = 0.45
+    static let snoozedSelectedAlpha: CGFloat = 0.8
     private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
 
     // Geometry from `row_element`, in points.
@@ -65,16 +73,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
         marker.cornerRadius = 1
         checkWash.cornerRadius = 12
         circle.lineWidth = 1
-        dot.cornerRadius = 3
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, dot] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, marker, checkWash, circle, startedHalf] { layer.addSublayer(sublayer) }
         metaField.font = Self.metaFont
         metaField.alignment = .right
+        dueField.font = Self.metaFont
+        dueField.alignment = .right
         checkMark.font = .systemFont(ofSize: 10, weight: .bold)
         checkMark.alignment = .center
         checkMark.stringValue = "✓"
-        for view in [titleField, metaField, checkMark] { addSubview(view) }
+        for view in [titleField, dueField, metaField, checkMark] { addSubview(view) }
         titleField.wantsLayer = true
         titleField.layer?.addSublayer(strike)
         titleField.layer?.masksToBounds = false
@@ -120,7 +129,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         if new.completingSince != previous?.completingSince || previous?.row.id != new.row.id {
             applyCompletion()
         }
-        setAccessibilityLabel(InlineMarkdown.plainText(new.row.titleSpans) + (new.row.displayMeta.isEmpty ? "" : ", " + new.row.displayMeta))
+        setAccessibilityLabel(accessibilityDescription(new.row))
         setAccessibilitySelected(new.selected)
     }
 
@@ -139,14 +148,23 @@ final class TaskRowCell: NSView, NSDraggingSource {
         checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
         circle.path = CGPath(ellipseIn: CGRect(x: 4.5, y: 4.5, width: 15, height: 15), transform: nil)
+        // The started look: the circle's left half, filled.
+        startedHalf.frame = checkWash.frame
+        let half = CGMutablePath()
+        half.addArc(center: CGPoint(x: 12, y: 12), radius: 7.5, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: false)
+        half.closeSubpath()
+        startedHalf.path = half
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
-        dot.frame = CGRect(x: x, y: midY - 3, width: 6, height: 6)
-        x += 6 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
         let metaWidth = Self.textWidth(metaField)
         metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
-        let titleRight = metaWidth > 0 ? right - metaWidth - Self.spacing : right
+        let dueWidth = Self.textWidth(dueField)
+        // Meta's text starts 4pt inside its frame; the due text ends flush with it.
+        let dueEnd = (metaWidth > 0 ? right - metaWidth + 4 : right) + 2
+        dueField.frame = CGRect(x: dueEnd - dueWidth, y: midY - 8, width: dueWidth, height: 16)
+        let rightWidth = metaWidth + dueWidth
+        let titleRight = rightWidth > 0 ? right - rightWidth - Self.spacing : right
         let titleWidth = max(0, min(Self.textWidth(titleField), titleRight - x))
         // The label sits 2pt left so its text starts on the column; the
         // strike spans the text only, inside the cell's 2pt padding.
@@ -168,7 +186,13 @@ final class TaskRowCell: NSView, NSDraggingSource {
         guard let model else { return }
         let selected = model.selected
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let titleColor = NSColor(selected ? PaperInk.selectedText : PaperInk.text)
+            let snoozed = !model.row.snoozedLabel.isEmpty
+            let titleColor: NSColor = switch (snoozed, selected) {
+            case (true, true): NSColor(PaperInk.selectedText).withAlphaComponent(Self.snoozedSelectedAlpha)
+            case (true, false): NSColor(PaperInk.muted)
+            case (false, true): NSColor(PaperInk.selectedText)
+            case (false, false): NSColor(PaperInk.text)
+            }
             titleField.attributedStringValue = InlineMarkdown.nsAttributedString(
                 model.row.titleSpans,
                 size: Self.titleSize,
@@ -177,7 +201,62 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
             )
         }
-        metaField.stringValue = model.row.displayMeta
+        metaField.stringValue = metaText(model.row)
+        applyDueText()
+    }
+
+    /// The meta position: a snoozed row leads with "snoozed until Mon 09:00".
+    private func metaText(_ row: TaskList.Row) -> String {
+        guard !row.snoozedLabel.isEmpty else { return row.displayMeta }
+        return [row.snoozedLabel, row.displayMeta].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Secondary text on this row: `muted`, or `selectedText` on the pill.
+    private func secondaryColor(_ model: Model) -> NSColor {
+        if model.selected {
+            let alpha = model.row.snoozedLabel.isEmpty ? 0.7 : Self.snoozedSelectedAlpha
+            return NSColor(PaperInk.selectedText).withAlphaComponent(alpha)
+        }
+        return NSColor(PaperInk.muted)
+    }
+
+    /// The due label in its tone colour, then the " · " separator in the meta
+    /// colour when meta follows. Selected rows keep the danger colour for
+    /// overdue and use the selected meta treatment otherwise; a snoozed
+    /// overdue row dims like the rest of its meta.
+    private func applyDueText() {
+        guard let model else { return }
+        let row = model.row
+        guard !row.dueLabel.isEmpty else {
+            dueField.stringValue = ""
+            return
+        }
+        let selected = model.selected
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            func ns(_ color: Color) -> NSColor {
+                let value = NSColor(color)
+                return value.usingColorSpace(.sRGB) ?? value
+            }
+            let secondary = secondaryColor(model)
+            let muted = secondary.usingColorSpace(.sRGB) ?? secondary
+            let tone: NSColor = switch row.dueTone {
+            // A snoozed row is not active work: its due label dims with the rest.
+            case .overdue: row.snoozedLabel.isEmpty ? ns(PaperInk.danger) : muted
+            case .today: selected ? ns(PaperInk.selectedText) : ns(PaperInk.text)
+            case .none: muted
+            }
+            let text = NSMutableAttributedString(
+                string: row.dueLabel,
+                attributes: [.font: Self.metaFont, .foregroundColor: tone]
+            )
+            if !metaText(row).isEmpty {
+                text.append(NSAttributedString(
+                    string: " · ",
+                    attributes: [.font: Self.metaFont, .foregroundColor: muted]
+                ))
+            }
+            dueField.attributedStringValue = text
+        }
     }
 
     private func applyColors() {
@@ -192,15 +271,29 @@ final class TaskRowCell: NSView, NSDraggingSource {
             marker.backgroundColor = selected ? cg(PaperInk.accent) : nil
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
             let accent = cg(PaperInk.accent)
-            circle.fillColor = completing || checkHovered ? accent : nil
-            circle.strokeColor = completing || checkHovered || selected ? accent : cg(PaperInk.faint)
-            dot.backgroundColor = cg(PaperInk.priority(model.row.priorityLevel))
+            let started = model.row.started
+            // The ring carries the priority: P1 to P3 in their colour, P4 neutral.
+            // Hover and completing keep the accent look; a started P4 uses accent.
+            let level = model.row.priorityLevel
+            // `faint` is under 3:1 on the selected pill, so a selected P4 uses accent.
+            let ring = level < 4 ? cg(PaperInk.priority(level)) : selected ? accent : cg(PaperInk.faint)
+            let highlighted = completing || checkHovered
+            circle.fillColor = highlighted ? accent : nil
+            circle.strokeColor = highlighted ? accent : started && level == 4 ? accent : ring
+            circle.lineWidth = started && !highlighted ? 1.5 : 1
+            // A snoozed row: dim, dashed ring (hover and completing restore it).
+            let snoozed = !model.row.snoozedLabel.isEmpty && !highlighted
+            circle.opacity = snoozed ? Self.snoozedMarkOpacity : 1
+            circle.lineDashPattern = snoozed ? [2.5, 2.5] : nil
+            startedHalf.fillColor = level < 4 ? ring : accent
+            startedHalf.isHidden = !started || highlighted
             strike.backgroundColor = cg(PaperInk.text)
         }
         CATransaction.commit()
         checkMark.isHidden = !completing
         checkMark.textColor = NSColor(PaperInk.surface)
-        metaField.textColor = selected ? NSColor(PaperInk.selectedText).withAlphaComponent(0.7) : NSColor(PaperInk.muted)
+        metaField.textColor = secondaryColor(model)
+        applyDueText()
     }
 
     // MARK: Completion animation
@@ -333,8 +426,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
         guard let row = model?.row else { return nil }
-        let meta = row.displayMeta
-        return meta.isEmpty ? "\(row.title), \(row.priority)" : "\(row.title), \(row.priority), \(meta)"
+        return accessibilityDescription(row)
+    }
+
+    /// Title, priority, "started", due label and meta, comma separated.
+    private func accessibilityDescription(_ row: TaskList.Row) -> String {
+        var parts = [InlineMarkdown.plainText(row.titleSpans), row.priority]
+        if row.started { parts.append(L("started")) }
+        if !row.snoozedLabel.isEmpty { parts.append(row.snoozedLabel) }
+        if !row.dueLabel.isEmpty { parts.append(row.dueLabel) }
+        if !row.displayMeta.isEmpty { parts.append(row.displayMeta) }
+        return parts.joined(separator: ", ")
     }
     override func isAccessibilitySelected() -> Bool { model?.selected ?? false }
     override func accessibilityPerformPress() -> Bool {

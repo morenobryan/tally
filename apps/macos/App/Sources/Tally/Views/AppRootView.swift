@@ -24,13 +24,22 @@ struct AppRootView: View {
                 ShellView(
                     backend: shell,
                     content: { mode in core.screen(for: mode) },
-                    projectMenu: { id in projectMenu(id) }
+                    projectMenu: { id in projectMenu(id) },
+                    folderMenu: { id in folderMenu(id) }
                 )
                 if core.overlay != nil, let view = core.overlayView {
                     view
                 }
             }
         }
+    }
+
+    /// The sidebar's right-click menu for a folder: opens the management
+    /// panel on the folders tab with the chosen action under way.
+    private func folderMenu(_ id: String) -> AnyView {
+        AnyView(FolderContextMenu(folder: id) { action, folder in
+            core.openManagement(entry: .folder(folder, action))
+        })
     }
 
     /// The sidebar's right-click menu for a project: the list's project menu,

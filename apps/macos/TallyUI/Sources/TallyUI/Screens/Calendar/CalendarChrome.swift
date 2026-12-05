@@ -152,7 +152,7 @@ enum CalendarChrome {
                 Spacer(minLength: 0)
             }
             .font(TallyType.sans(11))
-            .foregroundStyle(PaperInk.faint)
+            .foregroundStyle(PaperInk.muted)
             .padding(.horizontal, PaperInk.gutter)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)

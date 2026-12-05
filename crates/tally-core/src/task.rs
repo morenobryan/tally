@@ -479,6 +479,22 @@ impl Task {
         Ok(())
     }
 
+    /// Clears a future snooze so the task is visible again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NotSnoozed`] when no snooze is pending at `now`.
+    pub fn wake(&mut self, now: Timestamp) -> Result<(), DomainError> {
+        match self.snooze_until {
+            Some(until) if until > now => {
+                self.snooze_until = None;
+                self.updated_at = now;
+                Ok(())
+            }
+            _ => Err(DomainError::NotSnoozed),
+        }
+    }
+
     /// Delegates the task to `person` and moves it to `waiting`.
     ///
     /// Only inbox and active tasks can be delegated. The caller supplies

@@ -22,6 +22,7 @@ public final class MockShellBackend: ShellBackend {
     }
 
     public private(set) var snapshot = ShellSnapshot()
+    private var showSnoozed = false
     /// Intents received, in order, for tests ("openManagement(people)", …).
     public private(set) var log: [String] = []
     /// When set, the next backup fails with this message.
@@ -34,7 +35,7 @@ public final class MockShellBackend: ShellBackend {
     private var tasks: [Task]
     private var collapsed: Set<String> = []
     private var mode: AppMode = .list
-    private var filter: ViewFilter = .all
+    private var filter: ViewFilter = .today
     private var notice: String?
     private var theme: ThemeMode = .system
     private var undoStack: [(label: String, revert: () -> Void, apply: () -> Void)] = []
@@ -42,7 +43,7 @@ public final class MockShellBackend: ShellBackend {
     private var storedWidth: String?
     private var backups = 0
 
-    public init(mode: AppMode = .list, filter: ViewFilter = .all) {
+    public init(mode: AppMode = .list, filter: ViewFilter = .today) {
         folders = [
             Folder(id: "f-work", name: "Work", icon: "tabler:briefcase"),
             Folder(id: "f-home", name: "Home", icon: "tabler:home"),
@@ -143,6 +144,12 @@ public final class MockShellBackend: ShellBackend {
         refresh()
     }
 
+    public func toggleShowSnoozed() {
+        log.append("toggleShowSnoozed")
+        showSnoozed.toggle()
+        refresh()
+    }
+
     public func setAppearance(_ mode: ThemeMode) {
         log.append("setAppearance(\(mode.rawValue))")
         theme = mode
@@ -223,7 +230,7 @@ public final class MockShellBackend: ShellBackend {
             SidebarItem(kind: .today, label: L("Today"), count: UInt32(open.filter(\.dueToday).count), icon: "tabler:sun"),
             SidebarItem(kind: .waiting, label: L("Waiting"), count: UInt32(open.filter(\.waiting).count),
                         due: UInt32(open.filter(\.chaseDue).count), icon: "tabler:hourglass"),
-            SidebarItem(kind: .all, label: L("All"), count: UInt32(open.count), icon: "tabler:list-check"),
+            SidebarItem(kind: .all, label: L("All tasks"), count: UInt32(open.count), icon: "tabler:list-check"),
         ]
         let sorted = projects.sorted { $0.name.lowercased() < $1.name.lowercased() }
         func row(_ project: Project) -> SidebarItem {
@@ -243,6 +250,7 @@ public final class MockShellBackend: ShellBackend {
             rows += unfiled.map(row)
         }
         snapshot = ShellSnapshot(sidebar: rows, viewFilter: filter, mode: mode, notice: notice,
-                                 canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme)
+                                 canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
+                                 showSnoozed: showSnoozed)
     }
 }

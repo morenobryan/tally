@@ -65,7 +65,7 @@ fn opening_today_follows_it_and_switches_the_shell_to_day() {
     assert!(snap.follows_today);
     assert_eq!(
         snap.date_label,
-        tally_platform::locale::format_date_full(today)
+        tally_platform::locale::format_weekday_date(today, today)
     );
     assert_eq!(session.shell_snapshot().mode, BridgeAppMode::Day);
     assert!(snap.wip_cap > 0);
