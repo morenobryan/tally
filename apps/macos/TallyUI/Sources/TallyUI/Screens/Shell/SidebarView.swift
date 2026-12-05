@@ -261,7 +261,9 @@ private struct SidebarRow: View {
                     Circle().fill(colour).frame(width: 6, height: 6)
                 }
                 Text(item.label)
-                    .font(TallyType.sans(isProject ? 13.5 : 12.5, weight: isProject ? .semibold : .regular))
+                    // Projects in the regular weight, like folders (user request,
+                    // 2026-12-05; GPUI had them semibold).
+                    .font(TallyType.sans(isProject ? 13.5 : 12.5))
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
                     .lineLimit(1)
                     .truncationMode(.tail)

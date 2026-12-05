@@ -88,7 +88,7 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 - [x] Folder rows: a Tabler chevron-right (13 pt, muted; turns down when open, 0.15 s unless Reduce Motion; replaced GPUI's 9 pt ▾ / ▸ text on request, 2026-12-05), optional icon, label 12.5; click toggles
       collapse and hides / shows its projects; count is the folder total.
 - [x] PROJECTS heading above unfiled projects; not clickable.
-- [x] Project rows indented 14 per depth; label 13.5 semibold; icon tinted by
+- [x] Project rows indented 14 per depth; label 13.5 regular, like folders (semibold in GPUI; lighter on request, 2026-12-05); icon tinted by
       the project colour; a 6 pt dot only with a colour and no icon.
 - [x] Rows 30 pt, inset 8 pt, 5 pt rounded wash; 2×14 accent bar when active.
       Hover and pressed washes are built (ButtonStyle) but not exercised.
