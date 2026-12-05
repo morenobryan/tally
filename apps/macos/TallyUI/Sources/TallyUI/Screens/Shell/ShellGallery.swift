@@ -81,7 +81,7 @@ private struct PlaceholderScreen: View {
     private var title: String {
         if mode == .list {
             switch shell.snapshot.viewFilter {
-            case .all: return "All"
+            case .all: return "All tasks"
             case .inbox: return "Inbox"
             case .today: return "Today"
             case .waiting: return "Waiting"

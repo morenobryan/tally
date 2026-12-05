@@ -114,14 +114,16 @@ pub struct Shell {
 
 impl Shell {
     /// Builds a shell over `controller` with every screen empty, the list
-    /// showing, the system scheme, and no preference file.
+    /// showing All tasks, the system scheme, and no preference file.
+    ///
+    /// The launch path replaces the list model with one that opens on Today.
     ///
     /// Nothing is refreshed: call [`refresh_all_screens`](Self::refresh_all_screens)
     /// or a `show_*` method to fill the models.
     pub fn new(controller: Option<Controller<TaskStore>>, last_date: LocalDate) -> Self {
         Self {
             controller,
-            view_model: TaskListViewModel::new(),
+            view_model: TaskListViewModel::showing(ViewFilter::All),
             day: DayViewModel::new(),
             calendar: CalendarViewModel::new(last_date),
             focus: FocusViewModel::new(),

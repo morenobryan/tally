@@ -61,8 +61,21 @@ final class ListAdapter {
             title: row.title,
             titleSpans: row.titleSpans.map(InlineSpanModel.init),
             meta: row.meta,
-            priority: "P\(row.priority)"
+            priority: "P\(row.priority)",
+            started: row.started,
+            dueLabel: row.dueLabel,
+            dueTone: TaskList.Row.DueTone(row.dueTone)
         )
+    }
+}
+
+extension TaskList.Row.DueTone {
+    init(_ tone: ListDueTone) {
+        switch tone {
+        case .none: self = .none
+        case .today: self = .today
+        case .overdue: self = .overdue
+        }
     }
 }
 

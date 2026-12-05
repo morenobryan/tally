@@ -145,7 +145,7 @@ public struct ShellSnapshot: Hashable, Sendable {
     /// The appearance preference (`TallyApp::theme_mode`).
     public var themeMode: ThemeMode
 
-    public init(sidebar: [SidebarItem] = [], viewFilter: ViewFilter = .all, mode: AppMode = .list,
+    public init(sidebar: [SidebarItem] = [], viewFilter: ViewFilter = .today, mode: AppMode = .list,
                 notice: String? = nil, canUndo: Bool = false, canRedo: Bool = false, themeMode: ThemeMode = .system) {
         self.sidebar = sidebar
         self.viewFilter = viewFilter

@@ -39,6 +39,23 @@ pub struct TaskListRow {
     pub meta: String,
     /// Priority label (`P1` through `P4`), for the row colour.
     pub priority: &'static str,
+    /// The task is active and started, the same predicate the WIP meter counts.
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty when the task has no due date.
+    pub due_label: String,
+    /// How the due label is toned.
+    pub due_tone: DueTone,
+}
+
+/// How urgent a row's due date is, for colouring its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueTone {
+    /// No due date, or one after today.
+    None,
+    /// Due today.
+    Today,
+    /// Due before today.
+    Overdue,
 }
 
 impl core::fmt::Debug for TaskListRow {
@@ -63,6 +80,15 @@ impl TaskListRow {
             title_spans: parse_title(&task.title),
             meta: meta_line(task, project, section, person, today),
             priority: priority_label(task.priority),
+            started: is_started(task),
+            due_label: task.due_on.map_or_else(String::new, |due| {
+                crate::i18n::due_label(crate::i18n::lang(), due, today)
+            }),
+            due_tone: match task.due_on {
+                Some(due) if due < today => DueTone::Overdue,
+                Some(due) if due == today => DueTone::Today,
+                _ => DueTone::None,
+            },
         }
     }
 }
@@ -144,7 +170,8 @@ pub enum ViewFilter {
     All,
     /// Tasks waiting in the triage queue.
     Inbox,
-    /// Non-terminal tasks due today or earlier; undated tasks are excluded.
+    /// Non-terminal tasks due today or earlier, plus started work; other
+    /// undated tasks are excluded.
     Today,
     /// Tasks delegated to people and waiting on them.
     Waiting,
@@ -157,7 +184,7 @@ pub enum ViewFilter {
 pub enum SidebarKind {
     /// The triage queue.
     Inbox,
-    /// Tasks due today or earlier.
+    /// Tasks due today or earlier, plus started work.
     Today,
     /// Tasks delegated to people.
     Waiting,
@@ -288,7 +315,7 @@ impl core::fmt::Debug for TaskListViewModel {
 }
 
 impl TaskListViewModel {
-    /// Builds an empty view model. Call [`refresh`](Self::refresh) to fill it.
+    /// Builds an empty view model on Today. Call [`refresh`](Self::refresh) to fill it.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -297,7 +324,7 @@ impl TaskListViewModel {
             rows: Vec::new(),
             display_rows: Rc::new(Vec::new()),
             headings: Vec::new(),
-            view_filter: ViewFilter::All,
+            view_filter: ViewFilter::Today,
             inbox_count: 0,
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
@@ -309,6 +336,20 @@ impl TaskListViewModel {
             refreshed_on: None,
             next_wake: None,
         }
+    }
+
+    /// Builds an empty view model that starts on `filter` instead of Today.
+    #[must_use]
+    pub fn showing(filter: ViewFilter) -> Self {
+        Self {
+            view_filter: filter,
+            ..Self::new()
+        }
+    }
+
+    #[cfg(test)]
+    fn on_all() -> Self {
+        Self::showing(ViewFilter::All)
     }
 
     /// Rebuilds `rows` from the controller and keeps the selection sensible.
@@ -334,9 +375,14 @@ impl TaskListViewModel {
         let (mut tasks, next_wake) = controller.tasks_with_next_wake(&query);
         let today = controller.today();
         if self.view_filter == ViewFilter::Today {
-            // The index has no due-date filter; Today is due today or earlier,
-            // and undated work never belongs there.
-            tasks.retain(|task| task.due_on.is_some_and(|due| due <= today));
+            // The index has no due-date filter; Today is due today or earlier
+            // or already started, and other undated work never belongs there.
+            tasks.retain(|task| in_today(task, today));
+        }
+        if matches!(self.view_filter, ViewFilter::All | ViewFilter::Today) {
+            // Started work first; the sort is stable, so the index order holds
+            // inside each group.
+            tasks.sort_by_key(|task| !is_started(task));
         }
         if self.view_filter == ViewFilter::Waiting {
             // A chase that is due comes first, then the oldest chase, then the
@@ -361,9 +407,12 @@ impl TaskListViewModel {
                 .map(|section| (section.id, section.position))
                 .collect();
             tasks.sort_by_key(|task| {
-                task.section_id
-                    .and_then(|section| positions.get(&section).copied())
-                    .unwrap_or(u32::MAX)
+                (
+                    task.section_id
+                        .and_then(|section| positions.get(&section).copied())
+                        .unwrap_or(u32::MAX),
+                    !is_started(task),
+                )
             });
         }
         // Resolve display names once per rebuild, never per frame.
@@ -437,11 +486,7 @@ impl TaskListViewModel {
         });
         let all_count = count(open.len());
         let today = controller.today();
-        let today_count = count(
-            open.iter()
-                .filter(|task| task.due_on.is_some_and(|due| due <= today))
-                .count(),
-        );
+        let today_count = count(open.iter().filter(|task| in_today(task, today)).count());
         let waiting_count = count(
             open.iter()
                 .filter(|task| task.state == State::Waiting)
@@ -513,7 +558,7 @@ impl TaskListViewModel {
         ));
         sidebar.push(fixed(
             SidebarKind::All,
-            t("All"),
+            t("All tasks"),
             all_count,
             0,
             Some("tabler:list-check".to_owned()),
@@ -4672,6 +4717,17 @@ pub const fn priority_label(priority: Priority) -> &'static str {
     }
 }
 
+/// Whether the WIP meter counts the task as started.
+fn is_started(task: &Task) -> bool {
+    task.state == State::Active && task.started_at.is_some()
+}
+
+/// Whether the Today filter and its sidebar count include the task: due today
+/// or earlier, or started.
+fn in_today(task: &Task, today: LocalDate) -> bool {
+    is_started(task) || task.due_on.is_some_and(|due| due <= today)
+}
+
 /// Converts a collection length to the `u32` the badges use.
 fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
@@ -4685,14 +4741,13 @@ fn meta_line(
     today: LocalDate,
 ) -> String {
     let label = priority_label(task.priority);
-    let due_on = task.due_on.map(crate::i18n::numeric_date);
-    let deadline_on = task.deadline_on.map(crate::i18n::numeric_date);
-    let mut meta = match (due_on, deadline_on) {
-        (Some(due), Some(deadline)) => tf("{} · due {} · by {}", &[&label, &due, &deadline]),
-        (Some(due), None) => tf("{} · due {}", &[&label, &due]),
-        (None, Some(deadline)) => tf("{} · by {}", &[&label, &deadline]),
-        (None, None) => label.to_owned(),
-    };
+    let mut meta = task.deadline_on.map_or_else(
+        || label.to_owned(),
+        |deadline| {
+            let when = crate::i18n::relative_date(crate::i18n::lang(), deadline, today);
+            tf("{} · by {}", &[&label, &when])
+        },
+    );
     if let Some(project) = project {
         meta.push_str(" · ");
         meta.push_str(project);
@@ -4794,7 +4849,7 @@ mod tests {
 
     #[test]
     fn query_backspace_removes_a_whole_grapheme() {
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.query = "a👨‍👩‍👧‍👦".into();
         vm.backspace();
         assert_eq!(vm.query, "a");
@@ -4804,7 +4859,7 @@ mod tests {
         let tasks = [FIRST, SECOND, THIRD].map(|id| fixture_task(id, id));
         let ids = [tasks[0].id, tasks[1].id, tasks[2].id];
         let controller = controller_with(tasks.to_vec(), FixedClock::at(date(2026, 11, 25)));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows, ids);
         (vm, ids)
@@ -4871,7 +4926,7 @@ mod tests {
         let selected = fixture_task(SECOND, "matching, always visible");
         let id = selected.id;
         let controller = controller_with(vec![waking, selected], FixedClock::at(day));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.query = "matching".into();
         vm.refresh(&controller, ts(100));
         let initial = Rc::clone(&vm.display_rows);
@@ -4892,7 +4947,7 @@ mod tests {
         let mut waking = fixture_task(FIRST, "wake later");
         waking.snooze_until = Some(ts_within(day, 10, 0));
         let controller = controller_with(vec![waking], FixedClock::at(day));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows, [] as [TaskId; 0]);
         assert!(vm.refresh_for_time(&controller, ts_within(day, 18, 0)));
@@ -4916,7 +4971,7 @@ mod tests {
 
     fn vm_with_two_tasks() -> TaskListViewModel {
         let controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         vm
     }
@@ -4925,7 +4980,7 @@ mod tests {
         let mut task = fixture_task(FIRST, "first");
         task.state = State::Active;
         let controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         vm
     }
@@ -5033,7 +5088,7 @@ mod tests {
         task.delegated_at = Some(ts(15));
         task.chase_on = Some(date(2026, 11, 27));
         let mut controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let id = vm.rows.first().copied().unwrap();
         vm.selected = Some(id);
@@ -5059,9 +5114,10 @@ mod tests {
         let Change::Captured(id) = tasks.dispatch(Command::Capture("ninth".into())).unwrap() else {
             unreachable!()
         };
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&tasks, now());
-        assert_eq!(vm.selected, Some(id));
+        // Started work leads the list, so the new capture is not first.
+        vm.selected = Some(id);
 
         let action = vm.handle_key(ViewKey::Start, &mut tasks);
 
@@ -5076,7 +5132,7 @@ mod tests {
     #[test]
     fn wip_meter_reflects_cap_and_count() {
         let controller = controller_with_started(3, 8);
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -5086,7 +5142,7 @@ mod tests {
     #[test]
     fn the_wip_meter_buttons_change_the_cap_within_bounds() {
         let mut controller = controller_with_started(0, 8);
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         assert!(vm.adjust_wip_cap(1, &mut controller));
@@ -5104,7 +5160,7 @@ mod tests {
     #[test]
     fn adjusting_the_cap_at_a_bound_changes_nothing() {
         let mut controller = controller_with_started(0, 32);
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         assert!(!vm.adjust_wip_cap(1, &mut controller));
@@ -5115,7 +5171,7 @@ mod tests {
     #[test]
     fn sidebar_lists_live_projects_by_name_with_counts_and_omits_archived_ones() {
         let (controller, alpha, beta, archived) = controller_with_projects();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -5123,7 +5179,13 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Inbox", "Today", "Waiting", "All", "Projects", "Alpha", "beta"
+                "Inbox",
+                "Today",
+                "Waiting",
+                "All tasks",
+                "Projects",
+                "Alpha",
+                "beta"
             ]
         );
         assert_eq!(vm.sidebar[0].kind, SidebarKind::Inbox);
@@ -5149,7 +5211,7 @@ mod tests {
     #[test]
     fn inbox_count_covers_the_triage_queue() {
         let (controller, _, _, _) = controller_with_projects();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -5165,7 +5227,7 @@ mod tests {
     #[test]
     fn today_counts_tasks_due_today_or_earlier_and_still_open() {
         let controller = controller_with_due_dates();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -5207,7 +5269,7 @@ mod tests {
             MemSink::default(),
             Box::new(FixedClock::at(day)),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -5254,7 +5316,7 @@ mod tests {
             MemSink::default(),
             Box::new(clock.clone()),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts_within(day, 9, 0));
         vm.handle_sidebar(SidebarKind::Today, &controller);
         assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
@@ -5287,7 +5349,7 @@ mod tests {
     #[test]
     fn inbox_row_shows_only_tasks_waiting_to_be_triaged() {
         let (controller, _, _, _) = controller_with_projects();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let loose: TaskId = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
         let count = vm
@@ -5308,7 +5370,7 @@ mod tests {
     #[test]
     fn today_row_shows_overdue_and_due_today_but_not_later_or_undated() {
         let controller = controller_with_due_dates();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let today_count = vm
             .sidebar
@@ -5338,7 +5400,7 @@ mod tests {
     #[test]
     fn choosing_a_project_filters_the_rows_and_choosing_all_clears_it() {
         let (controller, alpha, _, _) = controller_with_projects();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows.len(), 4);
 
@@ -5363,7 +5425,7 @@ mod tests {
     #[test]
     fn switching_filters_clears_the_selection() {
         let (mut controller, alpha, beta, _) = controller_with_projects();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
         assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
@@ -5408,7 +5470,7 @@ mod tests {
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
 
@@ -5462,7 +5524,7 @@ mod tests {
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(id));
         assert_eq!(vm.wip, (1, 8));
@@ -5511,7 +5573,7 @@ mod tests {
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         vm.handle_sidebar(SidebarKind::Project(project_id), &controller);
@@ -5726,7 +5788,7 @@ mod tests {
     #[test]
     fn enter_persists_the_completion_and_selects_the_next_row() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
@@ -5759,7 +5821,7 @@ mod tests {
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.selected.unwrap();
 
@@ -5778,7 +5840,7 @@ mod tests {
     #[test]
     fn refresh_builds_the_display_rows() {
         let controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         assert_eq!(vm.display_rows.len(), 0);
 
         vm.refresh(&controller, ts(100));
@@ -5789,6 +5851,104 @@ mod tests {
         assert_eq!(first.id, FIRST.parse().unwrap());
         assert_eq!(first.title, "first");
         assert_eq!(first.priority, "P4");
+    }
+
+    #[test]
+    fn a_new_view_model_opens_on_today() {
+        assert_eq!(TaskListViewModel::new().view_filter, ViewFilter::Today);
+    }
+
+    #[test]
+    fn started_rows_lead_the_all_and_today_lists() {
+        let day = date(2026, 11, 25);
+        let mut plain = fixture_task(FIRST, "plain");
+        plain.state = State::Active;
+        plain.due_on = Some(day);
+        let mut started = fixture_task(SECOND, "started");
+        started.state = State::Active;
+        started.started_at = Some(ts(20));
+        started.due_on = Some(day);
+        let mut inbox = fixture_task(THIRD, "inbox with a stamp");
+        inbox.started_at = Some(ts(20));
+        inbox.due_on = Some(day);
+        let controller = controller_with(vec![plain, started, inbox], FixedClock::at(day));
+
+        for filter in [ViewFilter::All, ViewFilter::Today] {
+            let mut vm = TaskListViewModel::showing(filter);
+            vm.refresh(&controller, ts(100));
+            let flags: Vec<bool> = vm.display_rows.iter().map(|row| row.started).collect();
+            assert_eq!(flags, [true, false, false], "{filter:?}");
+            assert_eq!(vm.display_rows[0].id, SECOND.parse().unwrap(), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn today_includes_started_undated_and_future_work_and_counts_it() {
+        let day = date(2026, 11, 25);
+        let mut due = fixture_task(FIRST, "due today");
+        due.due_on = Some(day);
+        let mut started_undated = fixture_task(SECOND, "started undated");
+        started_undated.state = State::Active;
+        started_undated.started_at = Some(ts(20));
+        let mut started_later = fixture_task(THIRD, "started later");
+        started_later.state = State::Active;
+        started_later.started_at = Some(ts(20));
+        started_later.due_on = Some(date(2026, 12, 30));
+        let mut later = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "later, not started");
+        later.due_on = Some(date(2026, 12, 30));
+        let undated = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "undated");
+        let controller = controller_with(
+            vec![due, started_undated, started_later, later, undated],
+            FixedClock::at(day),
+        );
+
+        let mut vm = TaskListViewModel::showing(ViewFilter::Today);
+        vm.refresh(&controller, ts(100));
+
+        let titles: Vec<&str> = vm.display_rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        assert!(titles.contains(&"started undated"));
+        assert!(titles.contains(&"started later"));
+        assert!(titles.contains(&"due today"));
+        let badge = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap()
+            .count;
+        assert_eq!(badge, 3, "the badge uses the same predicate as the rows");
+    }
+
+    #[test]
+    fn rows_carry_the_due_label_and_tone_and_meta_omits_the_date() {
+        let day = date(2026, 11, 25);
+        let mut overdue = fixture_task(FIRST, "overdue");
+        overdue.due_on = Some(date(2026, 11, 24));
+        let mut today = fixture_task(SECOND, "today");
+        today.due_on = Some(day);
+        today.deadline_on = Some(date(2026, 11, 27));
+        let mut later = fixture_task(THIRD, "later");
+        later.due_on = Some(date(2026, 12, 12));
+        later.deadline_on = Some(date(2026, 12, 20));
+        let undated = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "undated");
+
+        let row = |task: &Task| TaskListRow::from_task(task, Some("Work"), None, None, day);
+        let overdue = row(&overdue);
+        assert_eq!(overdue.due_label, "due yesterday");
+        assert_eq!(overdue.due_tone, DueTone::Overdue);
+        assert_eq!(overdue.meta, "P4 · Work");
+        let today = row(&today);
+        assert_eq!(today.due_label, "due today");
+        assert_eq!(today.due_tone, DueTone::Today);
+        assert_eq!(today.meta, "P4 · by Fri · Work");
+        let later = row(&later);
+        assert_eq!(later.due_label, "due 12 Dec");
+        assert_eq!(later.due_tone, DueTone::None);
+        assert_eq!(later.meta, "P4 · by 20 Dec · Work");
+        let undated = row(&undated);
+        assert_eq!(undated.due_label, "");
+        assert_eq!(undated.due_tone, DueTone::None);
+        assert!(!undated.started);
     }
 
     #[test]
@@ -5803,7 +5963,7 @@ mod tests {
     #[test]
     fn only_refresh_rebuilds_the_cached_display_rows() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let cached = Rc::clone(&vm.display_rows);
 
@@ -5842,7 +6002,7 @@ mod tests {
     #[test]
     fn enter_in_list_mode_completes_and_enter_in_search_mode_only_focuses_the_list() {
         let mut list_controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&list_controller, now());
         let first = vm.selected.unwrap();
 
@@ -5852,7 +6012,7 @@ mod tests {
         assert_eq!(list_controller.get(first).unwrap().state, State::Done);
 
         let mut search_controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&search_controller, now());
         let selected = vm.selected;
         let rows = vm.rows.clone();
@@ -5883,7 +6043,7 @@ mod tests {
     #[test]
     fn a_snoozed_task_leaves_the_list_after_refresh() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.selected.unwrap();
         let second = vm.rows.get(1).copied().unwrap();
@@ -5918,7 +6078,7 @@ mod tests {
     #[test]
     fn refresh_keeps_the_selected_task_when_it_is_still_visible() {
         let controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let second = vm.rows.get(1).copied().unwrap();
         vm.selected = Some(second);
@@ -5931,7 +6091,7 @@ mod tests {
     #[test]
     fn refresh_selects_the_row_that_took_the_removed_row_s_place() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
@@ -5948,7 +6108,7 @@ mod tests {
     #[test]
     fn refresh_clamps_the_selection_when_the_last_row_disappears() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         let second = vm.rows.get(1).copied().unwrap();
@@ -5966,7 +6126,7 @@ mod tests {
     #[test]
     fn refresh_of_an_empty_list_clears_the_selection() {
         let empty = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&empty, now());
 
@@ -5978,7 +6138,7 @@ mod tests {
     #[test]
     fn refresh_uses_the_query_to_filter_rows() {
         let controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.query = "second".into();
 
         vm.refresh(&controller, ts(100));
@@ -5989,7 +6149,7 @@ mod tests {
     #[test]
     fn refresh_hides_completed_tasks() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         let first = vm.rows.first().copied().unwrap();
         controller
@@ -6011,7 +6171,7 @@ mod tests {
             vec![fixture_task(FIRST, "first"), snoozed],
             FixedClock::at(date(2026, 11, 25)),
         );
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
 
         vm.refresh(&controller, ts(100));
 
@@ -6055,7 +6215,7 @@ mod tests {
     #[test]
     fn refreshing_after_clearing_the_search_brings_every_row_back() {
         let mut controller = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.query = "second".into();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.rows.len(), 1);
@@ -6068,7 +6228,7 @@ mod tests {
 
     #[test]
     fn typed_characters_append_to_the_query_and_backspace_removes_one() {
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.type_char('a');
         vm.type_char('b');
 
@@ -6081,7 +6241,7 @@ mod tests {
 
     #[test]
     fn backspace_on_an_empty_query_is_a_no_op() {
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.backspace();
         assert_eq!(vm.query, "");
     }
@@ -6862,7 +7022,7 @@ mod tests {
     #[test]
     fn creating_a_project_adds_it_to_the_sidebar_and_selects_it() {
         let mut controller = management_controller();
-        let mut list = TaskListViewModel::new();
+        let mut list = TaskListViewModel::on_all();
         list.refresh(&controller, now());
         let mut management = ManagementViewModel::projects();
         management.input = "Work".into();
@@ -7471,7 +7631,7 @@ mod tests {
     #[test]
     fn archiving_clears_a_filter_pointing_at_that_project() {
         let (mut controller, project) = controller_with_project("Work");
-        let mut list = TaskListViewModel::new();
+        let mut list = TaskListViewModel::on_all();
         list.refresh(&controller, now());
         list.handle_sidebar(SidebarKind::Project(project), &controller);
         assert_eq!(list.view_filter, ViewFilter::Project(project));
@@ -9851,7 +10011,7 @@ mod tests {
     fn waiting_filter_orders_by_chase_and_appends_person_and_chase_metadata() {
         let day = date(2026, 11, 25);
         let (controller, ids) = waiting_controller(day);
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.view_filter = ViewFilter::Waiting;
         vm.refresh(&controller, ts(100));
 
@@ -9879,7 +10039,7 @@ mod tests {
     fn waiting_sidebar_counts_every_row_and_the_due_badge() {
         let day = date(2026, 11, 25);
         let (controller, _) = waiting_controller(day);
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         let waiting = vm
@@ -9917,7 +10077,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.selected, Some(id));
         assert_eq!(vm.wip.0, 1, "the started task counts before delegation");
@@ -10048,7 +10208,7 @@ mod folder_view_tests {
                 folder: Some(work),
             })
             .unwrap();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         assert_eq!(
@@ -10083,7 +10243,7 @@ mod folder_view_tests {
                 folder: Some(work),
             })
             .unwrap();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         vm.toggle_folder(work);
@@ -10129,7 +10289,7 @@ mod folder_view_tests {
                 folder: Some(work),
             })
             .unwrap();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
 
         let folder = vm
@@ -10192,7 +10352,7 @@ mod heading_tests {
     #[test]
     fn project_view_interleaves_one_heading_per_populated_section() {
         let (controller, project) = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.view_filter = ViewFilter::Project(project);
         vm.refresh(&controller, ts(100));
 
@@ -10210,7 +10370,7 @@ mod heading_tests {
     #[test]
     fn flat_views_have_no_headings() {
         let (controller, _) = controller();
-        let mut vm = TaskListViewModel::new();
+        let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.headings, []);
     }

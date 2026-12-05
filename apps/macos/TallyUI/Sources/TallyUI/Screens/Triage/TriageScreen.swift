@@ -366,7 +366,7 @@ struct TriageFooter: View {
     }
 }
 
-/// The hint strip at the bottom of the Triage and Waiting screens: 11pt faint
+/// The hint strip at the bottom of the Triage and Waiting screens: 11pt muted
 /// text, 18pt apart, wrapping, above a top border.
 struct TriageWaitingFooter: View {
     let hints: [String]
@@ -378,7 +378,7 @@ struct TriageWaitingFooter: View {
             }
         }
         .font(TallyType.sans(11))
-        .foregroundStyle(PaperInk.faint)
+        .foregroundStyle(PaperInk.muted)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PaperInk.gutter)
         .padding(.vertical, 10)

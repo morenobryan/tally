@@ -104,7 +104,9 @@ struct SidebarView: View {
         HStack(spacing: 2) {
             SidebarAction(label: L("+ Project")) { model.backend.openManagement(.projects) }
             SidebarAction(label: L("+ Folder")) { model.backend.openManagement(.folders) }
-            SidebarAction(label: L("People")) { model.backend.openManagement(.people) }
+            Spacer(minLength: 0)
+            // People opens management; it is a destination, not a create action.
+            SidebarAction(label: L("People"), icon: "tabler:users") { model.backend.openManagement(.people) }
         }
         .padding(.horizontal, 8)
         .padding(.top, 14)
@@ -165,18 +167,16 @@ private struct DayRow: View {
                     ActiveBar(active: active)
                     TallyIcon("tabler:calendar", size: 14, color: active ? PaperInk.selectedText : PaperInk.muted)
                     Text(L("Day"))
-                        .font(TallyType.sans(12.5))
+                        .font(TallyType.sans(12.5, weight: active ? .medium : .regular))
                         .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
                 }
                 Spacer(minLength: 0)
-                Text(verbatim: "⌘2")
-                    .font(TallyType.sans(10.5))
-                    .foregroundStyle(PaperInk.faint)
             }
             .padding(.leading, 8)
             .padding(.trailing, 10)
         }
         .buttonStyle(RowWash(active: active))
+        .help(L("Day") + "  ⌘2")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -187,7 +187,7 @@ private struct SidebarHeading: View {
     var body: some View {
         Text(label.uppercased())
             .font(TallyType.sans(9.5, weight: .semibold))
-            .foregroundStyle(PaperInk.faint)
+            .foregroundStyle(PaperInk.muted)
             .padding(.horizontal, 18)
             .padding(.top, 18)
             .padding(.bottom, 5)
@@ -240,7 +240,6 @@ private struct SidebarRow: View {
         }
     }
 
-    private var isProject: Bool { if case .project = item.kind { true } else { false } }
     private var isFolder: Bool { if case .folder = item.kind { true } else { false } }
 
     private var content: some View {
@@ -261,9 +260,10 @@ private struct SidebarRow: View {
                     Circle().fill(colour).frame(width: 6, height: 6)
                 }
                 Text(item.label)
-                    // Projects in the regular weight, like folders (user request,
-                    // 2026-12-05; GPUI had them semibold).
-                    .font(TallyType.sans(isProject ? 13.5 : 12.5))
+                    // One size for every row. Projects stay in the regular weight,
+                    // like folders (user request, fa10826; GPUI had them
+                    // semibold); the active row goes medium so the eye lands on it.
+                    .font(TallyType.sans(12.5, weight: active ? .medium : .regular))
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -278,7 +278,7 @@ private struct SidebarRow: View {
                 Text(verbatim: String(item.count))
                     .font(TallyType.sans(10.5))
                     .monospacedDigit()
-                    .foregroundStyle(active ? PaperInk.selectedText : PaperInk.faint)
+                    .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
             }
             .fixedSize()
         }
@@ -290,14 +290,21 @@ private struct SidebarRow: View {
 
 private struct SidebarAction: View {
     let label: String
+    var icon: String?
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
+        let colour = hovered ? PaperInk.text : PaperInk.muted
         Button(action: action) {
-            Text(label)
-                .font(TallyType.sans(10.5))
-                .foregroundStyle(hovered ? PaperInk.text : PaperInk.muted)
+            HStack(spacing: 4) {
+                if let icon { TallyIcon(icon, size: 12, color: colour) }
+                Text(label)
+                    .font(TallyType.sans(10.5))
+                    .foregroundStyle(colour)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
         .buttonStyle(ActionWash(hovered: hovered))
         .onHover { hovered = $0 }

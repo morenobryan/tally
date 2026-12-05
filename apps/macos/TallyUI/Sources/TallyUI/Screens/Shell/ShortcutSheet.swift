@@ -126,7 +126,7 @@ struct ShortcutSheet: View {
                 Spacer()
                 Text(L("? or esc to close"))
                     .font(TallyType.sans(11))
-                    .foregroundStyle(PaperInk.faint)
+                    .foregroundStyle(PaperInk.muted)
             }
             ScrollView(.vertical) {
                 FlowLayout(spacing: 24) {

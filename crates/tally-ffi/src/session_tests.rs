@@ -14,12 +14,25 @@ use crate::screens::shell::BridgeAppMode;
 pub(crate) fn open_seeded(count: u32) -> (tempfile::TempDir, TallySession) {
     let temp = tempfile::tempdir().unwrap();
     let session = TallySession::open_dev(temp.path().display().to_string(), count).unwrap();
+    // The app launches on Today; the screen tests drive the full list.
+    session
+        .run(|state| {
+            state.shell.view_model.view_filter = tally_viewmodel::view_model::ViewFilter::All;
+            state.shell.view_model.selected = None;
+            state.shell.refresh_rows();
+        })
+        .unwrap();
     (temp, session)
 }
 
 fn open_count(session: &TallySession) -> usize {
     session
-        .run(|state| state.shell.view_model.rows.len())
+        .run(|state| {
+            // Counts every open task, whatever filter the app launched on.
+            state.shell.view_model.view_filter = tally_viewmodel::view_model::ViewFilter::All;
+            state.shell.refresh_rows();
+            state.shell.view_model.rows.len()
+        })
         .unwrap()
 }
 

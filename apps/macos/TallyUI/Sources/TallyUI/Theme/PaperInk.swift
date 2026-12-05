@@ -1,5 +1,8 @@
-// Paper & Ink, ported from the original Rust theme. Owned by the
-// lead: change it only by agreement. Values match the Rust theme exactly.
+// Paper & Ink, ported from the original GPUI theme. Owned by the lead:
+// change it only by agreement. SwiftUI is now the only UI; crates/tally-shell
+// theme.rs keeps just the light/dark preference, no palette, so nothing else
+// needs to stay in sync. 2026-12-05: faint, hover and selected retuned
+// (contrast review); `faint` is for strokes only, text uses `muted`.
 
 import AppKit
 import SwiftUI
@@ -34,10 +37,10 @@ public enum PaperInk {
     public static let border = Color(light: 0xD8CEBC, dark: 0x3A352D)
     public static let text = Color(light: 0x1D1B18, dark: 0xEFEAE2)
     public static let muted = Color(light: 0x67635C, dark: 0xA39B8F)
-    public static let faint = Color(light: 0xA39C90, dark: 0x6E675C)
-    public static let selected = Color(light: 0xE9E2D2, dark: 0x2E2B24)
+    public static let faint = Color(light: 0x877F72, dark: 0x786F63)
+    public static let selected = Color(light: 0xE0D7C2, dark: 0x2E2B24)
     public static let selectedText = Color(light: 0x26311F, dark: 0xF4EFE6)
-    public static let hover = Color(light: 0xF0EADE, dark: 0x221F1B)
+    public static let hover = Color(light: 0xF7F3EA, dark: 0x221F1B)
     public static let pressed = Color(light: 0xE7DFCF, dark: 0x2A2620)
     public static let accent = Color(light: 0x6F8F72, dark: 0x9CBB9C)
     public static let danger = Color(light: 0xA9483A, dark: 0xE2907E)
@@ -56,7 +59,7 @@ public enum PaperInk {
     public static let serif = "Newsreader"
     public static let sans = "Instrument Sans"
 
-    // Metrics, in points, matching theme.rs.
+    // Metrics, in points, (formerly theme.rs).
     public static let rowHeight: CGFloat = 44
     public static let titleStrip: CGFloat = 36
     public static let sidebarWidth: CGFloat = 208

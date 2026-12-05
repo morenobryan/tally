@@ -74,15 +74,15 @@ private struct StandInSidebar: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("GALLERY SIDEBAR")
                 .font(TallyType.label)
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
                 .padding(.bottom, 6)
             row("Inbox", .inbox, drop: .inbox)
             row("Today", .today, drop: nil)
             row("Waiting", .waiting, drop: nil)
-            row("All", .all, drop: nil)
+            row("All tasks", .all, drop: nil)
             Text("PROJECTS")
                 .font(TallyType.label)
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
                 .padding(.top, 10)
             ForEach(backend.projects.filter { !$0.archived }, id: \.id) { project in
                 row(project.name, .project(project.id), drop: .project(project.id))

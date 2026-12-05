@@ -48,7 +48,7 @@ use tally_shell::screens::list::DropOutcome;
 use tally_viewmodel::drag::DropTarget;
 use tally_viewmodel::i18n::t;
 use tally_viewmodel::view_model::{
-    DelegatePickerKey, TaskListRow, ViewAction, ViewFilter, ViewKey,
+    DelegatePickerKey, DueTone, TaskListRow, ViewAction, ViewFilter, ViewKey,
 };
 
 use crate::common::{
@@ -72,6 +72,33 @@ pub struct ListRow {
     pub meta: String,
     /// 1 (most urgent) through 4.
     pub priority: u8,
+    /// Active and started: the rows the WIP meter counts.
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty without a due date.
+    pub due_label: String,
+    /// How the due label is toned.
+    pub due_tone: ListDueTone,
+}
+
+/// How urgent a row's due date is (`DueTone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ListDueTone {
+    /// No due date, or one after today.
+    None,
+    /// Due today.
+    Today,
+    /// Due before today.
+    Overdue,
+}
+
+impl From<DueTone> for ListDueTone {
+    fn from(tone: DueTone) -> Self {
+        match tone {
+            DueTone::None => Self::None,
+            DueTone::Today => Self::Today,
+            DueTone::Overdue => Self::Overdue,
+        }
+    }
 }
 
 /// A row entering the shared row table.
@@ -434,11 +461,19 @@ struct SlotRow {
     title: String,
     meta: String,
     priority: &'static str,
+    started: bool,
+    due_label: String,
+    due_tone: DueTone,
 }
 
 impl SlotRow {
     fn matches(&self, row: &TaskListRow) -> bool {
-        self.priority == row.priority && self.title == row.title && self.meta == row.meta
+        self.priority == row.priority
+            && self.title == row.title
+            && self.meta == row.meta
+            && self.started == row.started
+            && self.due_label == row.due_label
+            && self.due_tone == row.due_tone
     }
 }
 
@@ -470,6 +505,9 @@ impl ListBridge {
                     title: row.title.clone(),
                     meta: row.meta.clone(),
                     priority: row.priority,
+                    started: row.started,
+                    due_label: row.due_label.clone(),
+                    due_tone: row.due_tone,
                 });
                 self.slot_of.insert(row.id, slot);
                 added.push(ListRowEntry {
@@ -666,6 +704,9 @@ fn list_row(row: &TaskListRow) -> ListRow {
             "P3" => 3,
             _ => 4,
         },
+        started: row.started,
+        due_label: row.due_label.clone(),
+        due_tone: row.due_tone.into(),
     }
 }
 

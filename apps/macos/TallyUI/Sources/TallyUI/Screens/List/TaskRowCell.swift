@@ -40,10 +40,12 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let marker = CALayer()
     private let checkWash = CALayer()
     private let circle = CAShapeLayer()
-    private let dot = CALayer()
+    private let startedHalf = CAShapeLayer()
+    private let priorityMark = CAShapeLayer()
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
+    private let dueField = TaskRowCell.label()
     private let checkMark = TaskRowCell.label()
 
     static let titleSize: CGFloat = 13
@@ -65,16 +67,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
         marker.cornerRadius = 1
         checkWash.cornerRadius = 12
         circle.lineWidth = 1
-        dot.cornerRadius = 3
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, dot] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, marker, checkWash, circle, startedHalf, priorityMark] { layer.addSublayer(sublayer) }
         metaField.font = Self.metaFont
         metaField.alignment = .right
+        dueField.font = Self.metaFont
+        dueField.alignment = .right
         checkMark.font = .systemFont(ofSize: 10, weight: .bold)
         checkMark.alignment = .center
         checkMark.stringValue = "✓"
-        for view in [titleField, metaField, checkMark] { addSubview(view) }
+        for view in [titleField, dueField, metaField, checkMark] { addSubview(view) }
         titleField.wantsLayer = true
         titleField.layer?.addSublayer(strike)
         titleField.layer?.masksToBounds = false
@@ -120,7 +123,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         if new.completingSince != previous?.completingSince || previous?.row.id != new.row.id {
             applyCompletion()
         }
-        setAccessibilityLabel(InlineMarkdown.plainText(new.row.titleSpans) + (new.row.displayMeta.isEmpty ? "" : ", " + new.row.displayMeta))
+        setAccessibilityLabel(accessibilityDescription(new.row))
         setAccessibilitySelected(new.selected)
     }
 
@@ -139,14 +142,32 @@ final class TaskRowCell: NSView, NSDraggingSource {
         checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
         circle.path = CGPath(ellipseIn: CGRect(x: 4.5, y: 4.5, width: 15, height: 15), transform: nil)
+        // The started look: the circle's left half, filled.
+        startedHalf.frame = checkWash.frame
+        let half = CGMutablePath()
+        half.addArc(center: CGPoint(x: 12, y: 12), radius: 7.5, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: false)
+        half.closeSubpath()
+        startedHalf.path = half
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
-        dot.frame = CGRect(x: x, y: midY - 3, width: 6, height: 6)
-        x += 6 + Self.spacing
+        // P1 is a filled disc, P2 a ring; P3 and P4 draw nothing but keep the
+        // column so titles stay aligned.
+        priorityMark.frame = CGRect(x: x, y: midY - 3.5, width: 7, height: 7)
+        let level = model?.row.priorityLevel ?? 4
+        priorityMark.path = CGPath(
+            ellipseIn: CGRect(x: 0, y: 0, width: 7, height: 7).insetBy(dx: level == 2 ? 0.75 : 0, dy: level == 2 ? 0.75 : 0),
+            transform: nil
+        )
+        x += 7 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
         let metaWidth = Self.textWidth(metaField)
         metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
-        let titleRight = metaWidth > 0 ? right - metaWidth - Self.spacing : right
+        let dueWidth = Self.textWidth(dueField)
+        // Meta's text starts 4pt inside its frame; the due text ends flush with it.
+        let dueEnd = (metaWidth > 0 ? right - metaWidth + 4 : right) + 2
+        dueField.frame = CGRect(x: dueEnd - dueWidth, y: midY - 8, width: dueWidth, height: 16)
+        let rightWidth = metaWidth + dueWidth
+        let titleRight = rightWidth > 0 ? right - rightWidth - Self.spacing : right
         let titleWidth = max(0, min(Self.textWidth(titleField), titleRight - x))
         // The label sits 2pt left so its text starts on the column; the
         // strike spans the text only, inside the cell's 2pt padding.
@@ -178,6 +199,43 @@ final class TaskRowCell: NSView, NSDraggingSource {
             )
         }
         metaField.stringValue = model.row.displayMeta
+        applyDueText()
+    }
+
+    /// The due label in its tone colour, then the " · " separator in the meta
+    /// colour when meta follows. Selected rows keep the danger colour for
+    /// overdue and use the selected meta treatment otherwise.
+    private func applyDueText() {
+        guard let model else { return }
+        let row = model.row
+        guard !row.dueLabel.isEmpty else {
+            dueField.stringValue = ""
+            return
+        }
+        let selected = model.selected
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            func ns(_ color: Color) -> NSColor {
+                let value = NSColor(color)
+                return value.usingColorSpace(.sRGB) ?? value
+            }
+            let muted = selected ? ns(PaperInk.selectedText).withAlphaComponent(0.7) : ns(PaperInk.muted)
+            let tone: NSColor = switch row.dueTone {
+            case .overdue: ns(PaperInk.danger)
+            case .today: selected ? ns(PaperInk.selectedText) : ns(PaperInk.text)
+            case .none: muted
+            }
+            let text = NSMutableAttributedString(
+                string: row.dueLabel,
+                attributes: [.font: Self.metaFont, .foregroundColor: tone]
+            )
+            if !row.displayMeta.isEmpty {
+                text.append(NSAttributedString(
+                    string: " · ",
+                    attributes: [.font: Self.metaFont, .foregroundColor: muted]
+                ))
+            }
+            dueField.attributedStringValue = text
+        }
     }
 
     private func applyColors() {
@@ -192,15 +250,33 @@ final class TaskRowCell: NSView, NSDraggingSource {
             marker.backgroundColor = selected ? cg(PaperInk.accent) : nil
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
             let accent = cg(PaperInk.accent)
+            let started = model.row.started
             circle.fillColor = completing || checkHovered ? accent : nil
-            circle.strokeColor = completing || checkHovered || selected ? accent : cg(PaperInk.faint)
-            dot.backgroundColor = cg(PaperInk.priority(model.row.priorityLevel))
+            circle.strokeColor = completing || checkHovered || selected || started ? accent : cg(PaperInk.faint)
+            circle.lineWidth = started && !completing && !checkHovered ? 1.5 : 1
+            startedHalf.fillColor = accent
+            startedHalf.isHidden = !started || completing || checkHovered
+            let color = cg(PaperInk.priority(model.row.priorityLevel))
+            switch model.row.priorityLevel {
+            case 1:
+                priorityMark.fillColor = color
+                priorityMark.strokeColor = nil
+                priorityMark.isHidden = false
+            case 2:
+                priorityMark.fillColor = nil
+                priorityMark.strokeColor = color
+                priorityMark.lineWidth = 1.5
+                priorityMark.isHidden = false
+            default:
+                priorityMark.isHidden = true
+            }
             strike.backgroundColor = cg(PaperInk.text)
         }
         CATransaction.commit()
         checkMark.isHidden = !completing
         checkMark.textColor = NSColor(PaperInk.surface)
         metaField.textColor = selected ? NSColor(PaperInk.selectedText).withAlphaComponent(0.7) : NSColor(PaperInk.muted)
+        applyDueText()
     }
 
     // MARK: Completion animation
@@ -333,8 +409,16 @@ final class TaskRowCell: NSView, NSDraggingSource {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
         guard let row = model?.row else { return nil }
-        let meta = row.displayMeta
-        return meta.isEmpty ? "\(row.title), \(row.priority)" : "\(row.title), \(row.priority), \(meta)"
+        return accessibilityDescription(row)
+    }
+
+    /// Title, priority, "started", due label and meta, comma separated.
+    private func accessibilityDescription(_ row: TaskList.Row) -> String {
+        var parts = [InlineMarkdown.plainText(row.titleSpans), row.priority]
+        if row.started { parts.append(L("started")) }
+        if !row.dueLabel.isEmpty { parts.append(row.dueLabel) }
+        if !row.displayMeta.isEmpty { parts.append(row.displayMeta) }
+        return parts.joined(separator: ", ")
     }
     override func isAccessibilitySelected() -> Bool { model?.selected ?? false }
     override func accessibilityPerformPress() -> Bool {

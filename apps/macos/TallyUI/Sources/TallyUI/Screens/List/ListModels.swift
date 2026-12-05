@@ -14,18 +14,40 @@ public enum TaskList {
         public var title: String
         /// The title parsed once as inline markdown (`parse_title`).
         public var titleSpans: [InlineSpanModel]
-        /// Priority and date hint, formatted by Rust (`meta_line`), e.g.
-        /// "P2 · due 05/12 · Work".
+        /// Priority and hint, formatted by Rust (`meta_line`), e.g.
+        /// "P2 · by Fri · Work". The due date is `dueLabel`, not part of this.
         public var meta: String
         /// "P1" through "P4".
         public var priority: String
+        /// `started`: active and started, the rows the WIP meter counts.
+        public var started: Bool
+        /// `due_label`: relative due wording ("due Fri"); empty without a due date.
+        public var dueLabel: String
+        /// `due_tone`: how the due label is coloured.
+        public var dueTone: DueTone
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String) {
+        /// `DueTone`: how urgent a row's due date is.
+        public enum DueTone: Hashable, Sendable {
+            /// No due date, or one after today.
+            case none
+            /// Due today.
+            case today
+            /// Due before today.
+            case overdue
+        }
+
+        public init(
+            id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String,
+            started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none
+        ) {
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
             self.meta = meta
             self.priority = priority
+            self.started = started
+            self.dueLabel = dueLabel
+            self.dueTone = dueTone
         }
 
         /// 1 (most urgent) through 4, for `PaperInk.priority`.

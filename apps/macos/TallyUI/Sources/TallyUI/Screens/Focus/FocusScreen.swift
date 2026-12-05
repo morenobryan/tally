@@ -47,7 +47,7 @@ private struct FocusPrompt: View {
                 .foregroundStyle(PaperInk.muted)
             Text(L("Press p, or select a project in the list first."))
                 .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.faint)
+                .foregroundStyle(PaperInk.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -68,7 +68,7 @@ private struct FocusPickerPanel: View {
                 CalendarChrome.Label(L("Project"))
                 Text(picker.query.isEmpty ? L("type to filter") : picker.query)
                     .font(TallyType.sans(12))
-                    .foregroundStyle(picker.query.isEmpty ? PaperInk.faint : PaperInk.text)
+                    .foregroundStyle(picker.query.isEmpty ? PaperInk.muted : PaperInk.text)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
@@ -209,7 +209,7 @@ private struct FocusNextPanel: View {
                                 if !item.explanation.isEmpty {
                                     Text(item.explanation)
                                         .font(TallyType.sans(11))
-                                        .foregroundStyle(PaperInk.faint)
+                                        .foregroundStyle(PaperInk.muted)
                                         .padding(.leading, 22)
                                 }
                             }
@@ -245,7 +245,7 @@ private struct FocusSectionColumn: View {
                                 Spacer(minLength: 0)
                                 Text(String(section.tasks.count))
                                     .font(TallyType.sans(11))
-                                    .foregroundStyle(PaperInk.faint)
+                                    .foregroundStyle(PaperInk.muted)
                             }
                             ForEach(Array(section.tasks.enumerated()), id: \.offset) { _, task in
                                 InlineMarkdownText(task.titleSpans, look: .title(size: 12.5))

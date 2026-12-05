@@ -30,6 +30,9 @@ public final class MockListBackend: ListBackend {
         public var snoozed: Bool
         /// Creation order, for the index's tie-break.
         public var order: Int
+
+        /// The WIP meter's predicate: active and started.
+        var isStarted: Bool { state == .active && started }
     }
 
     public struct MockProject: Equatable {
@@ -504,7 +507,9 @@ public final class MockListBackend: ListBackend {
             case let .project(id):
                 guard task.project == id, [.inbox, .active, .waiting].contains(task.state) else { return false }
             case .today:
-                guard [.inbox, .active, .waiting].contains(task.state), let due = task.dueOn, due <= today else { return false }
+                // Due today or earlier, or started (the Rust Today predicate).
+                guard [.inbox, .active, .waiting].contains(task.state),
+                      task.isStarted || task.dueOn.map({ $0 <= today }) == true else { return false }
             case .all:
                 guard [.inbox, .active, .waiting].contains(task.state) else { return false }
             }
@@ -515,6 +520,12 @@ public final class MockListBackend: ListBackend {
             if a.priority != b.priority { return a.priority < b.priority }
             if (a.dueOn ?? .max) != (b.dueOn ?? .max) { return (a.dueOn ?? .max) < (b.dueOn ?? .max) }
             return a.order < b.order
+        }
+        if viewFilter == .all || viewFilter == .today {
+            // Started work first, keeping the index order inside each group.
+            visible = visible.enumerated()
+                .sorted { ($0.element.isStarted ? 0 : 1, $0.offset) < ($1.element.isStarted ? 0 : 1, $1.offset) }
+                .map(\.element)
         }
         if viewFilter == .waiting {
             visible.sort { a, b in
@@ -529,9 +540,9 @@ public final class MockListBackend: ListBackend {
             projectSections = project.sections
             let positions = Dictionary(uniqueKeysWithValues: project.sections.enumerated().map { ($1.id, $0) })
             let keyed = visible.enumerated().map { (offset, task) in
-                (task, task.section.flatMap { positions[$0] } ?? .max, offset)
+                (task, task.section.flatMap { positions[$0] } ?? .max, task.isStarted ? 0 : 1, offset)
             }
-            visible = keyed.sorted { ($0.1, $0.2) < ($1.1, $1.2) }.map(\.0)
+            visible = keyed.sorted { ($0.1, $0.2, $0.3) < ($1.1, $1.2, $1.3) }.map(\.0)
         }
         rows = visible.map(row(for:))
         rowIDs = rows.map(\.id)
@@ -560,7 +571,10 @@ public final class MockListBackend: ListBackend {
     }
 
     private func row(for task: MockTask) -> TaskList.Row {
-        if let cached = rowCache[task.id], cached.title == task.title { return cached }
+        let dueLabel = task.dueOn.map { LF("due {}", Self.relativeDate($0)) } ?? ""
+        let dueTone: TaskList.Row.DueTone = task.dueOn.map { $0 < today ? .overdue : ($0 == today ? .today : .none) } ?? .none
+        if let cached = rowCache[task.id], cached.title == task.title, cached.started == task.isStarted,
+           cached.dueLabel == dueLabel, cached.dueTone == dueTone { return cached }
         let spans: [InlineSpanModel]
         if let cached = spanCache[task.title] {
             spans = cached
@@ -568,7 +582,8 @@ public final class MockListBackend: ListBackend {
             spans = MockInlineParser.parse(task.title)
             spanCache[task.title] = spans
         }
-        let row = TaskList.Row(id: task.id, title: task.title, titleSpans: spans, meta: meta(for: task), priority: "P\(task.priority)")
+        let row = TaskList.Row(id: task.id, title: task.title, titleSpans: spans, meta: meta(for: task), priority: "P\(task.priority)",
+                              started: task.isStarted, dueLabel: dueLabel, dueTone: dueTone)
         rowCache[task.id] = row
         return row
     }
@@ -577,11 +592,10 @@ public final class MockListBackend: ListBackend {
     private func meta(for task: MockTask) -> String {
         let label = "P\(task.priority)"
         var meta: String
-        switch (task.dueOn.map(Self.date), task.deadlineOn.map(Self.date)) {
-        case let (due?, deadline?): meta = LF("{} · due {} · by {}", label, due, deadline)
-        case let (due?, nil): meta = LF("{} · due {}", label, due)
-        case let (nil, deadline?): meta = LF("{} · by {}", label, deadline)
-        case (nil, nil): meta = label
+        if let deadline = task.deadlineOn {
+            meta = LF("{} · by {}", label, Self.relativeDate(deadline))
+        } else {
+            meta = label
         }
         if let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
             meta += " · " + project.name
@@ -601,6 +615,24 @@ public final class MockListBackend: ListBackend {
     }
 
     /// A fixture day as a short numeric date ("08/12/2026" style).
+    /// `relative_date`: "yesterday", "today", "tomorrow", a weekday 2 to 6 days
+    /// ahead, otherwise "12 Dec".
+    static func relativeDate(_ day: Int) -> String {
+        let delta = day
+        switch delta {
+        case -1: return L("yesterday")
+        case 0: return L("today")
+        case 1: return L("tomorrow")
+        default:
+            var components = DateComponents(year: 2026, month: 12, day: 4)
+            components.day! += day
+            let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
+            let formatter = DateFormatter()
+            formatter.dateFormat = (2...6).contains(delta) ? "EEE" : "d MMM"
+            return formatter.string(from: date)
+        }
+    }
+
     static func date(_ day: Int) -> String {
         var components = DateComponents(year: 2026, month: 12, day: 4)
         components.day! += day
@@ -657,7 +689,7 @@ public final class MockListBackend: ListBackend {
                 priority: [2, 3, 4, 1, 4, 3, 2, 4][n % 8],
                 project: project,
                 section: section,
-                dueOn: n % 5 == 0 ? (n % 3) - 1 : (n % 7 == 2 ? 3 : nil)
+                dueOn: n % 5 == 0 ? (n % 3) - 1 : (n == 3 || n == 8 ? 0 : (n % 7 == 2 ? 3 : nil))
             )
             if state == .waiting {
                 tasks[id]?.person = persons[n % persons.count].id
