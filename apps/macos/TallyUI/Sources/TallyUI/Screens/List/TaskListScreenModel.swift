@@ -181,6 +181,7 @@ public final class TaskListScreenModel {
             return
         }
         let action = backend.handleKeyInMode(key, searchFocused: searchFocused)
+        if case .priority = key, selected != nil { onIntent(.dataChanged) }
         switch action {
         case .complete, .drop:
             reload()

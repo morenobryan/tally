@@ -196,6 +196,7 @@ extension ListKey {
         case .snooze: self = .snooze
         case .drop: self = .drop
         case .delegate: self = .delegate
+        case let .priority(level): self = .priority(level: UInt8(clamping: level))
         }
     }
 }

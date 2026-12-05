@@ -189,6 +189,10 @@ public final class MockListBackend: ListBackend {
         case .delegate:
             openDelegatePicker()
             return nil
+        case let .priority(level):
+            guard let selected else { return nil }
+            _ = actOnTask(selected, .setPriority(level))
+            return nil
         }
     }
 

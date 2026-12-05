@@ -44,6 +44,7 @@ public enum ShortcutReference {
                 row("s", L("snooze")),
                 row("x", L("drop")),
                 row("d", L("delegate")),
+                row("1–4", L("priority")),
                 row("n", L("new task")),
                 row("tab", L("triage")),
                 row("⌘K", L("search")),

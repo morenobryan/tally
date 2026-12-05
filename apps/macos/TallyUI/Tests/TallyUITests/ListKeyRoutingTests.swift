@@ -27,6 +27,21 @@ final class ListKeyRoutingTests: XCTestCase {
         }
     }
 
+    func testDigitKeysSetPriorityOncePerPress() {
+        for level in 1...4 {
+            XCTAssertEqual(list(.char("\(level)")), .view(.priority(level)))
+            XCTAssertEqual(list(.char("\(level)", isRepeat: true)), .swallow)
+        }
+        XCTAssertEqual(list(.char("5")), .pass)
+        XCTAssertEqual(list(.char("0")), .pass)
+        // The delegate picker still owns digits.
+        XCTAssertEqual(list(.char("1"), picker: true), .picker(.char("1")))
+    }
+
+    func testDigitsTypedInSearchNeverBecomePriorityKeys() {
+        for level in 1...4 { XCTAssertEqual(ListKeyRouting.routeSearch(.char("\(level)")), .pass) }
+    }
+
     func testFocusAndShellKeys() {
         XCTAssertEqual(list(.char("n")), .focusComposer)
         XCTAssertEqual(list(ListKeyEvent(.other, characters: "?", shift: true)), .toggleShortcuts)
@@ -84,5 +99,6 @@ final class ListKeyRoutingTests: XCTestCase {
 
     func testViewKeyRepeatMatchesRust() {
         XCTAssertEqual(TaskList.ViewKey.allCases.filter(\.acceptsRepeat), [.up, .down, .cmdK, .escape])
+        XCTAssertEqual(TaskList.ViewKey.allCases.count, 13)
     }
 }

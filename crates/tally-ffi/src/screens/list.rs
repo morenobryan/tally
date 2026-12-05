@@ -270,6 +270,11 @@ pub enum ListKey {
     Drop,
     /// Delegate the selected task (opens the delegate picker).
     Delegate,
+    /// Set the selected task's priority (the 1 to 4 keys).
+    Priority {
+        /// 1 (most urgent) through 4; anything else is P4.
+        level: u8,
+    },
 }
 
 impl From<ListKey> for ViewKey {
@@ -284,6 +289,12 @@ impl From<ListKey> for ViewKey {
             ListKey::Snooze => Self::Snooze,
             ListKey::Drop => Self::Drop,
             ListKey::Delegate => Self::Delegate,
+            ListKey::Priority { level } => Self::Priority(match level {
+                1 => Priority::P1,
+                2 => Priority::P2,
+                3 => Priority::P3,
+                _ => Priority::P4,
+            }),
         }
     }
 }

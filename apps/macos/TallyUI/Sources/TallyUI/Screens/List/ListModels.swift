@@ -98,12 +98,20 @@ public enum TaskList {
     /// `ViewKey`: one keystroke the list understands.
     public enum ViewKey: CaseIterable, Hashable, Sendable {
         case up, down, enter, cmdK, escape, start, snooze, drop, delegate
+        /// 1–4: set the selected task's priority (1 is the most urgent).
+        case priority(Int)
+
+        /// The payload-free cases; the four priority keys are listed once each.
+        public static let allCases: [ViewKey] = [
+            .up, .down, .enter, .cmdK, .escape, .start, .snooze, .drop, .delegate,
+            .priority(1), .priority(2), .priority(3), .priority(4),
+        ]
 
         /// `ViewKey::accepts_repeat`: destructive keys act once per press.
         public var acceptsRepeat: Bool {
             switch self {
-            case .enter, .snooze, .start, .drop, .delegate: false
-            default: true
+            case .enter, .snooze, .start, .drop, .delegate, .priority: false
+            case .up, .down, .cmdK, .escape: true
             }
         }
     }

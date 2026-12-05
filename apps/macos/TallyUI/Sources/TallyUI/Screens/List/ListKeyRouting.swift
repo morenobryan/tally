@@ -128,6 +128,10 @@ public enum ListKeyRouting {
             case "s": .snooze
             case "x": .drop
             case "d": .delegate
+            case "1": .priority(1)
+            case "2": .priority(2)
+            case "3": .priority(3)
+            case "4": .priority(4)
             case "j": .down
             case "k": .up
             default: nil

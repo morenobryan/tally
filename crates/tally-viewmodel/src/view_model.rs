@@ -114,13 +114,20 @@ pub enum ViewKey {
     Drop,
     /// Delegate the selected task to a person.
     Delegate,
+    /// Set the selected task's priority (the 1 to 4 keys).
+    Priority(Priority),
 }
 
 impl ViewKey {
     pub const fn accepts_repeat(self) -> bool {
         !matches!(
             self,
-            Self::Enter | Self::Snooze | Self::Start | Self::Drop | Self::Delegate
+            Self::Enter
+                | Self::Snooze
+                | Self::Start
+                | Self::Drop
+                | Self::Delegate
+                | Self::Priority(_)
         )
     }
 }
@@ -727,6 +734,10 @@ impl TaskListViewModel {
                 self.open_delegate_picker(controller);
                 None
             }
+            ViewKey::Priority(priority) => {
+                self.set_priority_selected(priority, controller);
+                None
+            }
         }
     }
 
@@ -1118,6 +1129,26 @@ impl TaskListViewModel {
                     &[&localized_error(&error)],
                 ));
                 None
+            }
+        }
+    }
+
+    /// Sets the selected task's priority. The rows are rebuilt so the task
+    /// re-sorts, and the selection stays on it by id. A no-op without a
+    /// selection.
+    fn set_priority_selected<S: TaskSink>(
+        &mut self,
+        priority: Priority,
+        controller: &mut Controller<S>,
+    ) {
+        let Some(id) = self.selected else { return };
+        match controller.dispatch(Command::SetPriority { id, priority }) {
+            Ok(_) => self.refresh(controller, controller.now()),
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not change the priority: {}",
+                    &[&localized_error(&error)],
+                ));
             }
         }
     }
@@ -4851,6 +4882,36 @@ mod tests {
         assert!(!ViewKey::Drop.accepts_repeat());
         assert!(ViewKey::Down.accepts_repeat());
         assert!(ViewKey::Up.accepts_repeat());
+    }
+
+    #[test]
+    fn digit_keys_set_priority_and_keep_the_selection() {
+        let tasks: Vec<Task> = (0..8)
+            .map(|n| {
+                let mut task = Task::new(&format!("task {n}"), ts(10 + n)).unwrap();
+                task.priority = Priority::P4;
+                task
+            })
+            .collect();
+        let mut controller = controller_with(tasks, FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, ts(100));
+        let id = vm.rows[5];
+        vm.selected = Some(id);
+
+        assert!(!ViewKey::Priority(Priority::P1).accepts_repeat());
+        let action = vm.handle_key(ViewKey::Priority(Priority::P1), &mut controller);
+
+        assert_eq!(action, None);
+        assert_eq!(controller.get(id).unwrap().priority, Priority::P1);
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.rows[0], id, "the task re-sorts to the top");
+        controller.undo().unwrap();
+        assert_eq!(controller.get(id).unwrap().priority, Priority::P4);
+
+        vm.selected = None;
+        vm.handle_key(ViewKey::Priority(Priority::P2), &mut controller);
+        assert!(vm.error().is_none());
     }
 
     #[test]

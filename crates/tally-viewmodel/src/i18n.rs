@@ -829,6 +829,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível alterar o tipo do bloco",
     ),
     (
+        "could not change the priority: {}",
+        "não foi possível mudar a prioridade: {}",
+    ),
+    (
         "could not complete the task: {}",
         "não foi possível concluir a tarefa: {}",
     ),

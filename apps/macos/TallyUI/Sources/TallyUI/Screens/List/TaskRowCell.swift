@@ -41,7 +41,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let checkWash = CALayer()
     private let circle = CAShapeLayer()
     private let startedHalf = CAShapeLayer()
-    private let priorityMark = CAShapeLayer()
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
@@ -69,7 +68,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         circle.lineWidth = 1
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, startedHalf, priorityMark] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, marker, checkWash, circle, startedHalf] { layer.addSublayer(sublayer) }
         metaField.font = Self.metaFont
         metaField.alignment = .right
         dueField.font = Self.metaFont
@@ -150,15 +149,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
         startedHalf.path = half
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
-        // P1 is a filled disc, P2 a ring; P3 and P4 draw nothing but keep the
-        // column so titles stay aligned.
-        priorityMark.frame = CGRect(x: x, y: midY - 3.5, width: 7, height: 7)
-        let level = model?.row.priorityLevel ?? 4
-        priorityMark.path = CGPath(
-            ellipseIn: CGRect(x: 0, y: 0, width: 7, height: 7).insetBy(dx: level == 2 ? 0.75 : 0, dy: level == 2 ? 0.75 : 0),
-            transform: nil
-        )
-        x += 7 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
         let metaWidth = Self.textWidth(metaField)
         metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
@@ -251,25 +241,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
             let accent = cg(PaperInk.accent)
             let started = model.row.started
-            circle.fillColor = completing || checkHovered ? accent : nil
-            circle.strokeColor = completing || checkHovered || selected || started ? accent : cg(PaperInk.faint)
-            circle.lineWidth = started && !completing && !checkHovered ? 1.5 : 1
-            startedHalf.fillColor = accent
-            startedHalf.isHidden = !started || completing || checkHovered
-            let color = cg(PaperInk.priority(model.row.priorityLevel))
-            switch model.row.priorityLevel {
-            case 1:
-                priorityMark.fillColor = color
-                priorityMark.strokeColor = nil
-                priorityMark.isHidden = false
-            case 2:
-                priorityMark.fillColor = nil
-                priorityMark.strokeColor = color
-                priorityMark.lineWidth = 1.5
-                priorityMark.isHidden = false
-            default:
-                priorityMark.isHidden = true
-            }
+            // The ring carries the priority: P1 to P3 in their colour, P4 neutral.
+            // Hover and completing keep the accent look; a started P4 uses accent.
+            let level = model.row.priorityLevel
+            // `faint` is under 3:1 on the selected pill, so a selected P4 uses accent.
+            let ring = level < 4 ? cg(PaperInk.priority(level)) : selected ? accent : cg(PaperInk.faint)
+            let highlighted = completing || checkHovered
+            circle.fillColor = highlighted ? accent : nil
+            circle.strokeColor = highlighted ? accent : started && level == 4 ? accent : ring
+            circle.lineWidth = started && !highlighted ? 1.5 : 1
+            startedHalf.fillColor = level < 4 ? ring : accent
+            startedHalf.isHidden = !started || highlighted
             strike.backgroundColor = cg(PaperInk.text)
         }
         CATransaction.commit()

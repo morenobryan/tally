@@ -46,11 +46,14 @@ public enum PaperInk {
     public static let danger = Color(light: 0xA9483A, dark: 0xE2907E)
     public static let dangerBackground = Color(light: 0xF4E4DF, dark: 0x382320)
 
+    /// Priority colours differ in lightness as well as hue (P1 darkest, P2
+    /// lightest; adjacent levels at least 1.3:1) and keep 3:1 or more against
+    /// `background`, `panel` and `selected` in both appearances.
     public static func priority(_ level: Int) -> Color {
         switch level {
-        case 1: Color(light: 0xA9483A, dark: 0xE2907E)
-        case 2: Color(light: 0x8C611F, dark: 0xD9AE68)
-        case 3: Color(light: 0x42647F, dark: 0x8FB2CE)
+        case 1: Color(light: 0x903E32, dark: 0xDB735D)
+        case 2: Color(light: 0x9A6A22, dark: 0xDEB97D)
+        case 3: Color(light: 0x3F6079, dark: 0x81A8C8)
         default: Color(light: 0x9A948B, dark: 0x6E675C)
         }
     }
