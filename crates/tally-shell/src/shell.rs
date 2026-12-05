@@ -153,7 +153,7 @@ impl Shell {
         let vault_prepare = vault_started.elapsed();
         let shell = Self::load_from(&path, &MacKeychain::tally(), appearance_path(), started)?;
         // The folder creation is part of the vault phase.
-        shell.trace.borrow_mut().vault_ms += vault_prepare.as_millis();
+        shell.trace.borrow_mut().vault += vault_prepare;
         Ok(shell)
     }
 
@@ -182,18 +182,18 @@ impl Shell {
 
         let vault_started = Instant::now();
         let vault = VaultLock::acquire(path).map_err(|error| StartupError::from_store(&error))?;
-        trace.vault_ms = vault_started.elapsed().as_millis();
+        trace.vault = vault_started.elapsed();
         let key_started = Instant::now();
         let key = vault
             .resolve_key(keys)
             .map_err(|error| StartupError::from_store(&error))?;
-        trace.key_ms = key_started.elapsed().as_millis();
+        trace.key = key_started.elapsed();
 
         let open_started = Instant::now();
         let store = vault
             .open(&key)
             .map_err(|error| StartupError::from_store(&error))?;
-        trace.open_ms = open_started.elapsed().as_millis();
+        trace.open = open_started.elapsed();
 
         // The default day template is stored data: seed it when the vault has
         // none, then load all seven weekdays so a rollover can pick the right
@@ -262,7 +262,7 @@ impl Shell {
         controller.load_entity_meta(folders, project_meta, section_icons);
         // Index construction ends before the template's fsyncs: those are a
         // separate startup phase, not part of reading tasks.
-        trace.index_ms = index_started.elapsed().as_millis();
+        trace.index = index_started.elapsed();
         // Clear any plan stored for another date before the new day's blocks
         // exist, so yesterday's plan cannot leak into today's proposal.
         let last_date = controller.today();
@@ -280,7 +280,7 @@ impl Shell {
                 eprintln!("tally: {diagnostic}");
                 notice
             });
-        trace.template_ms = template_started.elapsed().as_millis();
+        trace.template = template_started.elapsed();
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -288,8 +288,9 @@ impl Shell {
         let view_model_started = Instant::now();
         let mut view_model = TaskListViewModel::new();
         view_model.refresh(&controller, controller.now());
-        trace.view_model_ms = view_model_started.elapsed().as_millis();
+        trace.view_model = view_model_started.elapsed();
         let theme_mode = load_theme_mode(appearance.as_deref());
+        trace.finish();
         Ok(Self {
             view_model,
             theme_mode,
