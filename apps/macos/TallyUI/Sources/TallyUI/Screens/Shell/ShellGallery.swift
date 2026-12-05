@@ -35,7 +35,7 @@ enum ShellGallery {
         case "drag": model.taskDragActive = true
         case "banner":
             backend.showMode(.waiting)
-            backend.post("could not back up: the disk is full")
+            backend.post("Could not back up: the disk is full. Check the folder and try again.")
         case "day": backend.showMode(.day)
         case "triage": backend.showMode(.triage)
         case "collapsed": backend.toggleFolder("f-work")

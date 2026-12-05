@@ -43,7 +43,7 @@ fn diagnostics_remain_english_while_user_messages_are_portuguese() {
     let (diagnostic, notice) = template_failure_in(crate::i18n::Lang::PtBr, &template_error);
     assert_eq!(
         diagnostic,
-        "could not create today's template blocks: a task title is required"
+        "Could not create today's template blocks. Add a title, then try again."
     );
     assert_ne!(notice, diagnostic);
 }
@@ -1102,7 +1102,7 @@ fn resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list() {
     );
     let notice = app.named_screen_notice().unwrap();
     assert!(
-        notice.contains("could not resume the task"),
+        notice.contains("Could not resume the task"),
         "the Waiting screen paints the refusal: {notice}"
     );
     assert!(
@@ -1381,7 +1381,7 @@ fn repeated_or_empty_undo_shortcut_changes_nothing_and_reports_the_refusal() {
     assert!(!app.undo_shortcut(false));
     assert_eq!(
         app.notice.as_deref(),
-        Some("could not undo: there is nothing to undo")
+        Some("Could not undo. There is nothing to undo.")
     );
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
@@ -1392,7 +1392,7 @@ fn repeated_or_empty_undo_shortcut_changes_nothing_and_reports_the_refusal() {
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|notice| notice.starts_with("could not redo: ")),
+            .is_some_and(|notice| notice.starts_with("Could not redo. ")),
         "{:?}",
         app.notice
     );
@@ -1660,7 +1660,7 @@ fn capture_from_the_composer_files_into_the_viewed_project_and_clears_the_notice
     assert!(
         refused
             .as_ref()
-            .is_err_and(|notice| notice.starts_with("could not capture the task: ")),
+            .is_err_and(|notice| notice == "Add a title, then try again."),
         "{refused:?}"
     );
 }
@@ -1685,8 +1685,8 @@ fn back_up_vault_posts_the_path_then_a_single_failure_prefix_and_ignores_repeats
     std::fs::write(&blocked, b"not a folder").unwrap();
     assert!(app.back_up_vault(Some(&blocked), false));
     let notice = app.notice.clone().unwrap();
-    assert!(notice.starts_with("could not back up: "), "{notice}");
-    assert_eq!(notice.matches("could not back up").count(), 1, "{notice}");
+    assert!(notice.starts_with("Could not back up: "), "{notice}");
+    assert_eq!(notice.matches("Could not back up").count(), 1, "{notice}");
 }
 
 #[test]

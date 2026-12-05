@@ -99,17 +99,20 @@ fn snooze_advances_and_refusals_keep_their_wording() {
     let waiting = session.waiting_refresh().rows[0].id.clone();
     match session.triage_snooze(waiting) {
         Err(BridgeError::Refused { message }) => {
-            assert_eq!(message, "waiting tasks keep their chase date");
+            assert_eq!(
+                message,
+                "Waiting tasks keep their chase date. Change the chase date instead."
+            );
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert_eq!(
         session.triage_snapshot().error.as_deref(),
-        Some("waiting tasks keep their chase date")
+        Some("Waiting tasks keep their chase date. Change the chase date instead.")
     );
     match session.triage_snooze("nonsense".into()) {
         Err(BridgeError::Refused { message }) => {
-            assert!(message.starts_with("could not snooze the task: "));
+            assert!(message.starts_with("no task with id "), "{message}");
         }
         other => panic!("expected a refusal, got {other:?}"),
     }

@@ -83,6 +83,8 @@ pub struct ManagementConfirmState {
     pub project: String,
     /// Its name, or `None` when unknown ("Archive this project?").
     pub name: Option<String>,
+    /// Open tasks the project holds; they stay visible under All.
+    pub open_tasks: u32,
 }
 
 /// A folder row, in sidebar order.
@@ -184,8 +186,10 @@ pub struct ManagementPanelSnapshot {
 /// A key the panel handles, as `ManagementKey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ManagementPanelKey {
-    /// Submit, or confirm the archive.
+    /// Submit; cancels while a confirmation is open.
     Enter,
+    /// The confirm button: carry out the pending archive.
+    Confirm,
     /// Step back: rename, choosers, confirmation, then close.
     Escape,
     /// Remove the last grapheme.
@@ -314,6 +318,7 @@ pub fn build(shell: &Shell) -> ManagementPanelSnapshot {
         confirm: panel.confirm.map(|confirm| ManagementConfirmState {
             project: confirm.project.to_string(),
             name: shell.management_confirm_name(),
+            open_tasks: shell.management_confirm_open_tasks(),
         }),
         folder_confirm: panel.folder_confirm.map(|id| id.to_string()),
         renaming_folder: panel.renaming.map(|id| id.to_string()),
@@ -504,6 +509,7 @@ impl TallySession {
         self.run(move |state| {
             let key = match key {
                 ManagementPanelKey::Enter => ManagementKey::Enter,
+                ManagementPanelKey::Confirm => ManagementKey::Confirm,
                 ManagementPanelKey::Escape => ManagementKey::Escape,
                 ManagementPanelKey::Backspace => ManagementKey::Backspace,
             };

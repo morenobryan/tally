@@ -84,7 +84,7 @@ final class DayMockTests: XCTestCase {
         let backend = MockDayBackend(today: today)
         backend.failTemplate = "disk full"
         XCTAssertEqual(backend.open(date: today),
-                       .failure(BackendError(message: "could not create 2026-12-04's template blocks: disk full")))
+                       .failure(BackendError(message: "Could not create 2026-12-04's template blocks. disk full")))
     }
 
     func testAcceptAllMovesEveryProposedTaskIntoItsBlock() {
@@ -141,7 +141,7 @@ final class DayMockTests: XCTestCase {
         let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 60)])
         backend.handle(.acceptAll)
         XCTAssertNil(backend.handle(.deleteBlock))
-        XCTAssertEqual(backend.snapshot.notice, "could not delete the block: a block with planned tasks cannot be deleted")
+        XCTAssertEqual(backend.snapshot.notice, "Could not delete the block. This block has planned tasks. Unplan them, then delete the block.")
         backend.handle(.nextBlock)
         let third = backend.snapshot.timeline.blocks[2].id
         XCTAssertEqual(backend.handle(.deleteBlock), .changed)
@@ -198,7 +198,7 @@ final class DayMockTests: XCTestCase {
         let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 30)])
         backend.failNextWrite = "the vault is locked"
         XCTAssertNil(backend.handle(.acceptAll))
-        XCTAssertEqual(backend.snapshot.notice, "could not accept the plan: the vault is locked")
+        XCTAssertEqual(backend.snapshot.notice, "Could not accept the plan. the vault is locked")
         XCTAssertEqual(backend.snapshot.timeline.blocks[0].plannedTaskIds, [])
     }
 
@@ -327,7 +327,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.resolveSwap)
         backend.failNextWrite = "write failed"
         XCTAssertNil(backend.handle(.resolveSwap))
-        XCTAssertEqual(backend.snapshot.notice, "could not resolve the held item: write failed")
+        XCTAssertEqual(backend.snapshot.notice, "Could not resolve the held item. write failed")
         XCTAssertEqual(backend.snapshot.selectedHeld, "H1")
         XCTAssertEqual(backend.snapshot.held.count, 3)
         XCTAssertNil(backend.snapshot.heldPreview)
@@ -368,6 +368,66 @@ final class DayScreenModelTests: XCTestCase {
         model.send(.nextBlock)
         XCTAssertNil(model.appNotice)
         XCTAssertNil(model.bannerText)
+    }
+
+    func test_dayAcceptAll_postsInfoNotice() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60),
+            .init(id: "b", title: "B", kind: .reactive, estimate: 15),
+        ])
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        let proposed = model.snapshot.timeline.blocks.flatMap(\.items).filter(\.proposed).count
+        XCTAssertEqual(proposed, 2)
+        model.send(.acceptAll)
+        XCTAssertEqual(model.notice, Notice("Accepted 2 tasks · ⌘Z", style: .info))
+        model.send(.nextBlock)
+        XCTAssertNil(model.notice, "the next key drops the confirmation")
+    }
+
+    func testAcceptedCountUsesTheSingularForOne() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60),
+        ])
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        model.send(.acceptAll)
+        XCTAssertEqual(model.notice, Notice("Accepted 1 task · ⌘Z", style: .info))
+    }
+
+    func testAcceptWithNothingProposedStaysQuiet() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600)
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        model.send(.acceptAll)
+        XCTAssertNil(model.notice)
+    }
+
+    func test_undoFeedback_isInfoNotError() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        model.appNotice = "undid: accept plan"
+        XCTAssertEqual(model.notice, Notice("undid: accept plan", style: .info))
+        model.appNotice = "redid: accept plan"
+        XCTAssertEqual(model.notice?.style, .info)
+        model.appNotice = "Could not back up: disk full. Check the folder and try again."
+        XCTAssertEqual(model.notice?.style, .error)
+        XCTAssertEqual(NoticeStyle.forAppNotice("backed up to ~/Backups/x"), .info)
+    }
+
+    func testViewRefusalsAreErrorsAndATimedOutInfoNoticeHides() {
+        let backend = DayGallery.fixture()
+        let model = DayScreenModel(backend: backend)
+        backend.setNotice("no swap fits today; defer instead")
+        model.reload()
+        XCTAssertEqual(model.notice, Notice("no swap fits today; defer instead", style: .error))
+        backend.setNotice(nil)
+        model.reload()
+        model.appNotice = "undid: accept plan"
+        model.dismissNotice()
+        XCTAssertNil(model.notice)
+        model.appNotice = nil
+        model.appNotice = "undid: accept plan"
+        XCTAssertNotNil(model.notice, "a later identical notice shows again")
     }
 
     func testGalleryScenariosBuild() {

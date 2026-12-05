@@ -30,6 +30,9 @@ public final class MockDetailsBackend: DetailsBackend {
     public private(set) var dispatched: [String] = []
     /// When set, the next dispatch fails with this message, like a store error.
     public var refuseNextDispatch: String?
+    /// When set, the next delegation is refused after any edit before it has
+    /// committed: a partial failure.
+    public var refuseNextDelegate: String?
 
     public init(today: DetailsDate = .today(), tasks: [DetailsTask]? = nil) {
         self.today = today
@@ -217,6 +220,10 @@ public final class MockDetailsBackend: DetailsBackend {
                 tasks[draft.taskID] = edited
             }
         }
+        if let message = refuseNextDelegate {
+            refuseNextDelegate = nil
+            return message
+        }
         if let message = dispatch("Delegate \(draft.taskID) \(personID)") { return message }
         task.state = .waiting
         task.assigneeID = personID
@@ -269,14 +276,14 @@ public final class MockDetailsBackend: DetailsBackend {
 
     private static func text(_ draft: DetailsDraft) -> Result<(title: String, notes: String?), BackendError> {
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.isEmpty { return .failure(BackendError(message: L("a task title is required"))) }
+        if title.isEmpty { return .failure(BackendError(message: L("Add a title, then try again."))) }
         if title.count > maxTitleGraphemes {
-            return .failure(BackendError(message: LF("title is {} graphemes; the maximum is {}",
+            return .failure(BackendError(message: LF("Too long: {} characters, limit {}. Shorten it and press return.",
                                                      String(title.count), String(maxTitleGraphemes))))
         }
         let notes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if notes.count > maxNotesGraphemes {
-            return .failure(BackendError(message: LF("notes are {} graphemes; the maximum is {}",
+            return .failure(BackendError(message: LF("Notes are too long: {} characters, limit {}. Shorten them and try again.",
                                                      String(notes.count), String(maxNotesGraphemes))))
         }
         return .success((title, notes.isEmpty ? nil : notes))

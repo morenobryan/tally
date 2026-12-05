@@ -267,6 +267,11 @@ impl TallySession {
         let _ = self.run(|state| state.shell.clear_notice());
     }
 
+    /// Shows `text` as the app notice (a modal's closing message).
+    pub fn shell_post_notice(&self, text: String) {
+        let _ = self.run(move |state| state.shell.post_notice(text));
+    }
+
     /// ⌘Z: ignored for an auto-repeat or an open app editor. Returns whether
     /// an entry was undone; the notice says what happened either way.
     pub fn shell_undo(&self, repeat: bool) -> bool {

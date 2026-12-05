@@ -831,7 +831,7 @@ impl TallySession {
     ///
     /// # Errors
     ///
-    /// `Refused` with "could not capture the task: …".
+    /// `Refused` with the localized refusal sentence.
     pub fn list_capture(&self, text: String, project: Option<String>) -> Result<(), BridgeError> {
         self.on_list(Err(STOPPED.to_owned()), move |shell, list| {
             list.capture(shell, &text, project.as_deref())
@@ -863,8 +863,7 @@ impl TallySession {
     }
 
     /// Snoozes a task until tomorrow. Returns the notice, or `None` on
-    /// success: exactly "waiting tasks keep their chase date" for a waiting
-    /// task, else "could not snooze the task: …".
+    /// success: the localized refusal sentence.
     pub fn list_snooze(&self, id: String) -> Option<String> {
         self.on_list(None, move |shell, list| list.snooze(shell, &id))
     }

@@ -50,6 +50,23 @@ fn creating_a_project_by_enter_closes_and_filters_the_list() {
 }
 
 #[test]
+fn reopening_the_projects_tab_after_a_create_keeps_the_new_filter() {
+    // The Swift model reopens the tab after a create so the field stays open.
+    let (_dir, session) = open();
+    session.management_open_projects();
+    session.management_set_input("Garden".into());
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    let Some(ManagementOutcome::CreatedProject { id }) = result.outcome else {
+        panic!("{:?}", result.outcome);
+    };
+    let reopened = session.management_open_projects();
+    assert_eq!(reopened.mode, ManagementPanelMode::Projects);
+    assert_eq!(reopened.input, "");
+    assert!(reopened.projects.iter().any(|p| p.id == id));
+    assert_eq!(list_filter(&session), Some(format!("project:{id}")));
+}
+
+#[test]
 fn a_duplicate_keeps_the_input_and_editing_clears_the_error() {
     let (_dir, session) = open();
     let existing = session.management_snapshot().projects[0].name.clone();
@@ -182,7 +199,19 @@ fn archive_confirmation_names_the_project_and_clears_the_filter() {
     let confirm = snap.confirm.unwrap();
     assert_eq!(confirm.name.as_deref(), Some(project.name.as_str()));
 
-    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    // A bare return cancels: confirmations default to Cancel.
+    let cancelled = session.management_handle_key(ManagementPanelKey::Enter);
+    assert!(cancelled.snapshot.confirm.is_none());
+    assert!(
+        cancelled
+            .snapshot
+            .projects
+            .iter()
+            .any(|p| p.id == project.id)
+    );
+    session.management_request_archive(project.id.clone());
+
+    let result = session.management_handle_key(ManagementPanelKey::Confirm);
     assert_eq!(
         result.outcome,
         Some(ManagementOutcome::Archived {

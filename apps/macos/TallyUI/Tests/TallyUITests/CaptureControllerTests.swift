@@ -18,6 +18,7 @@ private final class FakeSurface: CaptureSurface {
     var isComposing = false
     var isKey = false
     var notice: String?
+    var info: String?
     var warmed = 0, presented: [CaptureRequest] = [], dismissed = 0, resets = 0
     let onKey: (CaptureKey, CaptureSurface) -> Bool
     init(onKey: @escaping (CaptureKey, CaptureSurface) -> Bool) { self.onKey = onKey }
@@ -25,7 +26,7 @@ private final class FakeSurface: CaptureSurface {
     func warm() { warmed += 1 }
     func present(for request: CaptureRequest) { presented.append(request); isKey = true }
     func dismiss() { dismissed += 1; isKey = false }
-    func reset() { resets += 1; draft = ""; notice = nil }
+    func reset() { resets += 1; draft = ""; notice = nil; info = nil }
 
     @discardableResult
     func press(_ key: CaptureKey) -> Bool { onKey(key, self) }
@@ -58,7 +59,8 @@ final class CaptureControllerTests: XCTestCase {
         environment = FakeEnvironment()
         backend = MockCaptureBackend()
         // Deliver requests synchronously.
-        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() })
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { $0() })
     }
 
     private var visible: FakeSurface? { controller.visible as? FakeSurface }
@@ -171,7 +173,7 @@ final class CaptureControllerTests: XCTestCase {
         panel.draft = " buy milk "
         panel.press(CaptureKey(name: .returnKey))
         XCTAssertTrue(controller.isVisible)
-        XCTAssertEqual(panel.notice, "could not capture the task: the disk is full")
+        XCTAssertEqual(panel.notice, "the disk is full")
         XCTAssertEqual(panel.draft, " buy milk ", "a refusal keeps the exact draft")
 
         panel.press(CaptureKey(name: .returnKey))
@@ -179,6 +181,41 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertEqual(backend.captured, [" buy milk "])
         XCTAssertEqual(finder.activations, 1)
         XCTAssertNil(panel.notice, "a reopened panel has no notice")
+    }
+
+    func testFilingShowsAddedToInboxForABeatThenCloses() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "buy milk"
+        panel.press(CaptureKey(name: .returnKey))
+        XCTAssertEqual(panel.info, "Added to Inbox")
+        XCTAssertTrue(controller.isVisible, "the panel stays for the beat")
+        XCTAssertEqual(backend.captured, ["buy milk"])
+        // ↵ again must not file the same draft twice.
+        panel.press(CaptureKey(name: .returnKey))
+        XCTAssertEqual(backend.captured, ["buy milk"])
+        finishes.forEach { $0() }
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertNil(panel.info, "the panel resets for the next capture")
+    }
+
+    func testEscDuringTheBeatClosesAtOnceAndTheLateTimerChangesNothing() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "one"
+        panel.press(CaptureKey(name: .returnKey))
+        panel.press(CaptureKey(name: .escape))
+        XCTAssertFalse(controller.isVisible)
+        controller.requestFromHotkey()
+        XCTAssertTrue(controller.isVisible)
+        finishes.forEach { $0() }
+        XCTAssertTrue(controller.isVisible, "the stale timer must not close the reopened panel")
     }
 
     func testRepeatedReturnDoesNotFile() {

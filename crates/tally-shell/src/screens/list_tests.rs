@@ -89,16 +89,13 @@ fn snooze_hides_the_task_and_uses_the_exact_waiting_wording() {
     );
     assert_eq!(
         shell.list_snooze(waiting).as_deref(),
-        Some("waiting tasks keep their chase date"),
+        Some("Waiting tasks keep their chase date. Change the chase date instead."),
         "R18: no generic prefix"
     );
 
     let gone = TaskId::new();
     let notice = shell.list_snooze(gone).unwrap();
-    assert!(
-        notice.starts_with("could not snooze the task: "),
-        "{notice}"
-    );
+    assert!(notice.starts_with("no task with id "), "{notice}");
 }
 
 #[test]
@@ -179,7 +176,7 @@ fn a_refused_start_leaves_the_error_for_the_notice() {
         "a refused start returns no action"
     );
     let error = shell.view_model.error().unwrap();
-    assert!(error.starts_with("could not start the task: "), "{error}");
+    assert!(error.starts_with("Could not start the task. "), "{error}");
 }
 
 #[test]
@@ -303,10 +300,7 @@ fn the_composer_files_into_the_viewed_project() {
         Some(home)
     );
     let refusal = shell.capture_from_composer("   ").unwrap_err();
-    assert!(
-        refusal.starts_with("could not capture the task: "),
-        "{refusal}"
-    );
+    assert!(refusal == "Add a title, then try again.", "{refusal}");
 }
 
 #[test]
@@ -381,7 +375,10 @@ fn the_delegate_picker_filters_confirms_and_refreshes_waiting() {
 
     // No people yet: the picker refuses to open.
     assert_eq!(shell.list_handle_key(ViewKey::Delegate, false), None);
-    assert_eq!(shell.view_model.error(), Some("add someone in People"));
+    assert_eq!(
+        shell.view_model.error(),
+        Some("There is no one to delegate to. Add someone in People first.")
+    );
     assert_eq!(shell.list_delegate_picker(), None);
 
     person(&mut shell, "Priya");
@@ -414,7 +411,7 @@ fn the_delegate_picker_filters_confirms_and_refreshes_waiting() {
     shell.list_handle_key(ViewKey::Delegate, false);
     assert_eq!(
         shell.view_model.error(),
-        Some("that task is already waiting on someone")
+        Some("That task is already waiting on someone. Pick another task.")
     );
     // Cancel closes an open picker.
     shell.view_model.delegate_picker = Some(tally_viewmodel::view_model::Picker::person());
@@ -433,7 +430,7 @@ fn a_completion_refused_mid_animation_reports_the_notice() {
     run(&mut shell, Command::Drop(id));
     let notice = shell.finish_completion(id).unwrap();
     assert!(
-        notice.starts_with("could not complete the task: "),
+        notice.starts_with("Could not complete the task. "),
         "{notice}"
     );
     assert_eq!(shell.finish_completion(id), None, "nothing pending now");

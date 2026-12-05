@@ -26,11 +26,11 @@ pub enum SinkError {
     Backend(String),
 
     /// The block still holds planned tasks, so it was not deleted.
-    #[error("a block with planned tasks cannot be deleted")]
+    #[error("This block has planned tasks. Unplan them, then delete the block.")]
     BlockNotEmpty,
 
     /// The block would share a minute with another block on its date.
-    #[error("blocks on the same date cannot overlap")]
+    #[error("Blocks on the same day cannot overlap. Move or shorten one.")]
     BlockOverlap,
 }
 

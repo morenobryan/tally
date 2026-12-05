@@ -46,10 +46,23 @@ public struct ManagementArchiveConfirm: Hashable, Sendable {
     public var project: String
     /// The project's name, or nil when it is unknown ("this project").
     public var name: String?
+    /// Open tasks the project holds; archiving leaves them visible under All.
+    public var openTasks: Int
 
-    public init(project: String, name: String?) {
+    public init(project: String, name: String?, openTasks: Int = 0) {
         self.project = project
         self.name = name
+        self.openTasks = openTasks
+    }
+
+    /// What archiving does to the project's tasks, as the confirm's second line.
+    public var consequence: String {
+        let who = name ?? L("this project")
+        switch openTasks {
+        case 0: return LF("{} has no open tasks.", who)
+        case 1: return LF("{} has 1 open task. It stays in All.", who)
+        default: return LF("{} has {} open tasks. They stay in All.", who, String(openTasks))
+        }
     }
 }
 
@@ -170,7 +183,11 @@ public struct ManagementSnapshot: Hashable, Sendable {
 
 /// One keystroke the panel understands, as `ManagementKey`.
 public enum ManagementKey: Sendable {
-    case enter, escape, backspace
+    /// Submit; cancels while a confirmation is open.
+    case enter
+    /// The confirm button: carries out the pending archive.
+    case confirm
+    case escape, backspace
 }
 
 /// An entity a successful submit created, as `ManagementCreated`.

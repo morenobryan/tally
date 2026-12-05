@@ -201,8 +201,8 @@ public protocol TriageBackend: AnyObject {
     func backspace() -> TriageSnapshot
     /// Dispatches `Command::SnoozeTomorrow(id)`, then rebuilds the list rows and
     /// the queue (`TaskListView::snooze`). Throws a `BackendError` whose message
-    /// is the localized refusal: exactly "waiting tasks keep their chase date"
-    /// for `SnoozeWaiting`, otherwise "could not snooze the task: {reason}".
+    /// is the localized refusal: exactly "Waiting tasks keep their chase date. Change the chase date instead."
+    /// for `SnoozeWaiting`, otherwise a plain refusal sentence.
     func snoozeTomorrow(id: String) throws -> TriageSnapshot
     /// Leaves triage (`TallyApp::leave_triage`): closes any picker; the real app
     /// also rebuilds the list rows.

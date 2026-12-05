@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use ulid::{DecodeError, Ulid};
 
 use crate::day::{Block, BlockId, HeldId, HeldItem};
-use crate::entities::{Folder, FolderId, IconTarget, ProjectId};
+use crate::entities::{Folder, FolderId, IconTarget, Project, ProjectId};
 use crate::ids::{TaskId, next_ulid};
 use crate::task::Task;
 use crate::time::Timestamp;
@@ -145,6 +145,9 @@ pub enum UndoOp {
     RestoreFolder(Box<Folder>),
     /// Deletes the folder row; its projects are unfiled by the same write.
     DeleteFolder(FolderId),
+    /// Writes the project, creating it when it does not exist. Archive and
+    /// unarchive both record this with the full before and after rows.
+    RestoreProject(Box<Project>),
     /// Files `project` into `folder`, or unfiles it when `folder` is [`None`].
     SetProjectFolder {
         /// Project being filed.

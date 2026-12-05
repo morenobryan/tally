@@ -174,7 +174,9 @@ fn a_future_weekday_takes_writes_and_explains_its_proposals() {
         assert_eq!(outcome.action, None);
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("could not delete the block: a block with planned tasks cannot be deleted")
+            Some(
+                "Could not delete the block. This block has planned tasks. Unplan them, then delete the block."
+            )
         );
     }
 

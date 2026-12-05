@@ -445,7 +445,7 @@ impl TallySession {
         .flatten()
     }
 
-    /// Why the person picker may not open ("add someone in People"), or
+    /// Why the person picker may not open ("There is no one to delegate to. Add someone in People first."), or
     /// `None` when it may.
     pub fn details_person_picker_refusal(&self) -> Option<String> {
         self.run(|state| state.shell.open_details_person_picker().err())

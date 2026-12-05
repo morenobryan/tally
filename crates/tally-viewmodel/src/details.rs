@@ -274,7 +274,7 @@ mod tests {
         };
         assert_eq!(
             blank_title.command(TODAY).unwrap_err(),
-            "a task title is required"
+            "Add a title, then try again."
         );
 
         let long_title = DetailsDraft {
@@ -283,7 +283,7 @@ mod tests {
         };
         assert_eq!(
             long_title.command(TODAY).unwrap_err(),
-            "title is 501 graphemes; the maximum is 500"
+            "Too long: 501 characters, limit 500. Shorten it and press return."
         );
 
         let long_notes = DetailsDraft {
@@ -292,7 +292,7 @@ mod tests {
         };
         assert_eq!(
             long_notes.command(TODAY).unwrap_err(),
-            "notes are 10001 graphemes; the maximum is 10000"
+            "Notes are too long: 10001 characters, limit 10000. Shorten them and try again."
         );
 
         let bad_due = DetailsDraft {

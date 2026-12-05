@@ -11,7 +11,7 @@ import Foundation
 public protocol CaptureBackend: AnyObject {
     /// Files one line of capture text, exactly as typed (Rust trims and parses
     /// the tokens). Throws `BackendError` with the finished, translated message
-    /// for the notice, e.g. `could not capture the task: a task title is required`.
+    /// for the notice, e.g. `Too long: 612 characters, limit 500. Shorten it and press return.`.
     func capture(_ text: String) throws
 
     /// Whether the journal has an entry that can be undone.
@@ -30,7 +30,7 @@ public protocol CaptureBackend: AnyObject {
 }
 
 /// An in-memory stand-in for the Rust app: files titles into a list with a
-/// journal, refuses like tally-core (empty after trimming, over 500 graphemes),
+/// journal, refuses like tally-core (empty after trimming, over 500 characters),
 /// and can be told to refuse the next capture (a full disk, a locked store).
 @MainActor
 public final class MockCaptureBackend: CaptureBackend, ObservableObject {
@@ -58,16 +58,16 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
         lastNotice = nil
         if let reason = refuseNext {
             refuseNext = nil
-            throw BackendError(message: LF("could not capture the task: {}", reason))
+            throw BackendError(message: reason)
         }
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.isEmpty {
-            throw BackendError(message: LF("could not capture the task: {}", L("a task title is required")))
+            throw BackendError(message: L("Add a title, then try again."))
         }
         if title.count > Self.maxTitleGraphemes {
             throw BackendError(message: LF(
-                "could not capture the task: {}",
-                LF("title is {} graphemes; the maximum is {}", String(title.count), String(Self.maxTitleGraphemes))
+                "Too long: {} characters, limit {}. Shorten it and press return.",
+                String(title.count), String(Self.maxTitleGraphemes)
             ))
         }
         captured.append(text)

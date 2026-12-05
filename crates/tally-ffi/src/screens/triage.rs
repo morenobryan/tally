@@ -348,16 +348,12 @@ impl TallySession {
     ///
     /// # Errors
     ///
-    /// [`BridgeError::Refused`] with exactly "waiting tasks keep their chase
-    /// date" for a waiting task, else "could not snooze the task: {reason}".
+    /// [`BridgeError::Refused`] with the localized refusal sentence.
     pub fn triage_snooze(&self, id: String) -> Result<TriageBridgeSnapshot, BridgeError> {
         self.run(move |state| {
             let result = match parse_task_id(&id) {
                 Some(id) => state.shell.snooze_from_triage(id),
-                None => Err(tally_viewmodel::i18n::tf(
-                    "could not snooze the task: {}",
-                    &[&id],
-                )),
+                None => Err(tally_viewmodel::i18n::tf("no task with id {}", &[&id])),
             };
             state.screens.triage.notice = result.as_ref().err().cloned();
             result.map(|()| state.screens.triage.build(&state.shell))

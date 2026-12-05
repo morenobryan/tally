@@ -73,6 +73,25 @@ pub fn update_project(conn: &Connection, project: &Project) -> Result<(), StoreE
     Ok(())
 }
 
+/// Writes `project`, inserting it when absent and rewriting it otherwise.
+/// `conn` must already be inside a transaction.
+///
+/// # Errors
+///
+/// As [`write_project`] and [`rewrite_project`].
+pub(crate) fn upsert_project(conn: &Connection, project: &Project) -> Result<(), StoreError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE id = ?1",
+        [project.id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        write_project(conn, project)
+    } else {
+        rewrite_project(conn, project)
+    }
+}
+
 /// Rewrites `project` on `conn`, which must already be inside a transaction.
 ///
 /// # Errors

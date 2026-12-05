@@ -59,8 +59,8 @@ public protocol ListBackend: AnyObject {
     func flushCompletions()
 
     /// `Shell::list_snooze`: snoozes until tomorrow 09:00. Returns nil on
-    /// success, or the notice: exactly "waiting tasks keep their chase date"
-    /// for a waiting task, else "could not snooze the task: …".
+    /// success, or the notice: exactly "Waiting tasks keep their chase date. Change the chase date instead."
+    /// for a waiting task, else a plain refusal sentence.
     func snooze(_ id: String) -> String?
 
     /// `Shell::list_act_on_task`: dispatches one context-menu command and
@@ -71,7 +71,7 @@ public protocol ListBackend: AnyObject {
 
     /// `Shell::capture` with `capture_command(text, project)`: a plain
     /// capture, or `CaptureIn` the given project. Throws the localized
-    /// "could not capture the task: …".
+    /// a plain refusal sentence.
     func capture(_ text: String, project: String?) throws
 
     /// `Shell::list_adjust_wip_cap`: moves the cap by `delta` within 1…32.

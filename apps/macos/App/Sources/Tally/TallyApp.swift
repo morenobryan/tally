@@ -109,6 +109,32 @@ enum AppLaunch {
         }
     }
 
+    /// Try Again on the startup error: runs the whole startup open again.
+    ///
+    /// Launches a new instance of this app with the same arguments and
+    /// environment (so `TALLY_DEV_VAULT_DIR` and `TALLY_DEV_SEED` carry over),
+    /// and quits this one only once the launch succeeded. The window scene
+    /// (title, size, commands, the hotkey and capture panel `RunningApp`
+    /// installs) is built once from how launch went, so only a new launch gives
+    /// a recovered vault the normal app. On failure this process stays up and
+    /// `onFailure` gets the reason to show.
+    static func retryStartup(onFailure: @escaping @MainActor (String) -> Void) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.arguments = Array(CommandLine.arguments.dropFirst())
+        configuration.environment = ProcessInfo.processInfo.environment
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            Task { @MainActor in
+                if let error {
+                    log("could not relaunch: \(error)")
+                    onFailure(error.localizedDescription)
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
     /// Brings the main window forward, reopening it when it was closed
     /// (dock click, Show List, a capture that came from Tally closing).
     static func showMainWindow() {
@@ -197,10 +223,23 @@ private struct MainWindowContent: View {
 
 /// The startup error window (`run_startup_error`).
 private struct StartupErrorContent: View {
+    @State private var retryFailure: String?
+
     var body: some View {
         if let failure = AppLaunch.failure {
-            StartupErrorView(error: StartupErrorModel(message: failure.message, recovery: failure.recovery))
-                .frame(minWidth: 480, minHeight: 240)
+            StartupErrorView(
+                error: StartupErrorModel(message: failure.message, recovery: failure.recovery),
+                retryFailure: retryFailure,
+                perform: { action in
+                    switch action {
+                    case .quit: NSApp.terminate(nil)
+                    case .retry:
+                        retryFailure = nil
+                        AppLaunch.retryStartup { retryFailure = LF("Could not restart Tally. {}", $0) }
+                    }
+                }
+            )
+            .frame(minWidth: 480, minHeight: 240)
         }
     }
 }

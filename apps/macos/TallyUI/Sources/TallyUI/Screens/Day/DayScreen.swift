@@ -12,7 +12,13 @@ public final class DayScreenModel: ObservableObject {
     public let backend: DayBackend
     @Published public private(set) var snapshot: DaySnapshot
     /// Undo/redo feedback from the shell; shown in place of the view notice.
-    @Published public var appNotice: String?
+    @Published public var appNotice: String? {
+        didSet { if appNotice == nil { dismissedAppNotice = nil } }
+    }
+    /// A confirmation this screen posted itself ("Accepted 3 · ⌘Z").
+    @Published public private(set) var infoNotice: String?
+    /// The shell notice the user already dismissed (info notices time out).
+    @Published private var dismissedAppNotice: String?
     /// Called for `DayAction.leave` (the shell shows the list).
     public var onLeave: () -> Void
     /// Called for `DayAction.changed`: the vault changed, so the app
@@ -29,14 +35,46 @@ public final class DayScreenModel: ObservableObject {
     @discardableResult
     public func send(_ key: DayKey) -> DayAction? {
         appNotice = nil
+        infoNotice = nil
+        let accepted = acceptedCount(for: key)
         let action = backend.handle(key)
         snapshot = backend.snapshot
         switch action {
         case .leave: onLeave()
-        case .changed: onChanged()
+        case .changed:
+            if accepted > 0 { infoNotice = LN(accepted, "Accepted {} task · ⌘Z", "Accepted {} tasks · ⌘Z") }
+            onChanged()
         case nil: break
         }
         return action
+    }
+
+    /// How many proposed tasks `key` would plan, counted before it runs.
+    private func acceptedCount(for key: DayKey) -> Int {
+        let blocks = snapshot.timeline.blocks
+        let scope: [DayBlockRow] = switch key {
+        case .acceptAll: blocks
+        case .acceptBlock: blocks.filter { $0.id == snapshot.selectedBlock }
+        default: []
+        }
+        return scope.reduce(0) { $0 + $1.items.filter(\.proposed).count }
+    }
+
+    /// The notice to float over the screen: the shell's wins over the view's
+    /// refusal, which wins over this screen's own confirmation.
+    public var notice: Notice? {
+        if let appNotice, appNotice != dismissedAppNotice {
+            return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice))
+        }
+        if let message = snapshot.notice { return Notice(message, style: .error) }
+        if let infoNotice { return Notice(infoNotice, style: .info) }
+        return nil
+    }
+
+    /// An info notice timed out.
+    public func dismissNotice() {
+        infoNotice = nil
+        dismissedAppNotice = appNotice
     }
 
     /// Routes one key press; returns whether the screen consumed it.
@@ -56,8 +94,8 @@ public final class DayScreenModel: ObservableObject {
         snapshot = backend.snapshot
     }
 
-    /// The banner text: the shell's notice wins over a stale view notice.
-    public var bannerText: String? { appNotice ?? snapshot.notice }
+    /// The notice text, whatever its style.
+    public var bannerText: String? { notice?.text }
 }
 
 public struct DayScreen: View {
@@ -73,9 +111,6 @@ public struct DayScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             DayHeader(day: day)
-            if let message = model.bannerText {
-                DayNoticeBanner(message: message)
-            }
             HStack(spacing: 0) {
                 DayTimelineColumn(day: day)
                 // The held panel takes the right-hand column while it owns
@@ -87,6 +122,7 @@ public struct DayScreen: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            .noticeOverlay(model.notice, onDismiss: model.dismissNotice)
             DayFooter(heldFocused: day.heldFocused)
         }
         .background(PaperInk.background)
@@ -153,20 +189,6 @@ struct DayHeader: View {
         .padding(.horizontal, PaperInk.gutter)
         .padding(.top, 4)
         .padding(.bottom, 16)
-    }
-}
-
-struct DayNoticeBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(message)
-            .font(TallyType.sans(12))
-            .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 9)
-            .background(PaperInk.dangerBackground)
     }
 }
 

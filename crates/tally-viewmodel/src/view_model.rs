@@ -874,7 +874,8 @@ impl TaskListViewModel {
             }
         }
         if controller.persons().is_empty() {
-            self.error = Some(t("add someone in People").to_owned());
+            self.error =
+                Some(t("There is no one to delegate to. Add someone in People first.").to_owned());
             return;
         }
         self.delegate_picker = Some(Picker::person());
@@ -955,7 +956,7 @@ impl TaskListViewModel {
                     }
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not delegate the task: {}",
+                            "Could not delegate the task. {}",
                             &[&localized_error(&error)],
                         ));
                         false
@@ -1061,7 +1062,7 @@ impl TaskListViewModel {
             }
             Err(error) => {
                 self.error = Some(tf(
-                    "could not change the WIP cap: {}",
+                    "Could not change the WIP cap. {}",
                     &[&localized_error(&error)],
                 ));
                 false
@@ -1175,7 +1176,7 @@ impl TaskListViewModel {
             }
             Err(error) => {
                 self.error = Some(tf(
-                    "could not complete the task: {}",
+                    "Could not complete the task. {}",
                     &[&localized_error(&error)],
                 ));
                 None
@@ -1194,7 +1195,7 @@ impl TaskListViewModel {
             }
             Err(error) => {
                 self.error = Some(tf(
-                    "could not drop the task: {}",
+                    "Could not drop the task. {}",
                     &[&localized_error(&error)],
                 ));
                 None
@@ -1221,7 +1222,7 @@ impl TaskListViewModel {
             Ok(_) => self.refresh(controller, controller.now()),
             Err(error) => {
                 self.error = Some(tf(
-                    "could not change the priority: {}",
+                    "Could not change the priority. {}",
                     &[&localized_error(&error)],
                 ));
             }
@@ -1248,7 +1249,7 @@ impl TaskListViewModel {
             Ok(_) => self.refresh(controller, controller.now()),
             Err(error) => {
                 self.error = Some(tf(
-                    "could not wake the task: {}",
+                    "Could not wake the task. {}",
                     &[&localized_error(&error)],
                 ));
             }
@@ -1269,7 +1270,7 @@ impl TaskListViewModel {
             }
             Err(error) => {
                 self.error = Some(tf(
-                    "could not start the task: {}",
+                    "Could not start the task. {}",
                     &[&localized_error(&error)],
                 ));
                 None
@@ -1327,8 +1328,11 @@ pub struct Confirm {
 /// One keystroke the management panel understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagementKey {
-    /// Submit the input, or confirm a pending archive.
+    /// Submit the input. While a confirmation is open it cancels instead:
+    /// confirmations default to Cancel, so a bare return never destroys.
     Enter,
+    /// The confirm button: carries out the pending archive.
+    Confirm,
     /// Close the panel, or cancel a pending archive.
     Escape,
     /// Remove the last grapheme from the input.
@@ -1677,7 +1681,7 @@ impl ManagementViewModel {
                 }
                 Err(error) => {
                     let message = tf(
-                        "could not rename the project: {}",
+                        "Could not rename the project. {}",
                         &[&localized_error(&error)],
                     );
                     self.error = Some(message.clone());
@@ -1698,7 +1702,7 @@ impl ManagementViewModel {
                 }
                 Err(error) => {
                     let message = tf(
-                        "could not rename the folder: {}",
+                        "Could not rename the folder. {}",
                         &[&localized_error(&error)],
                     );
                     self.error = Some(message.clone());
@@ -1708,7 +1712,7 @@ impl ManagementViewModel {
         }
         let (entity, command) = match self.mode {
             ManagementMode::Closed => {
-                return Err(t("no management panel is open").to_owned());
+                return Err(t("No management panel is open. Open one first.").to_owned());
             }
             ManagementMode::People => (
                 "person",
@@ -1807,7 +1811,7 @@ impl ManagementViewModel {
             }
             Err(error) => {
                 let message = tf(
-                    "could not archive the project: {}",
+                    "Could not archive the project. {}",
                     &[&localized_error(&error)],
                 );
                 self.error = Some(message.clone());
@@ -1824,15 +1828,22 @@ impl ManagementViewModel {
     ) -> Option<ManagementAction> {
         match key {
             ManagementKey::Enter => {
-                if let Some(confirm) = self.confirm {
-                    self.archive(controller)
-                        .ok()
-                        .map(|()| ManagementAction::Archived(confirm.project))
+                if self.confirm.take().is_some() {
+                    self.error = None;
+                    Some(ManagementAction::Cancelled)
+                } else if self.folder_confirm.take().is_some() {
+                    Some(ManagementAction::Changed)
                 } else {
                     self.submit(controller)
                         .ok()
                         .and_then(|()| self.created.map(ManagementAction::Created))
                 }
+            }
+            ManagementKey::Confirm => {
+                let confirm = self.confirm?;
+                self.archive(controller)
+                    .ok()
+                    .map(|()| ManagementAction::Archived(confirm.project))
             }
             ManagementKey::Escape => {
                 if self.renaming.is_some() {
@@ -1895,18 +1906,25 @@ impl Default for ManagementViewModel {
     }
 }
 
-/// Formats a refused create without hiding a domain duplicate behind a
-/// persistence-wrapped generic message.
+/// Formats a refused create. A rule the person broke by typing (duplicate,
+/// empty, too long, spaces) reads bare, as a sentence under the field; anything
+/// else is wrapped.
 fn create_failure(entity: &str, error: &DomainError) -> String {
-    if let DomainError::DuplicateName { .. } = error {
+    if matches!(
+        error,
+        DomainError::DuplicateName { .. }
+            | DomainError::EmptyName
+            | DomainError::NameTooLong { .. }
+            | DomainError::NameContainsWhitespace
+    ) {
         localized_error(error)
     } else {
         let detail = localized_error(error);
         match entity {
-            "person" => tf("could not create the person: {}", &[&detail]),
-            "folder" => tf("could not create the folder: {}", &[&detail]),
-            "section" => tf("could not create the section: {}", &[&detail]),
-            _ => tf("could not create the project: {}", &[&detail]),
+            "person" => tf("Could not create the person. {}", &[&detail]),
+            "folder" => tf("Could not create the folder. {}", &[&detail]),
+            "section" => tf("Could not create the section. {}", &[&detail]),
+            _ => tf("Could not create the project. {}", &[&detail]),
         }
     }
 }
@@ -2179,17 +2197,17 @@ impl TriageViewModel {
         }
         match key {
             TriageKey::Accept => {
-                self.apply(controller, t("could not accept the task"), Command::Accept)
+                self.apply(controller, t("Could not accept the task."), Command::Accept)
             }
-            TriageKey::Drop => self.apply(controller, t("could not drop the task"), Command::Drop),
+            TriageKey::Drop => self.apply(controller, t("Could not drop the task."), Command::Drop),
             TriageKey::Snooze => self.current.map(TriageAction::Snooze),
             TriageKey::DueToday => self.apply(
                 controller,
-                t("could not set the due date"),
+                t("Could not set the due date."),
                 Command::SetDueToday,
             ),
             TriageKey::Priority(priority) => {
-                self.apply(controller, t("could not set the priority"), |id| {
+                self.apply(controller, t("Could not set the priority."), |id| {
                     Command::SetPriority { id, priority }
                 })
             }
@@ -2286,7 +2304,7 @@ impl TriageViewModel {
                 Some(TriageAction::Changed)
             }
             Err(error) => {
-                self.error = Some(format!("{message}: {}", localized_error(&error)));
+                self.error = Some(format!("{message} {}", localized_error(&error)));
                 None
             }
         }
@@ -2299,7 +2317,7 @@ impl TriageViewModel {
         let id = self.current?;
         let task = controller.get(id)?;
         if task.project_id.is_none() {
-            self.error = Some(t("pick a project first").to_owned());
+            self.error = Some(t("Pick a project first, then press return.").to_owned());
             return None;
         }
         self.picker = Some(Picker::section());
@@ -2312,7 +2330,8 @@ impl TriageViewModel {
     ) -> Option<TriageAction> {
         self.current?;
         if controller.persons().is_empty() {
-            self.error = Some(t("add someone in People").to_owned());
+            self.error =
+                Some(t("There is no one to delegate to. Add someone in People first.").to_owned());
             return None;
         }
         self.picker = Some(Picker::person());
@@ -2392,7 +2411,7 @@ impl TriageViewModel {
                     }
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not assign the project: {}",
+                            "Could not assign the project. {}",
                             &[&localized_error(&error)],
                         ));
                         None
@@ -2403,7 +2422,7 @@ impl TriageViewModel {
                 let chosen = {
                     let project = controller.get(id).and_then(|task| task.project_id);
                     let Some(project) = project else {
-                        self.error = Some(t("pick a project first").to_owned());
+                        self.error = Some(t("Pick a project first, then press return.").to_owned());
                         self.picker = None;
                         return None;
                     };
@@ -2423,7 +2442,7 @@ impl TriageViewModel {
                     }
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not assign the section: {}",
+                            "Could not assign the section. {}",
                             &[&localized_error(&error)],
                         ));
                         None
@@ -2449,7 +2468,7 @@ impl TriageViewModel {
                     }
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not delegate the task: {}",
+                            "Could not delegate the task. {}",
                             &[&localized_error(&error)],
                         ));
                         None
@@ -3586,7 +3605,7 @@ impl WaitingViewModel {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not resume the task: {}",
+                            "Could not resume the task. {}",
                             &[&localized_error(&error)],
                         ));
                     }
@@ -3601,7 +3620,7 @@ impl WaitingViewModel {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
                         self.error = Some(tf(
-                            "could not push the chase: {}",
+                            "Could not push the chase. {}",
                             &[&localized_error(&error)],
                         ));
                     }
@@ -4105,7 +4124,7 @@ impl DayViewModel {
         self.refresh(controller);
         outcome.map_err(|error| {
             tf(
-                "could not create {}'s template blocks: {}",
+                "Could not create {}'s template blocks. {}",
                 &[&date, &localized_error(&error)],
             )
         })
@@ -4299,14 +4318,14 @@ impl DayViewModel {
             DayKey::ResolveDismiss => self.resolve_held(HeldResolution::Dismiss, controller),
             DayKey::AcceptAll => self.apply(
                 controller,
-                t("could not accept the plan"),
+                t("Could not accept the plan."),
                 Command::AcceptPlan { date: self.date },
             ),
             DayKey::AcceptBlock => {
                 let block = self.selected_block?;
                 self.apply(
                     controller,
-                    t("could not accept the block"),
+                    t("Could not accept the block."),
                     Command::AcceptBlock(block),
                 )
             }
@@ -4329,7 +4348,7 @@ impl DayViewModel {
                 let block = self.selected_block?;
                 self.apply(
                     controller,
-                    t("could not delete the block"),
+                    t("Could not delete the block."),
                     Command::DeleteBlock(block),
                 )
             }
@@ -4399,7 +4418,7 @@ impl DayViewModel {
         let task = self.selected_task?;
         self.apply(
             controller,
-            t("could not unplan the task"),
+            t("Could not unplan the task."),
             Command::UnplanTask(task),
         )
     }
@@ -4541,7 +4560,7 @@ impl DayViewModel {
             Err(error) => {
                 self.clear_held_preview();
                 self.notice = Some(tf(
-                    "could not resolve the held item: {}",
+                    "Could not resolve the held item. {}",
                     &[&localized_error(&error)],
                 ));
                 None
@@ -4561,7 +4580,7 @@ impl DayViewModel {
                 Some(DayAction::Changed)
             }
             Err(error) => {
-                self.notice = Some(format!("{message}: {}", localized_error(&error)));
+                self.notice = Some(format!("{message} {}", localized_error(&error)));
                 None
             }
         }
@@ -4598,7 +4617,7 @@ impl DayViewModel {
             }
             Err(error) => {
                 self.notice = Some(tf(
-                    "could not create the block: {}",
+                    "Could not create the block. {}",
                     &[&localized_error(&error)],
                 ));
                 None
@@ -4624,7 +4643,7 @@ impl DayViewModel {
         };
         self.apply(
             controller,
-            t("could not change the block kind"),
+            t("Could not change the block kind."),
             Command::SetBlockKind { block, kind },
         )
     }
@@ -4646,7 +4665,7 @@ impl DayViewModel {
         };
         self.apply(
             controller,
-            t("could not change the block flexibility"),
+            t("Could not change the block flexibility."),
             Command::SetBlockFlexibility { block, flexibility },
         )
     }
@@ -5339,7 +5358,7 @@ mod tests {
         assert_eq!(controller.wip().0, 0);
         let message = vm.error().unwrap();
         assert!(
-            message.contains("cannot start"),
+            message.contains("Cannot start a task in the Waiting state"),
             "unexpected notice: {message}"
         );
     }
@@ -7066,7 +7085,10 @@ mod tests {
 
         assert_eq!(action, None);
         assert!(triage.picker.is_none());
-        assert_eq!(triage.error(), Some("pick a project first"));
+        assert_eq!(
+            triage.error(),
+            Some("Pick a project first, then press return.")
+        );
     }
 
     #[test]
@@ -7197,7 +7219,7 @@ mod tests {
         assert_eq!(controller.get(first).unwrap().state, State::Inbox);
         let message = triage.error().unwrap();
         assert!(
-            message.contains("could not accept"),
+            message.contains("Could not accept"),
             "unexpected: {message}"
         );
     }
@@ -7229,7 +7251,7 @@ mod tests {
         assert_eq!(triage.remaining, 2);
         assert_eq!(controller.get(first).unwrap().state, State::Inbox);
         let message = triage.error().unwrap();
-        assert!(message.contains("could not drop"), "unexpected: {message}");
+        assert!(message.contains("Could not drop"), "unexpected: {message}");
     }
 
     #[test]
@@ -7270,7 +7292,7 @@ mod tests {
         );
         let message = triage.error().unwrap();
         assert!(
-            message.contains("could not assign the project"),
+            message.contains("Could not assign the project"),
             "unexpected: {message}"
         );
     }
@@ -7368,7 +7390,10 @@ mod tests {
         assert_eq!(triage.handle(TriageKey::Delegate, &mut controller), None);
 
         assert!(triage.picker.is_none());
-        assert_eq!(triage.error(), Some("add someone in People"));
+        assert_eq!(
+            triage.error(),
+            Some("There is no one to delegate to. Add someone in People first.")
+        );
         assert_eq!(controller.get(first).unwrap().state, State::Inbox);
         assert_eq!(triage.current, Some(first));
     }
@@ -7574,7 +7599,10 @@ mod tests {
 
         let error = management.submit(&mut controller).unwrap_err();
 
-        assert!(error.contains("a name is required"), "unexpected: {error}");
+        assert!(
+            error.contains("Add a name, then try again."),
+            "unexpected: {error}"
+        );
         assert_eq!(management.input, "   ");
         assert_eq!(management.mode, ManagementMode::Projects);
 
@@ -7582,7 +7610,7 @@ mod tests {
         let error = management.submit(&mut controller).unwrap_err();
 
         assert!(
-            error.contains("maximum is 100"),
+            error.contains("limit 100"),
             "unexpected oversized-name message: {error}"
         );
         assert_eq!(management.input, "é".repeat(101));
@@ -7694,6 +7722,40 @@ mod tests {
         );
         assert_eq!(management.mode, ManagementMode::Closed);
         assert_eq!(management.input, "");
+    }
+
+    #[test]
+    fn enter_cancels_an_open_confirmation_and_only_confirm_archives() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::new();
+
+        management.request_archive(project);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Cancelled)
+        );
+        assert_eq!(management.confirm, None);
+        assert!(!controller.projects()[0].is_archived());
+
+        management.request_archive(project);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            Some(ManagementAction::Archived(project))
+        );
+        assert!(controller.projects()[0].is_archived());
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            None,
+            "Confirm with nothing pending does nothing"
+        );
+
+        let folder = FolderId::new();
+        management.folder_confirm = Some(folder);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(management.folder_confirm, None);
     }
 
     #[test]
@@ -7850,7 +7912,7 @@ mod tests {
 
         management.request_archive(project_id);
         assert_eq!(
-            management.handle_key(ManagementKey::Enter, &mut controller),
+            management.handle_key(ManagementKey::Confirm, &mut controller),
             Some(ManagementAction::Archived(project_id))
         );
         assert!(management.confirm.is_none());
@@ -8037,7 +8099,7 @@ mod tests {
         management.request_archive(project_id);
 
         assert_eq!(
-            management.handle_key(ManagementKey::Enter, &mut controller),
+            management.handle_key(ManagementKey::Confirm, &mut controller),
             None
         );
 
@@ -8047,7 +8109,7 @@ mod tests {
                 project: project_id
             })
         );
-        assert!(management.error().unwrap().contains("could not archive"));
+        assert!(management.error().unwrap().contains("Could not archive"));
         assert!(!controller.projects()[0].is_archived());
     }
 
@@ -8075,7 +8137,7 @@ mod tests {
         let error = management.submit(&mut controller).unwrap_err();
 
         assert!(
-            error.contains("could not create the project"),
+            error.contains("Could not create the project"),
             "unexpected: {error}"
         );
         assert_eq!(management.input, "Work");
@@ -9022,7 +9084,7 @@ mod tests {
         assert_eq!(day_view.selected_held, Some(held_id));
         let notice = day_view.notice.as_deref().unwrap();
         assert!(
-            notice.contains("could not resolve the held item"),
+            notice.contains("Could not resolve the held item"),
             "unexpected: {notice}"
         );
     }
@@ -10551,7 +10613,10 @@ mod tests {
 
         vm.open_delegate_picker(&controller);
         assert!(vm.delegate_picker.is_none());
-        assert_eq!(vm.error(), Some("that task is already waiting on someone"));
+        assert_eq!(
+            vm.error(),
+            Some("That task is already waiting on someone. Pick another task.")
+        );
     }
 
     #[test]

@@ -645,6 +645,12 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
         }
     }
     for op in ops {
+        if let UndoOp::RestoreProject(project) = op {
+            // Project writes are a history, newest last, like `commit_project`.
+            sink.projects.push(project.as_ref().clone());
+        }
+    }
+    for op in ops {
         if let UndoOp::RestoreFolder(folder) = op {
             if let Some(slot) = sink.folders.iter_mut().find(|other| other.id == folder.id) {
                 *slot = folder.as_ref().clone();

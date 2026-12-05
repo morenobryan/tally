@@ -324,10 +324,10 @@ pub fn template_failure_in(
     error: &tally_core::DomainError,
 ) -> (String, String) {
     (
-        format!("could not create today's template blocks: {error}"),
+        format!("Could not create today's template blocks. {error}"),
         crate::i18n::tf_in(
             language,
-            "could not create today's template blocks: {}",
+            "Could not create today's template blocks. {}",
             &[&crate::i18n::localized_error_in(language, error)],
         ),
     )

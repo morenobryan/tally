@@ -330,12 +330,7 @@ impl Shell {
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
         controller
             .dispatch(capture_command(text, project))
-            .map_err(|error| {
-                tf(
-                    "could not capture the task: {}",
-                    &[&localized_error(&error)],
-                )
-            })?;
+            .map_err(|error| localized_error(&error))?;
         self.refresh_after_write();
         Ok(())
     }
@@ -392,6 +387,12 @@ impl Shell {
             || (self.mode == AppMode::Focus && self.focus.picker.is_some())
     }
 
+    /// Shows `text` as the app notice, for a message a native modal raises as
+    /// it closes (the details modal's "Changes discarded").
+    pub fn post_notice(&mut self, text: String) {
+        self.notice = Some(text);
+    }
+
     /// Drops undo/redo feedback before a new, unrelated message can be shown.
     pub fn clear_notice(&mut self) {
         self.notice = None;
@@ -437,7 +438,7 @@ impl Shell {
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("could not undo: {}", &[&localized_error(&error)]));
+                self.notice = Some(tf("Could not undo. {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -458,7 +459,7 @@ impl Shell {
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("could not redo: {}", &[&localized_error(&error)]));
+                self.notice = Some(tf("Could not redo. {}", &[&localized_error(&error)]));
                 false
             }
         }
@@ -489,7 +490,7 @@ impl Shell {
         self.refresh_after_write();
         result.err().map(|error| {
             tf(
-                "could not complete the task: {}",
+                "Could not complete the task. {}",
                 &[&localized_error(&error)],
             )
         })
@@ -558,7 +559,7 @@ impl Shell {
             .as_ref()
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
         ensure_private_directory(directory)
-            .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
+            .map_err(|error| tf("Could not create {}. {}", &[&directory.display(), &error]))?;
         sweep_stale_backup_temps(directory);
         let destination = next_backup_path(directory, now);
         controller
@@ -851,7 +852,7 @@ impl Shell {
             // Day view still does not move to today.
             if let Err(error) = controller.materialise_day(today) {
                 self.template_notice = Some(tf(
-                    "could not create today's template blocks: {}",
+                    "Could not create today's template blocks. {}",
                     &[&localized_error(&error)],
                 ));
             }

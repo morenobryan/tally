@@ -79,10 +79,13 @@ struct DetailsPickerRow: Hashable {
 
 /// Why the modal closed, so the host knows whether to refresh.
 public enum DetailsOutcome: Hashable, Sendable {
-    /// Cancel, esc, the backdrop, or a Save that changed nothing.
+    /// Esc, the backdrop or ⌘↵ on a draft that changed nothing.
     case closed
     /// The edit was saved.
     case saved
+    /// A second dismiss on an invalid draft: the edits were thrown away, and
+    /// the host posts the editor's `notice`.
+    case discarded
     /// The task was delegated to this person (after saving a changed draft).
     case delegated(personID: String)
 }
@@ -129,6 +132,12 @@ public final class DetailsEditor {
     public private(set) var error: String?
     /// Set once the modal should close.
     public private(set) var outcome: DetailsOutcome?
+    /// What the host should tell the person after the modal closes.
+    public private(set) var notice: Notice?
+    /// The error the last dismiss showed. Only while `error` still holds it
+    /// does the next dismiss count as asking to discard; an edit clears it,
+    /// and a delegation (which may commit part of the draft) disarms it.
+    private var dismissRefusal: String?
     /// Bumped whenever focus is set on purpose, so the view re-applies the
     /// first responder and moves the caret to the end (Rust `focus_field`).
     private(set) var focusRequest = 0
@@ -251,7 +260,7 @@ public final class DetailsEditor {
     func openSectionPicker() {
         error = nil
         guard projectID != nil else {
-            error = L("pick a project first")
+            error = L("Pick a project first, then press return.")
             return
         }
         togglePicker(.section)
@@ -491,6 +500,9 @@ public final class DetailsEditor {
     }
 
     private func delegate(to person: String) {
+        // The edit may commit before the delegation is refused, so what is on
+        // screen is no longer purely unsaved: never offer to discard it.
+        dismissRefusal = nil
         if let message = backend.delegate(draft, to: person) {
             error = message
         } else {
@@ -498,9 +510,28 @@ public final class DetailsEditor {
         }
     }
 
-    /// Closes without saving.
-    public func close() {
-        outcome = .closed
+    /// Esc, the backdrop and ⌘↵: saves a dirty valid draft and closes a clean
+    /// one. An invalid draft shows its error and stays; dismissing again
+    /// discards it with a "Changes discarded" notice. Never writes a
+    /// half-typed value and never discards unasked.
+    ///
+    /// A key repeat (a held esc) is ignored: only a fresh press can be the
+    /// second one that discards.
+    public func dismiss(isRepeat: Bool = false) {
+        guard !isRepeat, !isComposing() else { return }
+        if let refusal = dismissRefusal, error == refusal {
+            notice = Notice(L("Changes discarded"), style: .info)
+            outcome = .discarded
+            return
+        }
+        dismissRefusal = nil
+        switch backend.save(draft) {
+        case .saved: outcome = .saved
+        case .unchanged: outcome = .closed
+        case .refused(let message):
+            error = message
+            dismissRefusal = message
+        }
     }
 
     /// A click elsewhere in the modal closes an open picker or calendar.
@@ -541,10 +572,10 @@ public final class DetailsEditor {
 
         switch key {
         case .commandEnter:
-            if !isRepeat { save() }
+            if !isRepeat { dismiss() }
             return true
         case .escape:
-            if !closeCalendar() { close() }
+            if !closeCalendar() { dismiss(isRepeat: isRepeat) }
             return true
         case .tab, .backtab:
             if !isRepeat {

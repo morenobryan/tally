@@ -1,6 +1,7 @@
 // The overlay's content: a header, one text field, an inline notice.
 // Layout mirrors `CaptureOverlayView::render` (padding 18 × 14, gap 10,
-// 10 pt header, 16 pt field, 14 pt notice in the danger colour).
+// 10 pt header, 16 pt field, 14 pt notice in the danger colour, wrapping to two
+// lines; a neutral "Added to Inbox" shows for a beat before the panel closes).
 
 import AppKit
 import SwiftUI
@@ -25,8 +26,11 @@ struct CaptureView: View {
                 Text(notice)
                     .font(TallyType.sans(14))
                     .foregroundStyle(PaperInk.danger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let info = model.info {
+                NoticeView(style: .info, text: info)
             }
             Spacer(minLength: 0)
         }

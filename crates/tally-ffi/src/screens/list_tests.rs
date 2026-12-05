@@ -520,7 +520,7 @@ fn the_snapshot_carries_the_header_picker_and_completion_state() {
     let refused = client.snapshot();
     assert_eq!(
         refused.snap.error.as_deref(),
-        Some("that task is already waiting on someone")
+        Some("That task is already waiting on someone. Pick another task.")
     );
     assert_eq!(refused.snap.notice, refused.snap.error);
     client.choose("inbox");

@@ -50,6 +50,8 @@ public final class MockManagementBackend: ManagementBackend {
     private var input = ""
     private var error: String?
     private var confirm: String?
+    /// Open task counts by project id, for the archive confirmation.
+    public var openTaskCounts: [String: Int] = [:]
     private var folderConfirm: String?
     private var renaming: String?
     private var renamingProject: String?
@@ -101,7 +103,11 @@ public final class MockManagementBackend: ManagementBackend {
         snap.input = input
         snap.error = error
         snap.confirm = confirm.map { id in
-            ManagementArchiveConfirm(project: id, name: projects.first { $0.id == id }?.name)
+            ManagementArchiveConfirm(
+                project: id,
+                name: projects.first { $0.id == id }?.name,
+                openTasks: openTaskCounts[id] ?? 0
+            )
         }
         snap.folderConfirm = folderConfirm
         snap.renamingFolder = renaming
@@ -215,10 +221,19 @@ public final class MockManagementBackend: ManagementBackend {
     public func handleKey(_ key: ManagementKey) -> ManagementAction? {
         switch key {
         case .enter:
-            if let project = confirm {
-                return archive() ? .archived(project) : nil
+            if confirm != nil {
+                confirm = nil
+                error = nil
+                return .cancelled
+            }
+            if folderConfirm != nil {
+                folderConfirm = nil
+                return .changed
             }
             return submit() ? created.map(ManagementAction.created) : nil
+        case .confirm:
+            guard let project = confirm else { return nil }
+            return archive() ? .archived(project) : nil
         case .escape:
             if renaming != nil {
                 cancelRename()
@@ -255,7 +270,7 @@ public final class MockManagementBackend: ManagementBackend {
                 error = nil
                 return true
             case let failure?:
-                error = LF("could not rename the project: {}", failure.message)
+                error = LF("Could not rename the project. {}", failure.message)
                 return false
             }
         }
@@ -267,7 +282,7 @@ public final class MockManagementBackend: ManagementBackend {
                 error = nil
                 return true
             case let failure?:
-                error = LF("could not rename the folder: {}", failure.message)
+                error = LF("Could not rename the folder. {}", failure.message)
                 return false
             }
         }
@@ -275,7 +290,7 @@ public final class MockManagementBackend: ManagementBackend {
         let result: Result<ManagementCreated, DomainError>
         switch mode {
         case .closed:
-            return false // "no management panel is open"; not shown
+            return false // "No management panel is open. Open one first."; not shown
         case .people:
             entity = .person
             result = createPerson(input).map(ManagementCreated.person)
@@ -320,7 +335,7 @@ public final class MockManagementBackend: ManagementBackend {
         guard let id = confirm else { return false }
         commands.append("ArchiveProject(\(id))")
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
-            error = LF("could not archive the project: {}", DomainError.projectNotFound(id).message)
+            error = LF("Could not archive the project. {}", DomainError.projectNotFound(id).message)
             return false
         }
         projects[index].archived = true
@@ -474,15 +489,15 @@ public final class MockManagementBackend: ManagementBackend {
         /// `localized_error`.
         var message: String {
             switch self {
-            case .emptyName: L("a name is required")
-            case let .nameTooLong(count): LF("name is {} graphemes; the maximum is {}", String(count), String(MockManagementBackend.maxNameGraphemes))
-            case .nameContainsWhitespace: L("project and section names cannot contain spaces")
-            case let .duplicateName(entity): LF("a {} with that name already exists", Self.word(entity))
-            case .archivedProject: L("that project is archived")
+            case .emptyName: L("Add a name, then try again.")
+            case let .nameTooLong(count): LF("That name is too long: {} characters, limit {}. Shorten it and try again.", String(count), String(MockManagementBackend.maxNameGraphemes))
+            case .nameContainsWhitespace: L("Project and section names cannot contain spaces. Use a dash instead.")
+            case let .duplicateName(entity): LF("A {} with that name already exists. Pick another name.", Self.word(entity))
+            case .archivedProject: L("That project is archived. Restore it first.")
             case let .projectNotFound(id): LF("no project with id {}", id)
             case let .folderNotFound(id): LF("no folder with id {}", id)
-            case let .invalidColor(color): LF("\"{}\" is not a #RRGGBB colour", color)
-            case let .invalidIcon(icon): LF("\"{}\" is not a tabler:<slug> icon", icon)
+            case let .invalidColor(color): LF("\"{}\" is not a valid colour. Use a #RRGGBB value such as #3366CC.", color)
+            case let .invalidIcon(icon): LF("\"{}\" is not a valid icon. Use the form tabler:<slug>, for example tabler:star.", icon)
             }
         }
 
@@ -499,14 +514,18 @@ public final class MockManagementBackend: ManagementBackend {
 
     nonisolated static let maxNameGraphemes = 100
 
-    /// `create_failure`: a duplicate reads bare, anything else is prefixed.
+    /// `create_failure`: a rule broken by typing (duplicate, empty, too long,
+    /// spaces) reads bare, anything else is prefixed.
     private func createFailure(_ entity: Entity, _ failure: DomainError) -> String {
-        if case .duplicateName = failure { return failure.message }
+        switch failure {
+        case .duplicateName, .emptyName, .nameTooLong, .nameContainsWhitespace: return failure.message
+        default: break
+        }
         switch entity {
-        case .person: return LF("could not create the person: {}", failure.message)
-        case .folder: return LF("could not create the folder: {}", failure.message)
-        case .section: return LF("could not create the section: {}", failure.message)
-        case .project: return LF("could not create the project: {}", failure.message)
+        case .person: return LF("Could not create the person. {}", failure.message)
+        case .folder: return LF("Could not create the folder. {}", failure.message)
+        case .section: return LF("Could not create the section. {}", failure.message)
+        case .project: return LF("Could not create the project. {}", failure.message)
         }
     }
 

@@ -124,7 +124,7 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(backend.snapshot.notice?.hasPrefix("backed up to ") ?? false)
         backend.backupFailure = "disk full"
         backend.backUp(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "could not back up: disk full")
+        XCTAssertEqual(backend.snapshot.notice, "Could not back up: disk full. Check the folder and try again.")
     }
 
     func testThemeModeParsesTheStoredSpelling() {

@@ -73,7 +73,7 @@ final class CaptureLogicTests: XCTestCase {
         backend.refuseNext = "disk full"
         XCTAssertEqual(
             submitCapture(text: "  buy  milk  ", isComposing: false, backend: backend),
-            .refused("could not capture the task: disk full")
+            .refused("disk full")
         )
         XCTAssertTrue(backend.captured.isEmpty)
         XCTAssertEqual(submitCapture(text: "  buy  milk  ", isComposing: false, backend: backend), .filed)
@@ -85,7 +85,7 @@ final class CaptureLogicTests: XCTestCase {
         let long = String(repeating: "é", count: 501)
         XCTAssertEqual(
             submitCapture(text: long, isComposing: false, backend: backend),
-            .refused("could not capture the task: title is 501 graphemes; the maximum is 500")
+            .refused("Too long: 501 characters, limit 500. Shorten it and press return.")
         )
         XCTAssertEqual(submitCapture(text: String(repeating: "é", count: 500), isComposing: false, backend: backend), .filed)
     }

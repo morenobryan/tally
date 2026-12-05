@@ -132,6 +132,34 @@ fn rename_entry_points_look_up_the_current_names() {
 }
 
 #[test]
+fn the_archive_confirmation_counts_open_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let work = project(&mut app, "Work");
+    app.management.request_archive(work);
+    assert_eq!(app.management_confirm_open_tasks(), 0);
+    let controller = app.controller.as_mut().unwrap();
+    for title in ["one", "two", "three"] {
+        let tally_core::Change::Captured(id) = controller
+            .dispatch(tally_core::Command::Capture(title.into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        controller
+            .dispatch(tally_core::Command::AssignProject {
+                id,
+                project: Some(work),
+            })
+            .unwrap();
+        if title == "three" {
+            controller.dispatch(tally_core::Command::Drop(id)).unwrap();
+        }
+    }
+    assert_eq!(app.management_confirm_open_tasks(), 2);
+}
+
+#[test]
 fn the_archive_confirmation_names_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = shell(&dir);
@@ -291,7 +319,7 @@ fn archiving_the_filtered_project_clears_the_filter() {
 
     app.management.request_archive(work);
     assert_eq!(
-        app.handle_management_key(ManagementKey::Enter),
+        app.handle_management_key(ManagementKey::Confirm),
         Some(ManagementAction::Archived(work))
     );
     assert_eq!(app.view_model.view_filter, ViewFilter::All);
@@ -307,7 +335,7 @@ fn archiving_the_filtered_project_clears_the_filter() {
     app.view_model.view_filter = ViewFilter::Project(home);
     let third = project(&mut app, "Third");
     app.management.request_archive(third);
-    app.handle_management_key(ManagementKey::Enter);
+    app.handle_management_key(ManagementKey::Confirm);
     assert_eq!(app.view_model.view_filter, ViewFilter::Project(home));
 }
 

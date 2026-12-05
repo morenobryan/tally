@@ -66,7 +66,7 @@ final class AppKitCaptureEnvironment: CaptureEnvironment {
 enum CaptureMetrics {
     // The original Rust app's CAPTURE_WIDTH / CAPTURE_HEIGHT.
     static let width: CGFloat = 560
-    static let height: CGFloat = 112
+    static let height: CGFloat = 124
     static let cornerRadius: CGFloat = 12
     /// The original Rust app's default text size, which the field inherits.
     static let fieldSize: CGFloat = 16
@@ -77,6 +77,7 @@ enum CaptureMetrics {
 @MainActor
 final class CaptureModel: ObservableObject {
     @Published var notice: String?
+    @Published var info: String?
     /// The AppKit field, once the hosting view has built it.
     weak var field: NSTextField?
     var onKey: (CaptureKey) -> Bool = { _ in false }
@@ -157,6 +158,11 @@ final class CapturePanel: NSPanel, CaptureSurface {
         set { model.notice = newValue }
     }
 
+    var info: String? {
+        get { model.info }
+        set { model.info = newValue }
+    }
+
     /// The field editor when it is editing the capture field.
     private var activeEditor: NSTextView? {
         guard let field = model.field, let editor = firstResponder as? NSTextView,
@@ -222,6 +228,7 @@ final class CapturePanel: NSPanel, CaptureSurface {
 
     func reset() {
         model.notice = nil
+        model.info = nil
         model.field?.stringValue = ""
         if let activeEditor {
             activeEditor.string = ""

@@ -123,7 +123,7 @@ public final class MockDayBackend: DayBackend {
         }
         refresh()
         if case .failure(let error) = outcome {
-            return .failure(BackendError(message: LF("could not create {}'s template blocks: {}", date, error.message)))
+            return .failure(BackendError(message: LF("Could not create {}'s template blocks. {}", date, error.message)))
         }
         return outcome
     }
@@ -214,7 +214,7 @@ public final class MockDayBackend: DayBackend {
         case .prevTask: moveTask(-1); return nil
         case .unplanTask:
             guard !snapshot.heldFocused, let id = snapshot.selectedTask else { return nil }
-            return apply(L("could not unplan the task"), "UnplanTask(\(id))") { self.setBlock(of: id, to: nil) }
+            return apply(L("Could not unplan the task."), "UnplanTask(\(id))") { self.setBlock(of: id, to: nil) }
         case .escape: return escape()
         case .holdSelected: toggleHeld(); return nil
         case .nextHeld: moveHeld(1); return nil
@@ -224,29 +224,29 @@ public final class MockDayBackend: DayBackend {
         case .resolveDismiss: return resolveHeld(.dismiss)
         case .acceptAll:
             let date = snapshot.date
-            return apply(L("could not accept the plan"), "AcceptPlan(\(date))") { self.accept(date: date, only: nil) }
+            return apply(L("Could not accept the plan."), "AcceptPlan(\(date))") { self.accept(date: date, only: nil) }
         case .acceptBlock:
             guard let block = snapshot.selectedBlock else { return nil }
             let date = snapshot.date
-            return apply(L("could not accept the block"), "AcceptBlock(\(block))") { self.accept(date: date, only: block) }
+            return apply(L("Could not accept the block."), "AcceptBlock(\(block))") { self.accept(date: date, only: block) }
         case .newBlock: return createDefaultBlock()
         case .cycleKind:
             guard !snapshot.heldFocused, let id = snapshot.selectedBlock,
                   let index = blocks.firstIndex(where: { $0.id == id }) else { return nil }
             let next: Kind = switch blocks[index].kind { case .deep: .reactive; case .reactive: .admin; case .admin: .deep }
-            return apply(L("could not change the block kind"), "SetBlockKind(\(id))") { self.blocks[index].kind = next }
+            return apply(L("Could not change the block kind."), "SetBlockKind(\(id))") { self.blocks[index].kind = next }
         case .toggleFlexibility:
             guard !snapshot.heldFocused, let id = snapshot.selectedBlock,
                   let index = blocks.firstIndex(where: { $0.id == id }) else { return nil }
             let next: Flexibility = blocks[index].flexibility == .committed ? .flexible : .committed
-            return apply(L("could not change the block flexibility"), "SetBlockFlexibility(\(id))") {
+            return apply(L("Could not change the block flexibility."), "SetBlockFlexibility(\(id))") {
                 self.blocks[index].flexibility = next
             }
         case .deleteBlock:
             guard let id = snapshot.selectedBlock else { return nil }
-            return apply(L("could not delete the block"), "DeleteBlock(\(id))") {
+            return apply(L("Could not delete the block."), "DeleteBlock(\(id))") {
                 if self.tasks.contains(where: { $0.blockId == id }) {
-                    throw BackendError(message: L("a block with planned tasks cannot be deleted"))
+                    throw BackendError(message: L("This block has planned tasks. Unplan them, then delete the block."))
                 }
                 self.blocks.removeAll { $0.id == id }
             }
@@ -280,7 +280,7 @@ public final class MockDayBackend: DayBackend {
             }
         } catch {
             clearPreview()
-            snapshot.notice = LF("could not resolve the held item: {}", (error as? BackendError)?.message ?? "\(error)")
+            snapshot.notice = LF("Could not resolve the held item. {}", (error as? BackendError)?.message ?? "\(error)")
             return nil
         }
         refresh()
@@ -392,7 +392,7 @@ public final class MockDayBackend: DayBackend {
         do {
             try write(command, body)
         } catch {
-            snapshot.notice = "\(message): \((error as? BackendError)?.message ?? "\(error)")"
+            snapshot.notice = "\(message) \((error as? BackendError)?.message ?? "\(error)")"
             return nil
         }
         refresh()
@@ -411,7 +411,7 @@ public final class MockDayBackend: DayBackend {
                 self.blocks.append(Block(id: id, date: date, start: start, end: end, kind: .admin, flexibility: .flexible))
             }
         } catch {
-            snapshot.notice = LF("could not create the block: {}", (error as? BackendError)?.message ?? "\(error)")
+            snapshot.notice = LF("Could not create the block. {}", (error as? BackendError)?.message ?? "\(error)")
             return nil
         }
         refresh()

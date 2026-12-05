@@ -91,7 +91,7 @@ final class ListScreenModelTests: XCTestCase {
         press(ListKeyEvent(.returnKey))
         backend.failNextWrite = "disk full"
         commits.removeFirst()()
-        XCTAssertEqual(model.notice, "could not complete the task: disk full")
+        XCTAssertEqual(model.notice, "Could not complete the task. disk full")
         XCTAssertEqual(titles, ["a"], "a refused completion leaves the task visible")
     }
 
@@ -135,7 +135,7 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         press(ListKeyEvent(.down))
         press(ListKeyEvent(.space, characters: " "))
-        XCTAssertEqual(model.notice, "could not start the task: cannot start another task: 1 already started, cap is 1")
+        XCTAssertEqual(model.notice, "Could not start the task. You already have 1 started and the cap is 1. Finish or drop one first.")
         // A held space does nothing.
         press(ListKeyEvent(.space, characters: " ", isRepeat: true))
         XCTAssertEqual(backend.log, [])
@@ -201,12 +201,12 @@ final class ListScreenModelTests: XCTestCase {
         // Started work leads the list, so the started task is first.
         XCTAssertEqual(model.selected, started)
         press(.char("s"))
-        XCTAssertEqual(model.notice, "could not snooze the task: cannot snooze a started task: complete or drop it first")
+        XCTAssertEqual(model.notice, "A started task cannot be snoozed. Complete or drop it first.")
         press(ListKeyEvent(.down))
         XCTAssertNil(model.notice, "a key clears the old notice")
         XCTAssertEqual(model.selected, waiting)
         press(.char("s"))
-        XCTAssertEqual(model.notice, "waiting tasks keep their chase date")
+        XCTAssertEqual(model.notice, "Waiting tasks keep their chase date. Change the chase date instead.")
         press(ListKeyEvent(.down))
         XCTAssertEqual(model.selected, plain)
         press(.char("s"))
@@ -330,7 +330,7 @@ final class ListScreenModelTests: XCTestCase {
         model.composerText = "x"
         model.submitComposer()
         XCTAssertEqual(model.composerText, "")
-        XCTAssertEqual(model.notice, "could not capture the task: disk full")
+        XCTAssertEqual(model.notice, "disk full")
     }
 
     func testEscapeInTheComposerClearsAndReturnsToTheList() {
@@ -381,7 +381,7 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.selected, waiting)
         press(.char("d"))
         XCTAssertNil(model.delegatePicker)
-        XCTAssertEqual(model.notice, "that task is already waiting on someone")
+        XCTAssertEqual(model.notice, "That task is already waiting on someone. Pick another task.")
 
         backend.persons = []
         backend.addTask("active", priority: 1)
@@ -389,7 +389,7 @@ final class ListScreenModelTests: XCTestCase {
         model.reload()
         press(ListKeyEvent(.up))
         press(.char("d"))
-        XCTAssertEqual(model.notice, "add someone in People")
+        XCTAssertEqual(model.notice, "There is no one to delegate to. Add someone in People first.")
 
         backend.persons = [TaskList.Person(id: "p", name: "P")]
         model.chooseFilter(.inbox)
@@ -423,7 +423,7 @@ final class ListScreenModelTests: XCTestCase {
         backend.failNextWrite = "store is read-only"
         model.adjustCap(-1)
         XCTAssertEqual(model.wip.cap, 32)
-        XCTAssertEqual(model.notice, "could not change the WIP cap: store is read-only")
+        XCTAssertEqual(model.notice, "Could not change the WIP cap. store is read-only")
         backend.cap = 1
         backend.reload()
         model.reload()
@@ -438,8 +438,8 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-planning")), .unchanged)
-        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("that project is archived"))
-        XCTAssertEqual(model.appNotice, "that project is archived")
+        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("That project is archived. Restore it first."))
+        XCTAssertEqual(model.appNotice, "That project is archived. Restore it first.")
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-sync")), .moved(notice: nil))
         XCTAssertNil(model.appNotice)

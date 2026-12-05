@@ -82,23 +82,23 @@ final class TriageTests: XCTestCase {
         let snap = mock.snapshot()
         XCTAssertEqual(snap.current?.id, "A")
         XCTAssertEqual(snap.remaining, 2)
-        XCTAssertEqual(snap.error, "could not accept the task: disk full")
+        XCTAssertEqual(snap.error, "Could not accept the task. disk full")
         XCTAssertNil(mock.handle(.drop).action)
-        XCTAssertEqual(mock.snapshot().error, "could not drop the task: disk full")
+        XCTAssertEqual(mock.snapshot().error, "Could not drop the task. disk full")
     }
 
     func testSectionWithoutProjectAsksForAProjectFirst() {
         let mock = backend()
         XCTAssertNil(mock.handle(.section).action)
         XCTAssertNil(mock.snapshot().picker)
-        XCTAssertEqual(mock.snapshot().error, "pick a project first")
+        XCTAssertEqual(mock.snapshot().error, "Pick a project first, then press return.")
     }
 
     func testDelegateWithoutPeoplePromptsToAddSomeone() {
         let mock = backend()
         XCTAssertNil(mock.handle(.delegate).action)
         XCTAssertNil(mock.snapshot().picker)
-        XCTAssertEqual(mock.snapshot().error, "add someone in People")
+        XCTAssertEqual(mock.snapshot().error, "There is no one to delegate to. Add someone in People first.")
     }
 
     func testProjectPickerFiltersFoldsCaseClampsAndAssigns() {
@@ -135,7 +135,7 @@ final class TriageTests: XCTestCase {
         mock.refuseWritesWith = "disk full"
         XCTAssertNil(mock.handle(.accept).action)
         XCTAssertEqual(mock.snapshot().picker?.selected, 1)
-        XCTAssertEqual(mock.snapshot().error, "could not assign the project: disk full")
+        XCTAssertEqual(mock.snapshot().error, "Could not assign the project. disk full")
     }
 
     func testSectionPickerListsOnlyTheTasksProjectByPosition() {
@@ -188,7 +188,7 @@ final class TriageTests: XCTestCase {
     func testDueTodayRefusalAfterTheDeadline() {
         let mock = MockTriageBackend(tasks: [.init(id: "A", title: "a", deadlineOn: day.adding(days: -1), createdAt: 1)], today: day)
         XCTAssertNil(mock.handle(.dueToday).action)
-        XCTAssertTrue(mock.snapshot().error?.hasPrefix("could not set the due date: due date") ?? false)
+        XCTAssertTrue(mock.snapshot().error?.hasPrefix("Could not set the due date. The due date") ?? false)
     }
 
     // MARK: Screen model (on_triage_key / apply_triage / snooze)
@@ -227,7 +227,7 @@ final class TriageTests: XCTestCase {
         let model = TriageScreenModel(backend: backend())
         model.enter()
         _ = model.press(key("s", "s"))
-        XCTAssertEqual(model.notice, "pick a project first")
+        XCTAssertEqual(model.notice, "Pick a project first, then press return.")
         _ = model.press(key("2", "2"))
         XCTAssertNil(model.notice)
         XCTAssertEqual(model.snapshot.current?.priority, 2)
@@ -242,7 +242,50 @@ final class TriageTests: XCTestCase {
         XCTAssertNil(model.notice)
         mock.refuseWritesWith = "disk full"
         _ = model.press(key("n", "n"))
-        XCTAssertEqual(model.notice, "could not snooze the task: disk full")
+        XCTAssertEqual(model.notice, "disk full")
+    }
+
+    func test_triageSnooze_postsInfoNotice() {
+        let model = TriageScreenModel(backend: backend())
+        model.enter()
+        _ = model.press(key("n", "n"))
+        XCTAssertEqual(model.displayedNotice(), Notice("Snoozed · ⌘Z", style: .info))
+        _ = model.press(key("1", "1"))
+        XCTAssertNil(model.displayedNotice(), "the next command drops the confirmation")
+    }
+
+    func testTriageAcceptDropAndDelegatePostInfoNotices() {
+        let model = TriageScreenModel(backend: backend(persons: [.init(id: "pe", name: "Pat")]))
+        model.enter()
+        _ = model.press(key("enter", "\r"))
+        XCTAssertEqual(model.displayedNotice(), Notice("Kept · ⌘Z", style: .info))
+        _ = model.press(key("x", "x"))
+        XCTAssertEqual(model.displayedNotice(), Notice("Dropped · ⌘Z", style: .info))
+        let again = TriageScreenModel(backend: backend(persons: [.init(id: "pe", name: "Pat")]))
+        again.enter()
+        _ = again.press(key("d", "d"))
+        XCTAssertNil(again.displayedNotice(), "opening the picker is not a change")
+        _ = again.press(key("enter", "\r"))
+        XCTAssertEqual(again.displayedNotice(), Notice("Delegated · ⌘Z", style: .info))
+    }
+
+    func testIdenticalUndoTextShowsAgainAfterTheFirstTimedOutAndWasCleared() {
+        let model = TriageScreenModel(backend: backend())
+        let text = "undid: accept task"
+        XCTAssertEqual(model.displayedNotice(appNotice: text)?.style, .info)
+        model.dismissNotice(appNotice: text)
+        XCTAssertNil(model.displayedNotice(appNotice: text), "dismissed while it stays posted")
+        model.appNoticeChanged(nil)
+        XCTAssertEqual(model.displayedNotice(appNotice: text), Notice(text, style: .info))
+    }
+
+    func testTriageRefusalStaysAnErrorAndWinsOverNothingElse() {
+        let mock = backend()
+        mock.refuseWritesWith = "disk full"
+        let model = TriageScreenModel(backend: mock)
+        model.enter()
+        _ = model.press(key("enter", "\r"))
+        XCTAssertEqual(model.displayedNotice()?.style, .error)
     }
 
     func testScreenModelEscapeExitsAndClosesThePicker() {

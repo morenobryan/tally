@@ -26,6 +26,8 @@ enum DetailsIntegration {
         return AnyView(DetailsHost(editor: editor) { outcome in
             switch outcome {
             case .saved, .delegated: core.refresh()
+            case .discarded:
+                if let notice = editor.notice { core.postNotice(notice.text) }
             case .closed: break
             }
             onClose()

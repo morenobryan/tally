@@ -53,6 +53,7 @@ final class ManagementAdapter: ManagementBackend {
     func handleKey(_ key: TallyUI.ManagementKey) -> ManagementAction? {
         let bridgeKey: ManagementPanelKey = switch key {
         case .enter: .enter
+        case .confirm: .confirm
         case .escape: .escape
         case .backspace: .backspace
         }
@@ -152,7 +153,7 @@ final class ManagementAdapter: ManagementBackend {
         }
         snap.input = bridge.input
         snap.error = bridge.error
-        snap.confirm = bridge.confirm.map { ManagementArchiveConfirm(project: $0.project, name: $0.name) }
+        snap.confirm = bridge.confirm.map { ManagementArchiveConfirm(project: $0.project, name: $0.name, openTasks: Int($0.openTasks)) }
         snap.folderConfirm = bridge.folderConfirm
         snap.renamingFolder = bridge.renamingFolder
         snap.renamingProject = bridge.renamingProject

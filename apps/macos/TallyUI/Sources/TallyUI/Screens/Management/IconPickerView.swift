@@ -187,21 +187,14 @@ struct ManagementArchiveConfirmView: View {
     let error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ManagementTitle(LF("Archive {}?", confirm.name ?? L("this project")))
-            Text(L("Its tasks stay visible under All. You cannot unarchive it."))
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            // Not in the original Rust view (it showed refusals in the list notice): without it
-            // a refused archive would be invisible behind this card.
-            if let error { ManagementErrorBanner(message: error) }
-            HStack(spacing: 8) {
-                Spacer()
-                Button(L("Cancel")) { model.cancel() }.buttonStyle(ManagementQuietButtonStyle())
-                Button(L("Archive")) { model.submit() }.buttonStyle(ManagementPrimaryButtonStyle())
-            }
-        }
+        DestructiveConfirm(
+            title: LF("Archive {}?", confirm.name ?? L("this project")),
+            consequence: confirm.consequence,
+            confirmLabel: L("Archive"),
+            error: error,
+            onCancel: { model.cancel() },
+            onConfirm: { model.confirmArchive() }
+        )
         .managementCard(width: 440)
     }
 }

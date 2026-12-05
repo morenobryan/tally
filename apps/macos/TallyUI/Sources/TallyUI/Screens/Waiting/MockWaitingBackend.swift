@@ -79,9 +79,9 @@ public final class MockWaitingBackend: WaitingBackend {
         case .resume:
             if let id = selected, let index = tasks.firstIndex(where: { $0.id == id }) {
                 if let reason = refuseWritesWith {
-                    error = LF("could not resume the task: {}", reason)
+                    error = LF("Could not resume the task. {}", reason)
                 } else if tasks[index].started, startedElsewhere >= wipCap {
-                    error = LF("could not resume the task: {}", LF("cannot start another task: {} already started, cap is {}", String(startedElsewhere), String(wipCap)))
+                    error = LF("Could not resume the task. {}", LF("You already have {} started and the cap is {}. Finish or drop one first.", String(startedElsewhere), String(wipCap)))
                 } else {
                     tasks[index].state = .active
                     if tasks[index].started { startedElsewhere += 1 }
@@ -91,7 +91,7 @@ public final class MockWaitingBackend: WaitingBackend {
         case .push:
             if let id = selected, let index = tasks.firstIndex(where: { $0.id == id }) {
                 if let reason = refuseWritesWith {
-                    error = LF("could not push the chase: {}", reason)
+                    error = LF("Could not push the chase. {}", reason)
                 } else {
                     tasks[index].chaseOn = today.defaultChaseDate
                     rebuild()

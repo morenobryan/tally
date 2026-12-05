@@ -31,9 +31,6 @@ public struct TaskListScreen: View {
             if let picker = model.delegatePicker {
                 DelegatePickerPanel(picker: picker)
             }
-            if let notice = model.notice {
-                ListNoticeBanner(message: notice)
-            }
             rowsArea
             ComposerRow(model: model, focus: $focus)
             ListFooter()
@@ -75,6 +72,7 @@ public struct TaskListScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .noticeOverlay(model.displayedNotice, onDismiss: model.dismissNotice)
         .focusable()
         .focusEffectDisabled()
         .focused($focus, equals: .list)

@@ -50,11 +50,11 @@ final class DetailsMockBackendTests: XCTestCase {
 
     func testRefusals() {
         let backend = backend()
-        XCTAssertEqual(backend.save(draft(backend) { $0.title = " " }), .refused("a task title is required"))
+        XCTAssertEqual(backend.save(draft(backend) { $0.title = " " }), .refused("Add a title, then try again."))
         XCTAssertEqual(backend.save(draft(backend) { $0.title = String(repeating: "é", count: 501) }),
-                       .refused("title is 501 graphemes; the maximum is 500"))
+                       .refused("Too long: 501 characters, limit 500. Shorten it and press return."))
         XCTAssertEqual(backend.save(draft(backend) { $0.notes = String(repeating: "x", count: 10_001) }),
-                       .refused("notes are 10001 graphemes; the maximum is 10000"))
+                       .refused("Notes are too long: 10001 characters, limit 10000. Shorten them and try again."))
         XCTAssertEqual(backend.save(draft(backend) { $0.due = "someday" }), .refused("“someday” is not a date"))
         XCTAssertEqual(backend.save(draft(backend) { $0.due = "2026-12-10"; $0.deadline = "2026-12-09" }),
                        .refused("the due date is after the deadline"))

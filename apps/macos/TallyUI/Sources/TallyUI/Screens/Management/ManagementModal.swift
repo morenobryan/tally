@@ -28,6 +28,7 @@ public struct ManagementModal: View {
                     .frame(maxHeight: .infinity)
                     .padding(.vertical, 12)
             }
+            .noticeOverlay(model.notice, onDismiss: model.dismissNotice)
             .focusable()
             .focusEffectDisabled()
             .focused($focus, equals: .surface)
@@ -131,7 +132,8 @@ public struct ManagementModal: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(PaperInk.accent, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(model.snapshot.error == nil ? PaperInk.accent : PaperInk.danger, lineWidth: 1))
     }
 
     private func actions(_ snap: ManagementSnapshot) -> some View {
@@ -142,16 +144,16 @@ public struct ManagementModal: View {
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 Button(L("Cancel")) { model.cancel() }.buttonStyle(ManagementQuietButtonStyle())
-                Button(snap.isRenaming ? L("Rename") : L("Create")) { model.submit() }.buttonStyle(ManagementPrimaryButtonStyle())
+                Button(snap.isRenaming ? L("Rename") : L("Create")) { model.submit() }
+                    .buttonStyle(ManagementPrimaryButtonStyle())
+                    .disabled(!model.canSubmit)
             }
         }
     }
 
     @ViewBuilder
     private func errorBanner(_ snap: ManagementSnapshot) -> some View {
-        if let message = snap.error {
-            ManagementErrorBanner(message: message)
-        }
+        ManagementErrorSlot(message: snap.error)
     }
 
     // MARK: Folders
@@ -181,7 +183,7 @@ public struct ManagementModal: View {
     }
 
     private func folderRow(_ folder: ManagedFolder, position: Int) -> some View {
-        ManagementHoverRow {
+        ManagementHoverRow(selected: model.flashedRow == folder.id) {
             ManagementEntityIconButton(stored: folder.icon) {
                 model.perform { $0.openIconPicker(target: .folder(folder.id)) }
             }
@@ -203,16 +205,14 @@ public struct ManagementModal: View {
     }
 
     private func folderDeleteConfirm(_ folder: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L("Delete this folder? Its projects move to unfiled."))
-                .font(TallyType.sans(11.5))
-                .foregroundStyle(PaperInk.danger)
-            HStack(spacing: 8) {
-                Spacer()
-                Button(L("Cancel")) { model.perform { $0.cancelFolderDelete() } }.buttonStyle(ManagementQuietButtonStyle())
-                Button(L("Delete")) { model.perform { $0.deleteFolder(folder) } }.buttonStyle(ManagementPrimaryButtonStyle())
-            }
-        }
+        DestructiveConfirm(
+            title: L("Delete this folder?"),
+            consequence: L("Its projects move to unfiled."),
+            confirmLabel: L("Delete"),
+            error: nil,
+            onCancel: { model.perform { $0.cancelFolderDelete() } },
+            onConfirm: { model.perform { $0.deleteFolder(folder) } }
+        )
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 6))
@@ -227,7 +227,7 @@ public struct ManagementModal: View {
             errorBanner(snap)
             boundedList(maxHeight: 240, count: snap.projects.count, rowHeight: 34) {
                 ForEach(snap.projects) { project in
-                    projectRow(project, selected: snap.folderPicker == project.id)
+                    projectRow(project, selected: snap.folderPicker == project.id || model.flashedRow == project.id)
                 }
             }
             if let project = snap.folderPicker {
@@ -306,6 +306,7 @@ public struct ManagementModal: View {
                             }
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
+                            .background(model.flashedRow == section.id ? PaperInk.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
                         }
                     }
                 }
@@ -327,6 +328,7 @@ public struct ManagementModal: View {
                         .foregroundStyle(PaperInk.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
+                        .background(model.flashedRow == person.id ? PaperInk.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
                 }
             }
             actions(snap)

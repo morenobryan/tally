@@ -145,16 +145,16 @@ public final class MockTriageBackend: TriageBackend {
 
     public func snoozeTomorrow(id: String) throws -> TriageSnapshot {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
-            throw BackendError(message: LF("could not snooze the task: {}", LF("no task with id {}", id)))
+            throw BackendError(message: LF("no task with id {}", id))
         }
         if tasks[index].state == .waiting {
-            throw BackendError(message: L("waiting tasks keep their chase date"))
+            throw BackendError(message: L("Waiting tasks keep their chase date. Change the chase date instead."))
         }
         if tasks[index].startedAt != nil {
-            throw BackendError(message: LF("could not snooze the task: {}", L("cannot snooze a started task: complete or drop it first")))
+            throw BackendError(message: L("A started task cannot be snoozed. Complete or drop it first."))
         }
         if let reason = refuseWritesWith {
-            throw BackendError(message: LF("could not snooze the task: {}", reason))
+            throw BackendError(message: reason)
         }
         tasks[index].snoozedUntil = today.adding(days: 1)
         refreshQueue()
@@ -183,29 +183,29 @@ public final class MockTriageBackend: TriageBackend {
         if picker != nil { return handlePicker(key) }
         switch key {
         case .accept:
-            return apply(L("could not accept the task")) { $0.state = .active; return nil }
+            return apply(L("Could not accept the task.")) { $0.state = .active; return nil }
         case .drop:
-            return apply(L("could not drop the task")) { $0.state = .dropped; return nil }
+            return apply(L("Could not drop the task.")) { $0.state = .dropped; return nil }
         case .snooze:
             return current.map(TriageAction.snooze)
         case .dueToday:
             let today = today
-            return apply(L("could not set the due date")) { task in
+            return apply(L("Could not set the due date.")) { task in
                 if let deadline = task.deadlineOn, today > deadline {
-                    return LF("due date {} is after the deadline {}", today.formatted, deadline.formatted)
+                    return LF("The due date {} is after the deadline {}. Pick an earlier due date or move the deadline.", today.formatted, deadline.formatted)
                 }
                 task.dueOn = today
                 return nil
             }
         case .priority(let level):
-            return apply(L("could not set the priority")) { $0.priority = level; return nil }
+            return apply(L("Could not set the priority.")) { $0.priority = level; return nil }
         case .project:
             picker = TriagePickerModel(kind: .project)
             return .changed
         case .section:
             guard let id = current, let task = task(id) else { return nil }
             if task.projectID == nil {
-                error = L("pick a project first")
+                error = L("Pick a project first, then press return.")
                 return nil
             }
             picker = TriagePickerModel(kind: .section)
@@ -213,7 +213,7 @@ public final class MockTriageBackend: TriageBackend {
         case .delegate:
             guard current != nil else { return nil }
             if persons.isEmpty {
-                error = L("add someone in People")
+                error = L("There is no one to delegate to. Add someone in People first.")
                 return nil
             }
             picker = TriagePickerModel(kind: .person)
@@ -230,12 +230,12 @@ public final class MockTriageBackend: TriageBackend {
     private func apply(_ message: String, _ mutate: (inout Task) -> String?) -> TriageAction? {
         guard let id = current, let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
         if let reason = refuseWritesWith {
-            error = "\(message): \(reason)"
+            error = "\(message) \(reason)"
             return nil
         }
         var task = tasks[index]
         if let reason = mutate(&task) {
-            error = "\(message): \(reason)"
+            error = "\(message) \(reason)"
             return nil
         }
         tasks[index] = task
@@ -295,7 +295,7 @@ public final class MockTriageBackend: TriageBackend {
     private func confirmPicker() -> TriageAction? {
         guard let open = picker, let id = current, let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
         if open.kind == .section, tasks[index].projectID == nil {
-            error = L("pick a project first")
+            error = L("Pick a project first, then press return.")
             picker = nil
             return nil
         }
@@ -304,9 +304,9 @@ public final class MockTriageBackend: TriageBackend {
         let chosen = matches[min(open.selected, matches.count - 1)].id
         if let reason = refuseWritesWith {
             error = switch open.kind {
-            case .project: LF("could not assign the project: {}", reason)
-            case .section: LF("could not assign the section: {}", reason)
-            case .person: LF("could not delegate the task: {}", reason)
+            case .project: LF("Could not assign the project. {}", reason)
+            case .section: LF("Could not assign the section. {}", reason)
+            case .person: LF("Could not delegate the task. {}", reason)
             }
             return nil
         }

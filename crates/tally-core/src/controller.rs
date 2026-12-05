@@ -804,9 +804,10 @@ impl<S: TaskSink> Controller<S> {
     /// Every successful command that changed task, block, held-lane, or WIP cap
     /// state records one undo entry from the exact before and after rows.
     /// Project, section, and person creation write no journal entry because the
-    /// journal has no entity operation. [`Command::ArchiveProject`] is also not
-    /// undoable for the same reason. They still clear the redo side, because a
-    /// successful command invalidates redo even when it adds no entry.
+    /// journal has no entity operation for them. [`Command::ArchiveProject`] is
+    /// undoable: it journals the project's rows before and after. Commands
+    /// without an entry still clear the redo side, because a successful command
+    /// invalidates redo even when it adds no entry.
     /// Automatic rollover, held expiry, and template materialisation do not
     /// journal either.
     ///
@@ -853,6 +854,37 @@ impl<S: TaskSink> Controller<S> {
         // fail on a later write, and those moves must remain undoable.
         self.record_undo(label, now, &before, succeeded);
         result
+    }
+
+    /// Dispatches `commands` in order as one user action, recording a single
+    /// journal entry, so one undo reverses all of them.
+    ///
+    /// Stops at the first refusal and returns its error; whatever the earlier
+    /// commands already committed stays and remains undoable as one entry,
+    /// like a partial effect of [`Self::dispatch`]. The entry carries the last
+    /// command's label.
+    ///
+    /// # Errors
+    ///
+    /// The first command's refusal, as [`Self::dispatch`] returns it.
+    pub fn dispatch_group(&mut self, commands: Vec<Command>) -> Result<Vec<Change>, DomainError> {
+        let now = self.now();
+        let before = self.journal_snapshot(now);
+        let mut label = "edit task";
+        let mut changes = Vec::with_capacity(commands.len());
+        let mut failure = None;
+        for cmd in commands {
+            label = cmd.undo_label();
+            match self.dispatch_inner(cmd, now) {
+                Ok(change) => changes.push(change),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        self.record_undo(label, now, &before, failure.is_none());
+        failure.map_or(Ok(changes), Err)
     }
 
     /// Applies `cmd` at the already-sampled `now`.
@@ -1295,6 +1327,31 @@ impl<S: TaskSink> Controller<S> {
         self.apply_journal(entry, false)
     }
 
+    /// Refuses a restore that would put an active project back under a name
+    /// another active project now holds. Nothing has been written yet, so the
+    /// entry stays on its stack and memory and the journal are untouched.
+    fn check_project_names(&self, ops: &[UndoOp]) -> Result<(), DomainError> {
+        for op in ops {
+            let UndoOp::RestoreProject(project) = op else {
+                continue;
+            };
+            if project.is_archived() {
+                continue;
+            }
+            let folded = project.name.to_lowercase();
+            if self.projects.iter().any(|other| {
+                other.id != project.id
+                    && !other.is_archived()
+                    && other.name.to_lowercase() == folded
+            }) {
+                return Err(DomainError::ProjectNameTaken {
+                    name: project.name.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Applies one journal entry in the requested direction.
     ///
     /// Once the row batch and the journal flag commit, the day is normalised:
@@ -1314,6 +1371,7 @@ impl<S: TaskSink> Controller<S> {
             entry.redo_ops.clone()
         };
         Self::normalize_restore_tasks(&mut ops);
+        self.check_project_names(&ops)?;
         let kind = if undone {
             EventKind::Undone
         } else {
@@ -1366,11 +1424,29 @@ impl<S: TaskSink> Controller<S> {
         }
     }
 
+    /// Writes every `RestoreProject` row into the in-memory project list.
+    fn restore_projects(&mut self, ops: &[UndoOp]) {
+        for op in ops {
+            if let UndoOp::RestoreProject(project) = op {
+                if let Some(slot) = self
+                    .projects
+                    .iter_mut()
+                    .find(|other| other.id == project.id)
+                {
+                    *slot = project.as_ref().clone();
+                } else {
+                    self.projects.push(project.as_ref().clone());
+                }
+            }
+        }
+    }
+
     /// Applies journal operations to the in-memory state.
     ///
     /// The order mirrors the store's phases. Only the memory that a command can
     /// read is touched: the task index, blocks, the held lane, and the WIP cap.
     fn apply_memory_ops(&mut self, ops: &[UndoOp]) {
+        self.restore_projects(ops);
         for op in ops {
             if let UndoOp::RestoreBlock(block) = op {
                 if let Some(slot) = self.blocks.iter_mut().find(|other| other.id == block.id) {
@@ -3059,6 +3135,7 @@ impl<S: TaskSink> Controller<S> {
             return Ok(Change::ProjectArchived(id));
         }
         let before = entity_snapshot(current);
+        let current_clone = current.clone();
         let mut archived = current.clone();
         archived.archive(now);
         let event = entity_event(
@@ -3069,8 +3146,14 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.commit_project(&archived, &event)?;
         if let Some(slot) = self.projects.iter_mut().find(|project| project.id == id) {
-            *slot = archived;
+            *slot = archived.clone();
         }
+        let before_project = current_clone;
+        self.record_entity_undo(
+            "archive project",
+            vec![UndoOp::RestoreProject(Box::new(before_project))],
+            vec![UndoOp::RestoreProject(Box::new(archived))],
+        );
         Ok(Change::ProjectArchived(id))
     }
 
@@ -4385,7 +4468,7 @@ mod tests {
         assert_eq!(c.sink().events().len(), events_before);
         assert_eq!(
             DomainError::SnoozeWaiting.to_string(),
-            "waiting tasks keep their chase date"
+            "Waiting tasks keep their chase date. Change the chase date instead."
         );
     }
 
@@ -5629,6 +5712,73 @@ mod tests {
         assert_eq!(events.last().unwrap().kind, EventKind::ProjectArchived);
         assert!(events.last().unwrap().before.is_some());
         assert!(events.last().unwrap().after.is_some());
+    }
+
+    #[test]
+    fn archive_project_is_undoable() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(project),
+        })
+        .unwrap();
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+        assert!(c.projects()[0].is_archived());
+
+        assert_eq!(c.undo().unwrap().label, "archive project");
+        assert!(!c.projects()[0].is_archived());
+        assert_eq!(c.get(id).unwrap().project_id, Some(project));
+        assert!(!c.sink().projects().last().unwrap().is_archived());
+
+        c.redo().unwrap();
+        assert!(c.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn undoing_an_archive_after_the_name_was_reused_is_refused_then_succeeds() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        c.dispatch(Command::ArchiveProject(work)).unwrap();
+        let other = add_project(&mut c, "work");
+        let journal_before = c.undo.clone();
+        let events_before = c.sink().events().len();
+
+        let error = c.undo().unwrap_err();
+        assert_eq!(
+            error,
+            DomainError::ProjectNameTaken {
+                name: "Work".into()
+            }
+        );
+        assert!(error.to_string().contains("Rename it, then undo again"));
+        // Nothing moved: the project stays archived, the entry stays undoable.
+        assert!(
+            c.projects()
+                .iter()
+                .find(|p| p.id == work)
+                .unwrap()
+                .is_archived()
+        );
+        assert_eq!(c.undo, journal_before);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        c.dispatch(Command::RenameProject {
+            id: other,
+            name: "Home".into(),
+        })
+        .unwrap();
+        assert_eq!(c.undo().unwrap().label, "archive project");
+        assert!(
+            !c.projects()
+                .iter()
+                .find(|p| p.id == work)
+                .unwrap()
+                .is_archived()
+        );
     }
 
     #[test]

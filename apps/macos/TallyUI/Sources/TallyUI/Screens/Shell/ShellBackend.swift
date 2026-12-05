@@ -200,7 +200,7 @@ public protocol ShellBackend: AnyObject {
     /// ⇧⌘Z (`redo_shortcut`), the mirror of `undo`.
     func redo(isRepeat: Bool)
     /// Tally → Back Up Vault (`back_up_vault_with_repeat`): ignored when
-    /// `isRepeat`; posts "backed up to {}" or "could not back up: {}".
+    /// `isRepeat`; posts "backed up to {}" or "Could not back up: {}. Check the folder and try again.".
     func backUp(isRepeat: Bool)
     /// Appearance menu (`set_theme_mode`): applies and remembers the choice.
     func setAppearance(_ mode: ThemeMode)

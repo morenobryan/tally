@@ -20,6 +20,15 @@ public final class ManagementModel: ObservableObject {
     /// Called after a key produced an action (select a created project, clear
     /// a filter on archive, refresh the list).
     public var onAction: ((ManagementAction) -> Void)?
+    /// The row just created, highlighted for a moment.
+    @Published public private(set) var flashedRow: String?
+    /// "Created {name}", until it times out or the input changes.
+    @Published public private(set) var notice: Notice?
+    /// How long a created row stays highlighted.
+    public static let flashDuration: Duration = .milliseconds(600)
+    /// Waits out the highlight; tests replace it so no real clock runs.
+    public var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    private var flashTask: Task<Void, Never>?
 
     /// Cells per row in the icon grid; arrows move by this many on ↑/↓.
     public static let iconColumns = 16
@@ -69,7 +78,7 @@ public final class ManagementModel: ObservableObject {
             return true
         }
         switch key {
-        case .enter: sendKey(.enter)
+        case .enter: sendKey(.enter) // cancels while a confirmation is open
         case .escape: sendKey(.escape)
         default: return false // the name field edits text itself
         }
@@ -99,20 +108,63 @@ public final class ManagementModel: ObservableObject {
 
     /// `apply_management`: one key through `handle_key`, then the host.
     public func sendKey(_ key: ManagementKey) {
+        let name = snapshot.input.trimmingCharacters(in: .whitespacesAndNewlines)
         let action = backend.handleKey(key)
+        if case let .created(created)? = action {
+            // A create closes the panel in the backend; reopen the same tab so
+            // the field keeps focus for the next name (sections have no field).
+            switch created {
+            case .folder: backend.openFolders()
+            case .person: backend.openPeople()
+            case .project: backend.openProjects()
+            case .section:
+                // New sections list on the Sections tab, so land there to show
+                // the highlighted row.
+                backend.openSections()
+            }
+            flash(created, name: name)
+        }
         refresh()
         if let action { onAction?(action) }
     }
+
+    private func flash(_ created: ManagementCreated, name: String) {
+        switch created {
+        case let .folder(id), let .person(id), let .project(id), let .section(id): flashedRow = id
+        }
+        notice = Notice(LF("Created {}", name), style: .info)
+        flashTask?.cancel()
+        let sleep = sleep
+        flashTask = Task { [weak self] in
+            await sleep(Self.flashDuration)
+            guard !Task.isCancelled else { return }
+            self?.flashedRow = nil
+        }
+    }
+
+    /// The Create / Rename button is live only with a name typed.
+    public var canSubmit: Bool {
+        !snapshot.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The notice timed out.
+    public func dismissNotice() { notice = nil }
+
+    /// Waits for the highlight to end (tests).
+    func settleFlash() async { await flashTask?.value }
 
     // MARK: Intents (clicks)
 
     public func setInput(_ text: String) {
         guard text != snapshot.input else { return }
+        notice = nil
         perform { $0.setInput(text) }
     }
 
     public func submit() { sendKey(.enter) }
     public func cancel() { sendKey(.escape) }
+    /// The archive confirm button.
+    public func confirmArchive() { sendKey(.confirm) }
 
     public func openTab(_ mode: ManagementMode) {
         perform { backend in

@@ -149,10 +149,7 @@ fn capture_undo_and_redo_round_trip_with_notices() {
     let Err(BridgeError::Refused { message }) = session.shell_capture("   ".to_owned()) else {
         panic!("blank capture text must be refused");
     };
-    assert!(
-        message.starts_with("could not capture the task: "),
-        "{message}"
-    );
+    assert!(message == "Add a title, then try again.", "{message}");
 }
 
 #[test]

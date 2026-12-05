@@ -19,6 +19,11 @@ public final class TriageScreenModel {
     /// The screen's own notice (`TaskListView::notice`): the last refusal or a
     /// snooze failure.
     public private(set) var notice: String?
+    /// The last confirmation ("Snoozed · ⌘Z"); cleared by the next command or
+    /// when it times out.
+    public private(set) var infoNotice: String?
+    /// The shell notice the user already saw time out.
+    private var dismissedAppNotice: String?
     /// Called when triage should close (Escape with no picker).
     @ObservationIgnored public var onExit: () -> Void = {}
     /// Called before a command so the Shell can drop its app-wide notice
@@ -39,6 +44,29 @@ public final class TriageScreenModel {
     /// Re-reads the backend after an outside change (capture, wake, undo).
     public func reload() {
         snapshot = backend.snapshot()
+    }
+
+    /// The notice to float over the screen: the shell's undo and redo feedback
+    /// wins over the screen's own refusal, which wins over its confirmation
+    /// (`app.notice.or(self.notice)`).
+    func displayedNotice(appNotice: String? = nil) -> Notice? {
+        if let appNotice, appNotice != dismissedAppNotice { return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice)) }
+        if let notice { return Notice(notice, style: .error) }
+        if let infoNotice { return Notice(infoNotice, style: .info) }
+        return nil
+    }
+
+    /// An info notice timed out; `appNotice` is the shell's current one, which
+    /// stays hidden until the shell posts a different one or clears it.
+    public func dismissNotice(appNotice: String?) {
+        infoNotice = nil
+        dismissedAppNotice = appNotice
+    }
+
+    /// The view saw a new shell notice. Once it is gone, a later identical
+    /// undo or redo text is a new message and must show again.
+    func appNoticeChanged(_ appNotice: String?) {
+        if appNotice == nil { dismissedAppNotice = nil }
     }
 
     /// Handles one key press; returns whether the screen consumed it.
@@ -62,6 +90,8 @@ public final class TriageScreenModel {
     /// `apply_triage`.
     public func apply(_ key: TriageKey) {
         onClearAppNotice()
+        infoNotice = nil
+        let before = snapshot
         let (action, next) = backend.handle(key)
         snapshot = next
         switch action {
@@ -74,6 +104,20 @@ public final class TriageScreenModel {
             snooze(id)
         case .changed, nil:
             notice = snapshot.error
+            if notice == nil, let confirmation = Self.confirmation(for: key, before: before, after: next) {
+                infoNotice = confirmation
+            }
+        }
+    }
+
+    /// What a command did, when it finished the task on screen: the queue
+    /// moved on, so say how (every one of these is a journal entry, so ⌘Z).
+    private static func confirmation(for key: TriageKey, before: TriageSnapshot, after: TriageSnapshot) -> String? {
+        guard let task = before.current, after.current?.id != task.id else { return nil }
+        switch key {
+        case .drop: return L("Dropped · ⌘Z")
+        case .accept: return before.picker?.kind == .person ? L("Delegated · ⌘Z") : (before.picker == nil ? L("Kept · ⌘Z") : nil)
+        default: return nil
         }
     }
 
@@ -83,6 +127,7 @@ public final class TriageScreenModel {
         do {
             snapshot = try backend.snoozeTomorrow(id: id)
             notice = nil
+            infoNotice = L("Snoozed · ⌘Z")
         } catch let error as BackendError {
             notice = error.message
         } catch {
@@ -143,14 +188,16 @@ public struct TriageScreen: View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
             TriageHeader(remaining: snapshot.remaining)
-            if let message = appNotice ?? model.notice {
-                TriageNoticeBanner(message: message)
+            Group {
+                if let task = snapshot.current {
+                    TriageCard(task: task)
+                } else {
+                    TriageEmptyState()
+                }
             }
-            if let task = snapshot.current {
-                TriageCard(task: task)
-            } else {
-                TriageEmptyState()
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+                           onDismiss: { model.dismissNotice(appNotice: appNotice) })
             if let picker = snapshot.picker {
                 TriagePickerPanel(picker: picker)
             }
@@ -172,6 +219,7 @@ public struct TriageScreen: View {
             focused = true
         }
         .onChange(of: revision) { model.reload() }
+        .onChange(of: appNotice) { _, new in model.appNoticeChanged(new) }
     }
 }
 
@@ -212,6 +260,7 @@ struct TriageHeader: View {
     }
 }
 
+/// Still used by the Waiting screen.
 struct TriageNoticeBanner: View {
     let message: String
 

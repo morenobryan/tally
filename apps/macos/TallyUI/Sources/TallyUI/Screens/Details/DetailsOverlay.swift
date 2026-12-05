@@ -34,9 +34,10 @@ public struct DetailsOverlay: View {
             let wide = proxy.size.width >= 900
             let compact = proxy.size.width < 520
             ZStack {
-                Color.black.opacity(Double(0xAA) / 255)
+                PaperInk.scrim
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { editor.close() }
+                    .onTapGesture { editor.dismiss() }
                 DetailsCard(editor: editor, focused: $focused, wide: wide, compact: compact,
                             windowRef: windowRef, reassertFocus: reassertFocus)
                     .frame(width: min(wide ? 800 : 560, proxy.size.width * 0.95))
@@ -520,7 +521,7 @@ private struct DetailsCard: View {
     private var footerHint: String {
         if editor.picker != nil { return "\(L("↑↓ move")) · \(L("↵ select"))" }
         if editor.focus.pickerKind != nil { return L("space or ↓ to choose · type to filter") }
-        return L("⌘↵ to save · esc to close")
+        return L("esc done · ⌘Z undo")
     }
 
     private var footer: some View {
@@ -530,8 +531,6 @@ private struct DetailsCard: View {
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            DetailsQuietButton(title: L("Cancel")) { editor.close() }
-            DetailsPrimaryButton(title: L("Save")) { editor.save() }
         }
         .padding(.leading, compact ? 18 : 28)
         .padding(.trailing, 18)

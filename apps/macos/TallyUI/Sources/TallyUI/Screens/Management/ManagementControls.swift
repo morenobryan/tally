@@ -4,8 +4,8 @@
 import SwiftUI
 
 enum ManagementStyle {
-    /// The modal overlay, `rgba(0x000000aa)`.
-    static let overlay = Color.black.opacity(Double(0xAA) / 255)
+    /// The modal scrim, over the title strip too; always darkens the page.
+    static let overlay = PaperInk.scrim
     // `floating_shadow`: hsla(0.08, 0.24, 0.06) ≈ #130F0C, and a fine highlight.
     static let floating = Color.dynamic(light: (0x130F0C, 0.11), dark: (0x130F0C, 0.34))
     static let floatingHighlight = Color.dynamic(light: (0xF8F5EF, 0.28), dark: (0xF8F5EF, 0.03))
@@ -82,10 +82,11 @@ struct ManagementPrimaryButtonStyle: ButtonStyle {
                 .padding(.vertical, 5)
                 .background(PaperInk.text, in: shape)
                 .raisedShadow(shape)
-                .opacity(configuration.isPressed ? 0.85 : (hovering ? 1 : 0.94))
+                .opacity(!isEnabled ? 0.4 : (configuration.isPressed ? 0.85 : (hovering ? 1 : 0.94)))
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
         }
+        @Environment(\.isEnabled) private var isEnabled
     }
 }
 
@@ -166,16 +167,20 @@ struct ManagementEntityIconButton: View {
 }
 
 /// `error_banner`: danger text on the danger background.
-struct ManagementErrorBanner: View {
-    let message: String
+/// The error line under the field. Its space is always reserved (two lines),
+/// so an error appearing or clearing never moves the list below it.
+struct ManagementErrorSlot: View {
+    let message: String?
+    static let height: CGFloat = 30
+
     var body: some View {
-        Text(message)
+        Text(verbatim: message ?? "")
             .font(TallyType.sans(11.5))
             .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 4))
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: Self.height, alignment: .top)
+            .accessibilityHidden(message == nil)
     }
 }
 

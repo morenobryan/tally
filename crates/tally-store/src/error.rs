@@ -102,15 +102,15 @@ pub enum StoreError {
     SectionProjectMismatch,
 
     /// A block is not a half-open interval ending by the end of the day.
-    #[error("a block must start before it ends and end by the end of the day")]
+    #[error("A block must start before it ends and finish by midnight. Adjust its times.")]
     InvalidBlockTime,
 
     /// A block on the same date shares a minute with another block.
-    #[error("blocks on the same date cannot overlap")]
+    #[error("Blocks on the same day cannot overlap. Move or shorten one.")]
     BlockOverlap,
 
     /// A block still holds planned tasks and cannot be deleted.
-    #[error("a block with planned tasks cannot be deleted")]
+    #[error("This block has planned tasks. Unplan them, then delete the block.")]
     BlockNotEmpty,
 
     /// A task has a planned order but no block.

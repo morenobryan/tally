@@ -135,7 +135,7 @@ public final class MockShellBackend: ShellBackend {
     public func backUp(isRepeat: Bool) {
         guard !isRepeat else { return }
         if let backupFailure {
-            notice = LF("could not back up: {}", backupFailure)
+            notice = LF("Could not back up: {}. Check the folder and try again.", backupFailure)
         } else {
             backups += 1
             let name = backups == 1 ? "tally-20261204-091500.db" : "tally-20261204-091500-\(backups - 1).db"

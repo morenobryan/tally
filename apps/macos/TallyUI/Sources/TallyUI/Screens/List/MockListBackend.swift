@@ -253,7 +253,7 @@ public final class MockListBackend: ListBackend {
         completing.remove(at: index)
         let result = dispatchComplete(id)
         refresh()
-        return result.map { LF("could not complete the task: {}", $0) }
+        return result.map { LF("Could not complete the task. {}", $0) }
     }
 
     public func flushCompletions() {
@@ -265,11 +265,11 @@ public final class MockListBackend: ListBackend {
     }
 
     public func snooze(_ id: String) -> String? {
-        guard let task = tasks[id] else { return LF("could not snooze the task: {}", LF("no task with id {}", id)) }
-        if task.state == .waiting { return L("waiting tasks keep their chase date") }
-        if let failure = takeFailure() { return LF("could not snooze the task: {}", failure) }
+        guard let task = tasks[id] else { return LF("no task with id {}", id) }
+        if task.state == .waiting { return L("Waiting tasks keep their chase date. Change the chase date instead.") }
+        if let failure = takeFailure() { return failure }
         if task.started {
-            return LF("could not snooze the task: {}", L("cannot snooze a started task: complete or drop it first"))
+            return L("A started task cannot be snoozed. Complete or drop it first.")
         }
         tasks[id]?.snoozedUntilDay = today + 1
         log.append("snooze \(id)")
@@ -301,13 +301,13 @@ public final class MockListBackend: ListBackend {
 
     public func capture(_ text: String, project: String?) throws {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw BackendError(message: LF("could not capture the task: {}", L("a task title is required")))
+            throw BackendError(message: L("Add a title, then try again."))
         }
         if let failure = takeFailure() {
-            throw BackendError(message: LF("could not capture the task: {}", failure))
+            throw BackendError(message: failure)
         }
         if let project, projects.first(where: { $0.id == project })?.archived ?? true {
-            throw BackendError(message: LF("could not capture the task: {}", L("that project is archived")))
+            throw BackendError(message: L("That project is archived. Restore it first."))
         }
         let id = addTask(text, state: .inbox, project: project)
         log.append(project.map { "capture-in \($0) \(id)" } ?? "capture \(id)")
@@ -318,7 +318,7 @@ public final class MockListBackend: ListBackend {
         let target = UInt8(max(1, min(32, Int(cap) + Int(delta))))
         guard target != cap else { return false }
         if let failure = takeFailure() {
-            error = LF("could not change the WIP cap: {}", failure)
+            error = LF("Could not change the WIP cap. {}", failure)
             return false
         }
         cap = target
@@ -356,7 +356,7 @@ public final class MockListBackend: ListBackend {
             guard !matches.isEmpty else { return false }
             let person = matches[min(current.selected, matches.count - 1)]
             if let failure = takeFailure() {
-                error = LF("could not delegate the task: {}", failure)
+                error = LF("Could not delegate the task. {}", failure)
                 return false
             }
             tasks[id]?.state = .waiting
@@ -381,7 +381,7 @@ public final class MockListBackend: ListBackend {
         }
         guard task.project != destination else { return .unchanged }
         if let destination, projects.first(where: { $0.id == destination })?.archived ?? true {
-            return .refused(L("that project is archived"))
+            return .refused(L("That project is archived. Restore it first."))
         }
         if let failure = takeFailure() { return .refused(failure) }
         let previous = task.project.flatMap { project in projects.first { $0.id == project }?.name }
@@ -424,7 +424,7 @@ public final class MockListBackend: ListBackend {
         guard let task = tasks[id] else { return LF("no task with id {}", id) }
         if let failure = takeFailure() { return failure }
         if task.state == .done || task.state == .dropped {
-            return LF("cannot {} a task in the {} state", "complete", task.state == .done ? "done" : "dropped")
+            return LF("Cannot {} a task in the {} state. Choose another task or action.", "complete", task.state == .done ? "done" : "dropped")
         }
         tasks[id]?.state = .done
         log.append("complete \(id)")
@@ -434,7 +434,7 @@ public final class MockListBackend: ListBackend {
     private func completeSelected() -> TaskList.ViewAction? {
         guard let id = selected else { return nil }
         if let failure = dispatchComplete(id) {
-            error = LF("could not complete the task: {}", failure)
+            error = LF("Could not complete the task. {}", failure)
             return nil
         }
         refresh()
@@ -444,7 +444,7 @@ public final class MockListBackend: ListBackend {
     private func dropSelected() -> TaskList.ViewAction? {
         guard let id = selected else { return nil }
         if let failure = takeFailure() {
-            error = LF("could not drop the task: {}", failure)
+            error = LF("Could not drop the task. {}", failure)
             return nil
         }
         tasks[id]?.state = .dropped
@@ -456,15 +456,15 @@ public final class MockListBackend: ListBackend {
     private func startSelected() -> TaskList.ViewAction? {
         guard let id = selected, let task = tasks[id] else { return nil }
         if task.state == .waiting || task.state == .done || task.state == .dropped {
-            error = LF("could not start the task: {}", LF("cannot {} a task in the {} state", "start", "waiting"))
+            error = LF("Could not start the task. {}", LF("Cannot {} a task in the {} state. Choose another task or action.", "start", "waiting"))
             return nil
         }
         if startedCount >= UInt32(cap) {
-            error = LF("could not start the task: {}", LF("cannot start another task: {} already started, cap is {}", String(startedCount), String(cap)))
+            error = LF("Could not start the task. {}", LF("You already have {} started and the cap is {}. Finish or drop one first.", String(startedCount), String(cap)))
             return nil
         }
         if let failure = takeFailure() {
-            error = LF("could not start the task: {}", failure)
+            error = LF("Could not start the task. {}", failure)
             return nil
         }
         tasks[id]?.state = .active
@@ -488,14 +488,14 @@ public final class MockListBackend: ListBackend {
         switch task.state {
         case .inbox, .active: break
         case .waiting:
-            error = L("that task is already waiting on someone")
+            error = L("That task is already waiting on someone. Pick another task.")
             return
         case .done, .dropped:
-            error = LF("cannot {} a task in the {} state", "delegate", task.state == .done ? "done" : "dropped")
+            error = LF("Cannot {} a task in the {} state. Choose another task or action.", "delegate", task.state == .done ? "done" : "dropped")
             return
         }
         if persons.isEmpty {
-            error = L("add someone in People")
+            error = L("There is no one to delegate to. Add someone in People first.")
             return
         }
         picker = (query: "", selected: 0)

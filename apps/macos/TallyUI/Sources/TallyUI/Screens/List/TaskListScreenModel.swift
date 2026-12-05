@@ -82,6 +82,15 @@ public final class TaskListScreenModel {
 
     /// The banner text: the app notice wins (`app.notice.or(self.notice)`).
     public var notice: String? { appNotice ?? listNotice }
+    /// The same notice with its style: the shell's undo, redo and backup
+    /// confirmations are `.info`, every refusal `.error`.
+    public var displayedNotice: Notice? {
+        if let appNotice { return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice)) }
+        return listNotice.map { Notice($0, style: .error) }
+    }
+
+    /// An info notice timed out.
+    public func dismissNotice() { clearAppNotice() }
     public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
     /// The header count counts visual slots, headings included.
     /// Snoozed rows are not open work, so they are not in the open count; while

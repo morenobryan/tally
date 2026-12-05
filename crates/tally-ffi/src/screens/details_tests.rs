@@ -158,7 +158,7 @@ fn an_empty_vault_refuses_the_person_picker() {
     let (_temp, session) = open_seeded(0);
     assert_eq!(
         session.details_person_picker_refusal().as_deref(),
-        Some("add someone in People")
+        Some("There is no one to delegate to. Add someone in People first.")
     );
 }
 
@@ -224,7 +224,7 @@ fn refusals_come_back_on_the_modal() {
     assert_eq!(
         session.details_save(draft),
         DetailsSaveOutcome::Refused {
-            message: "a task title is required".into()
+            message: "Add a title, then try again.".into()
         }
     );
 
@@ -293,7 +293,7 @@ fn an_invalid_draft_never_delegates() {
     draft.title = String::new();
     assert_eq!(
         session.details_delegate(draft, person.id).as_deref(),
-        Some("a task title is required")
+        Some("Add a title, then try again.")
     );
     assert!(
         session

@@ -99,7 +99,7 @@ final class WaitingTests: XCTestCase {
         let mock = MockWaitingBackend(tasks: [.init(id: "A", title: "started", person: "Priya", delegatedOn: day, chaseOn: day, started: true)], today: day, startedElsewhere: 3, wipCap: 3)
         _ = mock.handle(.resume)
         XCTAssertEqual(mock.snapshot().rows.count, 1)
-        XCTAssertEqual(mock.snapshot().error, "could not resume the task: cannot start another task: 3 already started, cap is 3")
+        XCTAssertEqual(mock.snapshot().error, "Could not resume the task. You already have 3 started and the cap is 3. Finish or drop one first.")
         _ = mock.handle(.next)
         XCTAssertNil(mock.snapshot().error, "any key clears the refusal")
     }
@@ -108,7 +108,7 @@ final class WaitingTests: XCTestCase {
         let mock = backend()
         mock.refuseWritesWith = "disk full"
         _ = mock.handle(.push)
-        XCTAssertEqual(mock.snapshot().error, "could not push the chase: disk full")
+        XCTAssertEqual(mock.snapshot().error, "Could not push the chase. disk full")
         XCTAssertEqual(mock.task("S0")?.chaseOn, day.adding(days: -2))
     }
 

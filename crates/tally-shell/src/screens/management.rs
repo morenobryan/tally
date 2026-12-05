@@ -221,6 +221,24 @@ impl Shell {
         self.project_name(project)
     }
 
+    /// How many open (not done or dropped) tasks the project awaiting an
+    /// archive confirmation holds, snoozed ones included; `0` when unknown.
+    pub fn management_confirm_open_tasks(&self) -> u32 {
+        let (Some(confirm), Some(controller)) = (self.management.confirm, self.controller.as_ref())
+        else {
+            return 0;
+        };
+        let mut query = tally_core::Query::new(controller.now());
+        query.include_snoozed = true;
+        query.project = Some(confirm.project);
+        let open = controller
+            .tasks(&query)
+            .into_iter()
+            .filter(|task| !task.is_terminal())
+            .count();
+        u32::try_from(open).unwrap_or(u32::MAX)
+    }
+
     fn project_name(&self, id: ProjectId) -> Option<String> {
         self.controller
             .as_ref()?

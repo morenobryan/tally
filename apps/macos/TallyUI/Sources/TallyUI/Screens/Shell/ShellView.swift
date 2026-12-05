@@ -118,11 +118,12 @@ public struct ShellView: View {
 
     private func main(_ snapshot: ShellSnapshot) -> some View {
         VStack(spacing: 0) {
-            if let notice = snapshot.notice, Self.showsBanner(snapshot.mode) {
-                NoticeBanner(message: notice)
-            }
             content(snapshot.mode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .noticeOverlay(
+                    snapshot.notice.flatMap { Self.showsBanner(snapshot.mode) ? Notice($0, style: NoticeStyle.forAppNotice($0)) : nil },
+                    onDismiss: { model.backend.clearNotice() }
+                )
         }
         .padding(.top, PaperInk.titleStrip)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -179,21 +180,6 @@ public struct ShellView: View {
             return .handled
         }
         return .ignored
-    }
-}
-
-/// `notice_banner`.
-struct NoticeBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(message)
-            .font(TallyType.sans(12))
-            .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 9)
-            .background(PaperInk.dangerBackground)
     }
 }
 

@@ -36,6 +36,9 @@ public enum PaperInk {
     public static let surface = Color(light: 0xFCFAF5, dark: 0x292621)
     public static let border = Color(light: 0xD8CEBC, dark: 0x3A352D)
     public static let text = Color(light: 0x1D1B18, dark: 0xEFEAE2)
+    /// A modal's backdrop. It always darkens the page: ink at 40% in light, a
+    /// near-black at 50% in dark (where `text` is the light ink).
+    public static let scrim = Color.dynamic(light: (0x1D1B18, 0.4), dark: (0x0B0A09, 0.5))
     public static let muted = Color(light: 0x67635C, dark: 0xA39B8F)
     public static let faint = Color(light: 0x877F72, dark: 0x786F63)
     public static let selected = Color(light: 0xE0D7C2, dark: 0x2E2B24)

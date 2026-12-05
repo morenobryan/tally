@@ -286,7 +286,8 @@ type Phase = fn(&UndoOp) -> bool;
 
 /// Phases in application order after block restores: task restores, block
 /// deletes, task deletes, held restores, held deletes, then setting restores.
-const PHASES: [Phase; 10] = [
+const PHASES: [Phase; 11] = [
+    |op| matches!(op, UndoOp::RestoreProject(_)),
     |op| matches!(op, UndoOp::RestoreFolder(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
     |op| matches!(op, UndoOp::SetProjectFolder { .. }),
@@ -357,6 +358,7 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
             || settings_repo::clear_setting(conn, key),
             |value| settings_repo::set_setting(conn, key, value),
         ),
+        UndoOp::RestoreProject(project) => crate::project_repo::upsert_project(conn, project),
         UndoOp::RestoreFolder(folder) => folder_repo::upsert_folder(conn, folder),
         UndoOp::DeleteFolder(id) => {
             if folder_exists(conn, *id)? {
@@ -523,6 +525,7 @@ mod tests {
             },
             UndoOp::RestoreFolder(Box::new(tally_core::Folder::new("Work", 0, ts(1)).unwrap())),
             UndoOp::DeleteFolder(tally_core::FolderId::new()),
+            UndoOp::RestoreProject(Box::new(tally_core::Project::new("Work", ts(1)).unwrap())),
             UndoOp::SetProjectFolder {
                 project: tally_core::ProjectId::new(),
                 folder: None,
@@ -541,6 +544,29 @@ mod tests {
         let stored = store.push_undo(&pushed).unwrap();
         assert_eq!(stored, expected);
         assert_eq!(store.undo_entries(10).unwrap(), vec![stored]);
+    }
+
+    #[test]
+    fn restore_project_round_trips_through_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let active = tally_core::Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&active).unwrap();
+        let mut archived = active.clone();
+        archived.archive(ts(5));
+        store
+            .apply_ops(&[UndoOp::RestoreProject(Box::new(archived.clone()))])
+            .unwrap();
+        assert_eq!(store.all_projects().unwrap(), vec![archived.clone()]);
+
+        let mut pushed = entry("archive project");
+        pushed.undo_ops = vec![UndoOp::RestoreProject(Box::new(active.clone()))];
+        pushed.redo_ops = vec![UndoOp::RestoreProject(Box::new(archived))];
+        let stored = store.push_undo(&pushed).unwrap();
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
+
+        store.apply_ops(&stored.undo_ops).unwrap();
+        assert_eq!(store.all_projects().unwrap(), vec![active]);
     }
 
     #[test]

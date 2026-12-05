@@ -286,6 +286,12 @@ final class TallyCore {
         dataChanged()
     }
 
+    /// Shows `text` as the app notice (a modal's closing message).
+    func postNotice(_ text: String) {
+        session.shellPostNotice(text: text)
+        dataChanged()
+    }
+
     /// ⌘Z from the window. A refusal still changes the notice, so always re-read.
     func undo(isRepeat: Bool = false) {
         guard !undoBlocked else { return }

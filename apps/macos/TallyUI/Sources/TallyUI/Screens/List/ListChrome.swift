@@ -178,22 +178,6 @@ struct DelegatePickerPanel: View {
     }
 }
 
-/// `notice_banner`.
-struct ListNoticeBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(message)
-            .font(TallyType.sans(12))
-            .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 9)
-            .background(PaperInk.dangerBackground)
-            .accessibilityAddTraits(.updatesFrequently)
-    }
-}
-
 /// `empty_state`.
 struct EmptyListState: View {
     let searching: Bool

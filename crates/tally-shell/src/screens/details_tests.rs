@@ -100,7 +100,7 @@ fn the_person_picker_refuses_without_people() {
     let (shell, _dir, _, _) = shell_with(Task::new("draft", ts(1)).unwrap(), false);
     assert_eq!(
         shell.open_details_person_picker(),
-        Err("add someone in People".to_owned())
+        Err("There is no one to delegate to. Add someone in People first.".to_owned())
     );
     let (shell, _dir, _, _) = shell_with(Task::new("draft", ts(1)).unwrap(), true);
     assert_eq!(shell.open_details_person_picker(), Ok(()));
@@ -148,7 +148,7 @@ fn refusals_come_back_localized_and_change_nothing() {
     draft.title = "  ".into();
     assert_eq!(
         shell.save_details(&draft),
-        DetailsSave::Refused("a task title is required".into())
+        DetailsSave::Refused("Add a title, then try again.".into())
     );
 
     let mut draft = draft_of(&shell, id);
@@ -224,7 +224,7 @@ fn an_invalid_draft_never_delegates() {
     draft.title = String::new();
     assert_eq!(
         shell.delegate_details(&draft, person.unwrap()),
-        Err("a task title is required".into())
+        Err("Add a title, then try again.".into())
     );
     assert_eq!(shell.details_task(id).unwrap().state, State::Active);
 }
@@ -237,4 +237,45 @@ fn a_refused_delegation_is_localized() {
         .unwrap_err();
     assert_ne!(error, "");
     assert_eq!(shell.details_task(id).unwrap().state, State::Active);
+}
+
+#[test]
+fn details_save_with_delegate_is_one_undo_entry() {
+    let (mut shell, _dir, id, person) = shell_with(Task::new("draft", ts(1)).unwrap(), true);
+    let before = shell.details_task(id).unwrap();
+    let mut draft = draft_of(&shell, id);
+    draft.title = "edited first".into();
+    draft.notes = "some notes".into();
+    shell.delegate_details(&draft, person.unwrap()).unwrap();
+    assert_eq!(shell.details_task(id).unwrap().state, State::Waiting);
+
+    assert!(shell.undo());
+
+    assert_eq!(
+        shell.details_task(id).unwrap(),
+        before,
+        "one undo restores the task row exactly"
+    );
+}
+
+#[test]
+fn a_partial_failure_keeps_the_edit_and_rebuilds_the_rows() {
+    let (mut shell, _dir, id, _) = shell_with(Task::new("draft", ts(1)).unwrap(), true);
+    let mut draft = draft_of(&shell, id);
+    draft.title = "edited then refused".into();
+    // An unknown person: the edit commits, the delegation is refused.
+    assert!(shell.delegate_details(&draft, PersonId::new()).is_err());
+    assert_eq!(shell.details_task(id).unwrap().title, "edited then refused");
+    let row = shell
+        .view_model
+        .display_rows
+        .iter()
+        .find(|row| row.id == id)
+        .unwrap();
+    assert_eq!(
+        row.title, "edited then refused",
+        "the rows are rebuilt after a partial failure"
+    );
+    assert!(shell.undo());
+    assert_eq!(shell.details_task(id).unwrap().title, "draft");
 }
