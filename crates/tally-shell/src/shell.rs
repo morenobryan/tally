@@ -153,7 +153,7 @@ impl Shell {
         let vault_prepare = vault_started.elapsed();
         let shell = Self::load_from(&path, &MacKeychain::tally(), appearance_path(), started)?;
         // The folder creation is part of the vault phase.
-        shell.trace.borrow_mut().vault_ms += vault_prepare.as_millis();
+        shell.trace.borrow_mut().vault += vault_prepare;
         Ok(shell)
     }
 
@@ -182,18 +182,18 @@ impl Shell {
 
         let vault_started = Instant::now();
         let vault = VaultLock::acquire(path).map_err(|error| StartupError::from_store(&error))?;
-        trace.vault_ms = vault_started.elapsed().as_millis();
+        trace.vault = vault_started.elapsed();
         let key_started = Instant::now();
         let key = vault
             .resolve_key(keys)
             .map_err(|error| StartupError::from_store(&error))?;
-        trace.key_ms = key_started.elapsed().as_millis();
+        trace.key = key_started.elapsed();
 
         let open_started = Instant::now();
         let store = vault
             .open(&key)
             .map_err(|error| StartupError::from_store(&error))?;
-        trace.open_ms = open_started.elapsed().as_millis();
+        trace.open = open_started.elapsed();
 
         // The default day template is stored data: seed it when the vault has
         // none, then load all seven weekdays so a rollover can pick the right
@@ -262,7 +262,7 @@ impl Shell {
         controller.load_entity_meta(folders, project_meta, section_icons);
         // Index construction ends before the template's fsyncs: those are a
         // separate startup phase, not part of reading tasks.
-        trace.index_ms = index_started.elapsed().as_millis();
+        trace.index = index_started.elapsed();
         // Clear any plan stored for another date before the new day's blocks
         // exist, so yesterday's plan cannot leak into today's proposal.
         let last_date = controller.today();
@@ -280,7 +280,7 @@ impl Shell {
                 eprintln!("tally: {diagnostic}");
                 notice
             });
-        trace.template_ms = template_started.elapsed().as_millis();
+        trace.template = template_started.elapsed();
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -288,8 +288,9 @@ impl Shell {
         let view_model_started = Instant::now();
         let mut view_model = TaskListViewModel::new();
         view_model.refresh(&controller, controller.now());
-        trace.view_model_ms = view_model_started.elapsed().as_millis();
+        trace.view_model = view_model_started.elapsed();
         let theme_mode = load_theme_mode(appearance.as_deref());
+        trace.finish();
         Ok(Self {
             view_model,
             theme_mode,
@@ -311,8 +312,9 @@ impl Shell {
     /// inside one and the text names no other.
     ///
     /// Clears the app notice first: filing is a new mutation, so earlier undo
-    /// feedback is stale. On success the list, Waiting, calendar, focus and
-    /// overview caches are rebuilt, plus Day or triage when showing.
+    /// feedback is stale. On success the list, the sidebar and the visible
+    /// screen are rebuilt ([`refresh_after_write`](Self::refresh_after_write));
+    /// hidden screens catch up when shown.
     ///
     /// # Errors
     ///
@@ -324,18 +326,15 @@ impl Shell {
             .controller
             .as_mut()
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
-        capture_into(
-            controller,
-            &mut self.view_model,
-            &mut self.day,
-            &mut self.triage,
-            &mut self.waiting,
-            self.mode,
-            capture_command(text, project),
-        )?;
-        self.refresh_calendar();
-        self.refresh_focus();
-        self.refresh_overview();
+        controller
+            .dispatch(capture_command(text, project))
+            .map_err(|error| {
+                tf(
+                    "could not capture the task: {}",
+                    &[&localized_error(&error)],
+                )
+            })?;
+        self.refresh_after_write();
         Ok(())
     }
 
@@ -898,9 +897,10 @@ impl Shell {
             if self.mode == AppMode::Overview {
                 self.overview.refresh(controller, today);
             }
-            // The Waiting cache is rebuilt on every wake that changes data, so
-            // entering the screen later never shows a stale chase.
-            self.waiting.refresh(controller, today);
+            // Hidden, Waiting catches up in `show_waiting`, as after a write.
+            if self.mode == AppMode::Waiting {
+                self.waiting.refresh(controller, today);
+            }
         }
         WakeOutcome { delay, changed }
     }
@@ -978,39 +978,6 @@ pub(crate) fn capture_command(text: &str, project: Option<ProjectId>) -> Command
             project,
         },
     )
-}
-
-/// Captures through any controller and refreshes every visible screen.
-///
-/// Extracted from [`Shell::capture`] so the triage-visible refresh can be
-/// tested with an in-memory sink.
-pub(crate) fn capture_into<S: TaskSink>(
-    controller: &mut Controller<S>,
-    view_model: &mut TaskListViewModel,
-    day: &mut DayViewModel,
-    triage: &mut TriageViewModel,
-    waiting: &mut WaitingViewModel,
-    mode: AppMode,
-    command: Command,
-) -> Result<(), String> {
-    controller.dispatch(command).map_err(|error| {
-        tf(
-            "could not capture the task: {}",
-            &[&localized_error(&error)],
-        )
-    })?;
-    view_model.refresh(controller, controller.now());
-    waiting.refresh(controller, controller.today());
-    match mode {
-        AppMode::Day => day.refresh(controller),
-        AppMode::Triage => triage.refresh(controller),
-        AppMode::List
-        | AppMode::Calendar
-        | AppMode::Focus
-        | AppMode::Overview
-        | AppMode::Waiting => {}
-    }
-    Ok(())
 }
 
 /// Resolves held items whose expiry has passed, returning whether any moved.

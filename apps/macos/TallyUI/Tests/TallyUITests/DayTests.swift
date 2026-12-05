@@ -352,9 +352,9 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertTrue(model.press(key: KeyEquivalent("h"), characters: "h", modifiers: [], isRepeat: false))
         XCTAssertTrue(model.snapshot.heldFocused)
         XCTAssertFalse(model.press(key: KeyEquivalent("1"), characters: "1", modifiers: .command, isRepeat: false))
-        model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
+        _ = model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
         XCTAssertFalse(left)
-        model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
+        _ = model.press(key: .escape, characters: "\u{1b}", modifiers: [], isRepeat: false)
         XCTAssertTrue(left)
     }
 

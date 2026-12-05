@@ -133,19 +133,8 @@ impl TallySession {
 
     /// The startup phases in milliseconds, one line for stderr.
     pub fn startup_trace(&self) -> String {
-        self.run(|state| {
-            let trace = state.shell.trace.borrow();
-            format!(
-                "vault {}ms · key {}ms · open {}ms · index {}ms · template {}ms · view model {}ms",
-                trace.vault_ms,
-                trace.key_ms,
-                trace.open_ms,
-                trace.index_ms,
-                trace.template_ms,
-                trace.view_model_ms
-            )
-        })
-        .unwrap_or_default()
+        self.run(|state| state.shell.trace.borrow().to_string())
+            .unwrap_or_default()
     }
 }
 

@@ -869,40 +869,32 @@ fn an_expiry_with_nothing_resolved_does_not_refresh_the_day() {
 
 #[test]
 fn capture_while_triage_is_active_refreshes_an_empty_queue() {
-    let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
-    let mut view_model = TaskListViewModel::new();
-    let mut day = DayViewModel::new();
-    let mut triage = TriageViewModel::new();
-    let mut waiting = WaitingViewModel::new();
-    view_model.refresh(&controller, controller.now());
-    triage.refresh(&controller);
-    assert_eq!(triage.current, None);
-    assert_eq!(triage.remaining, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = listed(stored_controller(&dir));
+    app.toggle_triage();
+    assert_eq!(app.mode, AppMode::Triage);
+    assert_eq!(app.triage.current, None);
+    assert_eq!(app.triage.remaining, 0);
 
-    capture_into(
-        &mut controller,
-        &mut view_model,
-        &mut day,
-        &mut triage,
-        &mut waiting,
-        AppMode::Triage,
-        Command::Capture("new task".into()),
-    )
-    .unwrap();
+    app.capture("new task", None).unwrap();
 
-    let id = controller
+    let id = app
+        .controller
+        .as_ref()
+        .unwrap()
         .inbox_queue()
         .first()
         .map(|task| task.id)
         .unwrap();
-    assert_eq!(triage.current, Some(id));
-    assert_eq!(triage.remaining, 1);
-    assert_eq!(view_model.rows, [id]);
+    assert_eq!(app.triage.current, Some(id));
+    assert_eq!(app.triage.remaining, 1);
+    assert_eq!(app.view_model.rows, [id]);
 }
 
 #[test]
 fn composer_capture_in_a_project_view_files_the_task_there_and_keeps_it_visible() {
-    let mut controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = stored_controller(&dir);
     let Change::ProjectCreated(work) = controller
         .dispatch(Command::CreateProject {
             name: "Work".into(),
@@ -911,27 +903,16 @@ fn composer_capture_in_a_project_view_files_the_task_there_and_keeps_it_visible(
     else {
         unreachable!()
     };
-    let mut view_model = TaskListViewModel::new();
-    view_model.view_filter = crate::view_model::ViewFilter::Project(work);
-    let mut day = DayViewModel::new();
-    let mut triage = TriageViewModel::new();
-    let mut waiting = WaitingViewModel::new();
+    let mut app = listed(controller);
+    app.view_model.view_filter = crate::view_model::ViewFilter::Project(work);
 
-    capture_into(
-        &mut controller,
-        &mut view_model,
-        &mut day,
-        &mut triage,
-        &mut waiting,
-        AppMode::List,
-        capture_command("draft roadmap", Some(work)),
-    )
-    .unwrap();
+    app.capture_from_composer("draft roadmap").unwrap();
 
+    let controller = app.controller.as_ref().unwrap();
     let task = (*controller.inbox_queue().first().unwrap()).clone();
     assert_eq!(task.project_id, Some(work));
     assert_eq!(task.state, State::Inbox, "it still waits for triage");
-    assert_eq!(view_model.rows, [task.id]);
+    assert_eq!(app.view_model.rows, [task.id]);
 }
 
 #[test]
@@ -1173,6 +1154,28 @@ fn triage_delegation_then_waiting_shows_the_new_count() {
 }
 
 #[test]
+fn a_wake_leaves_hidden_waiting_to_rebuild_when_shown() {
+    let day1 = date(2026, 11, 25);
+    let day2 = date(2026, 11, 26);
+    let clock = MovableClock::at(day1);
+    let (mut app, _dir, _) = waiting_app(clock.clone(), day1, AppMode::List);
+    assert_eq!(app.waiting.rows[0].days_waiting, 0);
+
+    clock.advance(ts_within(day2, 0, 1), day2);
+    assert!(app.check_wakes().changed, "the date rolled over");
+
+    assert_eq!(
+        app.waiting.rows[0].days_waiting, 0,
+        "hidden Waiting is not rebuilt by the wake"
+    );
+    app.show_waiting();
+    assert_eq!(
+        app.waiting.rows[0].days_waiting, 1,
+        "Waiting is current when shown"
+    );
+}
+
+#[test]
 fn a_waiting_wake_rebuilds_the_chase_and_days_waiting() {
     let day1 = date(2026, 11, 25);
     let day2 = date(2026, 11, 26);
@@ -1198,32 +1201,42 @@ fn a_waiting_wake_rebuilds_the_chase_and_days_waiting() {
 }
 
 #[test]
-fn capture_refreshes_the_waiting_cache_for_a_delegated_task() {
+fn capture_on_waiting_rebuilds_it_for_a_delegated_task() {
     let day = date(2026, 11, 25);
-    let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
-    let mut view_model = TaskListViewModel::new();
-    let mut day_view = DayViewModel::new();
-    let mut triage = TriageViewModel::new();
-    let mut waiting = WaitingViewModel::new();
+    let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::Waiting);
 
-    capture_into(
-        app.controller.as_mut().unwrap(),
-        &mut view_model,
-        &mut day_view,
-        &mut triage,
-        &mut waiting,
-        AppMode::List,
-        Command::Capture("reply now /to:Priya".into()),
-    )
-    .unwrap();
+    app.capture("reply now /to:Priya", None).unwrap();
 
-    assert_eq!(waiting.rows.len(), 2, "the captured task waits on Priya");
+    assert_eq!(
+        app.waiting.rows.len(),
+        2,
+        "the captured task waits on Priya"
+    );
     assert!(
-        waiting
+        app.waiting
             .rows
             .iter()
             .any(|row| row.title == "reply now" && row.person == "Priya")
     );
+    assert_eq!(waiting_sidebar_count(&app), (2, 1));
+}
+
+#[test]
+fn capture_from_the_list_leaves_waiting_to_rebuild_when_shown() {
+    let day = date(2026, 11, 25);
+    let (mut app, _dir, _) = waiting_app(MovableClock::at(day), day, AppMode::List);
+    assert_eq!(app.waiting.rows.len(), 1);
+
+    app.capture("reply now /to:Priya", None).unwrap();
+
+    assert_eq!(
+        waiting_sidebar_count(&app),
+        (2, 1),
+        "the sidebar badge is current at once"
+    );
+    assert_eq!(app.waiting.rows.len(), 1, "hidden Waiting is not rebuilt");
+    app.show_waiting();
+    assert_eq!(app.waiting.rows.len(), 2, "Waiting is current when shown");
 }
 
 /// A list-mode shell over `controller` with the list, triage and Day caches

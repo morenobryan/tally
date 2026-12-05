@@ -1,7 +1,8 @@
 //! Writes rebuild only the list, the sidebar and the visible screen
 //! ([`Shell::refresh_after_write`]); every other screen is rebuilt by the
 //! `show_*` that brings it on screen. These tests pin "current when shown"
-//! for every screen after completion, undo, redo and a sidebar drop.
+//! for every screen after completion, undo, redo, a sidebar drop, a capture
+//! and a wake tick.
 
 use super::*;
 use tally_core::test_support::{FixedClock, date, ts};
@@ -268,6 +269,52 @@ fn a_sidebar_drop_from_any_screen_is_current_everywhere_when_shown() {
             );
         }
     }
+}
+
+#[test]
+fn a_capture_from_any_screen_is_current_everywhere_when_shown() {
+    for visible in NAMED_SCREENS {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = every_screen_app(&dir);
+        show(&mut app, visible);
+        app.capture("ask Priya /to:Priya", None).unwrap();
+        assert_eq!(
+            painted(&app, visible),
+            rebuilt(&mut app, visible),
+            "{visible:?}, where the capture happened, is current at once"
+        );
+        assert_eq!(
+            painted(&app, AppMode::List),
+            rebuilt(&mut app, AppMode::List),
+            "the sidebar counts are current at once"
+        );
+        for mode in NAMED_SCREENS {
+            show(&mut app, mode);
+            assert_eq!(
+                painted(&app, mode),
+                rebuilt(&mut app, mode),
+                "{mode:?} is current when shown after a capture from {visible:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_capture_does_not_rebuild_hidden_screens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = every_screen_app(&dir);
+    let waiting = painted(&app, AppMode::Waiting);
+    let overview = painted(&app, AppMode::Overview);
+
+    app.capture("ask Priya /to:Priya", None).unwrap();
+
+    assert_eq!(painted(&app, AppMode::Waiting), waiting);
+    assert_eq!(painted(&app, AppMode::Overview), overview);
+    assert_ne!(
+        rebuilt(&mut app, AppMode::Waiting),
+        waiting,
+        "the capture did change Waiting"
+    );
 }
 
 #[test]

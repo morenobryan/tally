@@ -11,7 +11,10 @@
 //   capture               ⇧⌘N's action: open the capture panel locally
 //   choose:<sidebar id>   click a sidebar row through the shell adapter
 //   drop:<task id>:<target id>  drop a task on a sidebar row (inbox|project:<id>)
-//   management:<tab>      open the management overlay
+//   management:<tab>      open the management overlay (projects, folders, people)
+//   management:sections[:<project>]  add a section in Management: the
+//                          Sections tab's + for the first project, or the one
+//                          named by label or id (then cgtype:<name>;cgkey:return)
 //   projectmenu:<item>    the list's project-menu intent for the first project
 //                          (rename, archive, section, icon)
 //   close                 close the overlay
@@ -151,7 +154,23 @@ enum DevDriver {
             }
             if let task { app.shell.dropTask(task, on: target) }
         case "management":
-            app.shell.openManagement(ManagementTab(rawValue: argument) ?? .projects)
+            let pieces = argument.split(separator: ":", maxSplits: 1).map(String.init)
+            guard pieces.first == "sections" else {
+                app.shell.openManagement(ManagementTab(rawValue: argument) ?? .projects)
+                return
+            }
+            // management:sections[:<project label|id>]: the section input for
+            // a project, as the Sections tab's + opens it.
+            let projects = app.core.session.managementSnapshot().projects
+            let project = pieces.count > 1
+                ? projects.first { $0.id == pieces[1] || $0.name.lowercased() == pieces[1].lowercased() }
+                : projects.first
+            guard let project else {
+                AppLaunch.log("drive: no project \(pieces.count > 1 ? pieces[1] : "")")
+                return
+            }
+            // The panel builds on its next render: log it with a later `mgmt`.
+            app.core.openManagement(entry: .section(project: project.id))
         case "projectmenu":
             // The list's project-menu intent for the first project.
             guard let project = app.core.session.managementSnapshot().projects.first?.id else {
@@ -301,7 +320,7 @@ enum DevDriver {
             + "firstResponder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "none") "
             + "listFocus=\(String(describing: app.core.listModel?.focus)) "
             + "selected=\(app.core.listModel?.selected.map { String($0.suffix(6)) } ?? "-") "
-            + "counts=\(s.sidebar.filter { $0.count != nil }.prefix(4).map { "\($0.label)=\($0.count ?? 0)" }) "
+            + "counts=\(s.sidebar.prefix(4).map { "\($0.label)=\($0.count)" }) "
             + "undoBlocked=\(app.core.undoBlocked)")
     }
 

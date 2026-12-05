@@ -134,7 +134,10 @@ public final class ManagementModel: ObservableObject {
 extension ManagementKeyInput {
     /// Maps a SwiftUI key press; nil for keys the modal ignores (⌘/⌃ chords).
     init?(_ press: KeyPress) {
-        let mods = press.modifiers.subtracting([.numericPad, .function, .capsLock])
+        // Keep only the chord modifiers: arrows carry numericPad/function and
+        // caps lock must not matter. (Intersecting avoids naming the
+        // deprecated `.function` flag.)
+        let mods = press.modifiers.intersection([.shift, .control, .option, .command])
         if mods.contains(.command) || mods.contains(.control) { return nil }
         let bare = mods.subtracting(.shift).isEmpty
         switch press.key {
