@@ -22,6 +22,7 @@ public final class MockShellBackend: ShellBackend {
     }
 
     public private(set) var snapshot = ShellSnapshot()
+    private var showSnoozed = false
     /// Intents received, in order, for tests ("openManagement(people)", …).
     public private(set) var log: [String] = []
     /// When set, the next backup fails with this message.
@@ -143,6 +144,12 @@ public final class MockShellBackend: ShellBackend {
         refresh()
     }
 
+    public func toggleShowSnoozed() {
+        log.append("toggleShowSnoozed")
+        showSnoozed.toggle()
+        refresh()
+    }
+
     public func setAppearance(_ mode: ThemeMode) {
         log.append("setAppearance(\(mode.rawValue))")
         theme = mode
@@ -243,6 +250,7 @@ public final class MockShellBackend: ShellBackend {
             rows += unfiled.map(row)
         }
         snapshot = ShellSnapshot(sidebar: rows, viewFilter: filter, mode: mode, notice: notice,
-                                 canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme)
+                                 canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
+                                 showSnoozed: showSnoozed)
     }
 }

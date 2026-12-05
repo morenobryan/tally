@@ -149,6 +149,50 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
+    func testShowSnoozedListsSnoozedRowsLastDimmedAndLabelled() {
+        _ = backend.addTask("a", priority: 2)
+        let napping = backend.addTask("napping", priority: 1, snoozedUntilDay: 5)
+        _ = backend.addTask("b", priority: 3)
+        makeModel()
+        XCTAssertEqual(titles, ["a", "b"])
+        XCTAssertFalse(model.showSnoozed)
+        XCTAssertEqual(model.summary, "2 open tasks")
+
+        model.toggleShowSnoozed()
+        XCTAssertTrue(model.showSnoozed)
+        XCTAssertEqual(titles, ["a", "b", "napping"], "snoozed rows follow every awake row, whatever the priority")
+        XCTAssertEqual(model.rows.map(\.snoozedLabel), ["", "", "snoozed until Wed 09:00"])
+        XCTAssertEqual(model.snoozedCount, 1)
+        XCTAssertEqual(model.summary, "2 open tasks · 1 snoozed")
+        XCTAssertTrue(intents.contains(.dataChanged))
+
+        model.toggleShowSnoozed()
+        XCTAssertEqual(titles, ["a", "b"])
+        XCTAssertEqual(model.summary, "2 open tasks")
+        XCTAssertNil(model.selected.flatMap { $0 == napping ? $0 : nil })
+    }
+
+    func testSnoozeKeyWakesASnoozedRow() {
+        let napping = backend.addTask("napping", priority: 1, snoozedUntilDay: 5)
+        _ = backend.addTask("awake", priority: 2)
+        makeModel()
+        model.toggleShowSnoozed()
+        model.select(napping)
+        intents = []
+
+        press(.char("s"))
+
+        XCTAssertEqual(backend.log, ["wake \(napping)"])
+        XCTAssertEqual(model.rows.map(\.snoozedLabel), ["", ""])
+        XCTAssertEqual(model.snoozedCount, 0)
+        XCTAssertNil(model.notice)
+        XCTAssertTrue(intents.contains(.dataChanged), "the sidebar counts change")
+        // On an awake row `s` snoozes again, and the row drops to the bottom.
+        press(.char("s"))
+        XCTAssertEqual(model.rows.last?.id, napping)
+        XCTAssertEqual(model.snoozedCount, 1)
+    }
+
     func testSnoozeWordingAndSuccess() {
         let waiting = backend.addTask("waiting", state: .waiting, priority: 1)
         let started = backend.addTask("started", started: true, priority: 2)

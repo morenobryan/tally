@@ -73,6 +73,7 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             "cannot snooze a started task: complete or drop it first",
         )
         .to_owned(),
+        DomainError::NotSnoozed => t_in(language, "the task is not snoozed").to_owned(),
         DomainError::SnoozeWaiting => {
             t_in(language, "waiting tasks keep their chase date").to_owned()
         }
@@ -232,6 +233,7 @@ mod tests {
             },
             DomainError::SnoozeStarted,
             DomainError::SnoozeWaiting,
+            DomainError::NotSnoozed,
             DomainError::SnoozeNotInFuture {
                 until: Timestamp::from_second(1_000).unwrap(),
             },

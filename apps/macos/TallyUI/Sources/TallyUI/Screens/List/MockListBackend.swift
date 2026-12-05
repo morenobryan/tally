@@ -27,9 +27,12 @@ public final class MockListBackend: ListBackend {
         public var section: String?
         public var person: String?
         public var chaseOn: Int?
-        public var snoozed: Bool
+        /// Fixture day the snooze ends (09:00), nil when awake.
+        public var snoozedUntilDay: Int?
         /// Creation order, for the index's tie-break.
         public var order: Int
+
+        var snoozed: Bool { snoozedUntilDay != nil }
 
         /// The WIP meter's predicate: active and started.
         var isStarted: Bool { state == .active && started }
@@ -72,6 +75,7 @@ public final class MockListBackend: ListBackend {
     private var rowIndex: [String: Int] = [:]
     private var headings: [TaskList.HeadingRow] = []
     private var viewFilter: TaskList.ViewFilter = .all
+    private var showSnoozed = false
     private var picker: (query: String, selected: Int)?
     private var completing: [String] = []
     private var error: String?
@@ -109,14 +113,15 @@ public final class MockListBackend: ListBackend {
         priority: Int = 4,
         project: String? = nil,
         section: String? = nil,
-        dueOn: Int? = nil
+        dueOn: Int? = nil,
+        snoozedUntilDay: Int? = nil
     ) -> String {
         nextOrder += 1
         let id = String(format: "01MOCK%020d", nextOrder)
         tasks[id] = MockTask(
             id: id, title: title, state: state, started: started, priority: priority,
             dueOn: dueOn, deadlineOn: nil, project: project, section: section,
-            person: nil, chaseOn: nil, snoozed: false, order: nextOrder
+            person: nil, chaseOn: nil, snoozedUntilDay: snoozedUntilDay, order: nextOrder
         )
         return id
     }
@@ -152,7 +157,9 @@ public final class MockListBackend: ListBackend {
             completing: completing,
             error: error,
             projectHeader: header,
-            todayLabel: "Thursday, 4 December"
+            todayLabel: "Thursday, 4 December",
+            showSnoozed: showSnoozed,
+            snoozedCount: showSnoozed ? UInt32(rows.filter { !$0.snoozedLabel.isEmpty }.count) : 0
         )
     }
 
@@ -185,7 +192,16 @@ public final class MockListBackend: ListBackend {
             query = ""
             refresh()
             return .clearSearch
-        case .snooze: return selected.map { .snooze($0) }
+        case .snooze:
+            guard let selected else { return nil }
+            // `s` on a snoozed row wakes it; on an awake row it snoozes.
+            if tasks[selected]?.snoozed == true {
+                tasks[selected]?.snoozedUntilDay = nil
+                log.append("wake \(selected)")
+                refresh()
+                return nil
+            }
+            return .snooze(selected)
         case .delegate:
             openDelegatePicker()
             return nil
@@ -194,6 +210,12 @@ public final class MockListBackend: ListBackend {
             _ = actOnTask(selected, .setPriority(level))
             return nil
         }
+    }
+
+    public func setShowSnoozed(_ on: Bool) {
+        guard showSnoozed != on else { return }
+        showSnoozed = on
+        refresh()
     }
 
     public func setQuery(_ query: String) {
@@ -249,7 +271,7 @@ public final class MockListBackend: ListBackend {
         if task.started {
             return LF("could not snooze the task: {}", L("cannot snooze a started task: complete or drop it first"))
         }
-        tasks[id]?.snoozed = true
+        tasks[id]?.snoozedUntilDay = today + 1
         log.append("snooze \(id)")
         refresh()
         return nil
@@ -504,7 +526,9 @@ public final class MockListBackend: ListBackend {
         let previousIndex = previous.flatMap { rowIndex[$0] }
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
         var visible = tasks.values.filter { task in
-            guard !task.snoozed else { return false }
+            // Inbox and Waiting never list snoozed work.
+            let listsSnoozed = showSnoozed && ![.inbox, .waiting].contains(viewFilter)
+            guard !task.snoozed || listsSnoozed else { return false }
             switch viewFilter {
             case .inbox: guard task.state == .inbox else { return false }
             case .waiting: guard task.state == .waiting else { return false }
@@ -527,8 +551,12 @@ public final class MockListBackend: ListBackend {
         }
         if viewFilter == .all || viewFilter == .today {
             // Started work first, keeping the index order inside each group.
+            // Snoozed rows are the outermost key: they follow every awake row.
             visible = visible.enumerated()
-                .sorted { ($0.element.isStarted ? 0 : 1, $0.offset) < ($1.element.isStarted ? 0 : 1, $1.offset) }
+                .sorted {
+                    ($0.element.snoozed ? 1 : 0, $0.element.isStarted ? 0 : 1, $0.offset)
+                        < ($1.element.snoozed ? 1 : 0, $1.element.isStarted ? 0 : 1, $1.offset)
+                }
                 .map(\.element)
         }
         if viewFilter == .waiting {
@@ -544,9 +572,9 @@ public final class MockListBackend: ListBackend {
             projectSections = project.sections
             let positions = Dictionary(uniqueKeysWithValues: project.sections.enumerated().map { ($1.id, $0) })
             let keyed = visible.enumerated().map { (offset, task) in
-                (task, task.section.flatMap { positions[$0] } ?? .max, task.isStarted ? 0 : 1, offset)
+                (task, task.snoozed ? 1 : 0, task.section.flatMap { positions[$0] } ?? .max, task.isStarted ? 0 : 1, offset)
             }
-            visible = keyed.sorted { ($0.1, $0.2, $0.3) < ($1.1, $1.2, $1.3) }.map(\.0)
+            visible = keyed.sorted { ($0.1, $0.2, $0.3, $0.4) < ($1.1, $1.2, $1.3, $1.4) }.map(\.0)
         }
         rows = visible.map(row(for:))
         rowIDs = rows.map(\.id)
@@ -576,9 +604,10 @@ public final class MockListBackend: ListBackend {
 
     private func row(for task: MockTask) -> TaskList.Row {
         let dueLabel = task.dueOn.map { LF("due {}", Self.relativeDate($0)) } ?? ""
+        let snoozedLabel = task.snoozedUntilDay.map { LF("snoozed until {} {}", Self.relativeDate($0), "09:00") } ?? ""
         let dueTone: TaskList.Row.DueTone = task.dueOn.map { $0 < today ? .overdue : ($0 == today ? .today : .none) } ?? .none
         if let cached = rowCache[task.id], cached.title == task.title, cached.started == task.isStarted,
-           cached.dueLabel == dueLabel, cached.dueTone == dueTone { return cached }
+           cached.dueLabel == dueLabel, cached.dueTone == dueTone, cached.snoozedLabel == snoozedLabel { return cached }
         let spans: [InlineSpanModel]
         if let cached = spanCache[task.title] {
             spans = cached
@@ -587,7 +616,8 @@ public final class MockListBackend: ListBackend {
             spanCache[task.title] = spans
         }
         let row = TaskList.Row(id: task.id, title: task.title, titleSpans: spans, meta: meta(for: task), priority: "P\(task.priority)",
-                              started: task.isStarted, dueLabel: dueLabel, dueTone: dueTone)
+                              started: task.isStarted, dueLabel: dueLabel, dueTone: dueTone,
+                              snoozedLabel: snoozedLabel)
         rowCache[task.id] = row
         return row
     }

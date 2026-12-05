@@ -64,7 +64,8 @@ final class ListAdapter {
             priority: "P\(row.priority)",
             started: row.started,
             dueLabel: row.dueLabel,
-            dueTone: TaskList.Row.DueTone(row.dueTone)
+            dueTone: TaskList.Row.DueTone(row.dueTone),
+            snoozedLabel: row.snoozedLabel
         )
     }
 }

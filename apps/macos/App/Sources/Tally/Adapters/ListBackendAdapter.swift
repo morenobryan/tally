@@ -62,12 +62,18 @@ final class ListBackendAdapter: ListBackend {
             projectHeader: snap.projectHeader.map {
                 TaskList.ProjectHeader(id: $0.id, name: $0.name, color: $0.color, icon: $0.icon, folder: $0.folder)
             },
-            todayLabel: snap.todayLabel
+            todayLabel: snap.todayLabel,
+            showSnoozed: snap.showSnoozed,
+            snoozedCount: snap.snoozedCount
         )
     }
 
     func handleKeyInMode(_ key: TaskList.ViewKey, searchFocused: Bool) -> TaskList.ViewAction? {
         timed("handleKeyInMode") { session.listHandleKey(key: ListKey(key), searchFocused: searchFocused).map(TaskList.ViewAction.init) }
+    }
+
+    func setShowSnoozed(_ on: Bool) {
+        timed("setShowSnoozed") { session.listSetShowSnoozed(on: on) }
     }
 
     func setQuery(_ query: String) {

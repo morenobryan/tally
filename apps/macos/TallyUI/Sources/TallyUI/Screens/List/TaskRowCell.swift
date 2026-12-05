@@ -48,6 +48,13 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let checkMark = TaskRowCell.label()
 
     static let titleSize: CGFloat = 13
+    /// A snoozed row's ring and marks draw at this opacity, and the ring is
+    /// dashed, so the row never reads as active work. The text keeps its
+    /// contrast: title and label are `muted` (5.07:1 light, 6.58:1 dark on the
+    /// background), and on the selected pill `selectedText` at
+    /// `snoozedSelectedAlpha` (5.67:1 light, 8.46:1 dark).
+    static let snoozedMarkOpacity: Float = 0.45
+    static let snoozedSelectedAlpha: CGFloat = 0.8
     private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
 
     // Geometry from `row_element`, in points.
@@ -179,7 +186,13 @@ final class TaskRowCell: NSView, NSDraggingSource {
         guard let model else { return }
         let selected = model.selected
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let titleColor = NSColor(selected ? PaperInk.selectedText : PaperInk.text)
+            let snoozed = !model.row.snoozedLabel.isEmpty
+            let titleColor: NSColor = switch (snoozed, selected) {
+            case (true, true): NSColor(PaperInk.selectedText).withAlphaComponent(Self.snoozedSelectedAlpha)
+            case (true, false): NSColor(PaperInk.muted)
+            case (false, true): NSColor(PaperInk.selectedText)
+            case (false, false): NSColor(PaperInk.text)
+            }
             titleField.attributedStringValue = InlineMarkdown.nsAttributedString(
                 model.row.titleSpans,
                 size: Self.titleSize,
@@ -188,13 +201,29 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
             )
         }
-        metaField.stringValue = model.row.displayMeta
+        metaField.stringValue = metaText(model.row)
         applyDueText()
+    }
+
+    /// The meta position: a snoozed row leads with "snoozed until Mon 09:00".
+    private func metaText(_ row: TaskList.Row) -> String {
+        guard !row.snoozedLabel.isEmpty else { return row.displayMeta }
+        return [row.snoozedLabel, row.displayMeta].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Secondary text on this row: `muted`, or `selectedText` on the pill.
+    private func secondaryColor(_ model: Model) -> NSColor {
+        if model.selected {
+            let alpha = model.row.snoozedLabel.isEmpty ? 0.7 : Self.snoozedSelectedAlpha
+            return NSColor(PaperInk.selectedText).withAlphaComponent(alpha)
+        }
+        return NSColor(PaperInk.muted)
     }
 
     /// The due label in its tone colour, then the " · " separator in the meta
     /// colour when meta follows. Selected rows keep the danger colour for
-    /// overdue and use the selected meta treatment otherwise.
+    /// overdue and use the selected meta treatment otherwise; a snoozed
+    /// overdue row dims like the rest of its meta.
     private func applyDueText() {
         guard let model else { return }
         let row = model.row
@@ -208,9 +237,11 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 let value = NSColor(color)
                 return value.usingColorSpace(.sRGB) ?? value
             }
-            let muted = selected ? ns(PaperInk.selectedText).withAlphaComponent(0.7) : ns(PaperInk.muted)
+            let secondary = secondaryColor(model)
+            let muted = secondary.usingColorSpace(.sRGB) ?? secondary
             let tone: NSColor = switch row.dueTone {
-            case .overdue: ns(PaperInk.danger)
+            // A snoozed row is not active work: its due label dims with the rest.
+            case .overdue: row.snoozedLabel.isEmpty ? ns(PaperInk.danger) : muted
             case .today: selected ? ns(PaperInk.selectedText) : ns(PaperInk.text)
             case .none: muted
             }
@@ -218,7 +249,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 string: row.dueLabel,
                 attributes: [.font: Self.metaFont, .foregroundColor: tone]
             )
-            if !row.displayMeta.isEmpty {
+            if !metaText(row).isEmpty {
                 text.append(NSAttributedString(
                     string: " · ",
                     attributes: [.font: Self.metaFont, .foregroundColor: muted]
@@ -250,6 +281,10 @@ final class TaskRowCell: NSView, NSDraggingSource {
             circle.fillColor = highlighted ? accent : nil
             circle.strokeColor = highlighted ? accent : started && level == 4 ? accent : ring
             circle.lineWidth = started && !highlighted ? 1.5 : 1
+            // A snoozed row: dim, dashed ring (hover and completing restore it).
+            let snoozed = !model.row.snoozedLabel.isEmpty && !highlighted
+            circle.opacity = snoozed ? Self.snoozedMarkOpacity : 1
+            circle.lineDashPattern = snoozed ? [2.5, 2.5] : nil
             startedHalf.fillColor = level < 4 ? ring : accent
             startedHalf.isHidden = !started || highlighted
             strike.backgroundColor = cg(PaperInk.text)
@@ -257,7 +292,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         CATransaction.commit()
         checkMark.isHidden = !completing
         checkMark.textColor = NSColor(PaperInk.surface)
-        metaField.textColor = selected ? NSColor(PaperInk.selectedText).withAlphaComponent(0.7) : NSColor(PaperInk.muted)
+        metaField.textColor = secondaryColor(model)
         applyDueText()
     }
 
@@ -398,6 +433,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private func accessibilityDescription(_ row: TaskList.Row) -> String {
         var parts = [InlineMarkdown.plainText(row.titleSpans), row.priority]
         if row.started { parts.append(L("started")) }
+        if !row.snoozedLabel.isEmpty { parts.append(row.snoozedLabel) }
         if !row.dueLabel.isEmpty { parts.append(row.dueLabel) }
         if !row.displayMeta.isEmpty { parts.append(row.displayMeta) }
         return parts.joined(separator: ", ")

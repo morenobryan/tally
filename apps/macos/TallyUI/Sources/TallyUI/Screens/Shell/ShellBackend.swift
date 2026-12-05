@@ -144,9 +144,12 @@ public struct ShellSnapshot: Hashable, Sendable {
     public var canRedo: Bool
     /// The appearance preference (`TallyApp::theme_mode`).
     public var themeMode: ThemeMode
+    /// View ▸ Show Snoozed is on (`TaskListViewModel::show_snoozed`).
+    public var showSnoozed: Bool
 
     public init(sidebar: [SidebarItem] = [], viewFilter: ViewFilter = .today, mode: AppMode = .list,
-                notice: String? = nil, canUndo: Bool = false, canRedo: Bool = false, themeMode: ThemeMode = .system) {
+                notice: String? = nil, canUndo: Bool = false, canRedo: Bool = false, themeMode: ThemeMode = .system,
+                showSnoozed: Bool = false) {
         self.sidebar = sidebar
         self.viewFilter = viewFilter
         self.mode = mode
@@ -154,6 +157,7 @@ public struct ShellSnapshot: Hashable, Sendable {
         self.canUndo = canUndo
         self.canRedo = canRedo
         self.themeMode = themeMode
+        self.showSnoozed = showSnoozed
     }
 }
 
@@ -200,6 +204,8 @@ public protocol ShellBackend: AnyObject {
     func backUp(isRepeat: Bool)
     /// Appearance menu (`set_theme_mode`): applies and remembers the choice.
     func setAppearance(_ mode: ThemeMode)
+    /// View ▸ Show Snoozed (⇧⌘S): flips the list's toggle (`list_set_show_snoozed`).
+    func toggleShowSnoozed()
     /// "+ Project" / "+ Folder" / "People": opens the management panel.
     func openManagement(_ tab: ManagementTab)
     /// A dragged task was dropped on a sidebar target (`drop_task`).

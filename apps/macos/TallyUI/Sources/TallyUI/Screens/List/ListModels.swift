@@ -25,6 +25,9 @@ public enum TaskList {
         public var dueLabel: String
         /// `due_tone`: how the due label is coloured.
         public var dueTone: DueTone
+        /// `snoozed_label`: "snoozed until Mon 09:00" for a task snoozed into
+        /// the future; empty when awake. A non-empty label dims the row.
+        public var snoozedLabel: String
 
         /// `DueTone`: how urgent a row's due date is.
         public enum DueTone: Hashable, Sendable {
@@ -38,7 +41,8 @@ public enum TaskList {
 
         public init(
             id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String,
-            started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none
+            started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none,
+            snoozedLabel: String = ""
         ) {
             self.id = id
             self.title = title
@@ -48,6 +52,7 @@ public enum TaskList {
             self.started = started
             self.dueLabel = dueLabel
             self.dueTone = dueTone
+            self.snoozedLabel = snoozedLabel
         }
 
         /// 1 (most urgent) through 4, for `PaperInk.priority`.
@@ -254,6 +259,10 @@ public enum TaskList {
         public var projectHeader: ProjectHeader?
         /// `long_date(today)`, e.g. "Thursday, 4 December".
         public var todayLabel: String
+        /// View ▸ Show Snoozed is on.
+        public var showSnoozed: Bool
+        /// Snoozed rows in the list; counted only while `showSnoozed`.
+        public var snoozedCount: UInt32
 
         public init(
             query: String = "",
@@ -268,7 +277,9 @@ public enum TaskList {
             completing: [String] = [],
             error: String? = nil,
             projectHeader: ProjectHeader? = nil,
-            todayLabel: String = ""
+            todayLabel: String = "",
+            showSnoozed: Bool = false,
+            snoozedCount: UInt32 = 0
         ) {
             self.query = query
             self.selected = selected
@@ -283,6 +294,8 @@ public enum TaskList {
             self.error = error
             self.projectHeader = projectHeader
             self.todayLabel = todayLabel
+            self.showSnoozed = showSnoozed
+            self.snoozedCount = snoozedCount
         }
     }
 

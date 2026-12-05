@@ -77,6 +77,8 @@ pub enum Command {
     },
     /// Hide the task until tomorrow at 09:00 in the local calendar.
     SnoozeTomorrow(TaskId),
+    /// Clear a task's snooze so it is visible again at once.
+    Wake(TaskId),
     /// Accept an inbox task into the active list, without starting it.
     Accept(TaskId),
     /// Explicitly start a task, recording the instant work began.
@@ -298,6 +300,7 @@ impl fmt::Debug for Command {
                 .field("until", until)
                 .finish(),
             Self::SnoozeTomorrow(id) => f.debug_tuple("SnoozeTomorrow").field(id).finish(),
+            Self::Wake(id) => f.debug_tuple("Wake").field(id).finish(),
             Self::Accept(id) => f.debug_tuple("Accept").field(id).finish(),
             Self::Start(id) => f.debug_tuple("Start").field(id).finish(),
             Self::AssignProject { id, project } => f
@@ -428,6 +431,7 @@ impl Command {
             Self::Complete(_) => "complete task",
             Self::Drop(_) => "drop task",
             Self::Snooze { .. } | Self::SnoozeTomorrow(_) => "snooze task",
+            Self::Wake(_) => "wake task",
             Self::Accept(_) => "accept task",
             Self::Start(_) => "start task",
             Self::AssignProject { .. } => "assign project",
@@ -477,6 +481,8 @@ pub enum Change {
     Dropped(TaskId),
     /// A task was hidden until a later instant.
     Snoozed(TaskId),
+    /// A snoozed task was made visible again.
+    Woken(TaskId),
     /// A task left the inbox for the active list.
     Accepted(TaskId),
     /// A task was explicitly started.
@@ -895,6 +901,11 @@ impl<S: TaskSink> Controller<S> {
                     .timestamp();
                 self.snooze(id, now, until)
             }
+            Command::Wake(id) => {
+                self.transition(id, now, EventKind::Woken, Change::Woken(id), |task, now| {
+                    task.wake(now)
+                })
+            }
             Command::Accept(id) => self.accept(id, now),
             Command::Start(id) => self.start(id, now),
             Command::AssignProject { id, project } => self.assign_project(id, project, now),
@@ -1217,6 +1228,13 @@ impl<S: TaskSink> Controller<S> {
             .to_zoned_datetime(zone)
             .ok()
             .map(|zoned| zoned.timestamp())
+    }
+
+    /// Returns `at` as a civil date and time in the clock's local zone.
+    #[must_use]
+    pub fn local_datetime(&self, at: Timestamp) -> jiff::civil::DateTime {
+        let (_, zone) = self.clock.local_calendar(at);
+        at.to_zoned_datetime(zone).datetime()
     }
 
     /// Returns whether an entry can be undone.
@@ -2417,6 +2435,8 @@ impl<S: TaskSink> Controller<S> {
                 task.state = State::Active;
                 task.started_at.get_or_insert(now);
                 task.activated_at.get_or_insert(now);
+                // Starting is working on it now: a pending snooze no longer applies.
+                task.snooze_until = None;
                 task.updated_at = now;
                 Ok(())
             },
@@ -4264,6 +4284,69 @@ mod tests {
         let events = c.sink().events();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].kind, EventKind::Snoozed);
+    }
+
+    #[test]
+    fn wake_clears_the_snooze_and_undo_restores_it() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::Accept(id)).unwrap();
+        c.dispatch(Command::SnoozeTomorrow(id)).unwrap();
+        let until = c.get(id).unwrap().snooze_until;
+        assert!(until.is_some());
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), 0);
+
+        assert_eq!(c.dispatch(Command::Wake(id)).unwrap(), Change::Woken(id));
+        assert_eq!(c.get(id).unwrap().snooze_until, None);
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), 1);
+        assert_eq!(c.sink().events().last().unwrap().kind, EventKind::Woken);
+
+        c.undo().unwrap();
+        assert_eq!(c.get(id).unwrap().snooze_until, until);
+        assert_eq!(c.tasks(&q_at(clock.now)).len(), 0);
+    }
+
+    #[test]
+    fn start_clears_a_pending_snooze_and_one_undo_restores_both() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::Accept(id)).unwrap();
+        c.dispatch(Command::SnoozeTomorrow(id)).unwrap();
+        let until = c.get(id).unwrap().snooze_until;
+        assert!(until.is_some());
+
+        c.dispatch(Command::Start(id)).unwrap();
+        let started = c.get(id).unwrap();
+        assert!(started.started_at.is_some());
+        assert_eq!(started.snooze_until, None);
+
+        c.undo().unwrap();
+        let undone = c.get(id).unwrap();
+        assert_eq!(undone.started_at, None);
+        assert_eq!(undone.snooze_until, until);
+    }
+
+    #[test]
+    fn wake_on_a_task_that_is_not_snoozed_is_an_error() {
+        let clock = FixedClock::at(date(2026, 11, 25));
+        let mut c = controller_with(vec![], clock);
+        let Change::Captured(id) = c.dispatch(Command::Capture("x".into())).unwrap() else {
+            unreachable!()
+        };
+        let events = c.sink().events().len();
+        assert_eq!(c.dispatch(Command::Wake(id)), Err(DomainError::NotSnoozed));
+        assert_eq!(c.sink().events().len(), events);
+        let ghost = TaskId::new();
+        assert_eq!(
+            c.dispatch(Command::Wake(ghost)),
+            Err(DomainError::NotFound(ghost))
+        );
     }
 
     #[test]

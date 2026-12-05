@@ -8,6 +8,9 @@
 //   TALLY_LIST_FILTER=project      start in a project view (headings, header);
 //                                  also inbox | today | waiting | empty
 //   TALLY_LIST_IMPL=swiftui        draw rows with a SwiftUI List instead
+//   TALLY_GALLERY_LIST_SNOOZED=1   a short list with View ▸ Show Snoozed on and
+//                                  snoozed rows at the bottom (=select also
+//                                  selects the first snoozed row)
 //   TALLY_REDUCE_MOTION=1          behave as if Reduce Motion were on
 //   TALLY_LIST_KEYS=steps          run steps, log state after each, then quit:
 //       <n>x<key>   key: down up j k return esc space n cmdk s x d tab question backspace
@@ -39,6 +42,7 @@ enum ListGalleryOptions {
     static let rowCount = Int(env["TALLY_LIST_ROWS"] ?? "") ?? 60
     static let filter = env["TALLY_LIST_FILTER"] ?? "all"
     static let steps = env["TALLY_LIST_KEYS"]
+    static let snoozed = env["TALLY_GALLERY_LIST_SNOOZED"]
     static let keepOpen = env["TALLY_LIST_KEEP_OPEN"] == "1"
 }
 

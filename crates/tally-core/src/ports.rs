@@ -46,6 +46,8 @@ pub enum EventKind {
     Dropped,
     /// A task was snoozed.
     Snoozed,
+    /// A snoozed task was woken early.
+    Woken,
     /// A task was accepted out of the inbox.
     Triaged,
     /// A task was explicitly started.

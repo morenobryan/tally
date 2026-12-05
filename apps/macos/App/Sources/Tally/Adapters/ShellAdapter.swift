@@ -31,7 +31,8 @@ final class ShellAdapter: ShellBackend {
             notice: shell.notice,
             canUndo: shell.canUndo && !blocked,
             canRedo: shell.canRedo && !blocked,
-            themeMode: ThemeMode.parse(shell.themeMode)
+            themeMode: ThemeMode.parse(shell.themeMode),
+            showSnoozed: core.listModel?.showSnoozed ?? false
         )
     }
 
@@ -46,6 +47,7 @@ final class ShellAdapter: ShellBackend {
     func redo(isRepeat: Bool) { core.redo(isRepeat: isRepeat) }
     func backUp(isRepeat: Bool) { core.backUpVault(isRepeat: isRepeat) }
     func setAppearance(_ mode: ThemeMode) { core.setAppearance(mode) }
+    func toggleShowSnoozed() { core.listModel?.toggleShowSnoozed() }
     func openManagement(_ tab: ManagementTab) { core.openManagement(tab) }
     func dropTask(_ taskID: String, on target: DropTarget) { core.dropTask(taskID, on: target) }
     func capture() { captureController?.requestLocal() }

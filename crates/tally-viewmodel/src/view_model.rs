@@ -45,6 +45,9 @@ pub struct TaskListRow {
     pub due_label: String,
     /// How the due label is toned.
     pub due_tone: DueTone,
+    /// "snoozed until Mon 09:00" for a task snoozed into the future; empty
+    /// when the task is awake.
+    pub snoozed_label: String,
 }
 
 /// How urgent a row's due date is, for colouring its label.
@@ -73,6 +76,7 @@ impl TaskListRow {
         section: Option<&str>,
         person: Option<&str>,
         today: LocalDate,
+        snoozed_label: String,
     ) -> Self {
         Self {
             id: task.id,
@@ -89,6 +93,7 @@ impl TaskListRow {
                 Some(due) if due == today => DueTone::Today,
                 _ => DueTone::None,
             },
+            snoozed_label,
         }
     }
 }
@@ -291,6 +296,10 @@ pub struct TaskListViewModel {
     pub headings: Vec<HeadingRow>,
     /// Which tasks the list currently shows.
     pub view_filter: ViewFilter,
+    /// Whether tasks snoozed into the future are listed (per session).
+    show_snoozed: bool,
+    /// Snoozed rows in the current list; counted only while they are shown.
+    pub snoozed_count: u32,
     /// Tasks waiting in the triage queue.
     pub inbox_count: u32,
     /// Started tasks and the configured cap, for the WIP meter.
@@ -332,6 +341,8 @@ impl TaskListViewModel {
             display_rows: Rc::new(Vec::new()),
             headings: Vec::new(),
             view_filter: ViewFilter::Today,
+            show_snoozed: false,
+            snoozed_count: 0,
             inbox_count: 0,
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
@@ -359,6 +370,17 @@ impl TaskListViewModel {
         Self::showing(ViewFilter::All)
     }
 
+    /// Whether snoozed tasks are listed after the awake ones.
+    #[must_use]
+    pub const fn show_snoozed(&self) -> bool {
+        self.show_snoozed
+    }
+
+    /// Turns the snoozed rows on or off. Call [`refresh`](Self::refresh) after.
+    pub const fn set_show_snoozed(&mut self, on: bool) {
+        self.show_snoozed = on;
+    }
+
     /// Rebuilds `rows` from the controller and keeps the selection sensible.
     ///
     /// The previously selected task stays selected when it is still visible.
@@ -379,50 +401,31 @@ impl TaskListViewModel {
             ViewFilter::Project(id) => query.project = Some(id),
             ViewFilter::All | ViewFilter::Today => {}
         }
-        let (mut tasks, next_wake) = controller.tasks_with_next_wake(&query);
+        // Inbox and Waiting never list snoozed work: waiting tasks cannot be
+        // snoozed (R18), and the inbox is the triage queue.
+        let show_snoozed = self.show_snoozed
+            && matches!(
+                self.view_filter,
+                ViewFilter::All | ViewFilter::Today | ViewFilter::Project(_)
+            );
+        query.include_snoozed = show_snoozed;
+        let (mut tasks, mut next_wake) = controller.tasks_with_next_wake(&query);
+        if show_snoozed {
+            // The query reports no wake while it includes snoozed rows, so the
+            // soonest expiry is read from the rows themselves: an expired
+            // snooze must turn into a plain row on the next rebuild.
+            next_wake = tasks
+                .iter()
+                .filter_map(|task| task.snooze_until.filter(|&until| until > now))
+                .min();
+        }
         let today = controller.today();
         if self.view_filter == ViewFilter::Today {
             // The index has no due-date filter; Today is due today or earlier
             // or already started, and other undated work never belongs there.
             tasks.retain(|task| in_today(task, today));
         }
-        if matches!(self.view_filter, ViewFilter::All | ViewFilter::Today) {
-            // Started work first, then overdue work; the sort is stable, so the
-            // index order holds inside each group.
-            tasks.sort_by_key(|task| (!is_started(task), !is_overdue(task, today)));
-        }
-        if self.view_filter == ViewFilter::Waiting {
-            // A chase that is due comes first, then the oldest chase, then the
-            // title. The cache is rebuilt with the rows, never per frame.
-            tasks.sort_by_cached_key(|task| {
-                (
-                    !task.is_chase_due(today),
-                    task.chase_on.unwrap_or(LocalDate::MAX),
-                    task.title.to_lowercase(),
-                    task.id,
-                )
-            });
-        }
-        if let ViewFilter::Project(id) = self.view_filter {
-            // Group by the project's section order, keeping the index order
-            // inside each section. Unsectioned work comes last. The sort is
-            // stable, so no second ordering key is needed.
-            let positions: HashMap<SectionId, u32> = controller
-                .sections()
-                .into_iter()
-                .filter(|section| section.project_id == id)
-                .map(|section| (section.id, section.position))
-                .collect();
-            tasks.sort_by_key(|task| {
-                (
-                    task.section_id
-                        .and_then(|section| positions.get(&section).copied())
-                        .unwrap_or(u32::MAX),
-                    !is_started(task),
-                    !is_overdue(task, today),
-                )
-            });
-        }
+        self.order_tasks(controller, &mut tasks, now, today);
         // Resolve display names once per rebuild, never per frame.
         let project_names: HashMap<ProjectId, String> = controller
             .projects()
@@ -459,9 +462,16 @@ impl TaskListViewModel {
                             .and_then(|person| person_names.get(&person))
                             .map(String::as_str),
                         today,
+                        snoozed_label(controller, task, now, today),
                     )
                 })
                 .collect(),
+        );
+        self.snoozed_count = count(
+            self.display_rows
+                .iter()
+                .filter(|row| !row.snoozed_label.is_empty())
+                .count(),
         );
         self.headings = self.section_headings(controller);
         self.selected = self.selection_after_refresh(previous, previous_index);
@@ -471,6 +481,65 @@ impl TaskListViewModel {
         }
         self.error = None;
         self.refresh_summaries(controller, now);
+    }
+
+    /// Orders the rows for the current filter. Snoozed rows are the outermost
+    /// key, so they follow every awake row; the sorts are stable, so the index
+    /// order holds inside each group.
+    fn order_tasks<S: TaskSink>(
+        &self,
+        controller: &Controller<S>,
+        tasks: &mut Vec<&Task>,
+        now: Timestamp,
+        today: LocalDate,
+    ) {
+        if matches!(self.view_filter, ViewFilter::All | ViewFilter::Today) {
+            // Started work first, then overdue work; the sort is stable, so the
+            // index order holds inside each group.
+            // Snoozed rows are the outermost key: they follow every awake row.
+            tasks.sort_by_key(|task| {
+                (
+                    is_snoozed(task, now),
+                    !is_started(task),
+                    !is_overdue(task, today),
+                )
+            });
+        }
+        if self.view_filter == ViewFilter::Waiting {
+            // A chase that is due comes first, then the oldest chase, then the
+            // title. The cache is rebuilt with the rows, never per frame.
+            tasks.sort_by_cached_key(|task| {
+                (
+                    !task.is_chase_due(today),
+                    task.chase_on.unwrap_or(LocalDate::MAX),
+                    task.title.to_lowercase(),
+                    task.id,
+                )
+            });
+        }
+        if let ViewFilter::Project(id) = self.view_filter {
+            // Group by the project's section order, keeping the index order
+            // inside each section. Unsectioned work comes last. The sort is
+            // stable, so no second ordering key is needed.
+            let positions: HashMap<SectionId, u32> = controller
+                .sections()
+                .into_iter()
+                .filter(|section| section.project_id == id)
+                .map(|section| (section.id, section.position))
+                .collect();
+            // Snoozed rows go last inside their own section, so a heading
+            // always lands on its section's first row.
+            tasks.sort_by_key(|task| {
+                (
+                    task.section_id
+                        .and_then(|section| positions.get(&section).copied())
+                        .unwrap_or(u32::MAX),
+                    is_snoozed(task, now),
+                    !is_started(task),
+                    !is_overdue(task, today),
+                )
+            });
+        }
     }
 
     /// Recomputes the counts the sidebar and WIP meter show.
@@ -729,7 +798,7 @@ impl TaskListViewModel {
                 self.query.clear();
                 Some(ViewAction::ClearSearch)
             }
-            ViewKey::Snooze => self.selected.map(ViewAction::Snooze),
+            ViewKey::Snooze => self.snooze_or_wake_selected(controller),
             ViewKey::Delegate => {
                 self.open_delegate_picker(controller);
                 None
@@ -1142,6 +1211,12 @@ impl TaskListViewModel {
         controller: &mut Controller<S>,
     ) {
         let Some(id) = self.selected else { return };
+        if controller
+            .get(id)
+            .is_some_and(|task| task.priority == priority)
+        {
+            return;
+        }
         match controller.dispatch(Command::SetPriority { id, priority }) {
             Ok(_) => self.refresh(controller, controller.now()),
             Err(error) => {
@@ -1151,6 +1226,34 @@ impl TaskListViewModel {
                 ));
             }
         }
+    }
+
+    /// `s`: wakes a snoozed row, otherwise asks the caller to snooze it.
+    fn snooze_or_wake_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        let id = self.selected?;
+        let snoozed = self
+            .rows
+            .iter()
+            .position(|row| *row == id)
+            .and_then(|index| self.display_rows.get(index))
+            .is_some_and(|row| !row.snoozed_label.is_empty());
+        if !snoozed {
+            return Some(ViewAction::Snooze(id));
+        }
+        match controller.dispatch(Command::Wake(id)) {
+            // The row is now plain and moves up with the awake rows.
+            Ok(_) => self.refresh(controller, controller.now()),
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not wake the task: {}",
+                    &[&localized_error(&error)],
+                ));
+            }
+        }
+        None
     }
 
     fn start_selected<S: TaskSink>(
@@ -4759,6 +4862,27 @@ fn is_overdue(task: &Task, today: LocalDate) -> bool {
     task.due_on.is_some_and(|due| due < today)
 }
 
+/// Whether the task is snoozed into the future at `now`.
+fn is_snoozed(task: &Task, now: Timestamp) -> bool {
+    task.snooze_until.is_some_and(|until| until > now)
+}
+
+/// "snoozed until Mon 09:00" for a task snoozed at `now`, else empty.
+fn snoozed_label<S: TaskSink>(
+    controller: &Controller<S>,
+    task: &Task,
+    now: Timestamp,
+    today: LocalDate,
+) -> String {
+    let Some(until) = task.snooze_until.filter(|&until| until > now) else {
+        return String::new();
+    };
+    let at = controller.local_datetime(until);
+    let day = crate::i18n::relative_date(crate::i18n::lang(), at.date(), today);
+    let time = format!("{:02}:{:02}", at.hour(), at.minute());
+    tf("snoozed until {} {}", &[&day, &time])
+}
+
 /// Whether the Today filter and its sidebar count include the task: due today
 /// or earlier, or started.
 fn in_today(task: &Task, today: LocalDate) -> bool {
@@ -4912,6 +5036,51 @@ mod tests {
         vm.selected = None;
         vm.handle_key(ViewKey::Priority(Priority::P2), &mut controller);
         assert!(vm.error().is_none());
+    }
+
+    #[test]
+    fn pressing_the_current_priority_again_writes_nothing() {
+        let mut task = Task::new("only", ts(10)).unwrap();
+        task.priority = Priority::P4;
+        let mut controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, ts(100));
+        let id = vm.rows[0];
+        vm.selected = Some(id);
+
+        vm.handle_key(ViewKey::Priority(Priority::P1), &mut controller);
+        let events = controller.sink().events().len();
+        vm.handle_key(ViewKey::Priority(Priority::P1), &mut controller);
+
+        assert_eq!(controller.sink().events().len(), events, "no second event");
+        controller.undo().unwrap();
+        assert_eq!(controller.get(id).unwrap().priority, Priority::P4);
+        assert!(!controller.can_undo(), "one press, one undo step");
+    }
+
+    #[test]
+    fn space_on_a_snoozed_row_starts_it_as_a_plain_started_row() {
+        let mut controller = snoozed_controller();
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let napping: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(napping);
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Start(napping)));
+        assert_eq!(controller.get(napping).unwrap().snooze_until, None);
+        assert_eq!(vm.snoozed_count, 0);
+        assert!(vm.display_rows.iter().all(|r| r.snoozed_label.is_empty()));
+        let started: TaskId = THIRD.parse().unwrap();
+        let awake: TaskId = SECOND.parse().unwrap();
+        let position = |id| vm.rows.iter().position(|row| *row == id).unwrap();
+        assert!(
+            position(napping) < position(awake),
+            "sorted with started rows"
+        );
+        assert!(position(started) < position(awake));
     }
 
     #[test]
@@ -6069,7 +6238,9 @@ mod tests {
         later.deadline_on = Some(date(2026, 12, 20));
         let undated = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "undated");
 
-        let row = |task: &Task| TaskListRow::from_task(task, Some("Work"), None, None, day);
+        let row = |task: &Task| {
+            TaskListRow::from_task(task, Some("Work"), None, None, day, String::new())
+        };
         let overdue = row(&overdue);
         assert_eq!(overdue.due_label, "due yesterday");
         assert_eq!(overdue.due_tone, DueTone::Overdue);
@@ -6091,7 +6262,8 @@ mod tests {
     #[test]
     fn rows_cache_title_spans_at_refresh() {
         let task = fixture_task(FIRST, "**ship**");
-        let row = TaskListRow::from_task(&task, None, None, None, date(2026, 11, 25));
+        let row =
+            TaskListRow::from_task(&task, None, None, None, date(2026, 11, 25), String::new());
         assert_eq!(row.title, "**ship**");
         assert_eq!(row.title_spans, crate::markdown::parse_title("**ship**"));
         assert!(row.title_spans.iter().any(|span| span.style.bold));
@@ -6336,6 +6508,152 @@ mod tests {
         assert_eq!(action, Some(ViewAction::Snooze(selected)));
         assert_eq!(vm.selected, Some(selected));
         assert_eq!(vm.rows.len(), 2, "the view model does not dispatch snooze");
+    }
+
+    fn snoozed_fixture(id: &str, title: &str, until: Timestamp) -> Task {
+        let mut task = fixture_task(id, title);
+        task.state = State::Active;
+        task.snooze_until = Some(until);
+        task
+    }
+
+    fn monday_nine() -> Timestamp {
+        ts_within(date(2026, 11, 30), 9, 0)
+    }
+
+    fn snoozed_controller() -> Controller<MemSink> {
+        controller_with(
+            vec![
+                snoozed_fixture(FIRST, "napping", monday_nine()),
+                {
+                    let mut task = fixture_task(SECOND, "awake");
+                    task.state = State::Active;
+                    task
+                },
+                {
+                    let mut task = fixture_task(THIRD, "started");
+                    task.state = State::Active;
+                    task.started_at = Some(ts(20));
+                    task
+                },
+            ],
+            FixedClock::at(date(2026, 11, 25)),
+        )
+    }
+
+    #[test]
+    fn show_snoozed_lists_snoozed_rows_last_with_a_label() {
+        let controller = snoozed_controller();
+        let now = controller.now();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, now);
+        let awake_order = vm.rows.clone();
+        assert_eq!(awake_order.len(), 2);
+        assert_eq!(vm.snoozed_count, 0);
+
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, now);
+        let napping: TaskId = FIRST.parse().unwrap();
+        assert_eq!(vm.rows.len(), 3);
+        assert_eq!(vm.rows[..2], awake_order[..], "awake order is unchanged");
+        assert_eq!(vm.rows[2], napping);
+        assert_eq!(vm.display_rows[2].snoozed_label, "snoozed until Mon 09:00");
+        assert!(
+            vm.display_rows[..2]
+                .iter()
+                .all(|r| r.snoozed_label.is_empty())
+        );
+        assert_eq!(vm.snoozed_count, 1);
+
+        vm.set_show_snoozed(false);
+        vm.refresh(&controller, now);
+        assert_eq!(vm.rows, awake_order);
+        assert_eq!(vm.snoozed_count, 0);
+    }
+
+    #[test]
+    fn today_shows_a_snoozed_task_only_if_it_would_qualify_awake() {
+        let day = date(2026, 11, 25);
+        let mut due = snoozed_fixture(FIRST, "due today", monday_nine());
+        due.due_on = Some(day);
+        let undated = snoozed_fixture(SECOND, "undated", monday_nine());
+        let mut future = snoozed_fixture(THIRD, "due later", monday_nine());
+        future.due_on = Some(date(2026, 12, 20));
+        let controller = controller_with(vec![due, undated, future], FixedClock::at(day));
+        let mut vm = TaskListViewModel::showing(ViewFilter::Today);
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+
+        assert_eq!(vm.rows, [FIRST.parse::<TaskId>().unwrap()]);
+        assert_eq!(vm.snoozed_count, 1);
+    }
+
+    #[test]
+    fn snooze_key_wakes_a_snoozed_row() {
+        let mut controller = snoozed_controller();
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let napping: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(napping);
+
+        assert_eq!(vm.handle_key(ViewKey::Snooze, &mut controller), None);
+
+        assert_eq!(controller.get(napping).unwrap().snooze_until, None);
+        assert_eq!(vm.snoozed_count, 0);
+        assert!(vm.display_rows.iter().all(|r| r.snoozed_label.is_empty()));
+        assert_eq!(vm.selected, Some(napping));
+
+        // An awake started row still hands `s` to the caller, whose dispatch
+        // refuses it (R17).
+        let started: TaskId = THIRD.parse().unwrap();
+        vm.selected = Some(started);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(started))
+        );
+        assert_eq!(
+            controller.dispatch(Command::SnoozeTomorrow(started)),
+            Err(DomainError::SnoozeStarted)
+        );
+    }
+
+    #[test]
+    fn turning_show_snoozed_off_moves_the_selection_to_a_visible_row() {
+        let controller = snoozed_controller();
+        let now = controller.now();
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, now);
+        let napping: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(napping);
+
+        vm.set_show_snoozed(false);
+        vm.refresh(&controller, now);
+
+        let selected = vm.selected.expect("a row is selected");
+        assert_ne!(selected, napping);
+        assert!(vm.rows.contains(&selected));
+    }
+
+    #[test]
+    fn an_expired_snooze_becomes_a_plain_row_on_rebuild() {
+        let day = date(2026, 11, 25);
+        let until = ts_within(day, 12, 0);
+        let controller = controller_with(
+            vec![snoozed_fixture(FIRST, "napping", until)],
+            FixedClock::at(day),
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, ts_within(day, 11, 0));
+        assert_eq!(vm.snoozed_count, 1);
+        assert_eq!(vm.next_wake, Some(until), "the expiry schedules a rebuild");
+
+        vm.refresh(&controller, ts_within(day, 12, 30));
+        assert_eq!(vm.snoozed_count, 0);
+        assert_eq!(vm.rows.len(), 1);
+        assert_eq!(vm.display_rows[0].snoozed_label, "");
     }
 
     #[test]
@@ -10502,6 +10820,66 @@ mod heading_tests {
         );
         assert_eq!(vm.visual_index(0), 1);
         assert_eq!(vm.visual_index(2), 4);
+    }
+
+    fn snoozed_project_controller() -> (Controller<MemSink>, ProjectId, [TaskId; 4]) {
+        let project = Project::new("Website", ts(1)).unwrap();
+        let project_id = project.id;
+        let a = Section::new(project_id, "A", 0).unwrap();
+        let b = Section::new(project_id, "B", 1).unwrap();
+        let c = Section::new(project_id, "C", 2).unwrap();
+        let until = ts_within(date(2026, 11, 30), 9, 0);
+        let make = |title: &str, section: &Section, snoozed: bool| {
+            let mut task = Task::new(title, ts(10)).unwrap();
+            task.assign_section(Some(section.id), Some(project_id), ts(11))
+                .unwrap();
+            if snoozed {
+                task.snooze_until = Some(until);
+            }
+            task
+        };
+        let a_snoozed = make("a-snoozed", &a, true);
+        let a_awake = make("a-awake", &a, false);
+        let b_awake = make("b-awake", &b, false);
+        let c_snoozed = make("c-snoozed", &c, true);
+        let ids = [a_awake.id, a_snoozed.id, b_awake.id, c_snoozed.id];
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![a_snoozed, a_awake, b_awake, c_snoozed],
+                projects: vec![project],
+                sections: vec![c, b, a],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, project_id, ids)
+    }
+
+    #[test]
+    fn project_view_keeps_snoozed_rows_inside_their_own_section() {
+        let (controller, project, [a_awake, a_snoozed, b_awake, c_snoozed]) =
+            snoozed_project_controller();
+        let mut vm = TaskListViewModel::on_all();
+        vm.view_filter = ViewFilter::Project(project);
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+
+        assert_eq!(vm.rows, [a_awake, a_snoozed, b_awake, c_snoozed]);
+        assert_eq!(
+            vm.headings
+                .iter()
+                .map(|heading| (heading.at, heading.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "A"), (2, "B"), (3, "C")],
+            "a section holding only a snoozed row keeps its heading in order"
+        );
     }
 
     #[test]

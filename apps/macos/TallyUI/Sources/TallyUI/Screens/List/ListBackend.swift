@@ -24,6 +24,11 @@ public protocol ListBackend: AnyObject {
     /// `drop`, `filter` or `clearSearch` action.
     func handleKeyInMode(_ key: TaskList.ViewKey, searchFocused: Bool) -> TaskList.ViewAction?
 
+    /// View ▸ Show Snoozed (`Shell::list_set_show_snoozed`): lists snoozed
+    /// rows after the awake ones, or hides them, and rebuilds the rows. Per
+    /// session; it starts off.
+    func setShowSnoozed(_ on: Bool)
+
     /// Sets `query` and refreshes the rows (`Shell::list_set_query`).
     func setQuery(_ query: String)
 

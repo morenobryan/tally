@@ -102,8 +102,10 @@ pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,
     };
-    let template = if lang == Lang::PtBr && singular && one == "{} open" && other == one {
+    let template = if lang == Lang::PtBr && singular && one == other && one == "{} open" {
         "{} open (singular)"
+    } else if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
+        "· {} snoozed (singular)"
     } else if singular {
         one
     } else {
@@ -550,6 +552,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Show Focus", "Mostrar Foco"),
     ("Show List", "Mostrar lista"),
     ("Show Overview", "Mostrar visão geral"),
+    ("Show Snoozed", "Mostrar adiadas"),
     ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
@@ -928,6 +931,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "não foi possível remover a tarefa do plano",
     ),
     (
+        "could not wake the task: {}",
+        "não foi possível reativar a tarefa: {}",
+    ),
+    (
         "could not work out tomorrow's local snooze time",
         "não foi possível calcular o horário local de adiamento para amanhã",
     ),
@@ -1098,6 +1105,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("snoozed less than a day ago", "adiada há menos de um dia"),
     ("snoozed over a day ago", "adiada há mais de um dia"),
+    ("snoozed until {} {}", "adiada até {} {}"),
     (
         "space or ↓ to choose · type to filter",
         "espaço ou ↓ para escolher · digite para filtrar",
@@ -1135,6 +1143,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "a data é posterior ao prazo",
     ),
     ("the held lane is full", "a faixa de urgentes está cheia"),
+    ("the task is not snoozed", "a tarefa não está adiada"),
     ("there is nothing to redo", "não há nada para refazer"),
     ("there is nothing to undo", "não há nada para desfazer"),
     ("this project", "este projeto"),
@@ -1178,6 +1187,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "waiting tasks keep their chase date",
         "tarefas aguardando mantêm a data de cobrança",
     ),
+    ("wake task", "reativar tarefa"),
     ("week calendar", "calendário da semana"),
     ("x dismiss", "x dispensar"),
     ("x drop", "x descartar"),
@@ -1216,6 +1226,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
     ("{} · by {}", "{} · prazo {}"),
     ("{}d waiting", "{}d aguardando"),
+    ("· {} snoozed", "· {} adiadas"),
+    ("· {} snoozed (singular)", "· {} adiada"),
     ("“{}” is not a date", "“{}” não é uma data"),
     ("↑↓ move", "↑↓ mover"),
     ("↵ accept", "↵ aceitar"),
@@ -1268,6 +1280,7 @@ mod tests {
         "complete task",
         "drop task",
         "snooze task",
+        "wake task",
         "accept task",
         "start task",
         "assign project",
@@ -1329,6 +1342,16 @@ mod tests {
             journal_notice_in(Lang::PtBr, "undid: {}", "unknown historic label"),
             "desfeito: unknown historic label"
         );
+    }
+
+    #[test]
+    fn snoozed_header_suffix_follows_each_language() {
+        let snoozed = |language, count| tn_in(language, count, "· {} snoozed", "· {} snoozed");
+        assert_eq!(snoozed(Lang::En, 1), "· 1 snoozed");
+        assert_eq!(snoozed(Lang::En, 3), "· 3 snoozed");
+        assert_eq!(t_in(Lang::PtBr, "· {} snoozed (singular)"), "· {} adiada");
+        assert_eq!(snoozed(Lang::PtBr, 1), "· 1 adiada");
+        assert_eq!(snoozed(Lang::PtBr, 3), "· 3 adiadas");
     }
 
     #[test]
