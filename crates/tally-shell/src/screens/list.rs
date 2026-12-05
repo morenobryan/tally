@@ -339,7 +339,7 @@ impl Shell {
 
     /// The header's date kicker: `long_date(today)` in the app language.
     pub fn list_today_label(&self) -> String {
-        tally_platform::locale::format_date_full(self.today())
+        tally_platform::locale::format_weekday_date(self.today(), self.today())
     }
 }
 

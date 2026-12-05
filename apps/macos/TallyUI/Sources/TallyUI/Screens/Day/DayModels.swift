@@ -166,7 +166,7 @@ public struct DayHeldPreview: Hashable, Sendable {
 public struct DaySnapshot: Hashable, Sendable {
     /// Open date, ISO `YYYY-MM-DD`.
     public var date: String
-    /// Locale-formatted full date for the header (`format_date_full`).
+    /// Locale-formatted full date for the header (`format_weekday_date`).
     public var dateLabel: String
     /// Whether the view moves to the new today at midnight.
     public var followsToday: Bool

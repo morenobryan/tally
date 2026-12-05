@@ -619,7 +619,7 @@ public final class MockDayBackend: DayBackend {
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
-    /// Stand-in for `tally_platform::locale::format_date_full`.
+    /// Stand-in for `tally_platform::locale::format_weekday_date`.
     static func longDate(_ iso: String) -> String {
         guard let date = parse(iso) else { return iso }
         let formatter = DateFormatter()

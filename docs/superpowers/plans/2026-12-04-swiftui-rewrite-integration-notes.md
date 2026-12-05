@@ -7,7 +7,7 @@ integration agents (wave 3) work through this list.
 - FFI over `DayViewModel`: `open(date)`, `refresh`, `handle(DayKey)`,
   `resolve_held`, notice setter; snapshot with every `DaySnapshot` field;
   strings arrive translated.
-- `dateLabel` from `tally_platform::locale::format_date_full`.
+- `dateLabel` from `tally_platform::locale::format_weekday_date`.
 - Move `planning_explanation` out of `tally-app/src/ui/day.rs` into Rust
   (tally-viewmodel or tally-shell), localised.
 - Shell orchestration: `show_day_at` startup template notice, midnight reopen

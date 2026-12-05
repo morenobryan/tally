@@ -17,10 +17,16 @@ pub fn format_month_year(date: Date) -> String {
     MONTH_FORMATTER.with(|formatter| format_with_formatter(date, formatter))
 }
 
-/// Formats a civil date as a full date according to macOS regional settings.
+/// Formats a civil date as weekday, day and month in the order and punctuation
+/// of the macOS regional settings. The year appears only when `date` is not in
+/// the year of `today`; the caller owns the clock.
 #[must_use]
-pub fn format_date_full(date: Date) -> String {
-    FULL_FORMATTER.with(|formatter| format_with_formatter(date, formatter))
+pub fn format_weekday_date(date: Date, today: Date) -> String {
+    if date.year() == today.year() {
+        WEEKDAY_FORMATTER.with(|formatter| format_with_formatter(date, formatter))
+    } else {
+        WEEKDAY_YEAR_FORMATTER.with(|formatter| format_with_formatter(date, formatter))
+    }
 }
 
 /// Formats a month and day in the system's preferred order.
@@ -37,11 +43,8 @@ pub fn parse_date(input: &str) -> Option<Date> {
 
 thread_local! {
     static SHORT_FORMATTER: objc2::rc::Retained<NSDateFormatter> = formatter(&NSLocale::autoupdatingCurrentLocale());
-    static FULL_FORMATTER: objc2::rc::Retained<NSDateFormatter> = {
-        let formatter = formatter(&NSLocale::autoupdatingCurrentLocale());
-        formatter.setDateStyle(NSDateFormatterStyle::FullStyle);
-        formatter
-    };
+    static WEEKDAY_FORMATTER: objc2::rc::Retained<NSDateFormatter> = weekday_formatter(&NSLocale::autoupdatingCurrentLocale(), false);
+    static WEEKDAY_YEAR_FORMATTER: objc2::rc::Retained<NSDateFormatter> = weekday_formatter(&NSLocale::autoupdatingCurrentLocale(), true);
     static MONTH_DAY_FORMATTER: objc2::rc::Retained<NSDateFormatter> = {
         let formatter = formatter(&NSLocale::autoupdatingCurrentLocale());
         formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str("MMMd"));
@@ -61,6 +64,13 @@ fn formatter(locale: &NSLocale) -> objc2::rc::Retained<NSDateFormatter> {
     formatter.setTimeStyle(NSDateFormatterStyle::NoStyle);
     formatter.setTimeZone(Some(&NSTimeZone::timeZoneForSecondsFromGMT(0)));
     formatter.setLenient(false);
+    formatter
+}
+
+fn weekday_formatter(locale: &NSLocale, with_year: bool) -> objc2::rc::Retained<NSDateFormatter> {
+    let formatter = formatter(locale);
+    let template = if with_year { "EEEEdMMMMy" } else { "EEEEdMMMM" };
+    formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str(template));
     formatter
 }
 
@@ -177,6 +187,29 @@ mod tests {
     fn parse_in(locale: &str, input: &str) -> Option<Date> {
         let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(locale));
         parse_with_formatter(input, &formatter(&locale))
+    }
+
+    fn weekday_in(locale: &str, date: Date, with_year: bool) -> String {
+        let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(locale));
+        format_with_formatter(date, &weekday_formatter(&locale, with_year))
+    }
+
+    #[test]
+    fn the_weekday_date_drops_the_year_in_the_current_year() {
+        let text = weekday_in("en_US", jiff::civil::date(2026, 12, 5), false);
+        assert_eq!(text, "Saturday, December 5");
+    }
+
+    #[test]
+    fn the_weekday_date_keeps_the_year_in_other_years() {
+        let text = weekday_in("en_US", jiff::civil::date(2027, 1, 2), true);
+        assert_eq!(text, "Saturday, January 2, 2027");
+    }
+
+    #[test]
+    fn the_weekday_date_follows_the_region_order() {
+        let text = weekday_in("pt_BR", jiff::civil::date(2026, 12, 5), false);
+        assert_eq!(text, "sábado, 5 de dezembro");
     }
 
     #[test]

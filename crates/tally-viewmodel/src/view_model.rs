@@ -380,9 +380,9 @@ impl TaskListViewModel {
             tasks.retain(|task| in_today(task, today));
         }
         if matches!(self.view_filter, ViewFilter::All | ViewFilter::Today) {
-            // Started work first; the sort is stable, so the index order holds
-            // inside each group.
-            tasks.sort_by_key(|task| !is_started(task));
+            // Started work first, then overdue work; the sort is stable, so the
+            // index order holds inside each group.
+            tasks.sort_by_key(|task| (!is_started(task), !is_overdue(task, today)));
         }
         if self.view_filter == ViewFilter::Waiting {
             // A chase that is due comes first, then the oldest chase, then the
@@ -412,6 +412,7 @@ impl TaskListViewModel {
                         .and_then(|section| positions.get(&section).copied())
                         .unwrap_or(u32::MAX),
                     !is_started(task),
+                    !is_overdue(task, today),
                 )
             });
         }
@@ -4722,6 +4723,11 @@ fn is_started(task: &Task) -> bool {
     task.state == State::Active && task.started_at.is_some()
 }
 
+/// Whether the task is dated before today. Undated work is never overdue.
+fn is_overdue(task: &Task, today: LocalDate) -> bool {
+    task.due_on.is_some_and(|due| due < today)
+}
+
 /// Whether the Today filter and its sidebar count include the task: due today
 /// or earlier, or started.
 fn in_today(task: &Task, today: LocalDate) -> bool {
@@ -5880,6 +5886,76 @@ mod tests {
             assert_eq!(flags, [true, false, false], "{filter:?}");
             assert_eq!(vm.display_rows[0].id, SECOND.parse().unwrap(), "{filter:?}");
         }
+    }
+
+    #[test]
+    fn overdue_rows_follow_started_rows() {
+        let day = date(2026, 11, 25);
+        let mut plain = fixture_task(FIRST, "plain");
+        plain.priority = Priority::P1;
+        let mut overdue = fixture_task(SECOND, "overdue");
+        overdue.priority = Priority::P2;
+        overdue.due_on = Some(date(2026, 11, 24));
+        let mut started = fixture_task(THIRD, "started");
+        started.priority = Priority::P3;
+        started.state = State::Active;
+        started.started_at = Some(ts(20));
+        let mut due_today = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "due today");
+        due_today.priority = Priority::P1;
+        due_today.due_on = Some(day);
+        let ids =
+            [FIRST, SECOND, THIRD, "01ARZ3NDEKTSV4RRFFQ69G5FAZ"].map(|id| id.parse().unwrap());
+
+        let all = controller_with(
+            vec![
+                plain.clone(),
+                overdue.clone(),
+                started.clone(),
+                due_today.clone(),
+            ],
+            FixedClock::at(day),
+        );
+        let mut vm = TaskListViewModel::showing(ViewFilter::All);
+        vm.refresh(&all, ts(100));
+        // Started, then overdue, then the index order for the rest.
+        assert_eq!(vm.rows, [ids[2], ids[1], ids[3], ids[0]], "All");
+
+        let mut vm = TaskListViewModel::showing(ViewFilter::Today);
+        vm.refresh(&all, ts(100));
+        assert_eq!(vm.rows, [ids[2], ids[1], ids[3]], "Today");
+
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let now_section = Section::new(project_id, "Now", 0).unwrap();
+        let later = Section::new(project_id, "Later", 1).unwrap();
+        for (task, section) in [
+            (&mut plain, &now_section),
+            (&mut overdue, &now_section),
+            (&mut started, &now_section),
+            (&mut due_today, &later),
+        ] {
+            task.assign_section(Some(section.id), Some(project_id), ts(11))
+                .unwrap();
+        }
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![plain, overdue, started, due_today],
+                projects: vec![project],
+                sections: vec![now_section, later],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut vm = TaskListViewModel::showing(ViewFilter::Project(project_id));
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows, [ids[2], ids[1], ids[0], ids[3]], "project");
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! Every string arrives translated: block labels, planner explanations
 //! (`tally_viewmodel::explain::planning_explanation`), held action and cost
 //! lines, the swap preview's text, and the header date
-//! (`tally_platform::locale::format_date_full`).
+//! (`tally_platform::locale::format_weekday_date`).
 
 use tally_core::{HeldResolution, LocalDate, ProposedAction};
 use tally_shell::Shell;
@@ -365,7 +365,7 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         date_label: if day.date == LocalDate::MAX {
             String::new()
         } else {
-            day_date_label(day.date)
+            day_date_label(day.date, shell.today())
         },
         follows_today: day.follows_today,
         selected_block: day.selected_block.map(|id| id.to_string()),
