@@ -38,7 +38,6 @@ public struct TaskListScreen: View {
             ComposerRow(model: model, focus: $focus)
             ListFooter()
         }
-        .padding(.top, PaperInk.titleStrip)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
         // `dim_drag_surface`: dim the column while a task is dragged, so the

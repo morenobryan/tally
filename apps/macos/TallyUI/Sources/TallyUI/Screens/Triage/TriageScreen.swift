@@ -156,7 +156,6 @@ public struct TriageScreen: View {
             }
             TriageFooter()
         }
-        .padding(.top, PaperInk.titleStrip)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
         .foregroundStyle(PaperInk.text)

@@ -53,19 +53,14 @@ struct ListHeader: View {
     }
 }
 
-/// A project view's title: the project icon in its colour, the name, and the
-/// two header actions. Right-click opens the project menu.
+/// A project view's title: the name and the two header actions. Right-click opens the project menu.
 private struct ProjectTitle: View {
     let project: TaskList.ProjectHeader
     let model: TaskListScreenModel
 
     var body: some View {
+        // The name alone: the project's icon and colour stay in the sidebar.
         HStack(spacing: 10) {
-            if let icon = project.icon {
-                TallyIcon(icon, size: 22, color: Color(hexString: project.color) ?? PaperInk.muted)
-            } else if let color = Color(hexString: project.color) {
-                Circle().fill(color).frame(width: 10, height: 10)
-            }
             Text(project.name)
                 .font(TallyType.screenTitle)
                 .foregroundStyle(PaperInk.text)

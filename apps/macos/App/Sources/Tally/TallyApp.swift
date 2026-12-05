@@ -80,6 +80,11 @@ enum AppLaunch {
 
     static func start() {
         guard app == nil, failure == nil else { return }
+        // Draw text without macOS font smoothing (stem darkening), as the
+        // former Rust UI did: with it, Newsreader and Instrument Sans render a
+        // step heavier than the theme's weights. A registered default, so a
+        // `defaults write dev.tally AppleFontSmoothing` still overrides it.
+        UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
         RustLocalization.install()
         registerFontsIfNeeded()
         scheduleScriptedQuit()

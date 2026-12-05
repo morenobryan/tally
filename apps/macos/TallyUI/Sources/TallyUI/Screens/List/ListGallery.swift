@@ -47,7 +47,8 @@ private struct ListGalleryView: View {
     var body: some View {
         HStack(spacing: 0) {
             StandInSidebar(model: model, backend: backend)
-            TaskListScreen(model: model)
+            // The shell gives screens the title strip; stand in for it here.
+            TaskListScreen(model: model).padding(.top, PaperInk.titleStrip)
         }
         .background(PaperInk.background)
         .ignoresSafeArea()

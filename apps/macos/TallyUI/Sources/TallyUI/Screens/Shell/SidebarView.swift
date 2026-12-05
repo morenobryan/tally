@@ -94,7 +94,7 @@ struct SidebarView: View {
             .foregroundStyle(PaperInk.text)
             .frame(height: 12)
             .padding(.leading, 88)
-            .padding(.top, 14)
+            .padding(.top, 18)
             .frame(maxWidth: .infinity, minHeight: PaperInk.titleStrip, maxHeight: PaperInk.titleStrip, alignment: .topLeading)
             .opacity(dragging ? dragFade : 1)
             .accessibilityHidden(true)
@@ -205,6 +205,7 @@ private struct SidebarRow: View {
     let projectMenu: ((String) -> AnyView)?
 
     @State private var targeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let target = item.kind.dropTarget
@@ -249,10 +250,10 @@ private struct SidebarRow: View {
             HStack(spacing: 7) {
                 ActiveBar(active: active)
                 if isFolder {
-                    Text(verbatim: item.collapsed ? "▸" : "▾")
-                        .font(.system(size: 9))
-                        .foregroundStyle(PaperInk.faint)
-                        .frame(width: 10)
+                    // A Tabler chevron that turns down when the folder opens.
+                    TallyIcon("tabler:chevron-right", size: 13, color: glyph)
+                        .rotationEffect(.degrees(item.collapsed ? 0 : 90))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: item.collapsed)
                 }
                 if let icon = item.icon {
                     TallyIcon(icon, size: 14, color: colour ?? glyph)

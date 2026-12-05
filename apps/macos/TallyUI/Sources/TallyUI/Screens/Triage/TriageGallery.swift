@@ -12,7 +12,7 @@ enum TriageGallery {
         let setup: (TriageScreenModel) -> Void
         switch ProcessInfo.processInfo.environment["TALLY_GALLERY_TRIAGE"] {
         case "empty":
-            return AnyView(TriageScreen(backend: MockTriageBackend(tasks: [])))
+            return AnyView(TriageScreen(backend: MockTriageBackend(tasks: [])).padding(.top, PaperInk.titleStrip))
         case "picker":
             setup = { $0.apply(.project); $0.apply(.pickerDown) }
         case "person":
@@ -23,6 +23,6 @@ enum TriageGallery {
         default:
             setup = { _ in }
         }
-        return AnyView(TriageScreen(model: TriageScreenModel(backend: backend), afterAppear: setup))
+        return AnyView(TriageScreen(model: TriageScreenModel(backend: backend), afterAppear: setup).padding(.top, PaperInk.titleStrip))
     }
 }

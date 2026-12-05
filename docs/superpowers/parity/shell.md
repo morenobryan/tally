@@ -75,7 +75,7 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 
 - [x] Panel background, 1 pt right border, sidebar shadow and highlight;
       scrolls vertically; 12 pt bottom padding.
-- [x] Wordmark "Tally" (Newsreader 14 semibold) at top 14, left 88.
+- [x] Wordmark "Tally" (Newsreader 14 semibold) at top 18, left 88: its capitals centre on the traffic lights (measured; top 14 sat 4 pt high). Text draws without macOS font smoothing (`AppleFontSmoothing` 0, a registered default), as GPUI did; with it every weight read a step heavier.
 - [x] Day row first: calendar icon, "Day", hint "⌘2"; active when the Day
       screen shows; click shows Day.
 - [x] Fixed rows in order with icons: Inbox, Today, Waiting, All, with counts.
@@ -83,7 +83,7 @@ Code: `apps/macos/TallyUI/Sources/TallyUI/Screens/Shell/`,
 - [x] Waiting shows "{} due" in danger 10 pt when `due > 0`.
 - [x] Counts always show, including 0.
 - [x] Hairline after the fixed rows, only when more rows follow.
-- [x] Folder rows: ▾ / ▸ chevron, optional icon, label 12.5; click toggles
+- [x] Folder rows: a Tabler chevron-right (13 pt, muted; turns down when open, 0.15 s unless Reduce Motion; replaced GPUI's 9 pt ▾ / ▸ text on request, 2026-12-05), optional icon, label 12.5; click toggles
       collapse and hides / shows its projects; count is the folder total.
 - [x] PROJECTS heading above unfiled projects; not clickable.
 - [x] Project rows indented 14 per depth; label 13.5 semibold; icon tinted by

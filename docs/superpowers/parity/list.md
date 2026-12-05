@@ -24,13 +24,13 @@ mark were not re-checked against Rust; the reason is given where it matters.
 
 ## Layout and look
 
-- [x] The column sits below the 36 pt title strip. Top to bottom: header, search line, picker (when open), notice (when set), rows or the empty state, composer, footer. **G** **R**
+- [x] The column sits below the 36 pt title strip, which the shell adds once (the screen adds none of its own; until 2026-12-05 both did, leaving 72 pt). Top to bottom: header, search line, picker (when open), notice (when set), rows or the empty state, composer, footer. **G** **R**
 - [x] Header: an uppercase date kicker (`long_date(today)`, sent by the backend as `todayLabel`) over a 38 pt bold serif title. **G** **R** (`format_date_full`, e.g. "FRIDAY, 4. DECEMBER 2026")
 - [x] The title names the filter: "All tasks", "Inbox", "Today", "Waiting". A project view shows the project's name. **G T** **R** **RT**
 - [x] Header right: "{n} open task(s)" or "No open tasks", then the "+ New task" pill and the WIP meter. The count is of visual slots, headings included, as in GPUI. **G T** **R**
 - [x] "+ New task" focuses the composer. **G** (click)
 - [x] WIP meter: `WIP`, −, `started / cap`, +. Each step calls `adjust_wip_cap(±1)`. The cap clamps to 1…32 (no write at the ends). A refused write shows "could not change the WIP cap: …". **G** (clicks 3→4→1) **T** (clamp, refusal) **R** **RT** (clamp, step)
-- [x] Project header (project filter only): the name as the title, and the two header actions, + (Add section) and archive. Also requested by the plan: the project icon tinted with its colour before the title, and the folder name after the date kicker (not in GPUI). **G** **R** **RT** (colour, icon, folder from `list_project_header`)
+- [x] Project header (project filter only): the name as the title, and the two header actions, + (Add section) and archive. Also requested by the plan: the folder name after the date kicker (not in GPUI). The project icon and colour dot are not repeated before the title (user request, 2026-12-05); they stay in the sidebar. **G** **R** **RT** (colour, icon, folder from `list_project_header`)
 - [x] Right-click on the project title opens the project menu. **G**
 - [x] Rows are 44 pt, an inset 8 pt pill (radius 6) with a 1 pt gap. Selection draws a wash and a 2×26 pt sage rule. Hover draws a wash when the row is not selected. **G** (hover only in code: synthetic events do not move the pointer) **R**
 - [x] Row content: the rule, a 24 pt completion circle (15 pt ring: faint, sage when selected, filled sage on hover), a 6 pt priority dot (P1–P4 colours), the title, and the meta right-aligned. **G** **R**
