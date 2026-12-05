@@ -1,0 +1,1749 @@
+//! Interface language: detection, a fallback-to-English catalog, plurals and dates.
+
+use std::fmt::Display;
+use std::sync::OnceLock;
+
+mod errors;
+pub use errors::{localized_error, localized_error_in};
+
+/// The interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    /// English, the source language of every string.
+    En,
+    /// Brazilian Portuguese.
+    PtBr,
+}
+
+static LANG: OnceLock<Lang> = OnceLock::new();
+
+/// Maps a BCP-47 tag to a language: "pt" or "pt-*" (any case) selects `PtBr`, anything else `En`.
+pub(crate) fn lang_for(tag: Option<&str>) -> Lang {
+    let Some(tag) = tag else { return Lang::En };
+    let primary = tag.split(['-', '_']).next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("pt") {
+        Lang::PtBr
+    } else {
+        Lang::En
+    }
+}
+
+/// Sets the process language once; later calls are ignored.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the launch path hands over an owned tag"
+)]
+pub fn init(tag: Option<String>) {
+    let _ = LANG.set(lang_for(tag.as_deref()));
+}
+
+/// The process language (`En` until `init`).
+pub fn lang() -> Lang {
+    LANG.get().copied().unwrap_or(Lang::En)
+}
+
+/// Formats a civil date using macOS regional settings.
+pub fn numeric_date(date: jiff::civil::Date) -> String {
+    tally_platform::locale::format_date(date)
+}
+
+/// Parses natural-language and ISO dates as well as the macOS short-date format.
+pub fn parse_date(input: &str, today: jiff::civil::Date) -> Option<jiff::civil::Date> {
+    tally_core::parse_date_input(input, today).or_else(|| tally_platform::locale::parse_date(input))
+}
+
+/// Translates a fixed English string.
+pub fn t(en: &'static str) -> &'static str {
+    t_in(lang(), en)
+}
+
+/// Translates `template` then fills each `{}` in order with `args`.
+pub fn tf(template: &'static str, args: &[&dyn Display]) -> String {
+    fill(t(template), args)
+}
+
+/// Same as `tf` but for an explicit language.
+pub fn tf_in(language: Lang, template: &'static str, args: &[&dyn Display]) -> String {
+    fill(t_in(language, template), args)
+}
+
+/// Formats journal feedback without changing the persisted label.
+pub fn journal_notice(template: &'static str, label: &str) -> String {
+    journal_notice_in(lang(), template, label)
+}
+
+fn journal_notice_in(language: Lang, template: &'static str, label: &str) -> String {
+    tf_in(language, template, &[&t_in(language, label)])
+}
+
+/// Picks the singular or plural English form, translated, and fills `{}` with `count`.
+pub fn tn(count: u64, one: &'static str, other: &'static str) -> String {
+    tn_in(lang(), count, one, other)
+}
+
+/// Same as `t` but for an explicit language.
+pub fn t_in(lang: Lang, en: &str) -> &str {
+    match lang {
+        Lang::En => en,
+        Lang::PtBr => PT_BR
+            .binary_search_by_key(&en, |&(key, _)| key)
+            .ok()
+            .and_then(|index| PT_BR.get(index))
+            .map_or(en, |&(_, pt)| pt),
+    }
+}
+
+/// Same as `tn` but for an explicit language.
+///
+/// Takes borrowed forms so a bridge can pass strings that arrive at runtime;
+/// a form missing from the catalog falls back to the English text.
+pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
+    let singular = match lang {
+        Lang::En => count == 1,
+        Lang::PtBr => count <= 1,
+    };
+    let template = if lang == Lang::PtBr && singular && one == "{} open" && other == one {
+        "{} open (singular)"
+    } else if singular {
+        one
+    } else {
+        other
+    };
+    fill(t_in(lang, template), &[&count])
+}
+
+/// Replaces each `{}` in order with the matching argument; extra placeholders stay as written.
+fn fill(template: &str, args: &[&dyn Display]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut args = args.iter();
+    let mut rest = template;
+    while let Some(at) = rest.find("{}") {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        match args.next() {
+            Some(arg) => out.push_str(&arg.to_string()),
+            None => out.push_str("{}"),
+        }
+        rest = rest.get(at + 2..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+const EN_WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const PT_WEEKDAYS: [&str; 7] = [
+    "segunda-feira",
+    "terça-feira",
+    "quarta-feira",
+    "quinta-feira",
+    "sexta-feira",
+    "sábado",
+    "domingo",
+];
+const EN_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const PT_MONTHS: [&str; 12] = [
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+];
+const EN_MONTHS_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const PT_MONTHS_SHORT: [&str; 12] = [
+    "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
+];
+
+fn name(names: &'static [&'static str], index: usize) -> &'static str {
+    names.get(index).copied().unwrap_or_default()
+}
+
+fn month_index(date: jiff::civil::Date) -> usize {
+    usize::try_from(date.month() - 1).unwrap_or_default()
+}
+
+/// "3 Dec" / "3 dez".
+pub fn short_date(lang: Lang, date: jiff::civil::Date) -> String {
+    let months = match lang {
+        Lang::En => &EN_MONTHS_SHORT,
+        Lang::PtBr => &PT_MONTHS_SHORT,
+    };
+    format!("{} {}", date.day(), name(months, month_index(date)))
+}
+
+/// "Tuesday, 3 December" / "terça-feira, 3 de dezembro".
+pub fn long_date(lang: Lang, date: jiff::civil::Date) -> String {
+    let weekday = usize::try_from(date.weekday().to_monday_zero_offset()).unwrap_or_default();
+    let (weekdays, months, joiner) = match lang {
+        Lang::En => (&EN_WEEKDAYS, &EN_MONTHS, " "),
+        Lang::PtBr => (&PT_WEEKDAYS, &PT_MONTHS, " de "),
+    };
+    format!(
+        "{}, {}{joiner}{}",
+        name(weekdays, weekday),
+        date.day(),
+        name(months, month_index(date))
+    )
+}
+
+const EN_WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const PT_WEEKDAYS_SHORT: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+
+/// "Mon" / "seg".
+pub fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str {
+    let names = match lang {
+        Lang::En => &EN_WEEKDAYS_SHORT,
+        Lang::PtBr => &PT_WEEKDAYS_SHORT,
+    };
+    let index = usize::try_from(weekday.to_monday_zero_offset()).unwrap_or_default();
+    name(names, index)
+}
+
+/// "Dec 3" / "3 dez": the calendar column heading.
+pub fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
+    match lang {
+        Lang::En => format!(
+            "{} {}",
+            name(&EN_MONTHS_SHORT, month_index(date)),
+            date.day()
+        ),
+        Lang::PtBr => short_date(lang, date),
+    }
+}
+
+/// The pt-BR table: (English, Portuguese) pairs.
+///
+/// Keep it sorted by English key in plain byte order of `&str` (so `{` sorts after letters),
+/// with no duplicate keys: `t_in` binary-searches it and a test enforces this.
+pub(crate) static PT_BR: &[(&str, &str)] = &[
+    (" · chase overdue", " · cobrança atrasada"),
+    (" · chase today", " · cobrar hoje"),
+    (
+        "\"{}\" is not a #RRGGBB colour",
+        "\"{}\" não é uma cor #RRGGBB",
+    ),
+    (
+        "\"{}\" is not a tabler:<slug> icon",
+        "\"{}\" não é um ícone tabler:<slug>",
+    ),
+    ("+ Folder", "+ Pasta"),
+    ("+ New task", "+ Nova tarefa"),
+    ("+ Project", "+ Projeto"),
+    ("+ Section", "+ Seção"),
+    ("1–4 priority", "1–4 prioridade"),
+    ("? or esc to close", "? ou esc para fechar"),
+    (
+        "A backup was asked to overwrite the live database or one of its files.",
+        "Um backup foi solicitado para sobrescrever o banco de dados em uso ou um dos arquivos dele.",
+    ),
+    (
+        "A database key exists, but the database file is missing.",
+        "Existe uma chave de banco de dados, mas o arquivo do banco não foi encontrado.",
+    ),
+    (
+        "A task row contains a value this version cannot read ({}).",
+        "Uma linha de tarefa contém um valor que esta versão não consegue ler ({}).",
+    ),
+    ("Active", "Ativa"),
+    ("Add notes…", "Adicionar notas…"),
+    ("Add section…", "Adicionar seção…"),
+    ("Admin", "Administrativo"),
+    ("All", "Todas"),
+    ("All projects", "Todos os projetos"),
+    ("All tasks", "Todas as tarefas"),
+    ("Animals", "Animais"),
+    ("Appearance", "Aparência"),
+    ("Archive", "Arquivar"),
+    ("Archive {}?", "Arquivar {}?"),
+    ("Archive…", "Arquivar…"),
+    ("Arrows", "Setas"),
+    ("Assignment", "Atribuição"),
+    ("Back Up Vault", "Fazer backup do cofre"),
+    ("Badges", "Distintivos"),
+    ("Brand", "Marcas"),
+    ("Buildings", "Edifícios"),
+    ("CAPTURE", "CAPTURAR"),
+    ("Calendar", "Calendário"),
+    ("Cancel", "Cancelar"),
+    ("Capture…", "Capturar…"),
+    ("Change icon…", "Alterar ícone…"),
+    ("Charts", "Gráficos"),
+    (
+        "Check that your home folder is writable and has room for the database.",
+        "Verifique se a sua pasta pessoal permite gravação e tem espaço para o banco de dados.",
+    ),
+    (
+        "Check that ~/Library/Application Support/Tally is readable and writable, then relaunch Tally.",
+        "Verifique se ~/Library/Application Support/Tally pode ser lida e gravada e abra o Tally de novo.",
+    ),
+    (
+        "Choose a different backup folder and try again.",
+        "Escolha outra pasta de backup e tente de novo.",
+    ),
+    (
+        "Choose a different name and try again.",
+        "Escolha outro nome e tente de novo.",
+    ),
+    (
+        "Choose a project to focus on",
+        "Escolha um projeto para focar",
+    ),
+    ("Choose an icon", "Escolher um ícone"),
+    ("Close", "Fechar"),
+    ("Colour", "Cor"),
+    ("Committed", "Comprometido"),
+    ("Communication", "Comunicação"),
+    ("Complete", "Concluir"),
+    ("Computers", "Computadores"),
+    ("Create", "Criar"),
+    ("Currencies", "Moedas"),
+    ("Dark", "Escuro"),
+    ("Database", "Banco de dados"),
+    ("Dates", "Datas"),
+    ("Day", "Dia"),
+    ("Deadline", "Prazo"),
+    ("Deep", "Foco profundo"),
+    ("Delegate to", "Delegar para"),
+    ("Delegated", "Delegadas"),
+    ("Delegate…", "Delegar…"),
+    ("Delete", "Excluir"),
+    (
+        "Delete this folder? Its projects move to unfiled.",
+        "Excluir esta pasta? Os projetos dela ficam sem pasta.",
+    ),
+    ("Design", "Design gráfico"),
+    ("Development", "Desenvolvimento"),
+    ("Devices", "Dispositivos"),
+    ("Document", "Documento"),
+    ("Done", "Concluída"),
+    ("Drop", "Descartar"),
+    ("Dropped", "Descartada"),
+    ("Due", "Data"),
+    ("Due today", "Vence hoje"),
+    (
+        "Every candidate fits today.",
+        "Todas as candidatas cabem hoje.",
+    ),
+    ("File under", "Guardar em"),
+    ("Flexible", "Flexível"),
+    ("Focus", "Foco"),
+    ("Focus, Overview, Waiting", "Foco, Visão geral, Aguardando"),
+    ("Folders", "Pastas"),
+    ("Follow System", "Seguir o sistema"),
+    ("Frees {} min", "Libera {} min"),
+    ("Global", "Global"),
+    ("Held", "Urgentes"),
+    ("Held {}", "Urgentes {}"),
+    ("Inbox", "Entrada"),
+    ("Inbox empty", "Entrada vazia"),
+    (
+        "Install a Tally build that links SQLCipher. Tally refuses to store tasks in plaintext.",
+        "Instale uma versão do Tally com SQLCipher. O Tally se recusa a guardar tarefas em texto simples.",
+    ),
+    (
+        "Its tasks stay visible under All. You cannot unarchive it.",
+        "As tarefas continuam visíveis em Todas. Não é possível desarquivar.",
+    ),
+    ("Keyboard", "Teclado"),
+    ("Keyboard Shortcuts", "Atalhos de teclado"),
+    ("Light", "Claro"),
+    ("List", "Lista"),
+    ("Lower the WIP cap", "Diminuir o limite de WIP"),
+    ("Missing task", "Tarefa não encontrada"),
+    ("Move down", "Mover para baixo"),
+    (
+        "Move the file aside and relaunch Tally to create a new vault.",
+        "Mova o arquivo para outro lugar e abra o Tally de novo para criar um cofre novo.",
+    ),
+    (
+        "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
+        "Mova o arquivo em texto simples para outro lugar e restaure o cofre criptografado e a chave correspondente a partir de um backup, ou abra o Tally de novo para criar um cofre novo.",
+    ),
+    ("Move up", "Mover para cima"),
+    ("New folder name", "Nome da nova pasta"),
+    ("New person name", "Nome da nova pessoa"),
+    ("New project name", "Nome do novo projeto"),
+    ("New task…", "Nova tarefa…"),
+    ("Next month", "Próximo mês"),
+    ("Next priorities", "Próximas prioridades"),
+    (
+        "No active project matches.",
+        "Nenhum projeto ativo corresponde.",
+    ),
+    ("No active projects.", "Nenhum projeto ativo."),
+    ("No block left today.", "Nenhum bloco restante hoje."),
+    ("No blocks", "Sem blocos"),
+    (
+        "No blocks today. Press n to add the afternoon block.",
+        "Nenhum bloco hoje. Pressione n para adicionar o bloco da tarde.",
+    ),
+    ("No folder", "Sem pasta"),
+    (
+        "No folders yet. Type a name above.",
+        "Nenhuma pasta ainda. Digite um nome acima.",
+    ),
+    ("No icon", "Sem ícone"),
+    ("No icons match.", "Nenhum ícone encontrado."),
+    ("No matches.", "Nenhum resultado."),
+    ("No open tasks", "Nenhuma tarefa aberta"),
+    ("No planned work yet.", "Nenhum trabalho planejado ainda."),
+    ("No project", "Sem projeto"),
+    ("No project selected", "Nenhum projeto selecionado"),
+    ("No section", "Sem seção"),
+    ("No waiting work.", "Nada aguardando."),
+    ("Not planned", "Não planejadas"),
+    (
+        "Nothing held. Urgent arrivals wait here.",
+        "Nada na faixa de urgentes. As tarefas urgentes aguardam aqui.",
+    ),
+    (
+        "Nothing left to triage. Press tab to return to the list.",
+        "Nada mais para triar. Pressione tab para voltar à lista.",
+    ),
+    ("Nothing matches", "Nada encontrado"),
+    ("Nothing open", "Nada em aberto"),
+    (
+        "Nothing planned or proposed.",
+        "Nada planejado nem proposto.",
+    ),
+    (
+        "Nothing proposed for this project today.",
+        "Nada proposto para este projeto hoje.",
+    ),
+    ("Now / next", "Agora / em seguida"),
+    ("One at a time", "Um de cada vez"),
+    ("Open", "Abertas"),
+    ("Open details…", "Abrir detalhes…"),
+    ("Organization", "Organização"),
+    ("Overdue", "Atrasadas"),
+    ("Overview", "Visão geral"),
+    ("People", "Pessoas"),
+    ("Person", "Pessoa"),
+    ("Person: {} · chase {}", "Pessoa: {} · cobrar em {}"),
+    (
+        "Press p, or select a project in the list first.",
+        "Pressione p ou selecione antes um projeto na lista.",
+    ),
+    (
+        "Press ⌥Space anywhere, or type a task below.",
+        "Pressione ⌥Space em qualquer lugar ou digite uma tarefa abaixo.",
+    ),
+    ("Previous month", "Mês anterior"),
+    ("Priority", "Prioridade"),
+    ("Project", "Projeto"),
+    ("Project name", "Nome do projeto"),
+    ("Project: {}", "Projeto: {}"),
+    ("Projects", "Projetos"),
+    (
+        "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
+        "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
+    ),
+    ("Raise the WIP cap", "Aumentar o limite de WIP"),
+    ("Reactive", "Reativo"),
+    ("Redo", "Refazer"),
+    (
+        "Relaunch Tally to finish updating the database.",
+        "Abra o Tally de novo para concluir a atualização do banco de dados.",
+    ),
+    (
+        "Reload Tally and choose a section inside the task's project. If the problem persists, restore the database from a backup.",
+        "Recarregue o Tally e escolha uma seção dentro do projeto da tarefa. Se o problema continuar, restaure o banco de dados a partir de um backup.",
+    ),
+    (
+        "Reload Tally. If the problem persists, restore the database from a backup.",
+        "Recarregue o Tally. Se o problema continuar, restaure o banco de dados a partir de um backup.",
+    ),
+    (
+        "Removed from {}; still open under All",
+        "Removida de {}; continua aberta em Todas",
+    ),
+    ("Rename", "Renomear"),
+    ("Rename folder", "Renomear pasta"),
+    ("Rename project", "Renomear projeto"),
+    ("Rename…", "Renomear…"),
+    (
+        "Restore the database from a backup and relaunch Tally.",
+        "Restaure o banco de dados a partir de um backup e abra o Tally de novo.",
+    ),
+    (
+        "Restore the database from a backup. If the problem persists, report it with the column name above.",
+        "Restaure o banco de dados a partir de um backup. Se o problema continuar, relate-o com o nome da coluna acima.",
+    ),
+    (
+        "Restore the database from an earlier backup instead of continuing with a damaged vault.",
+        "Restaure o banco de dados a partir de um backup anterior em vez de continuar com um cofre danificado.",
+    ),
+    (
+        "Restore the db-key keychain item (service dev.tally) from a backup. If you restored tally.db from a backup, restore its keychain item too. Tally will not create a new database over existing data.",
+        "Restaure o item db-key do chaveiro (serviço dev.tally) a partir de um backup. Se você restaurou o tally.db de um backup, restaure também o item do chaveiro. O Tally não cria um banco de dados novo sobre dados existentes.",
+    ),
+    (
+        "Restore the matching encrypted database from a backup. If you are certain the first launch was interrupted and no tasks were ever saved, quit Tally and remove the orphaned db-key item (service dev.tally) to retry first setup. Tally will not quietly replace missing data.",
+        "Restaure o banco de dados criptografado correspondente a partir de um backup. Se você tem certeza de que a primeira abertura foi interrompida e nenhuma tarefa chegou a ser salva, feche o Tally e remova o item db-key órfão (serviço dev.tally) para repetir a configuração inicial. O Tally não substitui dados ausentes em silêncio.",
+    ),
+    (
+        "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
+        "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
+    ),
+    ("Save", "Salvar"),
+    ("Search icons…", "Buscar ícones…"),
+    ("Search tasks…", "Buscar tarefas…"),
+    ("Section", "Seção"),
+    ("Section: {}", "Seção: {}"),
+    ("Sections", "Seções"),
+    (
+        "Set the HOME environment variable and relaunch Tally.",
+        "Defina a variável de ambiente HOME e abra o Tally de novo.",
+    ),
+    ("Show Calendar", "Mostrar calendário"),
+    ("Show Day", "Mostrar Dia"),
+    ("Show Focus", "Mostrar Foco"),
+    ("Show List", "Mostrar lista"),
+    ("Show Overview", "Mostrar visão geral"),
+    ("Show Triage", "Mostrar triagem"),
+    ("Show Waiting", "Mostrar Aguardando"),
+    ("Snooze to tomorrow", "Adiar para amanhã"),
+    ("Swap into {}", "Trocar com {}"),
+    (
+        "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+        "Mude para a cópia do Tally em execução ou feche-a com Command-Q antes de abrir outra. Não apague o arquivo de bloqueio do cofre.",
+    ),
+    (
+        "Tally could not create {}: {}",
+        "O Tally não conseguiu criar {}: {}",
+    ),
+    (
+        "Tally could not find your home folder",
+        "O Tally não encontrou a sua pasta pessoal",
+    ),
+    (
+        "Tally could not find your home folder.",
+        "O Tally não encontrou a sua pasta pessoal.",
+    ),
+    (
+        "Tally could not open its database: {}",
+        "O Tally não conseguiu abrir o banco de dados: {}",
+    ),
+    (
+        "Tally could not open its database: {}.",
+        "O Tally não conseguiu abrir o banco de dados: {}.",
+    ),
+    (
+        "Tally could not read its database key from the keychain: {}",
+        "O Tally não conseguiu ler a chave do banco de dados no chaveiro: {}",
+    ),
+    (
+        "Tally could not read its database: {}",
+        "O Tally não conseguiu ler o banco de dados: {}",
+    ),
+    (
+        "Tally could not read its day plan: {}.",
+        "O Tally não conseguiu ler o plano do dia: {}.",
+    ),
+    (
+        "Tally could not run a backup: {}.",
+        "O Tally não conseguiu fazer o backup: {}.",
+    ),
+    (
+        "Tally could not save a task: {}.",
+        "O Tally não conseguiu salvar uma tarefa: {}.",
+    ),
+    (
+        "Tally could not save the folder: that name is already in use.",
+        "O Tally não conseguiu salvar a pasta: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the person: that name is already in use.",
+        "O Tally não conseguiu salvar a pessoa: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the project: that name is already in use.",
+        "O Tally não conseguiu salvar o projeto: esse nome já está em uso.",
+    ),
+    (
+        "Tally could not save the section: that name is already in use.",
+        "O Tally não conseguiu salvar a seção: esse nome já está em uso.",
+    ),
+    ("Tally could not start", "O Tally não conseguiu iniciar"),
+    (
+        "Tally found a file that is not a Tally vault: {}.",
+        "O Tally encontrou um arquivo que não é um cofre do Tally: {}.",
+    ),
+    (
+        "Tally found a plaintext SQLite database where its encrypted vault belongs.",
+        "O Tally encontrou um banco SQLite em texto simples onde deveria estar o cofre criptografado.",
+    ),
+    (
+        "Tally is already running for this database.",
+        "O Tally já está em execução para este banco de dados.",
+    ),
+    ("Tally is quitting", "O Tally está encerrando"),
+    (
+        "Tally refused to back up the vault: {}.",
+        "O Tally se recusou a fazer backup do cofre: {}.",
+    ),
+    (
+        "Tally — startup problem",
+        "Tally — problema na inicialização",
+    ),
+    ("Task details", "Detalhes da tarefa"),
+    ("Task title", "Título da tarefa"),
+    ("Tasks", "Tarefas"),
+    (
+        "The backup destination could not be resolved to a regular file.",
+        "O destino do backup não pôde ser resolvido para um arquivo comum.",
+    ),
+    (
+        "The database key does not unlock the task database.",
+        "A chave do banco de dados não abre o banco de dados de tarefas.",
+    ),
+    (
+        "The database was busy, so Tally did not copy it.",
+        "O banco de dados estava ocupado, então o Tally não o copiou.",
+    ),
+    (
+        "The database was written by a newer Tally (schema {}; this build supports {}).",
+        "O banco de dados foi gravado por um Tally mais novo (esquema {}; esta versão aceita {}).",
+    ),
+    (
+        "The task database exists, but its key is missing from your keychain.",
+        "O banco de dados de tarefas existe, mas a chave dele não está no seu chaveiro.",
+    ),
+    (
+        "This Tally session opened the vault read-only, so it cannot back it up.",
+        "Esta sessão do Tally abriu o cofre somente para leitura, então não consegue fazer backup dele.",
+    ),
+    (
+        "This copy of Tally cannot encrypt its database.",
+        "Esta cópia do Tally não consegue criptografar o banco de dados.",
+    ),
+    ("This week", "Esta semana"),
+    ("Today", "Hoje"),
+    ("Triage", "Triagem"),
+    (
+        "Try Tally → Back Up Vault again.",
+        "Tente Tally → Fazer backup do cofre de novo.",
+    ),
+    (
+        "Try a shorter search, or clear it with esc.",
+        "Tente uma busca mais curta ou limpe-a com esc.",
+    ),
+    (
+        "Try the backup again once any reader, such as the MCP server, or writer has finished.",
+        "Tente o backup de novo depois que qualquer leitor, como o servidor MCP, ou gravador terminar.",
+    ),
+    ("Undo", "Desfazer"),
+    (
+        "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
+        "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
+    ),
+    ("Unscheduled", "Sem agenda"),
+    (
+        "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
+        "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
+    ),
+    ("WIP", "WIP"),
+    (
+        "WIP cap {} is outside 1..=32",
+        "o limite de WIP {} está fora de 1..=32",
+    ),
+    ("WIP {} / {}", "WIP {} / {}"),
+    ("Waiting", "Aguardando"),
+    ("What needs doing?", "O que precisa ser feito?"),
+    ("[ ] block", "[ ] bloco"),
+    ("a accept all", "a aceitar tudo"),
+    (
+        "a block cannot be shrunk below the work already planned into it",
+        "um bloco não pode ficar menor que o trabalho já planejado nele",
+    ),
+    (
+        "a block must start before it ends and end by the end of the day",
+        "um bloco deve começar antes de terminar e acabar até o fim do dia",
+    ),
+    (
+        "a block with planned tasks cannot be deleted",
+        "um bloco com tarefas planejadas não pode ser excluído",
+    ),
+    (
+        "a block's kind cannot exclude work already planned into it",
+        "o tipo de um bloco não pode excluir o trabalho já planejado nele",
+    ),
+    ("a name is required", "o nome é obrigatório"),
+    (
+        "a section requires a project",
+        "uma seção precisa de um projeto",
+    ),
+    (
+        "a task title is required",
+        "o título da tarefa é obrigatório",
+    ),
+    (
+        "a {} with that name already exists",
+        "já existe {} com esse nome",
+    ),
+    ("accept", "aceitar"),
+    ("accept all", "aceitar tudo"),
+    ("accept block", "aceitar bloco"),
+    ("accept plan", "aceitar plano"),
+    ("accept task", "aceitar tarefa"),
+    ("add someone in People", "adicione alguém em Pessoas"),
+    ("an open block", "um bloco livre"),
+    ("archive project", "arquivar projeto"),
+    ("assign project", "atribuir projeto"),
+    ("assign section", "atribuir seção"),
+    ("back", "voltar"),
+    ("back up vault", "fazer backup do cofre"),
+    ("backed up to {}", "backup salvo em {}"),
+    ("block kind", "tipo de bloco"),
+    (
+        "blocks on the same date cannot overlap",
+        "blocos na mesma data não podem se sobrepor",
+    ),
+    ("by {}", "prazo {}"),
+    ("by…", "prazo…"),
+    ("c commit", "c confirmar"),
+    (
+        "cannot snooze a started task: complete or drop it first",
+        "não é possível adiar uma tarefa iniciada: conclua ou descarte primeiro",
+    ),
+    (
+        "cannot start another task: {} already started, cap is {}",
+        "não é possível iniciar outra tarefa: {} já iniciadas, limite de {}",
+    ),
+    (
+        "cannot {} a task in the {} state",
+        "não é possível {} uma tarefa no estado {}",
+    ),
+    ("capture anywhere", "capturar em qualquer lugar"),
+    ("capture task", "capturar tarefa"),
+    ("capture window", "janela de captura"),
+    ("change icon", "alterar ícone"),
+    ("change project colour", "alterar cor do projeto"),
+    ("chase +2 working days", "cobrar em +2 dias úteis"),
+    (
+        "chase date {} is before today",
+        "a data de cobrança {} é anterior a hoje",
+    ),
+    ("chase today", "cobrar hoje"),
+    ("chase {}", "cobrar em {}"),
+    ("chase {} · overdue", "cobrar em {} · atrasada"),
+    (
+        "choose a project for the section",
+        "escolha um projeto para a seção",
+    ),
+    ("clear search", "limpar a busca"),
+    ("commit", "confirmar"),
+    ("complete", "concluir"),
+    ("complete task", "concluir tarefa"),
+    (
+        "could not accept the block",
+        "não foi possível aceitar o bloco",
+    ),
+    (
+        "could not accept the plan",
+        "não foi possível aceitar o plano",
+    ),
+    (
+        "could not accept the task",
+        "não foi possível aceitar a tarefa",
+    ),
+    (
+        "could not archive the project: {}",
+        "não foi possível arquivar o projeto: {}",
+    ),
+    (
+        "could not assign the project: {}",
+        "não foi possível atribuir o projeto: {}",
+    ),
+    (
+        "could not assign the section: {}",
+        "não foi possível atribuir a seção: {}",
+    ),
+    (
+        "could not back up: {}",
+        "não foi possível fazer o backup: {}",
+    ),
+    (
+        "could not capture the task: {}",
+        "não foi possível capturar a tarefa: {}",
+    ),
+    (
+        "could not change the WIP cap: {}",
+        "não foi possível alterar o limite de tarefas em andamento: {}",
+    ),
+    (
+        "could not change the block flexibility",
+        "não foi possível alterar a flexibilidade do bloco",
+    ),
+    (
+        "could not change the block kind",
+        "não foi possível alterar o tipo do bloco",
+    ),
+    (
+        "could not complete the task: {}",
+        "não foi possível concluir a tarefa: {}",
+    ),
+    (
+        "could not create the block: {}",
+        "não foi possível criar o bloco: {}",
+    ),
+    (
+        "could not create the folder: {}",
+        "não foi possível criar a pasta: {}",
+    ),
+    (
+        "could not create the person: {}",
+        "não foi possível criar a pessoa: {}",
+    ),
+    (
+        "could not create the project: {}",
+        "não foi possível criar o projeto: {}",
+    ),
+    (
+        "could not create the section: {}",
+        "não foi possível criar a seção: {}",
+    ),
+    (
+        "could not create today's template blocks: {}",
+        "não foi possível criar os blocos do modelo de hoje: {}",
+    ),
+    (
+        "could not create {}'s template blocks: {}",
+        "não foi possível criar os blocos do modelo de {}: {}",
+    ),
+    ("could not create {}: {}", "não foi possível criar {}: {}"),
+    (
+        "could not delegate the task: {}",
+        "não foi possível delegar a tarefa: {}",
+    ),
+    (
+        "could not delete the block",
+        "não foi possível excluir o bloco",
+    ),
+    (
+        "could not drop the task",
+        "não foi possível descartar a tarefa",
+    ),
+    (
+        "could not drop the task: {}",
+        "não foi possível descartar a tarefa: {}",
+    ),
+    (
+        "could not persist the change: {}",
+        "não foi possível salvar a alteração: {}",
+    ),
+    (
+        "could not push the chase: {}",
+        "não foi possível adiar a cobrança: {}",
+    ),
+    ("could not redo: {}", "não foi possível refazer: {}"),
+    (
+        "could not rename the folder: {}",
+        "não foi possível renomear a pasta: {}",
+    ),
+    (
+        "could not rename the project: {}",
+        "não foi possível renomear o projeto: {}",
+    ),
+    (
+        "could not resolve the held item: {}",
+        "não foi possível resolver o item urgente: {}",
+    ),
+    (
+        "could not resume the task: {}",
+        "não foi possível retomar a tarefa: {}",
+    ),
+    (
+        "could not set the due date",
+        "não foi possível definir a data",
+    ),
+    (
+        "could not set the priority",
+        "não foi possível definir a prioridade",
+    ),
+    (
+        "could not snooze the task: {}",
+        "não foi possível adiar a tarefa: {}",
+    ),
+    (
+        "could not start the task: {}",
+        "não foi possível iniciar a tarefa: {}",
+    ),
+    ("could not undo: {}", "não foi possível desfazer: {}"),
+    (
+        "could not unplan the task",
+        "não foi possível remover a tarefa do plano",
+    ),
+    (
+        "could not work out tomorrow's local snooze time",
+        "não foi possível calcular o horário local de adiamento para amanhã",
+    ),
+    ("create block", "criar bloco"),
+    ("create folder", "criar pasta"),
+    ("create person", "criar pessoa"),
+    ("create project", "criar projeto"),
+    ("create section", "criar seção"),
+    ("d delegate", "d delegar"),
+    ("d delete", "d excluir"),
+    ("day plan", "plano do dia"),
+    ("deadline overdue", "prazo atrasado"),
+    ("deadline today", "prazo hoje"),
+    ("defer", "adiar"),
+    ("delegate", "delegar"),
+    ("delegate task", "delegar tarefa"),
+    ("delete block", "excluir bloco"),
+    ("delete folder", "excluir pasta"),
+    ("displaces {} min", "desloca {} min"),
+    ("drop", "descartar"),
+    ("drop task", "descartar tarefa"),
+    ("due date passed", "data vencida"),
+    (
+        "due date {} is after the deadline {}",
+        "o vencimento {} é posterior ao prazo final {}",
+    ),
+    ("due today", "vence hoje"),
+    ("due {}", "vence {}"),
+    ("due {} · by {}", "vence {} · prazo {}"),
+    ("due…", "data…"),
+    ("edit task", "editar tarefa"),
+    ("esc back", "esc voltar"),
+    ("esc clears", "esc limpa"),
+    ("esc close", "esc fechar"),
+    ("esc list", "esc lista"),
+    ("f defer", "f adiar"),
+    ("file project", "mover projeto para pasta"),
+    ("fits without displacing", "cabe sem deslocar nada"),
+    ("folder", "pasta"),
+    ("h held", "h urgentes"),
+    ("h l week", "h l semana"),
+    ("held lane", "faixa de urgentes"),
+    ("hold task", "suspender tarefa"),
+    ("j / k or ↑ ↓ move", "j / k ou ↑ ↓ mover"),
+    ("j k day", "j k dia"),
+    ("j k move", "j k mover"),
+    ("j k project", "j k projeto"),
+    ("j k task", "j k tarefa"),
+    ("j k waiting work", "j k tarefas aguardando"),
+    ("list", "lista"),
+    ("move", "mover"),
+    ("move block", "mover bloco"),
+    ("move folder", "mover pasta"),
+    ("move task", "mover tarefa"),
+    ("n new block", "n novo bloco"),
+    ("n snooze", "n adiar"),
+    (
+        "name is {} graphemes; the maximum is {}",
+        "o nome tem {} caracteres; o máximo é {}",
+    ),
+    ("new block", "novo bloco"),
+    ("new task", "nova tarefa"),
+    ("next task", "próxima tarefa"),
+    (
+        "no block today can take this task",
+        "nenhum bloco de hoje comporta esta tarefa",
+    ),
+    ("no block with id {}", "nenhum bloco com o id {}"),
+    ("no chase date", "sem data de cobrança"),
+    (
+        "no compatible block today or tomorrow; left unplanned",
+        "nenhum bloco compatível hoje ou amanhã; ficou fora do plano",
+    ),
+    ("no date", "sem data"),
+    ("no fit", "sem encaixe"),
+    ("no folder with id {}", "nenhuma pasta com o id {}"),
+    (
+        "no free 60-minute slot left today",
+        "não há horário livre de 60 minutos hoje",
+    ),
+    ("no held item with id {}", "nenhum item retido com o id {}"),
+    (
+        "no management panel is open",
+        "nenhum painel de gerenciamento está aberto",
+    ),
+    ("no person with id {}", "nenhuma pessoa com o id {}"),
+    (
+        "no project is waiting to be archived",
+        "nenhum projeto aguarda arquivamento",
+    ),
+    ("no project with id {}", "nenhum projeto com o id {}"),
+    ("no section with id {}", "nenhuma seção com o id {}"),
+    (
+        "no swap fits today; defer instead",
+        "nenhuma troca cabe hoje; adie",
+    ),
+    ("no swap fits — defer", "nenhuma troca cabe — adie"),
+    ("no task with id {}", "nenhuma tarefa com o id {}"),
+    ("none", "nenhuma"),
+    (
+        "notes are {} graphemes; the maximum is {}",
+        "as notas têm {} caracteres; o máximo é {}",
+    ),
+    (
+        "only unplanned, unfinished tasks can be held",
+        "só tarefas não planejadas e não concluídas podem ser retidas",
+    ),
+    ("open (focus / overview)", "abrir (foco / visão geral)"),
+    ("open day", "abrir dia"),
+    ("overview", "visão geral"),
+    ("p chase +2wd", "p cobrar em +2 dias úteis"),
+    ("p project", "p projeto"),
+    (
+        "past dates are read-only; nothing was changed",
+        "datas passadas são somente leitura; nada foi alterado",
+    ),
+    ("person", "pessoa"),
+    ("pick a project first", "escolha um projeto primeiro"),
+    ("planned", "planejada"),
+    ("previous / next block", "bloco anterior / seguinte"),
+    ("previous / next day", "dia anterior / seguinte"),
+    ("previous / next week", "semana anterior / seguinte"),
+    ("previous task", "tarefa anterior"),
+    ("priority", "prioridade"),
+    ("project", "projeto"),
+    (
+        "project and section names cannot contain spaces",
+        "nomes de projetos e seções não podem conter espaços",
+    ),
+    ("project focus", "foco do projeto"),
+    ("project picker (focus)", "seletor de projeto (foco)"),
+    ("proposed", "proposta"),
+    ("push chase", "adiar cobrança"),
+    ("r resume", "r retomar"),
+    ("read-only", "somente leitura"),
+    (
+        "read-only · move blocks in Day",
+        "somente leitura · mova blocos em Dia",
+    ),
+    ("redid: {}", "refeito: {}"),
+    ("redo", "refazer"),
+    ("reflow day", "reorganizar dia"),
+    ("rename folder", "renomear pasta"),
+    ("rename project", "renomear projeto"),
+    ("resolve held item", "resolver item suspenso"),
+    ("resume (waiting)", "retomar (aguardando)"),
+    ("resume task", "retomar tarefa"),
+    (
+        "s confirm swap · esc cancel",
+        "s confirma a troca · esc cancela",
+    ),
+    ("s section", "s seção"),
+    ("s snooze", "s adiar"),
+    ("s swap", "s trocar"),
+    ("search", "buscar"),
+    ("section", "seção"),
+    ("select a task first", "selecione uma tarefa primeiro"),
+    ("set WIP cap", "definir limite de tarefas em andamento"),
+    ("set block flexibility", "definir flexibilidade do bloco"),
+    ("set block kind", "definir tipo de bloco"),
+    ("set due date", "definir data de vencimento"),
+    ("set priority", "definir prioridade"),
+    ("snooze", "adiar"),
+    ("snooze task", "adiar tarefa"),
+    (
+        "snooze time {} is not in the future",
+        "o horário de adiamento {} não está no futuro",
+    ),
+    ("snoozed less than a day ago", "adiada há menos de um dia"),
+    ("snoozed over a day ago", "adiada há mais de um dia"),
+    (
+        "space or ↓ to choose · type to filter",
+        "espaço ou ↓ para escolher · digite para filtrar",
+    ),
+    ("space start", "espaço iniciar"),
+    ("start", "iniciar"),
+    ("start task", "iniciar tarefa"),
+    ("swap", "trocar"),
+    ("t due today", "t vence hoje"),
+    ("t kind", "t tipo"),
+    ("t today", "t hoje"),
+    ("tab list", "tab lista"),
+    ("tab triage", "tab triagem"),
+    ("task list", "lista de tarefas"),
+    ("that project is archived", "esse projeto está arquivado"),
+    (
+        "that section belongs to another project",
+        "essa seção pertence a outro projeto",
+    ),
+    (
+        "that task is already waiting on someone",
+        "essa tarefa já está aguardando alguém",
+    ),
+    (
+        "that task is not waiting",
+        "essa tarefa não está aguardando",
+    ),
+    (
+        "the day plan changed; recompute the proposal",
+        "o plano do dia mudou; recalcule a proposta",
+    ),
+    (
+        "the due date is after the deadline",
+        "a data é posterior ao prazo",
+    ),
+    ("the held lane is full", "a faixa de urgentes está cheia"),
+    ("there is nothing to redo", "não há nada para refazer"),
+    ("there is nothing to undo", "não há nada para desfazer"),
+    ("this project", "este projeto"),
+    ("this reference", "esta referência"),
+    (
+        "title is {} graphemes; the maximum is {}",
+        "o título tem {} caracteres; o máximo é {}",
+    ),
+    ("today", "hoje"),
+    ("triage", "triagem"),
+    ("type filter", "digitar para filtrar"),
+    ("type to filter", "digite para filtrar"),
+    (
+        "type to filter · arrows move · ↵ assign · esc close",
+        "digite para filtrar · setas movem · ↵ atribuir · esc fechar",
+    ),
+    ("u unplan", "u desplanejar"),
+    ("undid: {}", "desfeito: {}"),
+    ("undo", "desfazer"),
+    (
+        "unexpected change while creating a folder",
+        "alteração inesperada ao criar uma pasta",
+    ),
+    (
+        "unexpected change while creating a person",
+        "alteração inesperada ao criar uma pessoa",
+    ),
+    (
+        "unexpected change while creating a project",
+        "alteração inesperada ao criar um projeto",
+    ),
+    (
+        "unexpected change while creating a section",
+        "alteração inesperada ao criar uma seção",
+    ),
+    ("unplan", "desplanejar"),
+    ("unplan task", "desplanejar tarefa"),
+    ("waiting", "aguardando"),
+    (
+        "waiting tasks keep their chase date",
+        "tarefas aguardando mantêm a data de cobrança",
+    ),
+    ("week calendar", "calendário da semana"),
+    ("x dismiss", "x dispensar"),
+    ("x drop", "x descartar"),
+    ("{} block", "{} bloco"),
+    ("{} blocks", "{} blocos"),
+    ("{} day active", "ativa há {} dia"),
+    ("{} day project idle", "projeto parado há {} dia"),
+    ("{} day until deadline", "prazo em {} dia"),
+    ("{} day until due", "vence em {} dia"),
+    ("{} days active", "ativa há {} dias"),
+    ("{} days project idle", "projeto parado há {} dias"),
+    ("{} days until deadline", "prazo em {} dias"),
+    ("{} days until due", "vence em {} dias"),
+    ("{} due", "{} a cobrar"),
+    ("{} icons", "{} ícones"),
+    (
+        "{} min committed · {} min flexible · {} block",
+        "{} min comprometidos · {} min flexíveis · {} bloco",
+    ),
+    (
+        "{} min committed · {} min flexible · {} blocks",
+        "{} min comprometidos · {} min flexíveis · {} blocos",
+    ),
+    ("{} open", "{} abertas"),
+    ("{} open (singular)", "{} aberta"),
+    ("{} open task", "{} tarefa aberta"),
+    ("{} open tasks", "{} tarefas abertas"),
+    ("{} remaining", "{} para triar"),
+    ("{} task", "{} tarefa"),
+    ("{} task remaining", "{} tarefa para triar"),
+    ("{} tasks", "{} tarefas"),
+    ("{} tasks remaining", "{} tarefas para triar"),
+    ("{} waiting", "{} aguardando"),
+    ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
+    ("{} · by {}", "{} · prazo {}"),
+    ("{} · due {}", "{} · data {}"),
+    ("{} · due {} · by {}", "{} · data {} · prazo {}"),
+    ("{}d waiting", "{}d aguardando"),
+    ("“{}” is not a date", "“{}” não é uma data"),
+    ("↑↓ move", "↑↓ mover"),
+    ("↵ accept", "↵ aceitar"),
+    ("↵ accept block", "↵ aceitar bloco"),
+    ("↵ add · esc cancel", "↵ adicionar · esc cancelar"),
+    ("↵ complete", "↵ concluir"),
+    ("↵ create · esc close", "↵ criar · esc fechar"),
+    ("↵ day", "↵ dia"),
+    ("↵ focus", "↵ foco"),
+    ("↵ open day", "↵ abrir dia"),
+    ("↵ rename · esc cancel", "↵ renomear · esc cancelar"),
+    ("↵ select", "↵ selecionar"),
+    ("⌘1 list", "⌘1 lista"),
+    ("⌘K search", "⌘K buscar"),
+    (
+        "⌘↵ to save · esc to close",
+        "⌘↵ para salvar · esc para fechar",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Lang, PT_BR, journal_notice_in, lang_for, long_date, month_day_short, short_date, t_in,
+        tn_in, weekday_short,
+    };
+    use jiff::civil::date;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    #[test]
+    fn portuguese_tags_select_pt_br() {
+        for tag in ["pt-BR", "pt", "PT-pt"] {
+            assert_eq!(lang_for(Some(tag)), Lang::PtBr, "{tag}");
+        }
+        for tag in [Some("en-US"), Some("es"), None] {
+            assert_eq!(lang_for(tag), Lang::En, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn untranslated_text_falls_back_to_english() {
+        assert_eq!(t_in(Lang::PtBr, "zz-not-in-table"), "zz-not-in-table");
+        for (key, _) in PT_BR {
+            assert_eq!(t_in(Lang::En, key), *key);
+        }
+    }
+
+    const JOURNAL_LABELS: &[&str] = &[
+        "capture task",
+        "complete task",
+        "drop task",
+        "snooze task",
+        "accept task",
+        "start task",
+        "assign project",
+        "assign section",
+        "delegate task",
+        "resume task",
+        "push chase",
+        "set priority",
+        "set due date",
+        "edit task",
+        "hold task",
+        "resolve held item",
+        "accept plan",
+        "accept block",
+        "unplan task",
+        "create block",
+        "move block",
+        "set block kind",
+        "set block flexibility",
+        "delete block",
+        "reflow day",
+        "create folder",
+        "rename folder",
+        "delete folder",
+        "rename project",
+        "change project colour",
+        "move folder",
+        "file project",
+        "change icon",
+        "create project",
+        "archive project",
+        "create section",
+        "create person",
+        "set WIP cap",
+    ];
+
+    #[test]
+    fn journal_labels_are_translated_without_changing_english_or_unknown_labels() {
+        for &label in JOURNAL_LABELS {
+            assert_ne!(
+                t_in(Lang::PtBr, label),
+                label,
+                "missing journal label: {label}"
+            );
+            assert_eq!(t_in(Lang::En, label), label);
+            for template in ["undid: {}", "redid: {}"] {
+                assert!(!journal_notice_in(Lang::PtBr, template, label).contains(label));
+                assert_eq!(
+                    journal_notice_in(Lang::En, template, label),
+                    template.replace("{}", label)
+                );
+            }
+        }
+        assert_eq!(
+            t_in(Lang::PtBr, "unknown historic label"),
+            "unknown historic label"
+        );
+        assert_eq!(
+            journal_notice_in(Lang::PtBr, "undid: {}", "unknown historic label"),
+            "desfeito: unknown historic label"
+        );
+    }
+
+    #[test]
+    fn plurals_follow_each_language() {
+        let en = |n| tn_in(Lang::En, n, "{} task", "{} tasks");
+        assert_eq!(
+            [en(0), en(1), en(2)],
+            ["0 tasks", "1 task", "2 tasks"].map(String::from)
+        );
+        let pt = |n| tn_in(Lang::PtBr, n, "{} task", "{} tasks");
+        assert_eq!(
+            [pt(0), pt(1), pt(2)],
+            ["0 tarefa", "1 tarefa", "2 tarefas"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn planning_counts_follow_language_plural_rules() {
+        let blocks = |lang, n| tn_in(lang, n, "{} block", "{} blocks");
+        assert_eq!(
+            [
+                blocks(Lang::En, 0),
+                blocks(Lang::En, 1),
+                blocks(Lang::En, 2)
+            ],
+            ["0 blocks", "1 block", "2 blocks"]
+        );
+        assert_eq!(
+            [
+                blocks(Lang::PtBr, 0),
+                blocks(Lang::PtBr, 1),
+                blocks(Lang::PtBr, 2)
+            ],
+            ["0 bloco", "1 bloco", "2 blocos"]
+        );
+    }
+
+    #[test]
+    fn calendar_open_counts_follow_language_plural_rules() {
+        assert_eq!(t_in(Lang::PtBr, "{} open (singular)"), "{} aberta");
+        let open = |language, count| tn_in(language, count, "{} open", "{} open");
+        assert_eq!(
+            [open(Lang::En, 0), open(Lang::En, 1), open(Lang::En, 2)],
+            ["0 open", "1 open", "2 open"]
+        );
+        assert_eq!(
+            [
+                open(Lang::PtBr, 0),
+                open(Lang::PtBr, 1),
+                open(Lang::PtBr, 2)
+            ],
+            ["0 aberta", "1 aberta", "2 abertas"]
+        );
+    }
+
+    #[test]
+    fn planning_carryover_translations_cover_counts_and_hints() {
+        assert_eq!(t_in(Lang::PtBr, "h l week"), "h l semana");
+        assert_eq!(
+            tn_in(Lang::PtBr, 1, "{} task remaining", "{} tasks remaining"),
+            "1 tarefa para triar"
+        );
+        assert_eq!(
+            tn_in(Lang::PtBr, 2, "{} task remaining", "{} tasks remaining"),
+            "2 tarefas para triar"
+        );
+    }
+
+    #[test]
+    fn dates_use_the_language() {
+        assert_eq!(short_date(Lang::En, date(2026, 12, 3)), "3 Dec");
+        assert_eq!(short_date(Lang::PtBr, date(2026, 12, 3)), "3 dez");
+        assert_eq!(
+            long_date(Lang::En, date(2026, 12, 1)),
+            "Tuesday, 1 December"
+        );
+        assert_eq!(
+            long_date(Lang::PtBr, date(2026, 12, 1)),
+            "terça-feira, 1 de dezembro"
+        );
+        assert_eq!(
+            long_date(Lang::PtBr, date(2026, 12, 5)),
+            "sábado, 5 de dezembro"
+        );
+        assert_eq!(short_date(Lang::PtBr, date(2027, 1, 1)), "1 jan");
+        assert_eq!(month_day_short(Lang::En, date(2026, 12, 3)), "Dec 3");
+        assert_eq!(month_day_short(Lang::PtBr, date(2026, 12, 3)), "3 dez");
+        let monday = date(2026, 11, 30).weekday();
+        let sunday = date(2026, 12, 6).weekday();
+        assert_eq!(weekday_short(Lang::En, monday), "Mon");
+        assert_eq!(weekday_short(Lang::En, sunday), "Sun");
+        assert_eq!(weekday_short(Lang::PtBr, monday), "seg");
+        assert_eq!(
+            weekday_short(Lang::PtBr, date(2026, 12, 5).weekday()),
+            "sáb"
+        );
+        assert_eq!(weekday_short(Lang::PtBr, sunday), "dom");
+    }
+
+    /// Which source language a scanned file is written in.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Syntax {
+        Rust,
+        Swift,
+    }
+
+    /// Reads one string literal at the start of `text` (after whitespace); returns it and the rest.
+    ///
+    /// A Swift interpolation (`\(...)`) or multi-line literal (`"""`) is not a plain literal, so
+    /// it reads as `None`, like any other key the scan cannot see through.
+    fn literal(text: &str, syntax: Syntax) -> Option<(String, &str)> {
+        let rest = text.trim_start().strip_prefix('"')?;
+        if syntax == Syntax::Swift && rest.starts_with("\"\"") {
+            return None;
+        }
+        let mut out = String::new();
+        let mut chars = rest.char_indices();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' => return Some((out, &rest[at + 1..])),
+                '\\' => match chars.next()?.1 {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    '(' if syntax == Syntax::Swift => return None,
+                    'u' if syntax == Syntax::Swift => {
+                        let (_, '{') = chars.next()? else { return None };
+                        let mut hex = String::new();
+                        loop {
+                            match chars.next()?.1 {
+                                '}' => break,
+                                digit => hex.push(digit),
+                            }
+                        }
+                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    }
+                    other => out.push(other),
+                },
+                other => out.push(other),
+            }
+        }
+        None
+    }
+
+    /// Key literals of calls to the identifier `name` in `source`, plus a `line: text` entry for
+    /// every call whose key argument is not a plain `"..."` literal (a variable, a constant,
+    /// `concat!`, a raw string, a Swift interpolation, ...), since the catalog scan could not see
+    /// through those. A Swift `func name(` declaration is not a call.
+    fn calls(
+        source: &str,
+        syntax: Syntax,
+        name: &str,
+        skip: usize,
+        literals: usize,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut found = Vec::new();
+        let mut violations = Vec::new();
+        let pattern = format!("{name}(");
+        for (at, _) in source.match_indices(&pattern) {
+            let before = source[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            if syntax == Syntax::Swift && source[..at].trim_end().ends_with("func") {
+                continue;
+            }
+            let line = source[..at].matches('\n').count() + 1;
+            let mut rest = &source[at + pattern.len()..];
+            let mut ok = true;
+            for _ in 0..skip {
+                let Some((_, after)) = rest.split_once(',') else {
+                    ok = false;
+                    break;
+                };
+                rest = after;
+            }
+            for index in 0..literals {
+                if !ok {
+                    break;
+                }
+                if index > 0 {
+                    let Some(after) = rest.trim_start().strip_prefix(',') else {
+                        ok = false;
+                        break;
+                    };
+                    rest = after;
+                }
+                let Some((text, after)) = literal(rest, syntax) else {
+                    ok = false;
+                    break;
+                };
+                found.push(text);
+                rest = after;
+            }
+            if !ok {
+                violations.push(format!("{line}: {name}( needs plain string-literal keys"));
+            }
+        }
+        (found, violations)
+    }
+
+    /// `source` with Swift comments blanked out (newlines kept, so line numbers still match), so
+    /// an example such as `L("Save")` in a doc comment is neither a use nor a requirement.
+    fn strip_swift_comments(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut chars = source.chars().peekable();
+        let mut in_string = false;
+        while let Some(c) = chars.next() {
+            if in_string {
+                out.push(c);
+                match c {
+                    '\\' => out.extend(chars.next()),
+                    '"' | '\n' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match (c, chars.peek()) {
+                ('"', _) => {
+                    in_string = true;
+                    out.push(c);
+                }
+                ('/', Some('/')) => {
+                    while chars.peek().is_some_and(|&next| next != '\n') {
+                        chars.next();
+                    }
+                }
+                ('/', Some('*')) => {
+                    chars.next();
+                    let mut previous = ' ';
+                    for inner in chars.by_ref() {
+                        if inner == '\n' {
+                            out.push('\n');
+                        }
+                        if previous == '*' && inner == '/' {
+                            break;
+                        }
+                        previous = inner;
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// `use ... t as x` style aliases of the translation functions, as `line: text` entries.
+    fn aliases(source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let words: Vec<&str> = line
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|word| !word.is_empty())
+                .collect();
+            let aliased = words.windows(2).any(|pair| {
+                pair[1] == "as" && ["t", "tf", "tn", "t_in", "tf_in", "tn_in"].contains(&pair[0])
+            });
+            if aliased {
+                out.push(format!("{}: alias of a translation function", index + 1));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scanner_rejects_non_literal_keys_and_aliases() {
+        let rust = |source, name, skip, literals| calls(source, Syntax::Rust, name, skip, literals);
+        let (_, bad) = rust("fn f() { t(name); }", "t", 0, 1);
+        assert_eq!(bad.len(), 1);
+        for source in ["t(CONST)", "t(r\"raw\")", "t(concat!(\"a\", \"b\"))"] {
+            assert_eq!(rust(source, "t", 0, 1).1.len(), 1, "{source}");
+        }
+        assert_eq!(rust("tn_in(l, 2, x, \"b\")", "tn_in", 2, 2).1.len(), 1);
+        let (keys, bad) = rust("tn_in(l, n, \"a\", \"b\")", "tn_in", 2, 2);
+        assert_eq!((keys, bad.len()), (vec!["a".into(), "b".into()], 0));
+        assert_eq!(rust("x.set(1); at(2)", "t", 0, 1).1.len(), 0);
+        assert_eq!(aliases("use crate::i18n::{t as tr};").len(), 1);
+        assert_eq!(aliases("use crate::i18n::t;").len(), 0);
+    }
+
+    #[test]
+    fn swift_scanner_reads_plain_literals_only() {
+        let swift = |source, name, skip, literals| {
+            calls(
+                &strip_swift_comments(source),
+                Syntax::Swift,
+                name,
+                skip,
+                literals,
+            )
+        };
+        let (keys, bad) = swift("Text(L(\"Save\")); URL(x)", "L", 0, 1);
+        assert_eq!((keys, bad.len()), (vec!["Save".into()], 0));
+        let (keys, bad) = swift("LF(\n    \"Moved to {}\",\n    name)", "LF", 0, 1);
+        assert_eq!((keys, bad.len()), (vec!["Moved to {}".into()], 0));
+        let (keys, bad) = swift("LN(count, \"{} task\", \"{} tasks\")", "LN", 1, 2);
+        assert_eq!(keys, vec!["{} task".to_owned(), "{} tasks".to_owned()]);
+        assert_eq!(bad.len(), 0);
+        let (keys, _) = swift("L(\"\\u{2318}\\\"q\\\"\")", "L", 0, 1);
+        assert_eq!(keys, vec!["\u{2318}\"q\"".to_owned()]);
+        for source in ["L(name)", "L(\"Hi \\(name)\")", "L(\"\"\"\nx\n\"\"\")"] {
+            assert_eq!(swift(source, "L", 0, 1).1.len(), 1, "{source}");
+        }
+        let declaration = "public func L(_ english: String) -> String {}";
+        assert_eq!(swift(declaration, "L", 0, 1), (vec![], vec![]));
+        let commented = "// L(\"Gone\")\n/* L(\"Gone\") */ let url = \"a//b\"; L(\"Kept\")";
+        assert_eq!(swift(commented, "L", 0, 1).0, vec!["Kept".to_owned()]);
+    }
+
+    fn source_files(dir: &Path, extension: &str, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                source_files(&path, extension, out);
+            } else if path.extension().is_some_and(|ext| ext == extension) {
+                out.push(path);
+            }
+        }
+    }
+
+    /// What the sources ask of the catalog.
+    #[derive(Default)]
+    struct Scan {
+        /// Keys some source (or this file's tests) uses: an entry nobody uses is stale.
+        used: BTreeSet<String>,
+        /// Keys a call site translates: each must have an entry.
+        needed: BTreeSet<String>,
+        /// Calls the scan could not read, as `path:line: text`.
+        violations: Vec<String>,
+    }
+
+    const RUST_CALLS: [(&str, usize, usize); 7] = [
+        ("t", 0, 1),
+        ("tf", 0, 1),
+        ("journal_notice", 0, 1),
+        ("tn", 1, 2),
+        ("t_in", 1, 1),
+        ("tf_in", 1, 1),
+        ("tn_in", 2, 2),
+    ];
+    const SWIFT_CALLS: [(&str, usize, usize); 3] = [("L", 0, 1), ("LF", 0, 1), ("LN", 1, 2)];
+
+    impl Scan {
+        fn file(&mut self, path: &Path, syntax: Syntax) {
+            let raw = std::fs::read_to_string(path).unwrap();
+            let shown = path.display();
+            if path.ends_with("tally-viewmodel/src/i18n.rs") {
+                // The implementation itself passes variables through; only this file's own
+                // tests count, and only to keep entries in use until real call sites exist.
+                let (_, tests) = raw.split_once("#[cfg(test)]").unwrap();
+                for (name, skip, literals) in [("t_in", 1, 1), ("tn_in", 2, 2)] {
+                    self.used
+                        .extend(calls(tests, Syntax::Rust, name, skip, literals).0);
+                }
+                return;
+            }
+            if path.ends_with("tally-ffi/src/i18n.rs") {
+                // The bridge's translator for Swift: it passes Swift's keys through.
+                return;
+            }
+            let (source, names) = match syntax {
+                Syntax::Rust => (raw, &RUST_CALLS[..]),
+                Syntax::Swift => (strip_swift_comments(&raw), &SWIFT_CALLS[..]),
+            };
+            for &(name, skip, literals) in names {
+                let (found, bad) = calls(&source, syntax, name, skip, literals);
+                self.needed.extend(found.iter().cloned());
+                self.used.extend(found);
+                self.violations
+                    .extend(bad.into_iter().map(|bad| format!("{shown}:{bad}")));
+            }
+            if syntax == Syntax::Rust {
+                self.violations.extend(
+                    aliases(&source)
+                        .into_iter()
+                        .map(|bad| format!("{shown}:{bad}")),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_matches_the_source() {
+        // The catalog serves this crate, the app orchestration, the bridge and the SwiftUI app,
+        // so every tree counts: a key used only in Swift or `tally-shell` must not read as
+        // unused, nor one used only here as missing.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut scan = Scan {
+            used: JOURNAL_LABELS.iter().map(|label| (*label).into()).collect(),
+            ..Scan::default()
+        };
+        for (root, syntax) in [
+            ("src", Syntax::Rust),
+            ("../tally-shell/src", Syntax::Rust),
+            ("../tally-ffi/src", Syntax::Rust),
+            ("../../apps/macos/TallyUI/Sources", Syntax::Swift),
+            ("../../apps/macos/App/Sources", Syntax::Swift),
+        ] {
+            let root = manifest.join(root);
+            assert!(root.is_dir(), "i18n scan root missing: {}", root.display());
+            let mut files = Vec::new();
+            let extension = if syntax == Syntax::Rust {
+                "rs"
+            } else {
+                "swift"
+            };
+            source_files(&root, extension, &mut files);
+            for path in files {
+                scan.file(&path, syntax);
+            }
+        }
+        let Scan {
+            used,
+            needed,
+            violations,
+        } = scan;
+        assert!(
+            violations.is_empty(),
+            "unscannable i18n calls: {violations:#?}"
+        );
+        let keys: Vec<&str> = PT_BR.iter().map(|&(key, _)| key).collect();
+        assert!(
+            keys.windows(2).all(|pair| pair[0] < pair[1]),
+            "PT_BR must be sorted by English key (byte order) with no duplicates"
+        );
+        let missing: Vec<&String> = needed
+            .iter()
+            .filter(|text| !keys.contains(&text.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "missing from PT_BR: {missing:#?}");
+        let unused: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| !used.contains(*key))
+            .collect();
+        assert!(unused.is_empty(), "unused PT_BR keys: {unused:#?}");
+        for (en, pt) in PT_BR {
+            assert_eq!(
+                en.matches("{}").count(),
+                pt.matches("{}").count(),
+                "placeholder mismatch: {en:?}"
+            );
+        }
+    }
+}

@@ -1,0 +1,307 @@
+//! Tests for the Day exports, driven through [`TallySession`] over seeded
+//! temporary dev vaults. The session runs on the real clock, so dates are
+//! chosen relative to today (a future Monday and Saturday, yesterday).
+
+use jiff::ToSpan as _;
+use tally_core::{Command, LocalDate, TaskId};
+
+use super::*;
+use crate::screens::shell::BridgeAppMode;
+use crate::session::tests::open_seeded;
+
+fn today(session: &TallySession) -> LocalDate {
+    session
+        .run(|state| state.shell.today())
+        .expect("worker running")
+}
+
+/// The first `weekday` strictly after `from`.
+fn next(from: LocalDate, weekday: jiff::civil::Weekday) -> LocalDate {
+    let mut day = from.saturating_add(1.day());
+    while day.weekday() != weekday {
+        day = day.saturating_add(1.day());
+    }
+    day
+}
+
+/// Holds up to `count` seeded open tasks that sit in no block.
+fn hold_tasks(session: &TallySession, count: usize) -> Vec<TaskId> {
+    session
+        .run(move |state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let candidates: Vec<TaskId> = state
+                .shell
+                .view_model
+                .rows
+                .iter()
+                .copied()
+                .filter(|id| {
+                    controller.get(*id).is_some_and(|task| {
+                        task.block_id.is_none() && task.state != tally_core::State::Waiting
+                    })
+                })
+                .collect();
+            let mut held = Vec::new();
+            for id in candidates {
+                if held.len() == count {
+                    break;
+                }
+                if controller.dispatch(Command::Hold(id)).is_ok() {
+                    held.push(id);
+                }
+            }
+            held
+        })
+        .unwrap()
+}
+
+#[test]
+fn opening_today_follows_it_and_switches_the_shell_to_day() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let snap = session.day_snapshot();
+    assert_eq!(snap.date, iso_date(today));
+    assert!(snap.follows_today);
+    assert_eq!(
+        snap.date_label,
+        tally_platform::locale::format_date_full(today)
+    );
+    assert_eq!(session.shell_snapshot().mode, BridgeAppMode::Day);
+    assert!(snap.wip_cap > 0);
+}
+
+#[test]
+fn weekdays_materialise_and_weekends_and_past_dates_do_not() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    let monday = next(today, jiff::civil::Weekday::Monday);
+    assert_eq!(session.day_open(iso_date(monday)), Ok(true));
+    let snap = session.day_snapshot();
+    assert!(!snap.follows_today, "another date is pinned");
+    let labels: Vec<&str> = snap.blocks.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "09:00–11:00 · Deep · Committed",
+            "11:00–12:00 · Reactive · Flexible",
+            "13:00–15:00 · Deep · Committed",
+            "15:00–17:00 · Admin · Flexible",
+        ]
+    );
+    assert_eq!(session.day_open(iso_date(monday)), Ok(false), "only once");
+
+    let saturday = next(today, jiff::civil::Weekday::Saturday);
+    assert_eq!(session.day_open(iso_date(saturday)), Ok(true));
+    assert_eq!(session.day_snapshot().blocks, []);
+
+    let yesterday = today.saturating_sub(1.day());
+    assert_eq!(session.day_open(iso_date(yesterday)), Ok(false));
+    let snap = session.day_snapshot();
+    assert_eq!(snap.blocks, [], "past dates never materialise");
+
+    assert!(session.day_open("nonsense".to_owned()).is_err());
+}
+
+#[test]
+fn past_dates_are_read_only_but_navigable() {
+    let (_temp, session) = open_seeded(40);
+    let yesterday = today(&session).saturating_sub(1.day());
+    session.day_open(iso_date(yesterday)).unwrap();
+    for key in [
+        DayKey::AcceptAll,
+        DayKey::NewBlock,
+        DayKey::CycleKind,
+        DayKey::ToggleFlexibility,
+        DayKey::DeleteBlock,
+        DayKey::UnplanTask,
+    ] {
+        let outcome = session.day_handle(key);
+        assert_eq!(outcome.action, None);
+        assert_eq!(
+            outcome.snapshot.notice.as_deref(),
+            Some("past dates are read-only; nothing was changed")
+        );
+    }
+    let outcome = session.day_handle(DayKey::NextBlock);
+    assert_eq!(outcome.action, None);
+    assert_eq!(outcome.snapshot.notice, None);
+}
+
+#[test]
+fn a_future_weekday_takes_writes_and_explains_its_proposals() {
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let snap = session.day_snapshot();
+    assert_eq!(snap.selected_block, Some(snap.blocks[0].id.clone()));
+    let proposed: Vec<&DayItem> = snap
+        .blocks
+        .iter()
+        .flat_map(|block| &block.items)
+        .filter(|item| item.proposed)
+        .collect();
+    assert_ne!(proposed.len(), 0, "the planner proposes seeded work");
+    assert!(proposed.iter().all(|item| !item.title_spans.is_empty()));
+
+    // `t` cycles the kind, `c` toggles the flexibility.
+    let outcome = session.day_handle(DayKey::CycleKind);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+    assert!(outcome.snapshot.blocks[0].label.contains("Reactive"));
+    let outcome = session.day_handle(DayKey::ToggleFlexibility);
+    assert!(outcome.snapshot.blocks[0].label.ends_with("Flexible"));
+
+    // `a` accepts; planned rows take the cursor and `u` unplans one.
+    let outcome = session.day_handle(DayKey::AcceptAll);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+    let snap = outcome.snapshot;
+    let planned = snap.blocks[0].items.iter().filter(|i| !i.proposed).count();
+    assert!(planned > 0);
+    assert!(snap.selected_task.is_some());
+    assert!(
+        snap.blocks[0]
+            .items
+            .iter()
+            .filter(|i| !i.proposed)
+            .all(|i| i.explanation.is_empty())
+    );
+    let outcome = session.day_handle(DayKey::UnplanTask);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+
+    // `d` refuses a block with planned work.
+    let outcome = session.day_handle(DayKey::DeleteBlock);
+    if outcome.snapshot.blocks[0].items.iter().any(|i| !i.proposed) {
+        assert_eq!(outcome.action, None);
+        assert_eq!(
+            outcome.snapshot.notice.as_deref(),
+            Some("could not delete the block: a block with planned tasks cannot be deleted")
+        );
+    }
+
+    // `n` adds a 60-minute Admin Flexible block and selects it.
+    let before = session.day_snapshot().blocks.len();
+    let outcome = session.day_handle(DayKey::NewBlock);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+    assert_eq!(outcome.snapshot.blocks.len(), before + 1);
+    let selected = outcome.snapshot.selected_block.clone().unwrap();
+    let block = outcome
+        .snapshot
+        .blocks
+        .iter()
+        .find(|b| b.id == selected)
+        .unwrap();
+    assert_eq!(block.end_min - block.start_min, 60);
+    assert!(block.label.ends_with("Admin · Flexible"));
+    // An empty block can be deleted.
+    assert_eq!(
+        session.day_handle(DayKey::DeleteBlock).action,
+        Some(DayAction::Changed)
+    );
+}
+
+#[test]
+fn escape_returns_to_the_list() {
+    let (_temp, session) = open_seeded(10);
+    session.day_open(iso_date(today(&session))).unwrap();
+    let outcome = session.day_handle(DayKey::Escape);
+    assert_eq!(outcome.action, Some(DayAction::Leave));
+    assert_eq!(session.shell_snapshot().mode, BridgeAppMode::List);
+}
+
+#[test]
+fn the_notice_setter_and_refresh() {
+    let (_temp, session) = open_seeded(10);
+    session.day_open(iso_date(today(&session))).unwrap();
+    let snap = session.day_set_notice(Some("startup template failed".to_owned()));
+    assert_eq!(snap.notice.as_deref(), Some("startup template failed"));
+    assert_eq!(session.day_refresh().notice, None);
+}
+
+#[test]
+fn the_held_lane_previews_swaps_defers_and_dismisses() {
+    let (_temp, session) = open_seeded(120);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let ids = hold_tasks(&session, 3);
+    assert_eq!(ids.len(), 3);
+    let snap = session.day_refresh();
+    assert_eq!(snap.held_count, 3);
+    assert!(snap.held.iter().all(|row| !row.detail_label.is_empty()));
+
+    // Keys that need the panel do nothing while it is closed.
+    assert_eq!(
+        session.day_resolve_held(DayHeldResolution::Dismiss).action,
+        None
+    );
+
+    let snap = session.day_handle(DayKey::HoldSelected).snapshot;
+    assert!(snap.held_focused);
+    assert_eq!(snap.selected_held, Some(snap.held[0].id.clone()));
+
+    // `s` previews (or refuses when nothing fits today); a second `s`
+    // confirms.
+    let outcome = session.day_handle(DayKey::ResolveSwap);
+    if let Some(preview) = outcome.snapshot.held_preview {
+        assert_eq!(preview.held_id, snap.held[0].id);
+        assert_ne!(preview.target_label, "");
+        assert_ne!(preview.cost_label, "");
+        assert!(preview.rows.iter().all(|row| !row.next_label.is_empty()));
+        // Moving closes the preview; esc cancels it first.
+        assert!(
+            session
+                .day_handle(DayKey::NextHeld)
+                .snapshot
+                .held_preview
+                .is_none()
+        );
+        session.day_handle(DayKey::PrevHeld);
+        session.day_handle(DayKey::ResolveSwap);
+        let snap = session.day_handle(DayKey::Escape).snapshot;
+        assert!(snap.held_preview.is_none() && snap.held_focused);
+        session.day_handle(DayKey::ResolveSwap);
+        let outcome = session.day_handle(DayKey::ResolveSwap);
+        assert_eq!(outcome.action, Some(DayAction::Changed));
+        assert_eq!(outcome.snapshot.held_count, 2);
+    } else {
+        assert_eq!(
+            outcome.snapshot.notice.as_deref(),
+            Some("no swap fits today; defer instead")
+        );
+        assert_eq!(
+            session.day_handle(DayKey::ResolveDismiss).action,
+            Some(DayAction::Changed)
+        );
+    }
+
+    // `f` defers (to a block today or tomorrow, else leaves it unplanned).
+    let outcome = session.day_handle(DayKey::ResolveDefer);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+    assert_eq!(outcome.snapshot.held_count, 1);
+
+    // `x` dismisses without planning the task.
+    let last = ids[2];
+    let outcome = session.day_handle(DayKey::ResolveDismiss);
+    assert_eq!(outcome.action, Some(DayAction::Changed));
+    assert_eq!(outcome.snapshot.held_count, 0);
+    let planned = session
+        .run(move |state| {
+            state
+                .shell
+                .controller
+                .as_ref()
+                .unwrap()
+                .get(last)
+                .unwrap()
+                .block_id
+        })
+        .unwrap();
+    assert_eq!(planned, None);
+
+    // esc closes the panel, then leaves.
+    let snap = session.day_handle(DayKey::Escape).snapshot;
+    assert!(!snap.held_focused);
+    assert_eq!(
+        session.day_handle(DayKey::Escape).action,
+        Some(DayAction::Leave)
+    );
+}

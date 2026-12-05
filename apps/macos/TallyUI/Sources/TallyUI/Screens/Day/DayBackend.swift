@@ -1,0 +1,41 @@
+// The Day screen's backend: the API of tally-viewmodel's `DayViewModel`.
+//
+// The real app adapts it over the Rust bridge; `MockDayBackend`
+// implements it for the gallery and tests. Swift never decides planning
+// rules: it reads `snapshot` and forwards keys.
+
+import Foundation
+
+@MainActor
+public protocol DayBackend: AnyObject {
+    /// The current cache. Changes only through the calls below.
+    var snapshot: DaySnapshot { get }
+
+    /// `DayViewModel::open`: opens `date` (ISO `YYYY-MM-DD`), materialising an
+    /// empty today/future date's weekday template at most once. Opening today
+    /// follows today; any other date is pinned.
+    ///
+    /// Returns `true` when an empty date received its template, `false` when
+    /// it already had blocks or is in the past, or the localised notice when a
+    /// block write failed partway. The caller (the shell) decides what notice
+    /// to show, as `show_day_at` does.
+    @discardableResult
+    func open(date: String) -> Result<Bool, BackendError>
+
+    /// `DayViewModel::refresh`: rebuilds the cache for the open date. Clears
+    /// the notice and any swap preview.
+    func refresh()
+
+    /// `DayViewModel::handle`: one Day key. Successful writes refresh; a
+    /// refusal records `snapshot.notice` and returns nil.
+    @discardableResult
+    func handle(_ key: DayKey) -> DayAction?
+
+    /// `DayViewModel::resolve_held` (public in Rust): resolves the selected
+    /// held item directly, without the swap preview.
+    @discardableResult
+    func resolveHeld(_ action: DayHeldResolution) -> DayAction?
+
+    /// Sets the view's notice (the shell's startup template notice).
+    func setNotice(_ message: String?)
+}

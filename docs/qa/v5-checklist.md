@@ -42,11 +42,13 @@ Record the machine and build first:
       occurring time, a per-process `TZ`, a disposable copy, or the fixed-clock
       automated tests. If a required condition is unavailable, mark the item
       **blocked** instead of bending the host.
-- [ ] Build the release binary and run it from Terminal so stderr is visible:
+- [ ] Build the app bundle and run its binary from Terminal so stderr is
+      visible (only inside the disposable account: without
+      `TALLY_DEV_VAULT_DIR`, a release build opens the account's real vault):
 
       ```sh
-      cargo build --locked --release -p tally-app
-      ./target/release/tally-app
+      scripts/package.sh
+      "build/Tally.app/Contents/MacOS/Tally"
       ```
 
 - [ ] Confirm the list contains only throwaway tasks and that the `dev.tally` /
@@ -425,12 +427,11 @@ Backup store and integration (`tally-store`):
 - `a_failure_after_the_temp_copy_removes_it_and_writes_no_backup`
 - `an_unresolvable_destination_is_refused_before_a_copy`
 
-App and platform (`tally-app`, `tally-platform`):
+App orchestration and platform (`tally-shell`, `tally-platform`):
 
 - `backup_writes_a_private_timestamped_copy_and_suffixes_collisions`
 - `backup_sweeps_only_its_own_stale_temps`
-- `back_up_vault_action_posts_the_path_then_a_single_failure_prefix`
-- `repeated_backup_key_writes_one_file`
+- `back_up_vault_posts_the_path_then_a_single_failure_prefix_and_ignores_repeats`
 - `backups_live_beside_the_vault`
 
 These names are the current evidence; if a test is renamed, update this list and

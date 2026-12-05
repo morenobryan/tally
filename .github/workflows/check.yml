@@ -18,26 +18,23 @@ env:
 
 jobs:
   check:
-    # Tally is macOS-only (GPUI on Metal).
+    # Tally is a macOS app: SwiftUI over a Rust core. The Swift packages
+    # target macOS 14 and use Swift tools 6.0, which the runner's default
+    # Xcode provides.
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show Xcode and Swift
+        run: |
+          xcodebuild -version
+          swift --version
+
       # rustup reads rust-toolchain.toml and installs the pinned toolchain,
       # clippy and rustfmt on first use.
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
-
-      # GPUI compiles its Metal shaders at build time, which needs Xcode's
-      # Metal Toolchain (a separate download on recent Xcode releases).
-      - name: Install Metal toolchain
-        run: |
-          if xcrun -find metal >/dev/null 2>&1 && echo 'kernel void k() {}' | xcrun metal -x metal -c - -o /dev/null 2>/dev/null; then
-            echo "Metal toolchain already present"
-          else
-            xcodebuild -downloadComponent MetalToolchain
-          fi
 
       - uses: taiki-e/install-action@v2
         with:
@@ -45,5 +42,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Rust (fmt, clippy, tests, deny), then scripts/build-ffi.sh, then
+      # `swift build` / `swift test` for apps/macos/TallyUI and `swift build`
+      # for apps/macos/App.
       - name: Check
         run: ./scripts/check.sh

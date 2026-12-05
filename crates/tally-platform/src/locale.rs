@@ -1,17 +1,9 @@
-//! The user's preferred interface language.
+//! Dates in the system's regional formats, and parsing them back.
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSLocale, NSString, NSTimeZone,
 };
-
-/// The first entry of `NSLocale.preferredLanguages` (e.g. `"pt-BR"`), or `None`.
-#[must_use]
-pub fn preferred_language() -> Option<String> {
-    NSLocale::preferredLanguages()
-        .firstObject()
-        .map(|language| language.to_string())
-}
 
 /// Formats a civil date using the operating system's regional short-date format.
 #[must_use]
@@ -97,6 +89,9 @@ fn parse_with_formatter(input: &str, formatter: &NSDateFormatter) -> Option<Date
     )]
     let timestamp = Timestamp::from_second(instant as i64).ok()?;
     let result = timestamp.to_zoned_datetime(TimeZone::UTC).date();
+    if !year_is_written_out(input, &formatter.dateFormat().to_string()) {
+        return None;
+    }
     // Reject partial parses and impossible dates; tolerate ordinary padding differences.
     let canonical = formatter.stringFromDate(&date).to_string();
     let actual = normalize_date(input);
@@ -105,6 +100,43 @@ fn parse_with_formatter(input: &str, formatter: &NSDateFormatter) -> Option<Date
         return None;
     }
     Some(result)
+}
+
+/// Whether `input` writes its year with four digits, or with two where the
+/// regional format itself uses a two-digit year (`yy`).
+///
+/// `NSDateFormatter` reads any digit run as a year, so deleting one digit of
+/// `06.12.26` under `dd.MM.yy` gave year 2, and `06/12/202` under `dd/MM/y`
+/// gave year 202; both round-trip through the formatter, so only the digit
+/// count tells them apart. Input whose parts do not line up with the format's
+/// fields is refused too.
+fn year_is_written_out(input: &str, format: &str) -> bool {
+    let fields = alphanumeric_runs(format);
+    let parts = alphanumeric_runs(input);
+    if fields.len() != parts.len() {
+        return false;
+    }
+    let mut years = fields
+        .iter()
+        .zip(&parts)
+        .filter(|(field, _)| field.chars().all(|ch| ch == 'y'))
+        .peekable();
+    if years.peek().is_none() {
+        return false;
+    }
+    years.all(|(field, part)| {
+        let digits = part.chars().all(|ch| ch.is_ascii_digit());
+        let full = part.len() == 4 && !part.starts_with('0');
+        let short = *field == "yy" && part.len() == 2;
+        digits && (full || short)
+    })
+}
+
+/// The runs of letters and digits in `text`, as `normalize_date` splits it.
+fn alphanumeric_runs(text: &str) -> Vec<&str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn equivalent_year(actual: &[String], expected: &[String], year: i16) -> bool {
@@ -141,6 +173,71 @@ fn normalize_date(input: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_in(locale: &str, input: &str) -> Option<Date> {
+        let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(locale));
+        parse_with_formatter(input, &formatter(&locale))
+    }
+
+    #[test]
+    fn a_shortened_year_is_refused_in_every_regional_format() {
+        // Deleting one digit of the year used to file the task in year 2
+        // (`yy` formats) or year 202 (`y` formats).
+        for (locale, short) in [
+            ("de_DE", "06.12.2"),   // dd.MM.yy
+            ("de_CH", "06.12.2"),   // dd.MM.yy
+            ("it_IT", "06/12/2"),   // dd/MM/yy
+            ("es_ES", "6/12/2"),    // d/M/yy
+            ("en_US", "12/6/2"),    // M/d/yy
+            ("en_GB", "06/12/202"), // dd/MM/y
+            ("pt_BR", "06/12/202"), // dd/MM/y
+            ("fr_FR", "06/12/202"), // dd/MM/y
+            ("nl_NL", "06-12-202"), // dd-MM-y
+            ("ru_RU", "06.12.202"), // dd.MM.y
+            ("fi_FI", "6.12.202"),  // d.M.y
+            ("pl_PL", "6.12.20"),   // d.MM.y: two digits where the format has a full year
+            ("ja_JP", "202/12/06"), // y/MM/dd
+            ("sv_SE", "26-12-06"),  // y-MM-dd
+            ("en_US", "12/6/0026"),
+            ("de_DE", "06.12.026"),
+        ] {
+            assert_eq!(parse_in(locale, short), None, "{locale}: {short}");
+        }
+    }
+
+    #[test]
+    fn written_out_years_still_parse() {
+        let date = jiff::civil::date(2026, 12, 6);
+        for (locale, input) in [
+            ("de_DE", "06.12.26"),
+            ("de_DE", "6.12.2026"),
+            ("en_US", "12/6/26"),
+            ("en_US", "12/06/2026"),
+            ("es_ES", "06/12/26"),
+            ("pt_BR", "06/12/2026"),
+            ("pt_BR", "6/12/2026"),
+            ("fi_FI", "06.12.2026"),
+            ("ja_JP", "2026/12/6"),
+            ("sv_SE", "2026-12-06"),
+            ("ko_KR", "2026. 12. 6."),
+        ] {
+            assert_eq!(parse_in(locale, input), Some(date), "{locale}: {input}");
+        }
+    }
+
+    #[test]
+    fn the_year_check_follows_the_format_fields() {
+        assert!(year_is_written_out("06.12.26", "dd.MM.yy"));
+        assert!(year_is_written_out("06.12.2026", "dd.MM.yy"));
+        assert!(!year_is_written_out("06.12.2", "dd.MM.yy"));
+        assert!(!year_is_written_out("06.12.26", "dd.MM.y"));
+        assert!(!year_is_written_out("06.12.0026", "dd.MM.y"));
+        assert!(
+            !year_is_written_out("06.12", "dd.MM.yy"),
+            "parts must line up"
+        );
+        assert!(year_is_written_out("6 de dez de 2026", "d 'de' MMM 'de' y"));
+    }
 
     #[test]
     fn localized_formats_round_trip_and_respect_order() {

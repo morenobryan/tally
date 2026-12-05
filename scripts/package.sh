@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Builds Tally.app, or Tally Dev.app with the dev icon.
+# Builds Tally.app (the SwiftUI app in apps/macos/App over the Rust bridge),
+# or Tally Dev.app with the dev icon.
 #
 #   scripts/package.sh            build the stable app into build/
 #   scripts/package.sh --dev      build the dev app (graphite + amber icon)
 #   scripts/package.sh --install  copy the result into /Applications
 #   scripts/package.sh --dev --install
 #
-# The bundle is ad-hoc signed. Reinstalling a new build changes its signature,
-# so macOS may ask once for keychain access to the Tally vault key.
+# Bundle identifiers stay dev.tally and dev.tally.dev, so the Keychain item
+# (service dev.tally, account db-key, read by tally-shell) stays reachable.
+# The bundle is ad-hoc signed; reinstalling a new build changes its
+# signature, so macOS may ask once for keychain access to the Tally vault key.
+#
+# A release build opens the real vault unless TALLY_DEV_VAULT_DIR is set. To
+# try a bundle safely:
+#   TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_HOTKEY=none "build/Tally Dev.app/Contents/MacOS/Tally"
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,7 +25,7 @@ for arg in "$@"; do
         --dev) variant=dev ;;
         --install) install=true ;;
         -h | --help)
-            sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -39,23 +46,47 @@ else
 fi
 
 version=0.1.0
-bundle="build/$name.app"
+executable=Tally
+package_dir=apps/macos/App
+fonts_dir=apps/macos/TallyUI/Sources/TallyUI/Resources/Fonts
+# Absolute, because actool resolves relative paths against its own directory.
+bundle="$PWD/build/$name.app"
 
-cargo build --release --locked -p tally-app
+# 1. The Rust bridge (release) and its Swift bindings.
+scripts/build-ffi.sh
 
+# 2. The Swift app, release.
+swift build -c release --package-path "$package_dir"
+bin_dir="$(swift build -c release --package-path "$package_dir" --show-bin-path)"
+
+# 3. The bundle skeleton.
 rm -rf "$bundle"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp target/release/tally-app "$bundle/Contents/MacOS/tally-app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
+cp "$bin_dir/$executable" "$bundle/Contents/MacOS/$executable"
 
-# Compile the layered Icon Composer document into Assets.car for macOS 26+ and
-# an .icns fallback for older systems. The partial plist supplies both keys.
-xcrun actool "assets/icons/$icon.icon" \
+# SwiftPM resource bundles (TallyUI_TallyUI.bundle, ...) go in
+# Contents/Resources: the generated `Bundle.module` accessor looks in
+# `Bundle.main.resourceURL` first, and the bundle root must stay sealed for
+# code signing.
+for resource_bundle in "$bin_dir"/*.bundle; do
+    [[ -e $resource_bundle ]] || continue
+    ditto "$resource_bundle" "$bundle/Contents/Resources/$(basename "$resource_bundle")"
+done
+
+# Fonts load through ATSApplicationFontsPath (relative to Contents/Resources)
+# before the first view renders; the app then skips registering them by URL.
+cp "$fonts_dir"/*.ttf "$fonts_dir"/*-OFL.txt "$bundle/Contents/Resources/Fonts/"
+
+# 4. The icon: the layered Icon Composer document becomes Assets.car for
+#    macOS 26+ and an .icns fallback. The partial plist supplies both keys.
+xcrun actool "$PWD/assets/icons/$icon.icon" \
     --compile "$bundle/Contents/Resources" \
     --platform macosx \
-    --minimum-deployment-target 13.0 \
+    --minimum-deployment-target 14.0 \
     --app-icon "$icon" \
-    --output-partial-info-plist "$bundle/Contents/Resources/icon-partial.plist"
+    --output-partial-info-plist "$bundle/Contents/Resources/icon-partial.plist" >/dev/null
 
+# 5. Info.plist. The minimum system follows the Swift packages (macOS 14).
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,7 +99,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>
     <string>$bundle_id</string>
     <key>CFBundleExecutable</key>
-    <string>tally-app</string>
+    <string>$executable</string>
     <key>CFBundleIconFile</key>
     <string>$icon</string>
     <key>CFBundleIconName</key>
@@ -80,20 +111,45 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>ATSApplicationFontsPath</key>
+    <string>Fonts</string>
     <key>NSHumanReadableCopyright</key>
     <string>Tally</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <!-- A dragged task (TallyUI ListDrag.swift, UTType.tallyTask). -->
+            <key>UTTypeIdentifier</key>
+            <string>dev.tally.task</string>
+            <key>UTTypeDescription</key>
+            <string>Tally task</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
 
 rm -f "$bundle/Contents/Resources/icon-partial.plist"
+plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
+# 6. Ad-hoc signing, inside out: nested resource bundles first, then the app.
+for resource_bundle in "$bundle/Contents/Resources"/*.bundle; do
+    [[ -e $resource_bundle ]] || continue
+    codesign --force --sign - "$resource_bundle" >/dev/null
+done
 codesign --force --sign - "$bundle" >/dev/null
+codesign --verify --strict "$bundle"
 
 if $install; then
     destination=/Applications

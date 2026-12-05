@@ -1,0 +1,306 @@
+// The list screen's value types, mirroring tally-viewmodel's
+// `TaskListViewModel` (crates/tally-viewmodel/src/view_model.rs) and the drag
+// model (drag.rs). Names follow Rust; they live in the `TaskList` namespace so
+// they cannot collide with other screens in the shared TallyUI module.
+
+import Foundation
+
+public enum TaskList {
+    /// `TaskListRow`: one row's display data, built once per refresh.
+    public struct Row: Identifiable, Hashable, Sendable {
+        /// The task's ULID.
+        public var id: String
+        /// The title as typed.
+        public var title: String
+        /// The title parsed once as inline markdown (`parse_title`).
+        public var titleSpans: [InlineSpanModel]
+        /// Priority and date hint, formatted by Rust (`meta_line`), e.g.
+        /// "P2 · due 05/12 · Work".
+        public var meta: String
+        /// "P1" through "P4".
+        public var priority: String
+
+        public init(id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String) {
+            self.id = id
+            self.title = title
+            self.titleSpans = titleSpans
+            self.meta = meta
+            self.priority = priority
+        }
+
+        /// 1 (most urgent) through 4, for `PaperInk.priority`.
+        public var priorityLevel: Int {
+            Int(priority.dropFirst()) ?? 4
+        }
+
+        /// `row_meta`: the meta line without its priority label, because the
+        /// dot already says P1–P4.
+        public var displayMeta: String {
+            guard meta.hasPrefix(priority) else { return meta }
+            let rest = meta.dropFirst(priority.count)
+            if rest.isEmpty { return "" }
+            if rest.hasPrefix(" · ") { return String(rest.dropFirst(3)) }
+            return String(rest)
+        }
+    }
+
+    /// `HeadingRow`: a section heading interleaved into a project view.
+    public struct HeadingRow: Hashable, Sendable {
+        /// Index into `rows` this heading appears before.
+        public var at: Int
+        /// The section's id.
+        public var section: String
+        public var name: String
+        /// Stored icon slug ("tabler:…"), if any.
+        public var icon: String?
+
+        public init(at: Int, section: String, name: String, icon: String? = nil) {
+            self.at = at
+            self.section = section
+            self.name = name
+            self.icon = icon
+        }
+    }
+
+    /// `ViewFilter`: which tasks the list shows.
+    public enum ViewFilter: Hashable, Sendable {
+        case all, inbox, today, waiting
+        case project(String)
+
+        public var projectID: String? {
+            if case let .project(id) = self { return id }
+            return nil
+        }
+    }
+
+    /// `ViewKey`: one keystroke the list understands.
+    public enum ViewKey: CaseIterable, Hashable, Sendable {
+        case up, down, enter, cmdK, escape, start, snooze, drop, delegate
+
+        /// `ViewKey::accepts_repeat`: destructive keys act once per press.
+        public var acceptsRepeat: Bool {
+            switch self {
+            case .enter, .snooze, .start, .drop, .delegate: false
+            default: true
+            }
+        }
+    }
+
+    /// `ViewAction`: what the view still has to do after a key.
+    public enum ViewAction: Hashable, Sendable {
+        case complete(String)
+        case focusSearch
+        case clearSearch
+        case start(String)
+        case filter(ViewFilter)
+        case snooze(String)
+        case drop(String)
+        case focusList
+    }
+
+    /// `DelegatePickerKey`: a key while the delegate picker is open.
+    public enum DelegatePickerKey: Hashable, Sendable {
+        case next, prev, confirm, cancel, backspace
+        case char(Character)
+    }
+
+    /// A person the delegate picker can choose.
+    public struct Person: Identifiable, Hashable, Sendable {
+        public var id: String
+        public var name: String
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    /// The open delegate picker (`Picker::Person`) plus what the view draws.
+    public struct DelegatePicker: Hashable, Sendable {
+        /// Text typed into the filter.
+        public var query: String
+        /// Index of the highlighted match.
+        public var selected: Int
+        /// `delegate_matches`: people matching `query`, sorted by name.
+        public var matches: [Person]
+        /// `numeric_date(default_chase_date(today))`, formatted by Rust.
+        public var chaseOn: String
+
+        public init(query: String = "", selected: Int = 0, matches: [Person], chaseOn: String) {
+            self.query = query
+            self.selected = selected
+            self.matches = matches
+            self.chaseOn = chaseOn
+        }
+    }
+
+    /// The project shown by a project filter, for the header.
+    public struct ProjectHeader: Hashable, Sendable {
+        public var id: String
+        public var name: String
+        /// "#RRGGBB", if set.
+        public var color: String?
+        /// Stored icon slug, if set.
+        public var icon: String?
+        /// The folder the project is filed in, if any.
+        public var folder: String?
+
+        public init(id: String, name: String, color: String? = nil, icon: String? = nil, folder: String? = nil) {
+            self.id = id
+            self.name = name
+            self.color = color
+            self.icon = icon
+            self.folder = folder
+        }
+    }
+
+    /// `DropTarget`: where a dragged task can land.
+    public enum DropTarget: Hashable, Sendable {
+        /// A project; the task is filed into it.
+        case project(String)
+        /// The inbox; the task is removed from its project.
+        case inbox
+    }
+
+    /// The result of `drop_task` / `apply_drop`.
+    public enum DropOutcome: Equatable, Sendable {
+        /// A command ran. `notice` is `inbox_drop_notice` for an Inbox drop
+        /// out of a project.
+        case moved(notice: String?)
+        /// The task is gone or already there (`drop_command` returned None).
+        case unchanged
+        /// The command was refused, with the localized reason.
+        case refused(String)
+    }
+
+    /// A command from the task context menu (`act_on_task`).
+    public enum TaskCommand: Hashable, Sendable {
+        case complete
+        case setDueToday
+        /// 1 through 4.
+        case setPriority(Int)
+        case snoozeTomorrow
+        case drop
+    }
+
+    /// What an icon picker would change (`IconTarget`).
+    public enum IconTarget: Hashable, Sendable {
+        case project(String)
+        case section(String)
+    }
+
+    /// Started tasks and the configured cap, for the WIP meter.
+    public struct Wip: Hashable, Sendable {
+        public var started: UInt32
+        public var cap: UInt8
+        public init(started: UInt32, cap: UInt8) {
+            self.started = started
+            self.cap = cap
+        }
+    }
+
+    /// Everything the list draws, read after every backend call. Mirrors the
+    /// public fields of `TaskListViewModel` plus the few app values the list
+    /// shows (today's label, the project header).
+    public struct Snapshot: Sendable {
+        /// Current search text.
+        public var query: String
+        /// Task the keyboard cursor is on.
+        public var selected: String?
+        /// `display_rows`, in order.
+        public var rows: [Row]
+        /// Changes whenever `rows` or `headings` change, so a 50k-row list
+        /// never has to be compared element by element.
+        public var rowsRevision: UInt64
+        public var headings: [HeadingRow]
+        public var viewFilter: ViewFilter
+        public var inboxCount: UInt32
+        public var wip: Wip
+        public var delegatePicker: DelegatePicker?
+        /// `completing()`: rows playing their completion animation, oldest first.
+        public var completing: [String]
+        /// `error()`: the most recent refusal, for the notice.
+        public var error: String?
+        /// The viewed project, when `viewFilter` is a project.
+        public var projectHeader: ProjectHeader?
+        /// `long_date(today)`, e.g. "Thursday, 4 December".
+        public var todayLabel: String
+
+        public init(
+            query: String = "",
+            selected: String? = nil,
+            rows: [Row] = [],
+            rowsRevision: UInt64 = 0,
+            headings: [HeadingRow] = [],
+            viewFilter: ViewFilter = .all,
+            inboxCount: UInt32 = 0,
+            wip: Wip = Wip(started: 0, cap: 3),
+            delegatePicker: DelegatePicker? = nil,
+            completing: [String] = [],
+            error: String? = nil,
+            projectHeader: ProjectHeader? = nil,
+            todayLabel: String = ""
+        ) {
+            self.query = query
+            self.selected = selected
+            self.rows = rows
+            self.rowsRevision = rowsRevision
+            self.headings = headings
+            self.viewFilter = viewFilter
+            self.inboxCount = inboxCount
+            self.wip = wip
+            self.delegatePicker = delegatePicker
+            self.completing = completing
+            self.error = error
+            self.projectHeader = projectHeader
+            self.todayLabel = todayLabel
+        }
+    }
+
+    /// One visual row: a section heading or a task (`Slot`).
+    public enum Slot: Hashable, Sendable {
+        case heading(HeadingRow)
+        case task(Int)
+    }
+
+    /// Interleaves headings before the rows they anchor, like `list_panel`.
+    public static func slots(rows: Int, headings: [HeadingRow]) -> [Slot] {
+        guard !headings.isEmpty else { return (0..<rows).map { .task($0) } }
+        let sorted = headings.sorted { $0.at < $1.at }
+        var slots: [Slot] = []
+        slots.reserveCapacity(rows + sorted.count)
+        var next = 0
+        for index in 0..<rows {
+            while next < sorted.count, sorted[next].at == index {
+                slots.append(.heading(sorted[next]))
+                next += 1
+            }
+            slots.append(.task(index))
+        }
+        return slots
+    }
+
+    /// `filter_title`: the list title when no project is open.
+    public static func title(for filter: ViewFilter, project: ProjectHeader?) -> String {
+        switch filter {
+        case .all: L("All tasks")
+        case .inbox: L("Inbox")
+        case .today: L("Today")
+        case .waiting: L("Waiting")
+        case .project: project?.name ?? L("Project")
+        }
+    }
+
+    /// The header's count line (`tn("{} open task", "{} open tasks")`).
+    public static func summary(count: Int) -> String {
+        switch count {
+        case 0: L("No open tasks")
+        case 1: LF("{} open task", "1")
+        default: LF("{} open tasks", count.formatted())
+        }
+    }
+
+    /// The colours offered for a project (`PROJECT_COLOURS`).
+    public static let projectColours = [
+        "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
+    ]
+}

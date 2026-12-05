@@ -1,0 +1,243 @@
+// Snapshot and intent types for the Day screen.
+//
+// They mirror tally-viewmodel's `DayViewModel` (view_model.rs) field for
+// field, so the wave-2 bridge can copy the Rust cache straight across. Every
+// string here (labels, explanations, cost lines) is already localised by Rust.
+
+import Foundation
+
+public typealias DayBlockID = String
+public typealias DayTaskID = String
+public typealias DayHeldID = String
+
+/// One task row inside a block or the unplanned column (`DayItemRow`).
+public struct DayItemRow: Hashable, Sendable, Identifiable {
+    public var taskId: DayTaskID
+    public var title: String
+    /// Title parsed by Rust as inline markdown.
+    public var titleSpans: [InlineSpanModel]
+    /// Estimated minutes the task needs.
+    public var minutes: Int
+    /// Planner explanation (localised); empty for planned work.
+    public var explanation: String
+    /// Whether this row is a proposal rather than accepted work.
+    public var proposed: Bool
+
+    public var id: String { (proposed ? "p:" : "t:") + taskId }
+
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool) {
+        self.taskId = taskId
+        self.title = title
+        self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
+        self.minutes = minutes
+        self.explanation = explanation
+        self.proposed = proposed
+    }
+}
+
+/// One block on the day's timeline (`DayBlockRow`).
+public struct DayBlockRow: Hashable, Sendable, Identifiable {
+    public var id: DayBlockID
+    /// First minute, counted from local midnight.
+    public var startMin: Int
+    /// One past the last minute.
+    public var endMin: Int
+    /// Display label such as `09:00–11:00 · Deep · Committed`.
+    public var label: String
+    /// Minutes already committed to the block.
+    public var usedMin: Int
+    /// The block's whole length in minutes.
+    public var capacityMin: Int
+    /// Planned work followed by the proposal's items, in plan order.
+    public var items: [DayItemRow]
+
+    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+        self.id = id
+        self.startMin = startMin
+        self.endMin = endMin
+        self.label = label
+        self.usedMin = usedMin
+        self.capacityMin = capacityMin
+        self.items = items
+    }
+
+    /// Accepted work only, in order: the rows the task cursor can visit.
+    public var plannedTaskIds: [DayTaskID] { items.filter { !$0.proposed }.map(\.taskId) }
+}
+
+/// The cached day timeline (`DayTimeline`).
+public struct DayTimeline: Hashable, Sendable {
+    public var blocks: [DayBlockRow]
+    /// Candidate work no block could take, in planner order.
+    public var unplanned: [DayItemRow]
+
+    public init(blocks: [DayBlockRow] = [], unplanned: [DayItemRow] = []) {
+        self.blocks = blocks
+        self.unplanned = unplanned
+    }
+}
+
+/// `tally_core::ProposedAction`.
+public enum DayProposedAction: String, Hashable, Sendable {
+    case swap, `defer`
+}
+
+/// `HeldCost`: the cached cost of swapping a held task into today's plan.
+public enum DayHeldCost: Hashable, Sendable {
+    case noFit
+    case fitsFree
+    case displaces(Int)
+}
+
+/// One interruption waiting in the held lane (`HeldRow`).
+public struct DayHeldRow: Hashable, Sendable, Identifiable {
+    public var id: DayHeldID
+    public var taskId: DayTaskID
+    public var title: String
+    public var titleSpans: [InlineSpanModel]
+    public var proposedAction: DayProposedAction
+    public var cost: DayHeldCost
+    /// Localised `swap` / `defer`.
+    public var actionLabel: String
+    /// Localised cost line.
+    public var detailLabel: String
+
+    public init(id: DayHeldID, taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, proposedAction: DayProposedAction, cost: DayHeldCost, actionLabel: String, detailLabel: String) {
+        self.id = id
+        self.taskId = taskId
+        self.title = title
+        self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
+        self.proposedAction = proposedAction
+        self.cost = cost
+        self.actionLabel = actionLabel
+        self.detailLabel = detailLabel
+    }
+}
+
+/// One displaced task inside the open swap preview (`HeldPreviewRow`).
+public struct DayHeldPreviewRow: Hashable, Sendable, Identifiable {
+    public var taskId: DayTaskID
+    public var title: String
+    public var titleSpans: [InlineSpanModel]
+    /// Minutes the task would free.
+    public var minutes: Int
+    /// Block the task would fit into afterwards; nil means no fit.
+    public var nextFit: DayBlockID?
+    /// That block's label, or the localised "no fit" (built by Rust).
+    public var nextLabel: String
+
+    public var id: DayTaskID { taskId }
+
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, nextFit: DayBlockID?, nextLabel: String) {
+        self.taskId = taskId
+        self.title = title
+        self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
+        self.minutes = minutes
+        self.nextFit = nextFit
+        self.nextLabel = nextLabel
+    }
+}
+
+/// The open swap preview: `DayViewModel::held_preview` (the held id and the
+/// `SwapPreview` fields the screen paints) plus `held_preview_rows`.
+public struct DayHeldPreview: Hashable, Sendable {
+    public var heldId: DayHeldID
+    /// Block the arriving task would enter.
+    public var blockId: DayBlockID
+    /// Total minutes the displaced tasks free.
+    public var freedMin: Int
+    /// The target block's label, or "an open block" (built by Rust).
+    public var targetLabel: String
+    /// "Frees N min" or "fits without displacing" (built by Rust).
+    public var costLabel: String
+    public var rows: [DayHeldPreviewRow]
+
+    public init(heldId: DayHeldID, blockId: DayBlockID, freedMin: Int, targetLabel: String, costLabel: String, rows: [DayHeldPreviewRow]) {
+        self.heldId = heldId
+        self.blockId = blockId
+        self.freedMin = freedMin
+        self.targetLabel = targetLabel
+        self.costLabel = costLabel
+        self.rows = rows
+    }
+}
+
+/// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
+public struct DaySnapshot: Hashable, Sendable {
+    /// Open date, ISO `YYYY-MM-DD`.
+    public var date: String
+    /// Locale-formatted full date for the header (`format_date_full`).
+    public var dateLabel: String
+    /// Whether the view moves to the new today at midnight.
+    public var followsToday: Bool
+    public var selectedBlock: DayBlockID?
+    /// Planned task the cursor is on inside `selectedBlock`.
+    public var selectedTask: DayTaskID?
+    public var heldCount: Int
+    /// Held rows, oldest arrival first.
+    public var held: [DayHeldRow]
+    /// Whether the held panel is open and owns the navigation keys.
+    public var heldFocused: Bool
+    public var selectedHeld: DayHeldID?
+    public var heldPreview: DayHeldPreview?
+    /// Message from the most recent failed action.
+    public var notice: String?
+    public var timeline: DayTimeline
+    /// Started task count and cap, for the header meter.
+    public var wipStarted: Int
+    public var wipCap: Int
+
+    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3) {
+        self.date = date
+        self.dateLabel = dateLabel
+        self.followsToday = followsToday
+        self.selectedBlock = selectedBlock
+        self.selectedTask = selectedTask
+        self.heldCount = heldCount
+        self.held = held
+        self.heldFocused = heldFocused
+        self.selectedHeld = selectedHeld
+        self.heldPreview = heldPreview
+        self.notice = notice
+        self.timeline = timeline
+        self.wipStarted = wipStarted
+        self.wipCap = wipCap
+    }
+}
+
+/// One keystroke the Day view understands (`DayKey`).
+public enum DayKey: String, CaseIterable, Hashable, Sendable {
+    case acceptAll, acceptBlock
+    case nextBlock, prevBlock
+    case nextTask, prevTask
+    case unplanTask
+    case newBlock
+    case cycleKind
+    case toggleFlexibility
+    case deleteBlock
+    case holdSelected
+    case nextHeld, prevHeld
+    case resolveSwap, resolveDefer, resolveDismiss
+    case escape
+
+    /// `DayKey::accepts_repeat`: only navigation may auto-repeat.
+    public var acceptsRepeat: Bool {
+        switch self {
+        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld: true
+        default: false
+        }
+    }
+}
+
+/// What the screen should do after a key was handled (`DayAction`).
+public enum DayAction: Hashable, Sendable {
+    /// The plan or a block changed.
+    case changed
+    /// Return to the task list.
+    case leave
+}
+
+/// `tally_core::HeldResolution`.
+public enum DayHeldResolution: String, Hashable, Sendable {
+    case swap, `defer`, dismiss
+}

@@ -5,15 +5,6 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 
-[workspace.dependencies]
-# GPUI is published on crates.io (R10). Default features pull the wayland,
-# x11, and Windows dependency trees, none of which a macOS app needs.
-# `font-kit` remains required: without it GPUI installs its NoopTextSystem and
-# paints no glyphs. Metal shaders are compiled at build time and embedded as a
-# metallib, which requires Xcode's Metal Toolchain. `tally-app` exposes an
-# opt-in `runtime-shaders` feature for machines without that toolchain.
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
-
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "deny"

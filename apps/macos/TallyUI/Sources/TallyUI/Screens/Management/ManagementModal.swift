@@ -1,0 +1,401 @@
+// The folder, project, section and people modal, the archive confirmation and
+// the icon picker (management.rs `management_modal`). Place it over the window
+// content; it draws nothing while the snapshot is closed.
+
+import AppKit
+import SwiftUI
+
+public struct ManagementModal: View {
+    @ObservedObject var model: ManagementModel
+    @FocusState private var focus: Focus?
+
+    enum Focus: Hashable { case input, surface }
+
+    public init(model: ManagementModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        let snap = model.snapshot
+        if snap.isOpen {
+            ZStack {
+                // The overlay occludes: clicks on it do nothing.
+                ManagementStyle.overlay
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                surface(snap)
+                    .frame(maxHeight: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focus, equals: .surface)
+            // Held keys repeat in `.repeat`; listening to `.down` only ignores
+            // auto-repeat, as the Rust `is_held` check did.
+            .onKeyPress(phases: .down) { press in
+                guard let key = ManagementKeyInput(press) else { return .ignored }
+                return model.handle(key) ? .handled : .ignored
+            }
+            .onAppear { focusForState(snap) }
+            .onChange(of: focusKey(snap)) { _, _ in focusForState(model.snapshot) }
+        }
+    }
+
+    @ViewBuilder
+    private func surface(_ snap: ManagementSnapshot) -> some View {
+        if snap.iconPicker != nil {
+            ManagementIconPickerView(model: model)
+        } else if let confirm = snap.confirm {
+            ManagementArchiveConfirmView(model: model, confirm: confirm, error: snap.error)
+        } else {
+            panel(snap)
+        }
+    }
+
+    private func panel(_ snap: ManagementSnapshot) -> some View {
+        let card = VStack(alignment: .leading, spacing: 16) {
+            tabs(snap.mode)
+            switch snap.mode {
+            case .folders: foldersBody(snap)
+            case .projects: projectsBody(snap)
+            case .sections: sectionsBody(snap)
+            case .people: peopleBody(snap)
+            case .closed: EmptyView()
+            }
+        }
+        .managementCard(width: 520)
+        .padding(10) // room for the shadow
+        // Centred when it fits; otherwise it scrolls (`max_h(95%)`, `overflow_y_scroll`).
+        return ViewThatFits(in: .vertical) {
+            card
+            ScrollView { card }
+                .scrollIndicators(.never)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    // MARK: Focus
+
+    /// What decides where focus belongs.
+    private func focusKey(_ snap: ManagementSnapshot) -> String {
+        "\(snap.mode)-\(snap.iconPicker != nil)-\(snap.confirm != nil)"
+    }
+
+    private func focusForState(_ snap: ManagementSnapshot) {
+        let wantsInput = snap.iconPicker == nil && snap.confirm == nil && snap.mode != .sections && snap.mode != .closed
+        // Defer one turn: the field must be in the hierarchy before it can focus.
+        DispatchQueue.main.async {
+            focus = wantsInput ? .input : .surface
+            if wantsInput { DispatchQueue.main.async(execute: Self.caretToEnd) }
+        }
+    }
+
+    /// AppKit: a field taking focus selects its whole text, so typing would
+    /// replace a name loaded for renaming. The Rust view put the caret at the end
+    /// (`move_to_end`); SwiftUI's `TextSelection` needs macOS 15, so collapse
+    /// the field editor's selection directly.
+    private static func caretToEnd() {
+        // The window need not be key (an app launched in the background, or
+        // the window not yet key on its first frame), so look in every window.
+        let windows = [NSApp.keyWindow].compactMap { $0 } + NSApp.windows
+        guard let editor = windows.lazy.compactMap({ $0.firstResponder as? NSTextView }).first,
+              !editor.hasMarkedText() else { return }
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+    }
+
+    // MARK: Tabs
+
+    private func tabs(_ mode: ManagementMode) -> some View {
+        HStack(spacing: 14) {
+            ManagementTabButton(title: L("Folders"), active: mode == .folders) { model.openTab(.folders) }
+            ManagementTabButton(title: L("Projects"), active: mode == .projects || mode == .sections) { model.openTab(.projects) }
+            ManagementTabButton(title: L("Sections"), active: mode == .sections) { model.openTab(.sections) }
+            ManagementTabButton(title: L("People"), active: mode == .people) { model.openTab(.people) }
+        }
+    }
+
+    // MARK: Shared pieces
+
+    private func input(placeholder: String) -> some View {
+        TextField(
+            "",
+            text: Binding(get: { model.snapshot.input }, set: { model.setInput($0) }),
+            prompt: Text(placeholder).foregroundStyle(PaperInk.faint)
+        )
+        .textFieldStyle(.plain)
+        .font(TallyType.sans(13))
+        .foregroundStyle(PaperInk.text)
+        .focused($focus, equals: .input)
+        .tint(PaperInk.accent)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(PaperInk.accent, lineWidth: 1))
+    }
+
+    private func actions(_ snap: ManagementSnapshot) -> some View {
+        HStack {
+            Text(snap.isRenaming ? L("↵ rename · esc cancel") : L("↵ create · esc close"))
+                .font(TallyType.sans(11))
+                .foregroundStyle(PaperInk.faint)
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                Button(L("Cancel")) { model.cancel() }.buttonStyle(ManagementQuietButtonStyle())
+                Button(snap.isRenaming ? L("Rename") : L("Create")) { model.submit() }.buttonStyle(ManagementPrimaryButtonStyle())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func errorBanner(_ snap: ManagementSnapshot) -> some View {
+        if let message = snap.error {
+            ManagementErrorBanner(message: message)
+        }
+    }
+
+    // MARK: Folders
+
+    private func foldersBody(_ snap: ManagementSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ManagementTitle(snap.renamingFolder != nil ? L("Rename folder") : L("Folders"))
+            input(placeholder: L("New folder name"))
+            errorBanner(snap)
+            boundedList(maxHeight: 280, count: max(snap.folders.count, 1), rowHeight: 34) {
+                if snap.folders.isEmpty {
+                    Text(L("No folders yet. Type a name above."))
+                        .font(TallyType.sans(12))
+                        .foregroundStyle(PaperInk.faint)
+                        .padding(8)
+                } else {
+                    ForEach(Array(snap.folders.enumerated()), id: \.element.id) { index, folder in
+                        folderRow(folder, position: index)
+                    }
+                }
+            }
+            if snap.folderConfirm != nil {
+                folderDeleteConfirm(snap.folderConfirm!)
+            }
+            actions(snap)
+        }
+    }
+
+    private func folderRow(_ folder: ManagedFolder, position: Int) -> some View {
+        ManagementHoverRow {
+            ManagementEntityIconButton(stored: folder.icon) {
+                model.perform { $0.openIconPicker(target: .folder(folder.id)) }
+            }
+            Text(folder.name)
+                .font(TallyType.sans(12.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { model.perform { $0.startRename(folder: folder.id) } }
+            ManagementRowAction(label: "↑", accessibility: L("Move up")) {
+                model.perform { $0.moveFolder(folder.id, position: max(position - 1, 0)) }
+            }
+            ManagementRowAction(label: "↓", accessibility: L("Move down")) {
+                model.perform { $0.moveFolder(folder.id, position: position + 1) }
+            }
+            ManagementRowAction(label: "✕", accessibility: L("Delete")) { model.perform { $0.requestFolderDelete(folder.id) } }
+        }
+    }
+
+    private func folderDeleteConfirm(_ folder: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Delete this folder? Its projects move to unfiled."))
+                .font(TallyType.sans(11.5))
+                .foregroundStyle(PaperInk.danger)
+            HStack(spacing: 8) {
+                Spacer()
+                Button(L("Cancel")) { model.perform { $0.cancelFolderDelete() } }.buttonStyle(ManagementQuietButtonStyle())
+                Button(L("Delete")) { model.perform { $0.deleteFolder(folder) } }.buttonStyle(ManagementPrimaryButtonStyle())
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    // MARK: Projects
+
+    private func projectsBody(_ snap: ManagementSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ManagementTitle(snap.renamingProject != nil ? L("Rename project") : L("Projects"))
+            input(placeholder: snap.renamingProject != nil ? L("Project name") : L("New project name"))
+            errorBanner(snap)
+            boundedList(maxHeight: 240, count: snap.projects.count, rowHeight: 34) {
+                ForEach(snap.projects) { project in
+                    projectRow(project, selected: snap.folderPicker == project.id)
+                }
+            }
+            if let project = snap.folderPicker {
+                folderChooser(project: project, folders: snap.folders)
+            }
+            actions(snap)
+        }
+    }
+
+    private func projectRow(_ project: ManagedProject, selected: Bool) -> some View {
+        ManagementHoverRow(selected: selected) {
+            ManagementEntityIconButton(stored: project.icon) {
+                model.perform { $0.openIconPicker(target: .project(project.id)) }
+            }
+            Text(project.name)
+                .font(TallyType.sans(12.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { model.perform { $0.openProjectRename(project: project.id) } }
+            ManagementIconRowAction(icon: "tabler:folder", help: L("File under")) {
+                model.perform { $0.openFolderPicker(project: project.id) }
+            }
+            Text(project.folderName ?? L("No folder"))
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.muted)
+                .lineLimit(1)
+                .fixedSize()
+            ManagementIconRowAction(icon: "tabler:plus", help: L("+ Section")) {
+                model.perform { $0.openSection(project: project.id) }
+            }
+        }
+    }
+
+    private func folderChooser(project: String, folders: [ManagedFolder]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(L("File under").uppercased())
+                .font(TallyType.label)
+                .foregroundStyle(PaperInk.muted)
+            ChooserRow(name: L("No folder")) { model.perform { $0.fileProject(project, folder: nil) } }
+            ForEach(folders) { folder in
+                ChooserRow(name: folder.name) { model.perform { $0.fileProject(project, folder: folder.id) } }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    // MARK: Sections
+
+    private func sectionsBody(_ snap: ManagementSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ManagementTitle(L("Sections"))
+            errorBanner(snap)
+            let rows = snap.sectionGroups.reduce(0) { $0 + 1 + $1.sections.count }
+            boundedList(maxHeight: 320, count: rows, rowHeight: 30, spacing: 12) {
+                ForEach(snap.sectionGroups) { group in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(group.projectName.uppercased())
+                                .font(TallyType.sans(10, weight: .semibold))
+                                .foregroundStyle(PaperInk.muted)
+                            Spacer()
+                            ManagementRowAction(label: L("+ Section")) {
+                                model.perform { $0.openSection(project: group.project) }
+                            }
+                        }
+                        ForEach(group.sections) { section in
+                            HStack(spacing: 8) {
+                                ManagementEntityIconButton(stored: section.icon) {
+                                    model.perform { $0.openIconPicker(target: .section(section.id)) }
+                                }
+                                Text(section.name).font(TallyType.sans(12.5))
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: People
+
+    private func peopleBody(_ snap: ManagementSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ManagementTitle(L("People"))
+            input(placeholder: L("New person name"))
+            errorBanner(snap)
+            boundedList(maxHeight: 240, count: snap.people.count, rowHeight: 24) {
+                ForEach(snap.people) { person in
+                    Text(person.handle.map { "\(person.name) · \($0)" } ?? person.name)
+                        .font(TallyType.sans(12))
+                        .foregroundStyle(PaperInk.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                }
+            }
+            actions(snap)
+        }
+    }
+
+    // MARK: Layout
+
+    /// A list that grows with its rows up to `maxHeight`, then scrolls
+    /// (`max_h(...).overflow_y_scroll()`).
+    private func boundedList<Content: View>(
+        maxHeight: CGFloat, count: Int, rowHeight: CGFloat, spacing: CGFloat = 2,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let natural = CGFloat(count) * (rowHeight + spacing)
+        return Group {
+            if natural <= maxHeight {
+                VStack(alignment: .leading, spacing: spacing, content: content)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: spacing, content: content)
+                }
+                .frame(height: maxHeight)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// One tab: 11 pt, underlined in text colour when active.
+private struct ManagementTabButton: View {
+    let title: String
+    let active: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(TallyType.sans(11))
+                .foregroundStyle(active || hovering ? PaperInk.text : PaperInk.muted)
+                .padding(.bottom, 4)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(active ? PaperInk.text : PaperInk.border).frame(height: 1)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A row in the folder chooser.
+private struct ChooserRow: View {
+    let name: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(name)
+                .font(TallyType.sans(12))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}

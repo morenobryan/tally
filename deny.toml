@@ -11,17 +11,11 @@ ignore = []
 # Permissive licenses only. Anything copyleft or unrecognised must be added
 # here explicitly, with a reason.
 allow = [
-    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
     "BSD-3-Clause",
-    "CC0-1.0",
-    "ISC",
     "MIT",
     "MPL-2.0",
-    # NCSA: libfuzzer-sys, pulled in by rav1e through GPUI's image decoding.
-    "NCSA",
     "Unicode-3.0",
     "Unlicense",
     # WTFPL and "blessing": the bundled SQLCipher source crate.

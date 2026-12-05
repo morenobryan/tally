@@ -1,5 +1,18 @@
 # Tally v2a — manual QA checklist
 
+> **Build note (2026-12-05, SwiftUI rewrite).** This checklist is the record for
+> its slice and was written for the GPUI app, which is gone. To repeat an item
+> today: build with `scripts/package.sh` and run
+> `"build/Tally.app/Contents/MacOS/Tally"` from Terminal (in place of
+> `cargo build --locked --release -p tally-app` and `./target/release/tally-app`);
+> add `TALLY_DEV_VAULT_DIR=$(mktemp -d)` for throwaway data. The startup phase
+> line is now printed on every launch as
+> `tally: startup: vault … · key … · open … · index … · template … · view model …`;
+> `TALLY_TRACE=1` no longer adds a phase line, and the `gpui_*`, `list_window`,
+> `capture_setup` and `render_entry` fields no longer exist. Tests named under
+> `tally-app` now live in `tally-shell`, `tally-ffi`, or the Swift test target,
+> or were retired with the GPUI views.
+
 This is the acceptance pass for **v2a day planning**: schema v3, day blocks and
 the weekday template, planner proposals and plan acceptance, the held lane,
 flexible re-flow, and the Day screen, on top of the v0 fast list and v1 triage.

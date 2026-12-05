@@ -1,0 +1,537 @@
+import XCTest
+@testable import TallyUI
+
+@MainActor
+final class ListScreenModelTests: XCTestCase {
+    private var backend: MockListBackend!
+    private var model: TaskListScreenModel!
+    private var intents: [TaskListIntent] = []
+    private var commits: [() -> Void] = []
+
+    override func setUp() async throws {
+        backend = MockListBackend(taskCount: 0)
+        intents = []
+        commits = []
+    }
+
+    /// Builds the model after fixtures are in place.
+    private func makeModel() {
+        backend.reload()
+        model = TaskListScreenModel(backend: backend)
+        model.onIntent = { [unowned self] in self.intents.append($0) }
+        model.scheduleCompletion = { [unowned self] commit in self.commits.append(commit) }
+    }
+
+    private func press(_ event: ListKeyEvent) { model.handleListKey(event) }
+    private var titles: [String] { model.rows.map(\.title) }
+    private var selectedTitle: String? { model.selected.flatMap { id in model.rows.first { $0.id == id }?.title } }
+
+    // MARK: Completion
+
+    func testEnterAnimatesThenCommitsAndMovesTheCursorAtOnce() {
+        let a = backend.addTask("a", priority: 1)
+        let b = backend.addTask("b", priority: 2)
+        makeModel()
+        XCTAssertEqual(model.selected, a)
+
+        press(ListKeyEvent(.returnKey))
+        XCTAssertEqual(model.completing, [a], "the row stays while the strike plays")
+        XCTAssertEqual(titles, ["a", "b"])
+        XCTAssertEqual(model.selected, b, "the cursor moves on at once")
+        XCTAssertNotNil(model.completionStarts[a])
+        XCTAssertEqual(backend.log, [])
+
+        commits.removeFirst()()
+        XCTAssertEqual(backend.log, ["complete \(a)"])
+        XCTAssertEqual(titles, ["b"])
+        XCTAssertTrue(model.completing.isEmpty)
+        XCTAssertTrue(intents.contains(.dataChanged))
+    }
+
+    func testARunOfEntersCompletesARunOfTasks() {
+        for title in ["a", "b", "c"] { backend.addTask(title) }
+        makeModel()
+        press(ListKeyEvent(.returnKey))
+        press(ListKeyEvent(.returnKey))
+        XCTAssertEqual(model.completing.count, 2)
+        XCTAssertEqual(selectedTitle, "c")
+        commits.forEach { $0() }
+        XCTAssertEqual(titles, ["c"])
+    }
+
+    func testReduceMotionCompletesAtOnceThroughTheViewModel() {
+        let a = backend.addTask("a")
+        backend.addTask("b")
+        makeModel()
+        model.reduceMotion = true
+        press(ListKeyEvent(.returnKey))
+        XCTAssertTrue(commits.isEmpty)
+        XCTAssertEqual(backend.log, ["complete \(a)"])
+        XCTAssertEqual(titles, ["b"])
+
+        // The circle and the menu complete at once too (`act_on_task`).
+        model.complete(model.rows[0].id)
+        XCTAssertTrue(model.rows.isEmpty)
+    }
+
+    func testFlushBeforeUndoCommitsOnceAndTheLateTimerDoesNothing() {
+        let a = backend.addTask("a")
+        makeModel()
+        press(ListKeyEvent(.returnKey))
+        model.flushCompletions()
+        XCTAssertEqual(backend.log, ["complete \(a)"])
+        commits.forEach { $0() }
+        XCTAssertEqual(backend.log, ["complete \(a)"], "no second completion behind an undo")
+        XCTAssertNil(model.notice)
+    }
+
+    func testAFailedCommitShowsTheNotice() {
+        backend.addTask("a")
+        makeModel()
+        press(ListKeyEvent(.returnKey))
+        backend.failNextWrite = "disk full"
+        commits.removeFirst()()
+        XCTAssertEqual(model.notice, "could not complete the task: disk full")
+        XCTAssertEqual(titles, ["a"], "a refused completion leaves the task visible")
+    }
+
+    func testCircleClickCompletesTheClickedRowWithoutMovingTheCursor() {
+        let a = backend.addTask("a", priority: 1)
+        let b = backend.addTask("b", priority: 2)
+        makeModel()
+        model.complete(b)
+        XCTAssertEqual(model.completing, [b])
+        XCTAssertEqual(model.selected, a)
+    }
+
+    // MARK: Keys
+
+    func testArrowsMoveAndClamp() {
+        for title in ["a", "b", "c"] { backend.addTask(title) }
+        makeModel()
+        press(ListKeyEvent(.up))
+        XCTAssertEqual(selectedTitle, "a")
+        press(.char("j"))
+        press(ListKeyEvent(.down, isRepeat: true))
+        press(ListKeyEvent(.down, isRepeat: true))
+        XCTAssertEqual(selectedTitle, "c")
+        press(.char("k"))
+        XCTAssertEqual(selectedTitle, "b")
+    }
+
+    func testFirstMoveAfterAFilterChangeLandsOnTheNearEnd() {
+        for title in ["a", "b", "c"] { backend.addTask(title, project: "pr-home") }
+        makeModel()
+        model.chooseFilter(.project("pr-home"))
+        XCTAssertNil(model.selected, "a filter change clears the selection")
+        press(ListKeyEvent(.up))
+        XCTAssertEqual(selectedTitle, "c")
+    }
+
+    func testStartAtTheCapShowsTheRefusal() {
+        backend.cap = 1
+        backend.addTask("started", started: true)
+        backend.addTask("next")
+        makeModel()
+        press(ListKeyEvent(.down))
+        press(ListKeyEvent(.space, characters: " "))
+        XCTAssertEqual(model.notice, "could not start the task: cannot start another task: 1 already started, cap is 1")
+        // A held space does nothing.
+        press(ListKeyEvent(.space, characters: " ", isRepeat: true))
+        XCTAssertEqual(backend.log, [])
+    }
+
+    func testStartCountsAgainstTheMeter() {
+        backend.addTask("a")
+        makeModel()
+        press(ListKeyEvent(.space, characters: " "))
+        XCTAssertEqual(model.wip.started, 1)
+        XCTAssertNil(model.notice)
+    }
+
+    func testSnoozeWordingAndSuccess() {
+        let waiting = backend.addTask("waiting", state: .waiting, priority: 1)
+        let started = backend.addTask("started", started: true, priority: 2)
+        let plain = backend.addTask("plain", priority: 3)
+        makeModel()
+        XCTAssertEqual(model.selected, waiting)
+        press(.char("s"))
+        XCTAssertEqual(model.notice, "waiting tasks keep their chase date")
+        press(ListKeyEvent(.down))
+        XCTAssertNil(model.notice, "a key clears the old notice")
+        XCTAssertEqual(model.selected, started)
+        press(.char("s"))
+        XCTAssertEqual(model.notice, "could not snooze the task: cannot snooze a started task: complete or drop it first")
+        press(ListKeyEvent(.down))
+        XCTAssertEqual(model.selected, plain)
+        press(.char("s"))
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(titles.contains("plain"))
+    }
+
+    func testDropRemovesTheRowAndRefreshes() {
+        let a = backend.addTask("a")
+        backend.addTask("b")
+        makeModel()
+        press(.char("x"))
+        XCTAssertEqual(backend.log, ["drop \(a)"])
+        XCTAssertEqual(titles, ["b"])
+        XCTAssertEqual(selectedTitle, "b")
+        press(.char("x", isRepeat: true))
+        XCTAssertEqual(titles, ["b"], "held x drops once")
+    }
+
+    func testPlainKeysClearTheAppNotice() {
+        backend.addTask("a")
+        makeModel()
+        model.appNotice = "undid: complete task"
+        press(ListKeyEvent(.down))
+        XCTAssertNil(model.appNotice)
+        XCTAssertTrue(intents.contains(.clearAppNotice))
+    }
+
+    func testShellKeysBecomeIntents() {
+        backend.addTask("a")
+        makeModel()
+        press(ListKeyEvent(.tab, characters: "\t"))
+        press(ListKeyEvent(.other, characters: "?", shift: true))
+        XCTAssertEqual(intents.filter { $0 != .clearAppNotice }, [.toggleTriage, .toggleShortcuts])
+        XCTAssertFalse(model.handleListKey(ListKeyEvent(.other, characters: "s", control: true)))
+    }
+
+    // MARK: Search
+
+    func testSearchFlow() {
+        backend.addTask("buy milk")
+        backend.addTask("call ana")
+        makeModel()
+        press(ListKeyEvent(.other, characters: "k", command: true))
+        XCTAssertEqual(model.focus, .search)
+        XCTAssertTrue(model.editingText)
+
+        model.searchText = "milk"
+        model.searchTextChanged("milk")
+        XCTAssertEqual(titles, ["buy milk"])
+
+        // ↵ in search returns to the list and never completes (R26).
+        model.submitSearch()
+        XCTAssertEqual(model.focus, .list)
+        XCTAssertEqual(titles, ["buy milk"])
+        XCTAssertTrue(commits.isEmpty)
+
+        model.focusSearch()
+        model.cancelSearch()
+        XCTAssertEqual(model.focus, .list)
+        XCTAssertEqual(model.query, "")
+        XCTAssertEqual(model.searchText, "")
+        XCTAssertEqual(titles.count, 2)
+    }
+
+    func testArrowsWhileSearchingMoveTheList() {
+        backend.addTask("a")
+        backend.addTask("b")
+        makeModel()
+        model.focusSearch()
+        XCTAssertTrue(model.handleSearchKey(ListKeyEvent(.down)))
+        XCTAssertEqual(selectedTitle, "b")
+        XCTAssertEqual(model.focus, .search)
+        XCTAssertFalse(model.handleSearchKey(.char("j")), "letters type into the field")
+    }
+
+    func testEmptySearchResultMakesTheSearchingEmptyState() {
+        backend.addTask("a")
+        makeModel()
+        model.searchTextChanged("zzz")
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertTrue(model.searching)
+    }
+
+    // MARK: Composer
+
+    func testComposerFilesIntoTheViewedProject() {
+        backend.addTask("existing", project: "pr-home")
+        makeModel()
+        model.chooseFilter(.project("pr-home"))
+        press(.char("n"))
+        XCTAssertEqual(model.focus, .composer)
+        model.composerText = "fix the tap"
+        model.submitComposer()
+        XCTAssertEqual(model.composerText, "")
+        XCTAssertEqual(model.focus, .composer, "stays ready for the next line")
+        XCTAssertTrue(backend.log.last!.hasPrefix("capture-in pr-home"))
+        XCTAssertTrue(titles.contains("fix the tap"), "the new task shows in the project view")
+    }
+
+    func testComposerOutsideAProjectIsAPlainCapture() {
+        makeModel()
+        model.composerText = "buy milk"
+        model.submitComposer()
+        XCTAssertTrue(backend.log.last!.hasPrefix("capture "))
+    }
+
+    func testIdleComposerDoesNothing() {
+        makeModel()
+        model.composerText = "   "
+        model.submitComposer()
+        model.composerText = "half typed"
+        model.submitComposer(isComposing: true)
+        XCTAssertEqual(backend.log, [])
+        XCTAssertEqual(model.composerText, "half typed")
+    }
+
+    func testComposerRefusalClearsTheTextAndShowsWhy() {
+        makeModel()
+        backend.failNextWrite = "disk full"
+        model.composerText = "x"
+        model.submitComposer()
+        XCTAssertEqual(model.composerText, "")
+        XCTAssertEqual(model.notice, "could not capture the task: disk full")
+    }
+
+    func testEscapeInTheComposerClearsAndReturnsToTheList() {
+        makeModel()
+        model.focusComposer()
+        model.composerText = "draft"
+        model.cancelComposer()
+        XCTAssertEqual(model.composerText, "")
+        XCTAssertEqual(model.focus, .list)
+    }
+
+    // MARK: Delegate picker
+
+    func testDelegatePickerFlow() {
+        let a = backend.addTask("delegate me")
+        makeModel()
+        press(.char("d"))
+        XCTAssertNotNil(model.delegatePicker)
+        XCTAssertTrue(model.editingText)
+        XCTAssertEqual(model.delegatePicker?.matches.map(\.name), ["Ana", "Dmitri", "Priya", "Sam Okafor"])
+
+        // Keys go to the picker, not the list.
+        press(.char("s"))
+        XCTAssertEqual(model.delegatePicker?.query, "s")
+        XCTAssertEqual(model.delegatePicker?.matches.map(\.name), ["Sam Okafor"])
+        press(ListKeyEvent(.delete, characters: "\u{7f}"))
+        XCTAssertEqual(model.delegatePicker?.query, "")
+        press(ListKeyEvent(.down))
+        press(ListKeyEvent(.down))
+        press(ListKeyEvent(.up))
+        XCTAssertEqual(model.delegatePicker?.selected, 1)
+        for _ in 0..<10 { press(ListKeyEvent(.down, isRepeat: true)) }
+        XCTAssertEqual(model.delegatePicker?.selected, 3, "clamped to the last match")
+        press(ListKeyEvent(.up))
+        press(ListKeyEvent(.up))
+        press(ListKeyEvent(.returnKey, isRepeat: true))
+        XCTAssertNotNil(model.delegatePicker, "a held ↵ does not confirm")
+        press(ListKeyEvent(.returnKey))
+        XCTAssertNil(model.delegatePicker)
+        XCTAssertEqual(backend.log, ["delegate \(a) p-dmitri"])
+        XCTAssertTrue(intents.contains(.dataChanged))
+        XCTAssertEqual(model.rows.first?.displayMeta.contains("→ Dmitri"), true)
+    }
+
+    func testDelegateRefusals() {
+        let waiting = backend.addTask("w", state: .waiting)
+        makeModel()
+        XCTAssertEqual(model.selected, waiting)
+        press(.char("d"))
+        XCTAssertNil(model.delegatePicker)
+        XCTAssertEqual(model.notice, "that task is already waiting on someone")
+
+        backend.persons = []
+        backend.addTask("active", priority: 1)
+        backend.reload()
+        model.reload()
+        press(ListKeyEvent(.up))
+        press(.char("d"))
+        XCTAssertEqual(model.notice, "add someone in People")
+
+        backend.persons = [TaskList.Person(id: "p", name: "P")]
+        model.chooseFilter(.inbox)
+        press(.char("d"))
+        XCTAssertEqual(model.notice, "select a task first")
+    }
+
+    func testEscapeCancelsThePickerAndTheShellCanCloseIt() {
+        backend.addTask("a")
+        makeModel()
+        press(.char("d"))
+        press(ListKeyEvent(.escape))
+        XCTAssertNil(model.delegatePicker)
+        press(.char("d"))
+        model.closeDelegatePicker()
+        XCTAssertNil(model.delegatePicker)
+        XCTAssertFalse(model.editingText)
+    }
+
+    // MARK: WIP meter
+
+    func testWipMeterStepsClampsAndReportsRefusals() {
+        makeModel()
+        model.adjustCap(1)
+        XCTAssertEqual(model.wip.cap, 4)
+        backend.cap = 32
+        backend.reload()
+        model.reload()
+        model.adjustCap(1)
+        XCTAssertEqual(model.wip.cap, 32, "clamped to 32, no write")
+        backend.failNextWrite = "store is read-only"
+        model.adjustCap(-1)
+        XCTAssertEqual(model.wip.cap, 32)
+        XCTAssertEqual(model.notice, "could not change the WIP cap: store is read-only")
+        backend.cap = 1
+        backend.reload()
+        model.reload()
+        model.adjustCap(-1)
+        XCTAssertEqual(model.wip.cap, 1)
+    }
+
+    // MARK: Drop
+
+    func testDropOntoTargets() {
+        let task = backend.addTask("report", project: "pr-planning", section: "se-roadmap")
+        makeModel()
+
+        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-planning")), .unchanged)
+        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("that project is archived"))
+        XCTAssertEqual(model.appNotice, "that project is archived")
+
+        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-sync")), .moved(notice: nil))
+        XCTAssertNil(model.appNotice)
+        XCTAssertEqual(backend.tasks[task]?.project, "pr-sync")
+        XCTAssertNil(backend.tasks[task]?.section, "a drop leaves the old section")
+
+        XCTAssertEqual(model.drop(taskID: task, on: .inbox), .moved(notice: "Removed from Sync; still open under All"))
+        XCTAssertEqual(model.notice, "Removed from Sync; still open under All")
+        XCTAssertEqual(model.drop(taskID: task, on: .inbox), .unchanged)
+        XCTAssertEqual(model.drop(taskID: "missing", on: .inbox), .unchanged)
+    }
+
+    func testDraggedTaskRoundTripsThroughThePasteboardEncoding() throws {
+        let payload = TaskList.DraggedTask(id: "01X", title: "**a**")
+        let data = try XCTUnwrap(payload.pasteboardData())
+        XCTAssertEqual(try JSONDecoder().decode(TaskList.DraggedTask.self, from: data), payload)
+    }
+
+    /// What the AppKit drag source writes is what SwiftUI's
+    /// `dropDestination(for: DraggedTask.self)` decodes (it loads through an
+    /// item provider with the `CodableRepresentation`).
+    func testDropDestinationDecodesTheDragSourcePayload() async throws {
+        let payload = TaskList.DraggedTask(id: "01X", title: "Write *report*")
+        let data = try XCTUnwrap(payload.pasteboardData())
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: TaskList.DraggedTask.pasteboardType.rawValue, visibility: .all) { completion in
+            completion(data, nil)
+            return nil
+        }
+        let decoded: TaskList.DraggedTask = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: TaskList.DraggedTask.self) { continuation.resume(with: $0) }
+        }
+        XCTAssertEqual(decoded, payload)
+    }
+
+    // MARK: Menus and intents
+
+    func testTaskMenuCommands() {
+        let a = backend.addTask("a", priority: 4)
+        makeModel()
+        model.taskMenu(a, .setPriority(1))
+        XCTAssertEqual(model.rows.first?.priority, "P1")
+        model.taskMenu(a, .setDueToday)
+        XCTAssertTrue(model.rows.first!.meta.contains("due"))
+        model.taskMenu(a, .complete)
+        XCTAssertEqual(model.completing, [a], "Complete animates from the menu too")
+        commits.forEach { $0() }
+        XCTAssertTrue(model.rows.isEmpty)
+    }
+
+    func testDoubleClickAndHeaderActionsRaiseIntents() {
+        let a = backend.addTask("a")
+        makeModel()
+        model.openDetails(a)
+        model.send(.openSectionEditor(projectID: "pr-home"))
+        model.send(.changeIcon(.section("se-roadmap")))
+        XCTAssertEqual(intents.filter { $0 != .clearAppNotice }, [
+            .openDetails(taskID: a), .openSectionEditor(projectID: "pr-home"), .changeIcon(.section("se-roadmap")),
+        ])
+    }
+
+    func testProjectColour() {
+        makeModel()
+        model.setProjectColor("pr-home", color: "#7A5C7E")
+        XCTAssertEqual(backend.projects.first { $0.id == "pr-home" }?.color, "#7A5C7E")
+        model.setProjectColor("pr-home", color: nil)
+        XCTAssertNil(backend.projects.first { $0.id == "pr-home" }?.color)
+    }
+
+    // MARK: Snapshot handling
+
+    func testProjectViewInterleavesHeadingsAndCountsSlots() {
+        backend.addTask("loose", project: "pr-planning")
+        backend.addTask("hire", project: "pr-planning", section: "se-hiring")
+        backend.addTask("plan", project: "pr-planning", section: "se-roadmap")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        XCTAssertEqual(model.title, "Planning")
+        XCTAssertEqual(model.projectHeader?.folder, "Work")
+        XCTAssertEqual(titles, ["plan", "hire", "loose"], "section order, unsectioned last")
+        XCTAssertEqual(model.slots, [
+            .heading(TaskList.HeadingRow(at: 0, section: "se-roadmap", name: "Roadmap", icon: "tabler:route")),
+            .task(0),
+            .heading(TaskList.HeadingRow(at: 1, section: "se-hiring", name: "Hiring", icon: nil)),
+            .task(1),
+            .task(2),
+        ])
+        XCTAssertEqual(model.summary, "5 open tasks", "the header counts headings")
+    }
+
+    func testFilterTitlesAndSummary() {
+        XCTAssertEqual(TaskList.title(for: .all, project: nil), "All tasks")
+        XCTAssertEqual(TaskList.title(for: .inbox, project: nil), "Inbox")
+        XCTAssertEqual(TaskList.title(for: .today, project: nil), "Today")
+        XCTAssertEqual(TaskList.title(for: .waiting, project: nil), "Waiting")
+        XCTAssertEqual(TaskList.summary(count: 0), "No open tasks")
+        XCTAssertEqual(TaskList.summary(count: 1), "1 open task")
+    }
+
+    func testRowMetaDropsThePriorityLabel() {
+        func row(_ meta: String) -> TaskList.Row {
+            TaskList.Row(id: "1", title: "t", titleSpans: [], meta: meta, priority: "P2")
+        }
+        XCTAssertEqual(row("P2").displayMeta, "")
+        XCTAssertEqual(row("P2 · due 05/12 · Work").displayMeta, "due 05/12 · Work")
+        XCTAssertEqual(row("odd").displayMeta, "odd")
+        XCTAssertEqual(row("P2").priorityLevel, 2)
+    }
+
+    func testSnapshotFieldsOnlyChangeWhenTheBackendChangesThem() {
+        backend.addTask("a")
+        makeModel()
+        let revision = model.rowsRevision
+        model.reload()
+        XCTAssertEqual(model.rowsRevision, revision, "an unchanged snapshot does not reload rows")
+        press(ListKeyEvent(.down))
+        XCTAssertEqual(model.rowsRevision, revision, "a selection move does not reload rows")
+    }
+
+    func testClickSelectsAndLeavesSearch() {
+        backend.addTask("a")
+        let b = backend.addTask("b")
+        makeModel()
+        model.focusSearch()
+        model.select(b)
+        XCTAssertEqual(model.selected, b)
+        XCTAssertEqual(model.focus, .list)
+        model.select("missing")
+        XCTAssertEqual(model.selected, b)
+    }
+
+    func testFiftyThousandRowsBuildAndMove() {
+        let big = MockListBackend(taskCount: 50_000)
+        let model = TaskListScreenModel(backend: big)
+        XCTAssertEqual(model.rows.count, 50_000)
+        let start = Date()
+        for _ in 0..<200 { model.handleListKey(ListKeyEvent(.down, isRepeat: true)) }
+        XCTAssertLessThan(Date().timeIntervalSince(start) / 200, 0.005, "a selection move stays cheap at 50k")
+    }
+}

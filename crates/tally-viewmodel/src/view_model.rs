@@ -1,0 +1,10217 @@
+//! The task list's testable behaviour: filtering, selection, and commands.
+//!
+//! The window owns widgets and keystrokes; everything that decides *what*
+//! happens lives here so it can be tested without a window.
+
+use std::{collections::HashMap, rc::Rc, time::Duration};
+
+use jiff::ToSpan as _;
+use tally_core::{
+    Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
+    FolderId, HeldId, HeldResolution, IconTarget, LocalDate, Person, PersonId, Priority, Project,
+    ProjectId, ProjectMeta, ProposedAction, Query, Section, SectionId, State, SwapPreview, Task,
+    TaskId, TaskSink, Timestamp, find_slot, week_days, week_start as monday_of,
+};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+use crate::i18n::{localized_error, t, tf};
+use crate::markdown::{InlineSpan, parse_title};
+
+/// The task states a fast list shows: everything still open.
+const OPEN_STATES: [State; 3] = [State::Inbox, State::Active, State::Waiting];
+/// Bound the delay after a sleep or wall-clock jump regardless of the next
+/// snooze deadline. Each poll between deadlines is two instant comparisons.
+const CLOCK_RECHECK: Duration = Duration::from_secs(1);
+
+/// One row's display data, built once per [`refresh`](TaskListViewModel::refresh).
+///
+/// Rendering only slices this cache for the visible range, so a frame never
+/// clones tasks or formats every title.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TaskListRow {
+    /// Task this row represents.
+    pub id: TaskId,
+    /// Title, copied once per data change.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// Priority and date hint, formatted once per data change.
+    pub meta: String,
+    /// Priority label (`P1` through `P4`), for the row colour.
+    pub priority: &'static str,
+}
+
+impl core::fmt::Debug for TaskListRow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskListRow")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TaskListRow {
+    fn from_task(
+        task: &Task,
+        project: Option<&str>,
+        section: Option<&str>,
+        person: Option<&str>,
+        today: LocalDate,
+    ) -> Self {
+        Self {
+            id: task.id,
+            title: task.title.clone(),
+            title_spans: parse_title(&task.title),
+            meta: meta_line(task, project, section, person, today),
+            priority: priority_label(task.priority),
+        }
+    }
+}
+
+/// One keystroke the list understands, independent of the GUI toolkit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewKey {
+    /// Move the selection up one row.
+    Up,
+    /// Move the selection down one row.
+    Down,
+    /// Complete the selected task.
+    Enter,
+    /// Move keyboard focus to the search field.
+    CmdK,
+    /// Clear the search and return focus to the list.
+    Escape,
+    /// Start the selected task, counting it against the WIP cap.
+    Start,
+    /// Hide the selected task until tomorrow at 09:00.
+    Snooze,
+    /// Drop the selected task.
+    Drop,
+    /// Delegate the selected task to a person.
+    Delegate,
+}
+
+impl ViewKey {
+    pub const fn accepts_repeat(self) -> bool {
+        !matches!(
+            self,
+            Self::Enter | Self::Snooze | Self::Start | Self::Drop | Self::Delegate
+        )
+    }
+}
+
+/// One keystroke while the list's delegate person picker is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegatePickerKey {
+    /// Move the highlight to the next person.
+    Next,
+    /// Move the highlight to the previous person.
+    Prev,
+    /// Delegate to the highlighted person.
+    Confirm,
+    /// Close the picker without delegating.
+    Cancel,
+    /// Remove one grapheme from the filter.
+    Backspace,
+    /// Append filter text.
+    Char(char),
+}
+
+/// What the view should do after a key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewAction {
+    /// The task with this id was completed.
+    Complete(TaskId),
+    /// Keyboard focus belongs in the search field.
+    FocusSearch,
+    /// The search was cleared; focus belongs back on the list.
+    ClearSearch,
+    /// Start the task with this id, counting it against the WIP cap.
+    Start(TaskId),
+    /// Keep only the tasks this filter selects.
+    Filter(ViewFilter),
+    /// Snooze the task with this id until tomorrow at 09:00.
+    Snooze(TaskId),
+    /// Drop the task with this id.
+    Drop(TaskId),
+    /// Enter was pressed while searching: return focus to the list.
+    FocusList,
+}
+
+/// Which tasks the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewFilter {
+    /// Every non-terminal task.
+    All,
+    /// Tasks waiting in the triage queue.
+    Inbox,
+    /// Non-terminal tasks due today or earlier; undated tasks are excluded.
+    Today,
+    /// Tasks delegated to people and waiting on them.
+    Waiting,
+    /// Non-terminal tasks in one project.
+    Project(ProjectId),
+}
+
+/// One row in the sidebar, rebuilt on every refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarKind {
+    /// The triage queue.
+    Inbox,
+    /// Tasks due today or earlier.
+    Today,
+    /// Tasks delegated to people.
+    Waiting,
+    /// Every open task, with no project filter.
+    All,
+    /// One non-archived project.
+    Project(ProjectId),
+    /// One folder; choosing it toggles its projects.
+    Folder(FolderId),
+    /// A non-clickable heading above unfiled projects.
+    Heading,
+}
+
+impl SidebarKind {
+    /// Returns the list filter this row chooses, if it chooses one.
+    #[must_use]
+    pub const fn filter(self) -> Option<ViewFilter> {
+        match self {
+            Self::Inbox => Some(ViewFilter::Inbox),
+            Self::Today => Some(ViewFilter::Today),
+            Self::Waiting => Some(ViewFilter::Waiting),
+            Self::All => Some(ViewFilter::All),
+            Self::Project(id) => Some(ViewFilter::Project(id)),
+            Self::Folder(_) | Self::Heading => None,
+        }
+    }
+}
+
+/// Resolves a project's icon from the controller's metadata map.
+fn theme_icon(meta: &HashMap<ProjectId, ProjectMeta>, project: ProjectId) -> Option<String> {
+    meta.get(&project).and_then(|meta| meta.icon.clone())
+}
+
+/// Builds one project row, nested under a folder or the unfiled heading.
+fn project_item(
+    icon: Option<String>,
+    project: &Project,
+    counts: &HashMap<ProjectId, u32>,
+) -> SidebarItem {
+    SidebarItem {
+        kind: SidebarKind::Project(project.id),
+        label: project.name.clone(),
+        count: counts.get(&project.id).copied().unwrap_or(0),
+        due: 0,
+        icon,
+        depth: 1,
+        collapsed: false,
+        color: project.color.clone(),
+    }
+}
+
+/// A section heading interleaved into the task list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadingRow {
+    /// Index into `rows` this heading appears before.
+    pub at: usize,
+    /// Section the heading names.
+    pub section: SectionId,
+    /// Display name.
+    pub name: String,
+    /// Optional icon reference.
+    pub icon: Option<String>,
+}
+
+/// The label and open-task count shown for one sidebar row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarItem {
+    /// What choosing this row does.
+    pub kind: SidebarKind,
+    /// Display name.
+    pub label: String,
+    /// Non-terminal tasks this row covers.
+    pub count: u32,
+    /// Chases due today or earlier; only the Waiting row uses it.
+    pub due: u32,
+    /// Icon reference, or `None` for no glyph.
+    pub icon: Option<String>,
+    /// Indentation depth: 0 for fixed rows and folders, 1 for projects.
+    pub depth: u8,
+    /// Whether this folder's projects are hidden.
+    pub collapsed: bool,
+    /// Optional project colour, `#RRGGBB`.
+    pub color: Option<String>,
+}
+
+/// The ordered, filtered list and its selection, without any GUI types.
+pub struct TaskListViewModel {
+    /// Current search text.
+    pub query: String,
+    /// Task the keyboard cursor is on, when the list is not empty.
+    pub selected: Option<TaskId>,
+    /// Visible task ids, in the controller's order.
+    pub rows: Vec<TaskId>,
+    /// Display data for `rows`, rebuilt only by [`refresh`](Self::refresh).
+    pub display_rows: Rc<Vec<TaskListRow>>,
+    /// Section headings interleaved into a project view, by task index.
+    pub headings: Vec<HeadingRow>,
+    /// Which tasks the list currently shows.
+    pub view_filter: ViewFilter,
+    /// Tasks waiting in the triage queue.
+    pub inbox_count: u32,
+    /// Started tasks and the configured cap, for the WIP meter.
+    pub wip: (u32, u8),
+    /// Sidebar rows, rebuilt with the counts on every refresh.
+    pub sidebar: Rc<Vec<SidebarItem>>,
+    /// Open person picker for delegating the selected list task.
+    pub delegate_picker: Option<Picker>,
+    /// Folders whose projects are hidden in the sidebar.
+    collapsed: Vec<FolderId>,
+    /// Rows playing their completion animation, oldest first. Each commits
+    /// when its animation ends, or earlier when [`take_completing`] drains it.
+    ///
+    /// [`take_completing`]: Self::take_completing
+    completing: Vec<TaskId>,
+    error: Option<String>,
+    refreshed_at: Option<Timestamp>,
+    /// Local date the rows and badges were last built for.
+    refreshed_on: Option<LocalDate>,
+    next_wake: Option<Timestamp>,
+}
+
+impl core::fmt::Debug for TaskListViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskListViewModel")
+            .field("row_count", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TaskListViewModel {
+    /// Builds an empty view model. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            query: String::new(),
+            selected: None,
+            rows: Vec::new(),
+            display_rows: Rc::new(Vec::new()),
+            headings: Vec::new(),
+            view_filter: ViewFilter::All,
+            inbox_count: 0,
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+            sidebar: Rc::new(Vec::new()),
+            collapsed: Vec::new(),
+            completing: Vec::new(),
+            delegate_picker: None,
+            error: None,
+            refreshed_at: None,
+            refreshed_on: None,
+            next_wake: None,
+        }
+    }
+
+    /// Rebuilds `rows` from the controller and keeps the selection sensible.
+    ///
+    /// The previously selected task stays selected when it is still visible.
+    /// Otherwise the row that moved into its place is selected, so completing
+    /// a task leaves the cursor on the next one. An empty list clears it.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        let previous = self.selected;
+        let previous_index = previous.and_then(|id| self.rows.iter().position(|row| *row == id));
+        let text = self.query.trim();
+        let mut query = Query {
+            states: OPEN_STATES.to_vec(),
+            text: (!text.is_empty()).then(|| text.to_owned()),
+            ..Query::new(now)
+        };
+        match self.view_filter {
+            ViewFilter::Inbox => query.states = vec![State::Inbox],
+            ViewFilter::Waiting => query.states = vec![State::Waiting],
+            ViewFilter::Project(id) => query.project = Some(id),
+            ViewFilter::All | ViewFilter::Today => {}
+        }
+        let (mut tasks, next_wake) = controller.tasks_with_next_wake(&query);
+        let today = controller.today();
+        if self.view_filter == ViewFilter::Today {
+            // The index has no due-date filter; Today is due today or earlier,
+            // and undated work never belongs there.
+            tasks.retain(|task| task.due_on.is_some_and(|due| due <= today));
+        }
+        if self.view_filter == ViewFilter::Waiting {
+            // A chase that is due comes first, then the oldest chase, then the
+            // title. The cache is rebuilt with the rows, never per frame.
+            tasks.sort_by_cached_key(|task| {
+                (
+                    !task.is_chase_due(today),
+                    task.chase_on.unwrap_or(LocalDate::MAX),
+                    task.title.to_lowercase(),
+                    task.id,
+                )
+            });
+        }
+        if let ViewFilter::Project(id) = self.view_filter {
+            // Group by the project's section order, keeping the index order
+            // inside each section. Unsectioned work comes last. The sort is
+            // stable, so no second ordering key is needed.
+            let positions: HashMap<SectionId, u32> = controller
+                .sections()
+                .into_iter()
+                .filter(|section| section.project_id == id)
+                .map(|section| (section.id, section.position))
+                .collect();
+            tasks.sort_by_key(|task| {
+                task.section_id
+                    .and_then(|section| positions.get(&section).copied())
+                    .unwrap_or(u32::MAX)
+            });
+        }
+        // Resolve display names once per rebuild, never per frame.
+        let project_names: HashMap<ProjectId, String> = controller
+            .projects()
+            .into_iter()
+            .map(|project| (project.id, project.name.clone()))
+            .collect();
+        let section_names: HashMap<SectionId, String> = controller
+            .sections()
+            .into_iter()
+            .map(|section| (section.id, section.name.clone()))
+            .collect();
+        let person_names: HashMap<PersonId, String> = controller
+            .persons()
+            .into_iter()
+            .map(|person| (person.id, person.name.clone()))
+            .collect();
+        self.refreshed_at = Some(now);
+        self.refreshed_on = Some(controller.today());
+        self.next_wake = next_wake;
+        self.rows = tasks.iter().map(|task| task.id).collect();
+        self.display_rows = Rc::new(
+            tasks
+                .iter()
+                .map(|task| {
+                    TaskListRow::from_task(
+                        task,
+                        task.project_id
+                            .and_then(|project| project_names.get(&project))
+                            .map(String::as_str),
+                        task.section_id
+                            .and_then(|section| section_names.get(&section))
+                            .map(String::as_str),
+                        task.assignee_id
+                            .and_then(|person| person_names.get(&person))
+                            .map(String::as_str),
+                        today,
+                    )
+                })
+                .collect(),
+        );
+        self.headings = self.section_headings(controller);
+        self.selected = self.selection_after_refresh(previous, previous_index);
+        if self.delegate_picker.is_some() && self.selected.is_none_or(|id| !self.rows.contains(&id))
+        {
+            self.delegate_picker = None;
+        }
+        self.error = None;
+        self.refresh_summaries(controller, now);
+    }
+
+    /// Recomputes the counts the sidebar and WIP meter show.
+    ///
+    /// These come from the controller, never from the list index in a widget.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the summaries are one pass over the same task set"
+    )]
+    fn refresh_summaries<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        self.inbox_count = count(controller.inbox_queue().len());
+        let (started, cap) = controller.wip();
+        self.wip = (started, cap.get());
+
+        // Counts must match what the corresponding filter renders: future
+        // snoozes are hidden in every list, so they are hidden here too.
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: false,
+            ..Query::new(now)
+        });
+        let all_count = count(open.len());
+        let today = controller.today();
+        let today_count = count(
+            open.iter()
+                .filter(|task| task.due_on.is_some_and(|due| due <= today))
+                .count(),
+        );
+        let waiting_count = count(
+            open.iter()
+                .filter(|task| task.state == State::Waiting)
+                .count(),
+        );
+        let waiting_due = count(
+            open.iter()
+                .filter(|task| task.state == State::Waiting && task.is_chase_due(today))
+                .count(),
+        );
+        let mut project_counts: HashMap<ProjectId, u32> = HashMap::new();
+        for task in &open {
+            if let Some(project) = task.project_id {
+                let count = project_counts.entry(project).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+
+        let mut projects: Vec<_> = controller
+            .projects()
+            .into_iter()
+            .filter(|project| !project.is_archived())
+            .collect();
+        projects.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let meta = controller.project_meta();
+        let mut by_folder: HashMap<Option<FolderId>, Vec<&Project>> = HashMap::new();
+        for project in &projects {
+            let folder = meta.get(&project.id).and_then(|meta| meta.folder);
+            by_folder.entry(folder).or_default().push(project);
+        }
+        let mut sidebar: Vec<SidebarItem> =
+            Vec::with_capacity(4 + projects.len() + controller.folders().len() + 1);
+        let fixed = |kind, label: &str, count, due, icon: Option<String>| SidebarItem {
+            kind,
+            label: label.to_owned(),
+            count,
+            due,
+            icon,
+            depth: 0,
+            collapsed: false,
+            color: None,
+        };
+        sidebar.push(fixed(
+            SidebarKind::Inbox,
+            t("Inbox"),
+            self.inbox_count,
+            0,
+            Some("tabler:inbox".to_owned()),
+        ));
+        sidebar.push(fixed(
+            SidebarKind::Today,
+            t("Today"),
+            today_count,
+            0,
+            Some("tabler:sun".to_owned()),
+        ));
+        sidebar.push(fixed(
+            SidebarKind::Waiting,
+            t("Waiting"),
+            waiting_count,
+            waiting_due,
+            Some("tabler:hourglass".to_owned()),
+        ));
+        sidebar.push(fixed(
+            SidebarKind::All,
+            t("All"),
+            all_count,
+            0,
+            Some("tabler:list-check".to_owned()),
+        ));
+        for folder in controller.folders() {
+            let folder_projects = by_folder.remove(&Some(folder.id)).unwrap_or_default();
+            let total = folder_projects.iter().fold(0_u32, |sum, project| {
+                sum.saturating_add(project_counts.get(&project.id).copied().unwrap_or(0))
+            });
+            sidebar.push(SidebarItem {
+                kind: SidebarKind::Folder(folder.id),
+                label: folder.name.clone(),
+                count: total,
+                due: 0,
+                icon: folder.icon.clone(),
+                depth: 0,
+                collapsed: self.collapsed.contains(&folder.id),
+                color: None,
+            });
+            if self.collapsed.contains(&folder.id) {
+                continue;
+            }
+            for project in folder_projects {
+                sidebar.push(project_item(
+                    theme_icon(meta, project.id),
+                    project,
+                    &project_counts,
+                ));
+            }
+        }
+        if let Some(unfiled) = by_folder.remove(&None)
+            && !unfiled.is_empty()
+        {
+            sidebar.push(fixed(SidebarKind::Heading, t("Projects"), 0, 0, None));
+            for project in unfiled {
+                sidebar.push(project_item(
+                    theme_icon(meta, project.id),
+                    project,
+                    &project_counts,
+                ));
+            }
+        }
+        self.sidebar = Rc::new(sidebar);
+    }
+
+    /// Builds the section headings a project view interleaves with its tasks.
+    ///
+    /// Headings appear only in a project filter, follow section position, and
+    /// disappear with an empty section because they are anchored to a task.
+    fn section_headings<S: TaskSink>(&self, controller: &Controller<S>) -> Vec<HeadingRow> {
+        let ViewFilter::Project(project) = self.view_filter else {
+            return Vec::new();
+        };
+        let sections: Vec<Section> = controller
+            .sections()
+            .into_iter()
+            .filter(|section| section.project_id == project)
+            .cloned()
+            .collect();
+        let mut emitted = Vec::new();
+        let mut headings = Vec::new();
+        for (index, id) in self.rows.iter().enumerate() {
+            let Some(section) = controller.get(*id).and_then(|task| task.section_id) else {
+                continue;
+            };
+            if emitted.contains(&section) {
+                continue;
+            }
+            let Some(found) = sections.iter().find(|candidate| candidate.id == section) else {
+                continue;
+            };
+            emitted.push(section);
+            headings.push(HeadingRow {
+                at: index,
+                section,
+                name: found.name.clone(),
+                icon: controller.section_icon(section).map(str::to_owned),
+            });
+        }
+        headings
+    }
+
+    /// Returns the visual row index of the selected task, counting headings.
+    #[must_use]
+    pub fn visual_index(&self, task_index: usize) -> usize {
+        let before = self
+            .headings
+            .iter()
+            .filter(|heading| heading.at <= task_index)
+            .count();
+        task_index.saturating_add(before)
+    }
+
+    /// Expands or collapses a folder in the sidebar.
+    pub fn toggle_folder(&mut self, id: FolderId) {
+        if let Some(index) = self.collapsed.iter().position(|folder| *folder == id) {
+            self.collapsed.remove(index);
+        } else {
+            self.collapsed.push(id);
+        }
+    }
+
+    /// Returns whether a folder's projects are hidden.
+    #[cfg(test)]
+    #[must_use]
+    pub fn folder_collapsed(&self, id: FolderId) -> bool {
+        self.collapsed.contains(&id)
+    }
+
+    /// Checks time without rebuilding rows unless a boundary was crossed.
+    pub fn refresh_for_time<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+        now: Timestamp,
+    ) -> bool {
+        if self.refreshed_at.is_none_or(|previous| now < previous)
+            || self.next_wake.is_some_and(|wake| now >= wake)
+            || self
+                .refreshed_on
+                .is_none_or(|day| day != controller.today())
+        {
+            let notice = self.error.take();
+            self.refresh(controller, now);
+            self.error = notice;
+            return true;
+        }
+        false
+    }
+
+    pub fn delay_until_recheck(&self, now: Timestamp) -> Duration {
+        self.next_wake
+            .and_then(|wake| Duration::try_from(wake.duration_since(now)).ok())
+            .map_or(CLOCK_RECHECK, |delay| delay.min(CLOCK_RECHECK))
+    }
+
+    /// Handles one key. Completion is dispatched here, not in the view.
+    ///
+    /// Returns the action the view still has to take, or `None` when the key
+    /// only changed the selection or could not be applied.
+    pub fn handle_key<S: TaskSink>(
+        &mut self,
+        key: ViewKey,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        self.error = None;
+        match key {
+            ViewKey::Up => {
+                self.move_by(-1);
+                None
+            }
+            ViewKey::Down => {
+                self.move_by(1);
+                None
+            }
+            ViewKey::Enter => self.complete_selected(controller),
+            ViewKey::Drop => self.drop_selected(controller),
+            ViewKey::Start => self.start_selected(controller),
+            ViewKey::CmdK => Some(ViewAction::FocusSearch),
+            ViewKey::Escape => {
+                self.query.clear();
+                Some(ViewAction::ClearSearch)
+            }
+            ViewKey::Snooze => self.selected.map(ViewAction::Snooze),
+            ViewKey::Delegate => {
+                self.open_delegate_picker(controller);
+                None
+            }
+        }
+    }
+
+    /// Appends a typed character to the search text.
+    pub fn type_char(&mut self, ch: char) {
+        self.query.push(ch);
+    }
+
+    /// Handles a key according to whether the search field has focus.
+    ///
+    /// This is the view's entry point. With search focused, `Enter` only
+    /// returns focus to the list (R26) and never completes a row; `Escape`
+    /// clears the query. Arrows and `CmdK` fall through to the list handling.
+    pub fn handle_key_in_mode<S: TaskSink>(
+        &mut self,
+        key: ViewKey,
+        search_focused: bool,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        if search_focused {
+            self.error = None;
+            match key {
+                ViewKey::Enter => return Some(ViewAction::FocusList),
+                ViewKey::Escape => {
+                    self.query.clear();
+                    return Some(ViewAction::ClearSearch);
+                }
+                _ => {}
+            }
+        }
+        self.handle_key(key, controller)
+    }
+
+    /// Closes the list's delegate person picker, if it is open.
+    pub fn close_delegate_picker(&mut self) {
+        self.delegate_picker = None;
+    }
+
+    /// Opens the person picker for the selected Inbox or Active task.
+    ///
+    /// Waiting and finished work cannot be delegated again; the refusal is
+    /// recorded for the list notice.
+    pub fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        self.error = None;
+        let Some(id) = self.selected else {
+            self.error = Some(t("select a task first").to_owned());
+            return;
+        };
+        let Some(task) = controller.get(id) else {
+            self.error = Some(localized_error(&DomainError::NotFound(id)));
+            return;
+        };
+        match task.state {
+            State::Inbox | State::Active => {}
+            State::Waiting => {
+                self.error = Some(localized_error(&DomainError::AlreadyWaiting));
+                return;
+            }
+            State::Done | State::Dropped => {
+                self.error = Some(localized_error(&DomainError::InvalidTransition {
+                    action: "delegate",
+                    state: task.state,
+                }));
+                return;
+            }
+        }
+        if controller.persons().is_empty() {
+            self.error = Some(t("add someone in People").to_owned());
+            return;
+        }
+        self.delegate_picker = Some(Picker::person());
+    }
+
+    /// Returns the people matching the open delegate picker's filter.
+    #[must_use]
+    pub fn delegate_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Person> {
+        self.delegate_picker
+            .as_ref()
+            .map_or_else(Vec::new, |picker| {
+                filtered_persons(controller, picker.query())
+            })
+    }
+
+    /// Applies one key to the delegate picker, returning whether a task was
+    /// delegated.
+    pub fn handle_delegate_picker<S: TaskSink>(
+        &mut self,
+        key: DelegatePickerKey,
+        controller: &mut Controller<S>,
+    ) -> bool {
+        self.error = None;
+        match key {
+            DelegatePickerKey::Cancel => {
+                self.delegate_picker = None;
+                false
+            }
+            DelegatePickerKey::Next | DelegatePickerKey::Prev => {
+                self.move_delegate_picker(controller, key == DelegatePickerKey::Next);
+                false
+            }
+            DelegatePickerKey::Backspace => {
+                if let Some(picker) = self.delegate_picker.as_mut() {
+                    picker.backspace();
+                }
+                false
+            }
+            DelegatePickerKey::Char(ch) => {
+                if let Some(picker) = self.delegate_picker.as_mut() {
+                    picker.push_char(ch);
+                }
+                false
+            }
+            DelegatePickerKey::Confirm => {
+                let Some(id) = self.selected else {
+                    self.delegate_picker = None;
+                    return false;
+                };
+                let chosen = {
+                    let query = self
+                        .delegate_picker
+                        .as_ref()
+                        .map_or("", |picker| picker.query());
+                    let matches = filtered_persons(controller, query);
+                    let index = self
+                        .delegate_picker
+                        .as_ref()
+                        .map_or(0, Picker::selected)
+                        .min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|person| person.id)
+                };
+                let Some(person) = chosen else {
+                    return false;
+                };
+                match controller.dispatch(Command::Delegate {
+                    id,
+                    person,
+                    chase_on: None,
+                }) {
+                    Ok(_) => {
+                        self.delegate_picker = None;
+                        self.refresh(controller, controller.now());
+                        true
+                    }
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not delegate the task: {}",
+                            &[&localized_error(&error)],
+                        ));
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn move_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>, forward: bool) {
+        let len = self.delegate_matches(controller).len();
+        let last = len.saturating_sub(1);
+        if let Some(picker) = self.delegate_picker.as_mut() {
+            let selected = if forward {
+                picker.selected().saturating_add(1).min(last)
+            } else {
+                picker.selected().saturating_sub(1)
+            };
+            picker.set_selected(selected);
+        }
+    }
+
+    /// Removes the last grapheme from the search text, if any.
+    pub fn backspace(&mut self) {
+        if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
+            self.query.truncate(offset);
+        }
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Handles a click on one sidebar row by changing the list filter.
+    ///
+    /// Choosing the current filter again changes nothing. A filter change
+    /// clears the selection so a destructive key cannot act on a task the
+    /// person did not pick in the new view; the next arrow or click selects.
+    pub fn handle_sidebar<S: TaskSink>(
+        &mut self,
+        kind: SidebarKind,
+        controller: &Controller<S>,
+    ) -> Option<ViewAction> {
+        if let SidebarKind::Folder(id) = kind {
+            self.toggle_folder(id);
+            self.refresh(controller, controller.now());
+            return None;
+        }
+        let filter = kind.filter()?;
+        if self.view_filter == filter {
+            return None;
+        }
+        self.view_filter = filter;
+        self.refresh(controller, controller.now());
+        self.selected = None;
+        Some(ViewAction::Filter(filter))
+    }
+
+    /// Leaves a project view when that project is no longer available.
+    ///
+    /// Returns whether the filter changed. Archiving the project currently
+    /// being shown falls back to All, where its tasks remain visible.
+    pub fn clear_filter_if_project<S: TaskSink>(
+        &mut self,
+        project: ProjectId,
+        controller: &Controller<S>,
+    ) -> bool {
+        if self.view_filter != ViewFilter::Project(project) {
+            return false;
+        }
+        self.view_filter = ViewFilter::All;
+        self.refresh(controller, controller.now());
+        self.selected = None;
+        true
+    }
+
+    /// Moves the WIP cap by `delta` steps, clamped to the supported range.
+    ///
+    /// Returns whether the cap changed. A refused write leaves the meter and
+    /// the stored setting untouched and records the error for the notice.
+    pub fn adjust_wip_cap<S: TaskSink>(
+        &mut self,
+        delta: i8,
+        controller: &mut Controller<S>,
+    ) -> bool {
+        let (_, cap) = self.wip;
+        let step = delta.unsigned_abs();
+        let target = if delta < 0 {
+            cap.saturating_sub(step)
+        } else {
+            cap.saturating_add(step)
+        }
+        .clamp(1, 32);
+        if target == cap {
+            return false;
+        }
+        match controller.dispatch(Command::SetWipCap(target)) {
+            Ok(_) => {
+                self.refresh(controller, controller.now());
+                true
+            }
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not change the WIP cap: {}",
+                    &[&localized_error(&error)],
+                ));
+                false
+            }
+        }
+    }
+
+    fn selection_after_refresh(
+        &self,
+        previous: Option<TaskId>,
+        previous_index: Option<usize>,
+    ) -> Option<TaskId> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        if let Some(id) = previous.filter(|id| self.rows.contains(id)) {
+            return Some(id);
+        }
+        let index = previous_index
+            .unwrap_or(0)
+            .min(self.rows.len().saturating_sub(1));
+        self.rows.get(index).copied()
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        if self.rows.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let Some(current) = self
+            .selected
+            .and_then(|id| self.rows.iter().position(|row| *row == id))
+        else {
+            // Nothing is selected (a filter change clears it). The first move
+            // establishes the cursor at the near end; it must not also apply
+            // the delta and skip the first row.
+            let index = if delta < 0 {
+                self.rows.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.selected = self.rows.get(index).copied();
+            return;
+        };
+        let last = self.rows.len().saturating_sub(1);
+        let next = current.saturating_add_signed(delta).min(last);
+        self.selected = self.rows.get(next).copied();
+    }
+
+    /// Starts a completion animation for `id`, without committing it yet.
+    ///
+    /// The row stays visible so the strike can play, but the cursor moves on
+    /// at once, the way [`ViewKey::Enter`] does, so a run of presses completes
+    /// a run of tasks. Returns `false` for a row that is not visible or is
+    /// already completing.
+    pub fn begin_complete(&mut self, id: TaskId) -> bool {
+        if self.completing.contains(&id) || !self.rows.contains(&id) {
+            return false;
+        }
+        self.completing.push(id);
+        if self.selected == Some(id) {
+            let position = self.rows.iter().position(|row| *row == id);
+            let open = |row: &&TaskId| !self.completing.contains(*row);
+            self.selected = position
+                .and_then(|index| self.rows.get(index.saturating_add(1)..))
+                .and_then(|after| after.iter().find(open))
+                .or_else(|| {
+                    position
+                        .and_then(|index| self.rows.get(..index))
+                        .and_then(|before| before.iter().rev().find(open))
+                })
+                .copied();
+        }
+        true
+    }
+
+    /// The rows playing their completion animation, oldest first.
+    pub fn completing(&self) -> &[TaskId] {
+        &self.completing
+    }
+
+    /// Removes `id` from the pending completions; `true` when it was pending.
+    pub fn take_completing(&mut self, id: TaskId) -> bool {
+        let before = self.completing.len();
+        self.completing.retain(|pending| *pending != id);
+        self.completing.len() != before
+    }
+
+    /// Drains every pending completion, oldest first.
+    pub fn take_all_completing(&mut self) -> Vec<TaskId> {
+        std::mem::take(&mut self.completing)
+    }
+
+    fn complete_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Complete(id)) {
+            Ok(_) => {
+                let position = self.rows.iter().position(|row| *row == id);
+                self.rows.retain(|row| *row != id);
+                self.selected = if self.rows.is_empty() {
+                    None
+                } else {
+                    position
+                        .and_then(|index| self.rows.get(index).copied())
+                        .or_else(|| self.rows.last().copied())
+                };
+                Some(ViewAction::Complete(id))
+            }
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not complete the task: {}",
+                    &[&localized_error(&error)],
+                ));
+                None
+            }
+        }
+    }
+
+    fn drop_selected<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Drop(id)) {
+            Ok(_) => {
+                // Dropping lowers WIP and every sidebar count, so rebuild the
+                // list rather than only removing the row.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Drop(id))
+            }
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not drop the task: {}",
+                    &[&localized_error(&error)],
+                ));
+                None
+            }
+        }
+    }
+
+    fn start_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<ViewAction> {
+        let id = self.selected?;
+        match controller.dispatch(Command::Start(id)) {
+            Ok(_) => {
+                // Starting moves the task to Active and may reorder the list.
+                self.refresh(controller, controller.now());
+                Some(ViewAction::Start(id))
+            }
+            Err(error) => {
+                self.error = Some(tf(
+                    "could not start the task: {}",
+                    &[&localized_error(&error)],
+                ));
+                None
+            }
+        }
+    }
+}
+
+impl Default for TaskListViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns the text a management keystroke may insert.
+///
+/// The modal is not a general editor: modified keys such as `Cmd+V` and `Cmd+K`
+/// must not append their bare letter to the name. Only unmodified printable
+/// text is accepted.
+#[cfg(test)]
+pub fn management_text(
+    key_char: Option<&str>,
+    command: bool,
+    control: bool,
+    alt: bool,
+) -> Option<&str> {
+    if command || control || alt {
+        return None;
+    }
+    key_char.filter(|text| text.chars().any(|ch| !ch.is_control()))
+}
+
+/// Which management panel is open, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagementMode {
+    /// No management panel is showing.
+    Closed,
+    /// Create a project, or a section when a target project is set.
+    Projects,
+    /// List and create people.
+    People,
+    /// Create and manage folders.
+    Folders,
+    /// List sections grouped by project.
+    Sections,
+}
+
+/// A project waiting for the person to confirm archiving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Confirm {
+    /// Project that would be archived.
+    pub project: ProjectId,
+}
+
+/// One keystroke the management panel understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagementKey {
+    /// Submit the input, or confirm a pending archive.
+    Enter,
+    /// Close the panel, or cancel a pending archive.
+    Escape,
+    /// Remove the last grapheme from the input.
+    Backspace,
+}
+
+/// An entity that a successful submit created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagementCreated {
+    /// A project was created.
+    Project(ProjectId),
+    /// A section was created.
+    Section(SectionId),
+    /// A person was created.
+    Person(PersonId),
+    /// A folder was created.
+    Folder(FolderId),
+}
+
+/// What the view should do after a management key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagementAction {
+    /// An entity was created.
+    Created(ManagementCreated),
+    /// The named project was archived.
+    Archived(ProjectId),
+    /// The panel was dismissed.
+    Closed,
+    /// A pending archive was dismissed without changing anything.
+    Cancelled,
+    /// Panel state changed without creating or archiving.
+    Changed,
+}
+
+/// The project, section, and people modal, without any GUI types.
+///
+/// Project creation opens from the sidebar; [`open_section`](Self::open_section)
+/// narrows the same panel to one project. A failed submit leaves the panel
+/// open with the input intact so the person can correct the name.
+pub struct ManagementViewModel {
+    /// Which panel is showing.
+    pub mode: ManagementMode,
+    /// New project, section, or person name.
+    pub input: String,
+    /// Message from the most recent refusal.
+    pub error: Option<String>,
+    /// Project waiting for an archive confirmation.
+    pub confirm: Option<Confirm>,
+    /// Folder waiting for a delete confirmation.
+    pub folder_confirm: Option<FolderId>,
+    /// Folder whose name is loaded into the input.
+    pub renaming: Option<FolderId>,
+    /// Project whose name is loaded into the input.
+    pub renaming_project: Option<ProjectId>,
+    /// Project whose folder chooser is open.
+    pub folder_picker: Option<ProjectId>,
+    /// Open icon picker, when one is showing over the panel.
+    pub icon_picker: Option<IconPicker>,
+    /// Icons assigned in this session, newest first.
+    pub recents: Vec<String>,
+    target: Option<ProjectId>,
+    created: Option<ManagementCreated>,
+}
+
+/// The icon picker's transient state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconPicker {
+    /// Entity receiving the icon.
+    pub target: IconTarget,
+    /// Search text.
+    pub query: String,
+    /// Index into the current results.
+    pub selected: usize,
+    /// Optional category filter.
+    pub category: Option<String>,
+}
+
+impl IconPicker {
+    const fn new(target: IconTarget) -> Self {
+        Self {
+            target,
+            query: String::new(),
+            selected: 0,
+            category: None,
+        }
+    }
+}
+
+impl core::fmt::Debug for ManagementViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ManagementViewModel")
+            .field("mode", &self.mode)
+            .field("confirm", &self.confirm)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ManagementViewModel {
+    /// Builds a closed panel.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            mode: ManagementMode::Closed,
+            input: String::new(),
+            error: None,
+            confirm: None,
+            folder_confirm: None,
+            renaming: None,
+            renaming_project: None,
+            folder_picker: None,
+            icon_picker: None,
+            recents: Vec::new(),
+            target: None,
+            created: None,
+        }
+    }
+
+    /// Opens the panel on project creation.
+    #[cfg(test)]
+    #[must_use]
+    pub fn projects() -> Self {
+        let mut panel = Self::new();
+        panel.open_projects();
+        panel
+    }
+
+    /// Opens the panel on the people list.
+    #[cfg(test)]
+    #[must_use]
+    pub fn people() -> Self {
+        let mut panel = Self::new();
+        panel.open_people();
+        panel
+    }
+
+    /// Shows the project tab with a blank new-project input.
+    ///
+    /// Like every other tab switch, it drops a pending rename (folder or
+    /// project), the folder and icon choosers and a folder delete
+    /// confirmation, so Enter on the fresh tab can only create.
+    pub fn open_projects(&mut self) {
+        self.mode = ManagementMode::Projects;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Shows the section input for `project`.
+    pub fn open_section(&mut self, project: ProjectId) {
+        self.open_projects();
+        self.target = Some(project);
+    }
+
+    /// Shows the people tab with a blank new-person input.
+    pub fn open_people(&mut self) {
+        self.mode = ManagementMode::People;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Shows the folder list with a blank new-folder input.
+    pub fn open_folders(&mut self) {
+        self.mode = ManagementMode::Folders;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Shows every section, grouped by project.
+    pub fn open_sections(&mut self) {
+        self.mode = ManagementMode::Sections;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Opens the icon picker for `target`.
+    pub fn open_icon_picker(&mut self, target: IconTarget) {
+        self.icon_picker = Some(IconPicker::new(target));
+        self.folder_picker = None;
+    }
+
+    /// Closes the icon picker without assigning.
+    pub fn close_icon_picker(&mut self) {
+        self.icon_picker = None;
+    }
+
+    /// Appends a character to the icon search and resets the cursor.
+    pub fn icon_query_char(&mut self, ch: char) {
+        if let Some(picker) = self.icon_picker.as_mut()
+            && !ch.is_control()
+        {
+            picker.query.push(ch);
+            picker.selected = 0;
+        }
+    }
+
+    /// Removes the last character from the icon search.
+    pub fn icon_query_backspace(&mut self) {
+        if let Some(picker) = self.icon_picker.as_mut() {
+            picker.query.pop();
+            picker.selected = 0;
+        }
+    }
+
+    /// Moves the picker cursor by grid cells.
+    pub fn icon_move(&mut self, dx: i32, dy: i32, columns: usize, results: usize) {
+        if let Some(picker) = self.icon_picker.as_mut()
+            && results > 0
+        {
+            let columns = i32::try_from(columns.max(1)).unwrap_or(1);
+            let index = i32::try_from(picker.selected).unwrap_or(0);
+            let moved = (index + dx + dy.saturating_mul(columns)).max(0);
+            picker.selected = usize::try_from(moved).unwrap_or(0).min(results - 1);
+        }
+    }
+
+    /// Sets or clears the category filter.
+    pub fn set_icon_category(&mut self, category: Option<&str>) {
+        if let Some(picker) = self.icon_picker.as_mut() {
+            picker.category = category.map(str::to_owned);
+            picker.selected = 0;
+        }
+    }
+
+    /// Records an assigned icon in the recents row.
+    pub fn remember_icon(&mut self, icon: &str) {
+        self.recents.retain(|known| known != icon);
+        self.recents.insert(0, icon.to_owned());
+        self.recents.truncate(12);
+    }
+
+    /// Opens the project tab with `id`'s name ready to rename.
+    pub fn open_project_rename(&mut self, id: ProjectId, name: &str) {
+        self.open_projects();
+        self.renaming_project = Some(id);
+        name.clone_into(&mut self.input);
+    }
+
+    /// Starts renaming `id` with `name` in the input.
+    pub fn start_rename(&mut self, id: FolderId, name: &str) {
+        self.renaming = Some(id);
+        name.clone_into(&mut self.input);
+        self.error = None;
+    }
+
+    /// Cancels a pending rename and clears the input.
+    pub fn cancel_rename(&mut self) {
+        self.renaming = None;
+        self.input.clear();
+    }
+
+    /// Opens the folder chooser for `project`.
+    pub fn open_folder_picker(&mut self, project: ProjectId) {
+        self.folder_picker = Some(project);
+        self.icon_picker = None;
+    }
+
+    /// Closes the folder chooser.
+    pub const fn close_folder_picker(&mut self) {
+        self.folder_picker = None;
+    }
+
+    /// Returns the project a section is being added to, if any.
+    #[must_use]
+    pub const fn target(&self) -> Option<ProjectId> {
+        self.target
+    }
+
+    /// Closes the panel and discards the draft, including a pending rename.
+    pub fn close(&mut self) {
+        self.mode = ManagementMode::Closed;
+        self.input.clear();
+        self.error = None;
+        self.confirm = None;
+        self.folder_confirm = None;
+        self.renaming = None;
+        self.renaming_project = None;
+        self.folder_picker = None;
+        self.icon_picker = None;
+        self.target = None;
+        self.created = None;
+    }
+
+    /// Returns whether the panel or an archive confirmation is showing.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.confirm.is_some()
+            || self.icon_picker.is_some()
+            || !matches!(self.mode, ManagementMode::Closed)
+    }
+
+    /// Dispatches the create command for the current tab and input.
+    ///
+    /// On success the panel closes and [`created`](Self::created) names the new
+    /// entity. On failure the controller's message is shown inline and the
+    /// input is kept, so a duplicate or invalid name can be corrected.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message when the controller refuses the command.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one submit path keeps create, rename, and their errors consistent"
+    )]
+    pub fn submit<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Result<(), String> {
+        if let Some(id) = self.renaming_project {
+            return match controller.dispatch(Command::RenameProject {
+                id,
+                name: self.input.clone(),
+            }) {
+                Ok(_) => {
+                    self.renaming_project = None;
+                    self.input.clear();
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = tf(
+                        "could not rename the project: {}",
+                        &[&localized_error(&error)],
+                    );
+                    self.error = Some(message.clone());
+                    Err(message)
+                }
+            };
+        }
+        if let Some(id) = self.renaming {
+            return match controller.dispatch(Command::RenameFolder {
+                id,
+                name: self.input.clone(),
+            }) {
+                Ok(_) => {
+                    self.renaming = None;
+                    self.input.clear();
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = tf(
+                        "could not rename the folder: {}",
+                        &[&localized_error(&error)],
+                    );
+                    self.error = Some(message.clone());
+                    Err(message)
+                }
+            };
+        }
+        let (entity, command) = match self.mode {
+            ManagementMode::Closed => {
+                return Err(t("no management panel is open").to_owned());
+            }
+            ManagementMode::People => (
+                "person",
+                Command::CreatePerson {
+                    name: self.input.clone(),
+                    handle: None,
+                },
+            ),
+            ManagementMode::Folders => (
+                "folder",
+                Command::CreateFolder {
+                    name: self.input.clone(),
+                },
+            ),
+            ManagementMode::Sections => match self.target {
+                Some(project) => (
+                    "section",
+                    Command::CreateSection {
+                        project,
+                        name: self.input.clone(),
+                    },
+                ),
+                None => return Err(t("choose a project for the section").to_owned()),
+            },
+            ManagementMode::Projects => match self.target {
+                Some(project) => (
+                    "section",
+                    Command::CreateSection {
+                        project,
+                        name: self.input.clone(),
+                    },
+                ),
+                None => (
+                    "project",
+                    Command::CreateProject {
+                        name: self.input.clone(),
+                    },
+                ),
+            },
+        };
+        match controller.dispatch(command) {
+            Ok(change) => {
+                let created = match change {
+                    Change::ProjectCreated(id) => ManagementCreated::Project(id),
+                    Change::SectionCreated(id) => ManagementCreated::Section(id),
+                    Change::PersonCreated(id) => ManagementCreated::Person(id),
+                    Change::FolderCreated(id) => ManagementCreated::Folder(id),
+                    _ => {
+                        let message = match entity {
+                            "person" => t("unexpected change while creating a person"),
+                            "folder" => t("unexpected change while creating a folder"),
+                            "section" => t("unexpected change while creating a section"),
+                            _ => t("unexpected change while creating a project"),
+                        }
+                        .to_owned();
+                        self.error = Some(message.clone());
+                        return Err(message);
+                    }
+                };
+                self.created = Some(created);
+                self.mode = ManagementMode::Closed;
+                self.input.clear();
+                self.error = None;
+                self.target = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = create_failure(entity, &error);
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Asks for confirmation before archiving `project`.
+    pub fn request_archive(&mut self, project: ProjectId) {
+        self.confirm = Some(Confirm { project });
+        self.error = None;
+    }
+
+    /// Archives the confirmed project, keeping its tasks attached.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inline message and keeps the confirmation open when the
+    /// controller refuses the write.
+    pub fn archive<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Result<(), String> {
+        let Some(confirm) = self.confirm else {
+            return Err(t("no project is waiting to be archived").to_owned());
+        };
+        match controller.dispatch(Command::ArchiveProject(confirm.project)) {
+            Ok(_) => {
+                self.confirm = None;
+                self.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = tf(
+                    "could not archive the project: {}",
+                    &[&localized_error(&error)],
+                );
+                self.error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Handles one key and reports what the view should do next.
+    pub fn handle_key<S: TaskSink>(
+        &mut self,
+        key: ManagementKey,
+        controller: &mut Controller<S>,
+    ) -> Option<ManagementAction> {
+        match key {
+            ManagementKey::Enter => {
+                if let Some(confirm) = self.confirm {
+                    self.archive(controller)
+                        .ok()
+                        .map(|()| ManagementAction::Archived(confirm.project))
+                } else {
+                    self.submit(controller)
+                        .ok()
+                        .and_then(|()| self.created.map(ManagementAction::Created))
+                }
+            }
+            ManagementKey::Escape => {
+                if self.renaming.is_some() {
+                    self.cancel_rename();
+                    return Some(ManagementAction::Changed);
+                }
+                if self.icon_picker.take().is_some()
+                    || self.folder_picker.take().is_some()
+                    || self.folder_confirm.take().is_some()
+                {
+                    return Some(ManagementAction::Changed);
+                }
+                if self.confirm.take().is_some() {
+                    self.error = None;
+                    Some(ManagementAction::Cancelled)
+                } else if self.mode == ManagementMode::Closed {
+                    None
+                } else {
+                    self.close();
+                    Some(ManagementAction::Closed)
+                }
+            }
+            ManagementKey::Backspace => {
+                self.backspace();
+                None
+            }
+        }
+    }
+
+    /// Replaces the input (a native text field's edit) and drops a stale error.
+    pub fn set_input(&mut self, text: &str) {
+        text.clone_into(&mut self.input);
+        self.error = None;
+    }
+
+    /// Appends a typed character to the input and drops a stale error.
+    pub fn type_char(&mut self, ch: char) {
+        self.input.push(ch);
+        self.error = None;
+    }
+
+    /// Removes the last grapheme from the input and drops a stale error.
+    pub fn backspace(&mut self) {
+        if let Some((offset, _)) = self.input.grapheme_indices(true).next_back() {
+            self.input.truncate(offset);
+        }
+        self.error = None;
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+impl Default for ManagementViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Formats a refused create without hiding a domain duplicate behind a
+/// persistence-wrapped generic message.
+fn create_failure(entity: &str, error: &DomainError) -> String {
+    if let DomainError::DuplicateName { .. } = error {
+        localized_error(error)
+    } else {
+        let detail = localized_error(error);
+        match entity {
+            "person" => tf("could not create the person: {}", &[&detail]),
+            "folder" => tf("could not create the folder: {}", &[&detail]),
+            "section" => tf("could not create the section: {}", &[&detail]),
+            _ => tf("could not create the project: {}", &[&detail]),
+        }
+    }
+}
+
+/// One keystroke the triage screen understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageKey {
+    /// Accept the current inbox task into the active list.
+    Accept,
+    /// Drop the current inbox task.
+    Drop,
+    /// Snooze the current task until tomorrow at 09:00.
+    Snooze,
+    /// Set the current task's due date to today.
+    DueToday,
+    /// Set the current task's priority.
+    Priority(Priority),
+    /// Open the project picker.
+    Project,
+    /// Open the section picker for the task's project.
+    Section,
+    /// Open the person picker and delegate the task.
+    Delegate,
+    /// Move the picker highlight down one match, clamped at the last row.
+    PickerDown,
+    /// Move the picker highlight up one match, clamped at the first row.
+    PickerUp,
+    /// Close a picker, or leave triage when no picker is open.
+    Escape,
+}
+
+/// What a triage keystroke should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageInput<'a> {
+    /// Run a triage command.
+    Command(TriageKey),
+    /// Delete the last grapheme from an open picker's filter.
+    Backspace,
+    /// Append printable text to an open picker's filter.
+    Text(&'a str),
+    /// The key means nothing in the current screen state.
+    Idle,
+}
+
+/// Routes one triage keystroke.
+///
+/// While a picker is open, printable characters always belong to its filter,
+/// even when the same character is a triage shortcut with the picker closed.
+/// `Enter`, `Escape`, `Up`, `Down`, and `Backspace` remain picker controls.
+/// Otherwise the usual triage shortcuts apply and printable text does nothing.
+pub fn route_triage_key<'a>(
+    key: &str,
+    key_char: Option<&'a str>,
+    picker_open: bool,
+) -> TriageInput<'a> {
+    if picker_open {
+        if key == "backspace" {
+            return TriageInput::Backspace;
+        }
+        if let Some(text) = key_char.filter(|text| text.chars().any(|ch| !ch.is_control())) {
+            return TriageInput::Text(text);
+        }
+        return match key {
+            "enter" => TriageInput::Command(TriageKey::Accept),
+            "escape" => TriageInput::Command(TriageKey::Escape),
+            "down" => TriageInput::Command(TriageKey::PickerDown),
+            "up" => TriageInput::Command(TriageKey::PickerUp),
+            _ => TriageInput::Idle,
+        };
+    }
+    match key {
+        "enter" => TriageInput::Command(TriageKey::Accept),
+        "escape" => TriageInput::Command(TriageKey::Escape),
+        "1" => TriageInput::Command(TriageKey::Priority(Priority::P1)),
+        "2" => TriageInput::Command(TriageKey::Priority(Priority::P2)),
+        "3" => TriageInput::Command(TriageKey::Priority(Priority::P3)),
+        "4" => TriageInput::Command(TriageKey::Priority(Priority::P4)),
+        "t" => TriageInput::Command(TriageKey::DueToday),
+        "n" => TriageInput::Command(TriageKey::Snooze),
+        "x" => TriageInput::Command(TriageKey::Drop),
+        "p" => TriageInput::Command(TriageKey::Project),
+        "s" => TriageInput::Command(TriageKey::Section),
+        "d" => TriageInput::Command(TriageKey::Delegate),
+        _ => TriageInput::Idle,
+    }
+}
+
+/// What the view should do after a triage key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageAction {
+    /// The current task or the queue changed.
+    Changed,
+    /// Leave triage and return to the list.
+    Exit,
+    /// Snooze the task with this id until tomorrow at 09:00.
+    Snooze(TaskId),
+}
+
+/// A keyboard-driven picker over projects, the current task's sections, or
+/// people to delegate to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picker {
+    /// Choose one non-archived project.
+    Project {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
+    /// Choose one section of the task's current project.
+    Section {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
+    /// Choose one person to delegate the task to.
+    Person {
+        /// Text typed into the filter.
+        query: String,
+        /// Index of the highlighted match.
+        selected: usize,
+    },
+}
+
+impl Picker {
+    pub const fn project() -> Self {
+        Self::Project {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    pub const fn section() -> Self {
+        Self::Section {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    pub const fn person() -> Self {
+        Self::Person {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// Returns the text typed into the filter.
+    #[must_use]
+    pub fn query(&self) -> &str {
+        match self {
+            Self::Project { query, .. }
+            | Self::Section { query, .. }
+            | Self::Person { query, .. } => query,
+        }
+    }
+
+    /// Returns the highlighted match index.
+    #[must_use]
+    pub const fn selected(&self) -> usize {
+        match self {
+            Self::Project { selected, .. }
+            | Self::Section { selected, .. }
+            | Self::Person { selected, .. } => *selected,
+        }
+    }
+
+    pub const fn set_selected(&mut self, index: usize) {
+        match self {
+            Self::Project { selected, .. }
+            | Self::Section { selected, .. }
+            | Self::Person { selected, .. } => {
+                *selected = index;
+            }
+        }
+    }
+
+    pub fn push_char(&mut self, ch: char) {
+        match self {
+            Self::Project { query, selected }
+            | Self::Section { query, selected }
+            | Self::Person { query, selected } => {
+                query.push(ch);
+                *selected = 0;
+            }
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        match self {
+            Self::Project { query, selected }
+            | Self::Section { query, selected }
+            | Self::Person { query, selected } => {
+                if let Some((offset, _)) = query.grapheme_indices(true).next_back() {
+                    query.truncate(offset);
+                }
+                *selected = 0;
+            }
+        }
+    }
+}
+
+/// The one-task-at-a-time triage screen, without any GUI types.
+///
+/// The queue comes from [`Controller::inbox_queue`], so it is oldest first
+/// and already hides future snoozes. Commands are dispatched through the
+/// controller; a refused write leaves the current task in place and records
+/// the error for the notice.
+pub struct TriageViewModel {
+    /// Task currently on screen, if the inbox is not empty.
+    pub current: Option<TaskId>,
+    /// Tasks still waiting in the inbox, including the current one.
+    pub remaining: u32,
+    /// Open project or section picker, if any.
+    pub picker: Option<Picker>,
+    error: Option<String>,
+}
+
+impl core::fmt::Debug for TriageViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TriageViewModel")
+            .field("current", &self.current)
+            .field("remaining", &self.remaining)
+            .field("picker", &self.picker)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TriageViewModel {
+    /// Builds an empty triage view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            current: None,
+            remaining: 0,
+            picker: None,
+            error: None,
+        }
+    }
+
+    /// Rebuilds the queue from the controller and shows its oldest task.
+    ///
+    /// The task on screen is always the first task in the inbox queue. A
+    /// refresh that moves to a different task closes any open picker, which
+    /// belonged to the previous task.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let queue = controller.inbox_queue();
+        let next = queue.first().map(|task| task.id);
+        if next != self.current {
+            self.picker = None;
+        }
+        self.current = next;
+        self.remaining = count(queue.len());
+        self.error = None;
+    }
+
+    /// Handles one triage key.
+    ///
+    /// Returns the action the view still has to take. Most keys change the
+    /// controller and refresh the queue here; `Snooze` is returned for the
+    /// view to dispatch through the list's existing tomorrow-09:00 path.
+    pub fn handle<S: TaskSink>(
+        &mut self,
+        key: TriageKey,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        self.error = None;
+        if self.picker.is_some() {
+            return self.handle_picker(key, controller);
+        }
+        match key {
+            TriageKey::Accept => {
+                self.apply(controller, t("could not accept the task"), Command::Accept)
+            }
+            TriageKey::Drop => self.apply(controller, t("could not drop the task"), Command::Drop),
+            TriageKey::Snooze => self.current.map(TriageAction::Snooze),
+            TriageKey::DueToday => self.apply(
+                controller,
+                t("could not set the due date"),
+                Command::SetDueToday,
+            ),
+            TriageKey::Priority(priority) => {
+                self.apply(controller, t("could not set the priority"), |id| {
+                    Command::SetPriority { id, priority }
+                })
+            }
+            TriageKey::Project => {
+                self.picker = Some(Picker::project());
+                Some(TriageAction::Changed)
+            }
+            TriageKey::Section => self.open_section_picker(controller),
+            TriageKey::Delegate => self.open_person_picker(controller),
+            TriageKey::PickerDown | TriageKey::PickerUp => None,
+            TriageKey::Escape => Some(TriageAction::Exit),
+        }
+    }
+
+    /// Appends a typed character to an open picker's filter.
+    pub fn type_char(&mut self, ch: char) {
+        self.error = None;
+        if let Some(picker) = self.picker.as_mut() {
+            picker.push_char(ch);
+        }
+    }
+
+    /// Removes the last grapheme from an open picker's filter.
+    pub fn backspace(&mut self) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.backspace();
+        }
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Returns a copy of the task on screen, for the rendered card.
+    #[must_use]
+    pub fn current_task<S: TaskSink>(&self, controller: &Controller<S>) -> Option<Task> {
+        self.current.and_then(|id| controller.get(id))
+    }
+
+    /// Returns the projects matching the open project picker.
+    #[must_use]
+    pub fn project_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Project> {
+        let Some(Picker::Project { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        filtered_projects(controller, query)
+    }
+
+    /// Returns the sections matching the open section picker.
+    #[must_use]
+    pub fn section_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Section> {
+        let Some(Picker::Section { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        let Some(id) = self.current else {
+            return Vec::new();
+        };
+        let Some(project) = controller.get(id).and_then(|task| task.project_id) else {
+            return Vec::new();
+        };
+        filtered_sections(controller, project, query)
+    }
+
+    /// Returns the people matching the open person picker.
+    #[must_use]
+    pub fn person_matches<'a, S: TaskSink>(
+        &self,
+        controller: &'a Controller<S>,
+    ) -> Vec<&'a Person> {
+        let Some(Picker::Person { query, .. }) = &self.picker else {
+            return Vec::new();
+        };
+        filtered_persons(controller, query)
+    }
+
+    fn apply<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        message: &str,
+        command: impl FnOnce(TaskId) -> Command,
+    ) -> Option<TriageAction> {
+        let id = self.current?;
+        match controller.dispatch(command(id)) {
+            Ok(_) => {
+                self.refresh(controller);
+                Some(TriageAction::Changed)
+            }
+            Err(error) => {
+                self.error = Some(format!("{message}: {}", localized_error(&error)));
+                None
+            }
+        }
+    }
+
+    fn open_section_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Option<TriageAction> {
+        let id = self.current?;
+        let task = controller.get(id)?;
+        if task.project_id.is_none() {
+            self.error = Some(t("pick a project first").to_owned());
+            return None;
+        }
+        self.picker = Some(Picker::section());
+        Some(TriageAction::Changed)
+    }
+
+    fn open_person_picker<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> Option<TriageAction> {
+        self.current?;
+        if controller.persons().is_empty() {
+            self.error = Some(t("add someone in People").to_owned());
+            return None;
+        }
+        self.picker = Some(Picker::person());
+        Some(TriageAction::Changed)
+    }
+
+    fn handle_picker<S: TaskSink>(
+        &mut self,
+        key: TriageKey,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        match key {
+            TriageKey::Escape => {
+                self.picker = None;
+                Some(TriageAction::Changed)
+            }
+            TriageKey::Accept => self.confirm_picker(controller),
+            TriageKey::PickerDown => {
+                self.move_picker(controller, 1);
+                Some(TriageAction::Changed)
+            }
+            TriageKey::PickerUp => {
+                self.move_picker(controller, -1);
+                Some(TriageAction::Changed)
+            }
+            _ => None,
+        }
+    }
+
+    /// Moves the picker highlight by `delta`, clamped to the matching rows.
+    fn move_picker<S: TaskSink>(&mut self, controller: &Controller<S>, delta: isize) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let len = match picker {
+            Picker::Project { query, .. } => filtered_projects(controller, query).len(),
+            Picker::Section { query, .. } => {
+                let Some(id) = self.current else {
+                    return;
+                };
+                let Some(project) = controller.get(id).and_then(|task| task.project_id) else {
+                    return;
+                };
+                filtered_sections(controller, project, query).len()
+            }
+            Picker::Person { query, .. } => filtered_persons(controller, query).len(),
+        };
+        let last = len.saturating_sub(1);
+        let selected = picker.selected().saturating_add_signed(delta).min(last);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_selected(selected);
+        }
+    }
+
+    fn confirm_picker<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<TriageAction> {
+        let picker = self.picker.clone()?;
+        let id = self.current?;
+        match picker {
+            Picker::Project { query, selected } => {
+                let chosen = {
+                    let matches = filtered_projects(controller, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|project| project.id)
+                };
+                let project = chosen?;
+                match controller.dispatch(Command::AssignProject {
+                    id,
+                    project: Some(project),
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not assign the project: {}",
+                            &[&localized_error(&error)],
+                        ));
+                        None
+                    }
+                }
+            }
+            Picker::Section { query, selected } => {
+                let chosen = {
+                    let project = controller.get(id).and_then(|task| task.project_id);
+                    let Some(project) = project else {
+                        self.error = Some(t("pick a project first").to_owned());
+                        self.picker = None;
+                        return None;
+                    };
+                    let matches = filtered_sections(controller, project, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|section| section.id)
+                };
+                let section = chosen?;
+                match controller.dispatch(Command::AssignSection {
+                    id,
+                    section: Some(section),
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not assign the section: {}",
+                            &[&localized_error(&error)],
+                        ));
+                        None
+                    }
+                }
+            }
+            Picker::Person { query, selected } => {
+                let chosen = {
+                    let matches = filtered_persons(controller, &query);
+                    let index = selected.min(matches.len().saturating_sub(1));
+                    matches.get(index).map(|person| person.id)
+                };
+                let person = chosen?;
+                match controller.dispatch(Command::Delegate {
+                    id,
+                    person,
+                    chase_on: None,
+                }) {
+                    Ok(_) => {
+                        self.picker = None;
+                        self.refresh(controller);
+                        Some(TriageAction::Changed)
+                    }
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not delegate the task: {}",
+                            &[&localized_error(&error)],
+                        ));
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Default for TriageViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// One block bar in a calendar column, cached for rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarBlock {
+    /// First minute of the block.
+    pub start_min: u16,
+    /// One past the last minute of the block.
+    pub end_min: u16,
+    /// Kind of work the block is meant to hold.
+    pub kind: BlockKind,
+    /// Whether the block may be moved by re-flow.
+    pub flexibility: Flexibility,
+}
+
+/// One day in the calendar week, with its cached counts and block bars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarDay {
+    /// The civil date this column shows.
+    pub date: LocalDate,
+    /// Blocks on the date, ordered by start and end.
+    pub blocks: Vec<CalendarBlock>,
+    /// Blocks on the date.
+    pub block_count: u32,
+    /// Non-terminal tasks due on the date.
+    pub open_count: u32,
+    /// Whether this column is today.
+    pub is_today: bool,
+}
+
+/// The read-only calendar week and its selected day, without GUI types.
+///
+/// [`refresh`](Self::refresh) rebuilds the seven columns from controller
+/// queries once; rendering only reads the cached days. Weeks start on Monday
+/// and the selection is clamped inside the displayed week.
+#[derive(Debug)]
+pub struct CalendarViewModel {
+    /// Monday that starts the displayed week.
+    pub week_start: LocalDate,
+    /// Seven columns, Monday through Sunday, rebuilt by
+    /// [`refresh`](Self::refresh).
+    pub days: Vec<CalendarDay>,
+    /// Whether the displayed week should stay anchored to today's week.
+    ///
+    /// Starts true, is set again by [`follow_today`](Self::follow_today), and
+    /// is cleared by [`move_week`](Self::move_week).
+    pub following: bool,
+    selected: LocalDate,
+}
+
+impl Default for CalendarViewModel {
+    fn default() -> Self {
+        Self {
+            week_start: LocalDate::MIN,
+            days: Vec::new(),
+            following: true,
+            selected: LocalDate::MIN,
+        }
+    }
+}
+
+impl CalendarViewModel {
+    /// Builds a calendar positioned on `today`'s week.
+    #[must_use]
+    pub fn new(today: LocalDate) -> Self {
+        Self {
+            week_start: monday_of(today),
+            days: Vec::new(),
+            following: true,
+            selected: today,
+        }
+    }
+
+    /// Anchors the displayed week and selection to `today`'s week.
+    ///
+    /// Used whenever the calendar is opened or the person jumps back to today.
+    pub fn follow_today(&mut self, today: LocalDate) {
+        self.following = true;
+        self.week_start = monday_of(today);
+        self.selected = today;
+    }
+
+    /// Rebuilds the week's counts, keeping a selection inside the week.
+    ///
+    /// A following calendar re-anchors to `today`'s Monday on every refresh, so
+    /// it moves across a week boundary at midnight. A calendar moved with
+    /// [`move_week`](Self::move_week) keeps the week the person chose.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+        let first = if self.following || self.week_start == LocalDate::MIN {
+            monday_of(today)
+        } else {
+            self.week_start
+        };
+        let last = first.saturating_add(6.days());
+        if self.selected < first || self.selected > last {
+            self.selected = if today >= first && today <= last {
+                today
+            } else {
+                first
+            };
+        }
+        self.week_start = first;
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: false,
+            ..Query::new(controller.now())
+        });
+        self.days = week_days(first)
+            .into_iter()
+            .map(|date| {
+                let blocks = controller.blocks(date);
+                let bars = blocks
+                    .iter()
+                    .map(|block| CalendarBlock {
+                        start_min: block.start_min,
+                        end_min: block.end_min,
+                        kind: block.kind,
+                        flexibility: block.flexibility,
+                    })
+                    .collect();
+                CalendarDay {
+                    date,
+                    blocks: bars,
+                    block_count: count(blocks.len()),
+                    open_count: count(open.iter().filter(|task| task.due_on == Some(date)).count()),
+                    is_today: date == today,
+                }
+            })
+            .collect();
+    }
+
+    /// Moves the displayed week by `delta` weeks, keeping the selected weekday.
+    ///
+    /// The new week's counts are filled by the next
+    /// [`refresh`](Self::refresh). Moving stops the calendar from following
+    /// today's week; opening the calendar again anchors it back.
+    pub fn move_week(&mut self, delta: i32) {
+        self.following = false;
+        if self.week_start == LocalDate::MIN {
+            return;
+        }
+        let shift = i64::from(delta).saturating_mul(7);
+        self.week_start = self.week_start.saturating_add(shift.days());
+        self.selected = self.selected.saturating_add(shift.days());
+    }
+
+    /// Moves the selected day by `delta`, clamped to the displayed week.
+    pub fn move_day(&mut self, delta: i32) {
+        if self.week_start == LocalDate::MIN {
+            return;
+        }
+        let last = self.week_start.saturating_add(6.days());
+        self.selected = self
+            .selected
+            .saturating_add(i64::from(delta).days())
+            .clamp(self.week_start, last);
+    }
+
+    /// Returns the day the calendar cursor is on.
+    #[must_use]
+    pub const fn selected_date(&self) -> LocalDate {
+        self.selected
+    }
+
+    /// Handles one calendar key against the cached week.
+    ///
+    /// Movement updates the cursor/week immediately. Enter and Escape only
+    /// report the screen change; the app opens the Day view or the list.
+    pub fn handle(&mut self, key: CalendarKey, today: LocalDate) -> CalendarAction {
+        match key {
+            CalendarKey::PrevWeek => {
+                self.move_week(-1);
+                CalendarAction::Changed
+            }
+            CalendarKey::NextWeek => {
+                self.move_week(1);
+                CalendarAction::Changed
+            }
+            CalendarKey::PrevDay => {
+                self.move_day(-1);
+                CalendarAction::SelectionChanged
+            }
+            CalendarKey::NextDay => {
+                self.move_day(1);
+                CalendarAction::SelectionChanged
+            }
+            CalendarKey::Today => {
+                self.follow_today(today);
+                CalendarAction::Changed
+            }
+            CalendarKey::Open => CalendarAction::OpenDay(self.selected),
+            CalendarKey::Escape => CalendarAction::Leave,
+        }
+    }
+}
+
+/// One keystroke the calendar understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarKey {
+    /// Show the previous week.
+    PrevWeek,
+    /// Show the next week.
+    NextWeek,
+    /// Move the selected day one day earlier inside the week.
+    PrevDay,
+    /// Move the selected day one day later inside the week.
+    NextDay,
+    /// Re-anchor to today's week and select today.
+    Today,
+    /// Open the selected date in the Day view.
+    Open,
+    /// Return to the list.
+    Escape,
+}
+
+impl CalendarKey {
+    pub const fn accepts_repeat(self) -> bool {
+        matches!(
+            self,
+            Self::PrevWeek | Self::NextWeek | Self::PrevDay | Self::NextDay
+        )
+    }
+}
+
+/// What the app should do after the calendar handled a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarAction {
+    /// The week changed; rebuild the cached grid.
+    Changed,
+    /// Only the selected day moved; the cached week is still current.
+    SelectionChanged,
+    /// Open the Day view at this date.
+    OpenDay(LocalDate),
+    /// Return to the list.
+    Leave,
+}
+
+/// Maps a keystroke to a calendar action.
+///
+/// Control and Alt chords belong to the system, not to the calendar.
+pub fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<CalendarKey> {
+    if control || alt {
+        return None;
+    }
+    match key {
+        "h" | "left" => Some(CalendarKey::PrevWeek),
+        "l" | "right" => Some(CalendarKey::NextWeek),
+        "j" | "down" => Some(CalendarKey::NextDay),
+        "k" | "up" => Some(CalendarKey::PrevDay),
+        "t" => Some(CalendarKey::Today),
+        "enter" => Some(CalendarKey::Open),
+        "escape" => Some(CalendarKey::Escape),
+        _ => None,
+    }
+}
+
+/// Legend shown at the bottom of the calendar screen.
+pub const CALENDAR_FOOTER_HINTS: [&str; 6] = [
+    "h l week",
+    "j k day",
+    "↵ open day",
+    "t today",
+    "esc list",
+    "read-only",
+];
+
+/// One task in the Focus view's next-priorities list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusItem {
+    /// Task this row represents.
+    pub task_id: TaskId,
+    /// Title, copied once per refresh.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// Planner explanation; empty for work that is already planned.
+    pub explanation: String,
+}
+
+/// The block containing now, or the next block today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusBlock {
+    /// Block identifier, cached for navigation.
+    pub id: BlockId,
+    /// First minute of the block.
+    pub start_min: u16,
+    /// One past the last minute of the block.
+    pub end_min: u16,
+    /// Kind of work the block is meant to hold.
+    pub kind: BlockKind,
+    /// Whether the planner may move the block.
+    pub flexibility: Flexibility,
+}
+
+/// Planned work for one section of the focused project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusSection {
+    /// Section id, or [`None`] for work with no section.
+    pub section: Option<SectionId>,
+    /// Section name, or `No section`.
+    pub name: String,
+    /// Planned tasks in day order.
+    pub tasks: Vec<FocusItem>,
+}
+
+/// One project row in the open Focus picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusProjectRow {
+    /// Project id.
+    pub id: ProjectId,
+    /// Project name.
+    pub name: String,
+}
+
+/// A type-to-filter project picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPicker {
+    /// Text typed into the filter.
+    pub query: String,
+    /// Index of the highlighted match.
+    pub selected: usize,
+}
+
+impl ProjectPicker {
+    const fn new() -> Self {
+        Self {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    fn push_char(&mut self, ch: char) {
+        self.query.push(ch);
+        self.selected = 0;
+    }
+
+    fn backspace(&mut self) {
+        if let Some((offset, _)) = self.query.grapheme_indices(true).next_back() {
+            self.query.truncate(offset);
+        }
+        self.selected = 0;
+    }
+}
+
+/// One project's current focus, without any GUI types.
+#[derive(Debug)]
+pub struct FocusViewModel {
+    /// Project being focused, or [`None`] when the list has no project filter.
+    pub project: Option<ProjectId>,
+    /// Cached project name for the header.
+    pub project_name: Option<String>,
+    /// Open project picker, if any.
+    pub picker: Option<ProjectPicker>,
+    /// Cached rows for the open picker.
+    pub picker_rows: Vec<FocusProjectRow>,
+    /// Block containing now, or the next block today.
+    pub current_block: Option<FocusBlock>,
+    /// Up to three next priorities from the day's proposal.
+    pub next: Vec<FocusItem>,
+    /// Planned work grouped by section position.
+    pub sections: Vec<FocusSection>,
+    /// Started task count and cap, for the WIP meter.
+    pub wip: (u32, u8),
+    /// The date the cache was built for.
+    refreshed_on: LocalDate,
+    /// Next block start or end that changes the current/next block.
+    next_boundary: Option<Timestamp>,
+}
+
+impl Default for FocusViewModel {
+    fn default() -> Self {
+        Self {
+            project: None,
+            project_name: None,
+            picker: None,
+            picker_rows: Vec::new(),
+            current_block: None,
+            next: Vec::new(),
+            sections: Vec::new(),
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+            refreshed_on: LocalDate::MAX,
+            next_boundary: None,
+        }
+    }
+}
+
+impl FocusViewModel {
+    /// Builds an empty focus view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Points the view at `project` and closes any picker.
+    pub fn show(&mut self, project: Option<ProjectId>) {
+        self.project = project;
+        self.picker = None;
+        self.picker_rows.clear();
+    }
+
+    /// Rebuilds the current block, next priorities, and section groups.
+    ///
+    /// The proposal already respects kind fit, so no block/task pairing is
+    /// recomputed here. Planned work is read from today's blocks in day order;
+    /// the next list continues through the proposal's unplanned order, so a
+    /// task never appears in either list for a different project.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+        self.refreshed_on = today;
+        self.wip = {
+            let (started, cap) = controller.wip();
+            (started, cap.get())
+        };
+        self.project_name = self.project.and_then(|id| {
+            controller
+                .projects()
+                .into_iter()
+                .find(|project| project.id == id && !project.is_archived())
+                .map(|project| project.name.clone())
+        });
+        // A retained picker project can be archived (or vanish) between
+        // refreshes. Focus must not keep showing its work behind a stale id;
+        // clearing it puts the screen back on the choose-a-project prompt.
+        if self.project.is_some() && self.project_name.is_none() {
+            self.project = None;
+        }
+        if self.picker.is_some() {
+            self.rebuild_picker_rows(controller);
+        } else {
+            self.picker_rows.clear();
+        }
+
+        let Some(project) = self.project else {
+            self.current_block = None;
+            self.next.clear();
+            self.sections.clear();
+            self.next_boundary = None;
+            return;
+        };
+
+        let blocks = controller.blocks(today);
+        let now_min = controller.local_minute_of_day();
+        self.current_block = focus_block(&blocks, now_min);
+        self.next_boundary = focus_boundary(&blocks, now_min, today, controller);
+        self.next = focus_next(controller, project, today);
+        self.sections = focus_sections(controller, project, &blocks);
+    }
+
+    /// Returns whether the clock crossed the cached current/next block boundary.
+    ///
+    /// The app checks this on its one-second wake tick, so Focus updates at
+    /// 09:00, 11:00, and every other block start or end without rebuilding the
+    /// proposal on every tick.
+    #[must_use]
+    pub fn needs_refresh(&self, now: Timestamp, today: LocalDate) -> bool {
+        today != self.refreshed_on || self.next_boundary.is_some_and(|boundary| now >= boundary)
+    }
+
+    /// Handles one focus key, returning the screen change the app must apply.
+    pub fn handle<S: TaskSink>(
+        &mut self,
+        key: FocusKey,
+        controller: &Controller<S>,
+        today: LocalDate,
+    ) -> FocusAction {
+        if self.picker.is_some() {
+            return self.handle_picker(key, controller, today);
+        }
+        match key {
+            FocusKey::OpenPicker => {
+                self.picker = Some(ProjectPicker::new());
+                self.rebuild_picker_rows(controller);
+                FocusAction::Changed
+            }
+            FocusKey::Confirm => {
+                if self.project.is_some() {
+                    FocusAction::OpenDay
+                } else {
+                    FocusAction::Changed
+                }
+            }
+            FocusKey::Escape => FocusAction::Leave,
+            FocusKey::PickerDown | FocusKey::PickerUp | FocusKey::Backspace | FocusKey::Char(_) => {
+                FocusAction::Changed
+            }
+        }
+    }
+
+    fn handle_picker<S: TaskSink>(
+        &mut self,
+        key: FocusKey,
+        controller: &Controller<S>,
+        today: LocalDate,
+    ) -> FocusAction {
+        match key {
+            FocusKey::Escape => {
+                self.picker = None;
+                self.picker_rows.clear();
+                FocusAction::Changed
+            }
+            FocusKey::Confirm => {
+                let chosen = self
+                    .picker
+                    .as_ref()
+                    .and_then(|picker| {
+                        self.picker_rows.get(
+                            picker
+                                .selected
+                                .min(self.picker_rows.len().saturating_sub(1)),
+                        )
+                    })
+                    .map(|row| row.id);
+                if let Some(project) = chosen {
+                    self.project = Some(project);
+                    self.picker = None;
+                    self.picker_rows.clear();
+                    self.refresh(controller, today);
+                }
+                FocusAction::Changed
+            }
+            FocusKey::PickerDown | FocusKey::PickerUp => {
+                if let Some(picker) = self.picker.as_mut() {
+                    let last = self.picker_rows.len().saturating_sub(1);
+                    let delta = if key == FocusKey::PickerDown { 1 } else { -1 };
+                    picker.selected = picker.selected.saturating_add_signed(delta).min(last);
+                }
+                FocusAction::Changed
+            }
+            FocusKey::Backspace => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.backspace();
+                }
+                self.rebuild_picker_rows(controller);
+                FocusAction::Changed
+            }
+            FocusKey::Char(ch) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.push_char(ch);
+                }
+                self.rebuild_picker_rows(controller);
+                FocusAction::Changed
+            }
+            FocusKey::OpenPicker => FocusAction::Changed,
+        }
+    }
+
+    fn rebuild_picker_rows<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let query = self
+            .picker
+            .as_ref()
+            .map_or("", |picker| picker.query.as_str());
+        self.picker_rows = filtered_projects(controller, query)
+            .into_iter()
+            .map(|project| FocusProjectRow {
+                id: project.id,
+                name: project.name.clone(),
+            })
+            .collect();
+        if let Some(picker) = self.picker.as_mut() {
+            picker.selected = picker
+                .selected
+                .min(self.picker_rows.len().saturating_sub(1));
+        }
+    }
+}
+
+/// Returns the block containing `now_min`, else the next block today.
+fn focus_block(blocks: &[&Block], now_min: u16) -> Option<FocusBlock> {
+    blocks
+        .iter()
+        .find(|block| block.contains(now_min))
+        .or_else(|| blocks.iter().find(|block| block.start_min > now_min))
+        .map(|block| FocusBlock {
+            id: block.id,
+            start_min: block.start_min,
+            end_min: block.end_min,
+            kind: block.kind,
+            flexibility: block.flexibility,
+        })
+}
+
+/// Returns the instant that changes the cached current/next block.
+fn focus_boundary<S: TaskSink>(
+    blocks: &[&Block],
+    now_min: u16,
+    today: LocalDate,
+    controller: &Controller<S>,
+) -> Option<Timestamp> {
+    let minute = blocks
+        .iter()
+        .find(|block| block.contains(now_min))
+        .map(|block| block.end_min)
+        .or_else(|| {
+            blocks
+                .iter()
+                .find(|block| block.start_min > now_min)
+                .map(|block| block.start_min)
+        })?;
+    controller.local_instant_at(today, minute)
+}
+
+/// Returns up to three proposal items for `project`, in day order.
+fn focus_next<S: TaskSink>(
+    controller: &Controller<S>,
+    project: ProjectId,
+    today: LocalDate,
+) -> Vec<FocusItem> {
+    let proposal = controller.proposal(today);
+    let mut next = Vec::with_capacity(3);
+    for item in proposal
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.iter())
+        .chain(proposal.unplanned.iter())
+    {
+        let Some(task) = controller.get(item.task_id) else {
+            continue;
+        };
+        if task.project_id != Some(project) {
+            continue;
+        }
+        next.push(FocusItem {
+            task_id: item.task_id,
+            title_spans: parse_title(&task.title),
+            title: task.title,
+            explanation: item.explanation.clone(),
+        });
+        if next.len() == 3 {
+            break;
+        }
+    }
+    next
+}
+
+/// Groups planned work for `project` by section position, unsectioned last.
+fn focus_sections<S: TaskSink>(
+    controller: &Controller<S>,
+    project: ProjectId,
+    blocks: &[&Block],
+) -> Vec<FocusSection> {
+    let mut grouped: HashMap<Option<SectionId>, Vec<FocusItem>> = HashMap::new();
+    for block in blocks {
+        for task in controller.tasks_in_block(block.id) {
+            if task.project_id != Some(project) {
+                continue;
+            }
+            grouped.entry(task.section_id).or_default().push(FocusItem {
+                task_id: task.id,
+                title_spans: parse_title(&task.title),
+                title: task.title.clone(),
+                explanation: String::new(),
+            });
+        }
+    }
+    let mut ordered = controller
+        .sections()
+        .into_iter()
+        .filter(|section| section.project_id == project)
+        .collect::<Vec<_>>();
+    ordered.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut sections = Vec::with_capacity(ordered.len().saturating_add(1));
+    for section in ordered {
+        if let Some(tasks) = grouped.remove(&Some(section.id)) {
+            sections.push(FocusSection {
+                section: Some(section.id),
+                name: section.name.clone(),
+                tasks,
+            });
+        }
+    }
+    if let Some(tasks) = grouped.remove(&None) {
+        sections.push(FocusSection {
+            section: None,
+            name: t("No section").to_owned(),
+            tasks,
+        });
+    }
+    sections
+}
+
+/// One keystroke the Focus view understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusKey {
+    /// Move the picker highlight down.
+    PickerDown,
+    /// Move the picker highlight up.
+    PickerUp,
+    /// Open the project picker, or confirm the highlighted project.
+    OpenPicker,
+    /// Confirm the picker or open the Day view.
+    Confirm,
+    /// Close the picker or return to the list.
+    Escape,
+    /// Delete one grapheme from the picker filter.
+    Backspace,
+    /// Append a character to the picker filter.
+    Char(char),
+}
+
+impl FocusKey {
+    pub const fn accepts_repeat(self) -> bool {
+        matches!(self, Self::PickerDown | Self::PickerUp)
+    }
+}
+
+/// What the app should do after the focus view handled a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusAction {
+    /// The Focus cache or picker changed.
+    Changed,
+    /// Open today's Day view without changing the list filter.
+    OpenDay,
+    /// Return to the list.
+    Leave,
+}
+
+/// Maps a keystroke to a Focus action.
+///
+/// Text is handled separately by the view so printable characters filter the picker instead of triggering shortcuts.
+/// Control and Alt chords belong to the system, not to Focus.
+pub fn focus_key_for(picker_open: bool, key: &str, control: bool, alt: bool) -> Option<FocusKey> {
+    if control || alt {
+        return None;
+    }
+    if picker_open {
+        match key {
+            "enter" => Some(FocusKey::Confirm),
+            "escape" => Some(FocusKey::Escape),
+            "down" => Some(FocusKey::PickerDown),
+            "up" => Some(FocusKey::PickerUp),
+            "backspace" => Some(FocusKey::Backspace),
+            _ => None,
+        }
+    } else {
+        match key {
+            "p" => Some(FocusKey::OpenPicker),
+            "enter" => Some(FocusKey::Confirm),
+            "escape" => Some(FocusKey::Escape),
+            _ => None,
+        }
+    }
+}
+
+/// Legend shown at the bottom of the focus screen.
+pub const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "↵ day", "esc list"];
+
+/// One project row in the big-picture overview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRow {
+    /// Project identifier.
+    pub project: ProjectId,
+    /// Project name, copied once per refresh.
+    pub name: String,
+    /// Non-terminal tasks in the project.
+    pub open: u32,
+    /// Open tasks whose due date or deadline is before today.
+    pub overdue: u32,
+    /// Open tasks waiting on someone else.
+    pub waiting: u32,
+}
+
+/// The week's load, summed from the stored blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WeekSummary {
+    /// Minutes in committed blocks, Monday through Sunday.
+    pub committed_min: u32,
+    /// Minutes in flexible blocks, Monday through Sunday.
+    pub flexible_min: u32,
+    /// Number of blocks, Monday through Sunday.
+    pub block_count: u32,
+}
+
+/// Every active project and the week's load, without any GUI types.
+#[derive(Debug)]
+pub struct OverviewViewModel {
+    /// Active projects sorted by name.
+    pub rows: Vec<ProjectRow>,
+    /// Started task count and cap.
+    pub wip: (u32, u8),
+    /// This week's committed and flexible minutes.
+    pub week: WeekSummary,
+    /// Active tasks that have no block, hiding future snoozes.
+    pub unscheduled: u32,
+    /// Highlighted project; kept across refreshes when it still exists.
+    pub selected: Option<ProjectId>,
+}
+
+impl Default for OverviewViewModel {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+            week: WeekSummary::default(),
+            unscheduled: 0,
+            selected: None,
+        }
+    }
+}
+
+impl OverviewViewModel {
+    /// Builds an empty overview. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rebuilds project counts, the WIP meter, and this week's block totals.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+        let previous = self.selected;
+        let open = controller.tasks(&Query {
+            states: OPEN_STATES.to_vec(),
+            include_snoozed: false,
+            ..Query::new(controller.now())
+        });
+        let mut projects = controller
+            .projects()
+            .into_iter()
+            .filter(|project| !project.is_archived())
+            .collect::<Vec<_>>();
+        projects.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        self.rows = projects
+            .into_iter()
+            .map(|project| {
+                let tasks = open
+                    .iter()
+                    .filter(|task| task.project_id == Some(project.id));
+                let mut row = ProjectRow {
+                    project: project.id,
+                    name: project.name.clone(),
+                    open: 0,
+                    overdue: 0,
+                    waiting: 0,
+                };
+                for task in tasks {
+                    row.open = row.open.saturating_add(1);
+                    if task.state == State::Waiting {
+                        row.waiting = row.waiting.saturating_add(1);
+                    }
+                    let overdue = task.deadline_on.is_some_and(|deadline| deadline < today)
+                        || task.due_on.is_some_and(|due| due < today);
+                    if overdue {
+                        row.overdue = row.overdue.saturating_add(1);
+                    }
+                }
+                row
+            })
+            .collect();
+        self.selected = previous
+            .filter(|project| self.rows.iter().any(|row| row.project == *project))
+            .or_else(|| self.rows.first().map(|row| row.project));
+
+        self.wip = {
+            let (started, cap) = controller.wip();
+            (started, cap.get())
+        };
+        self.unscheduled = count(controller.unscheduled_active().len());
+        let mut week = WeekSummary::default();
+        for date in week_days(monday_of(today)) {
+            for block in controller.blocks(date) {
+                week.block_count = week.block_count.saturating_add(1);
+                let minutes = u32::from(block.duration_min());
+                match block.flexibility {
+                    Flexibility::Committed => {
+                        week.committed_min = week.committed_min.saturating_add(minutes);
+                    }
+                    Flexibility::Flexible => {
+                        week.flexible_min = week.flexible_min.saturating_add(minutes);
+                    }
+                }
+            }
+        }
+        self.week = week;
+    }
+
+    /// Moves the highlighted row by `delta`, clamped to the table.
+    ///
+    /// Selection is stored by project id, so a refresh that keeps the project
+    /// keeps the highlight even when sort order changes.
+    pub fn move_selection(&mut self, delta: i32) {
+        let last = self.rows.len().saturating_sub(1);
+        let current = self.selected_index();
+        let next = current.saturating_add_signed(delta as isize).min(last);
+        self.selected = self.rows.get(next).map(|row| row.project);
+    }
+
+    /// Returns the selected row index, or zero when nothing is selected.
+    #[must_use]
+    pub fn selected_index(&self) -> usize {
+        self.selected
+            .and_then(|project| self.rows.iter().position(|row| row.project == project))
+            .unwrap_or(0)
+    }
+
+    /// Returns the highlighted project, if the table is not empty.
+    #[must_use]
+    pub const fn selected_project(&self) -> Option<ProjectId> {
+        self.selected
+    }
+}
+
+/// One keystroke the overview understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewKey {
+    /// Select the next project row.
+    Next,
+    /// Select the previous project row.
+    Prev,
+    /// Open Focus for the selected project.
+    Open,
+    /// Return to the list.
+    Escape,
+}
+
+impl OverviewKey {
+    pub const fn accepts_repeat(self) -> bool {
+        matches!(self, Self::Next | Self::Prev)
+    }
+}
+
+/// Maps a keystroke to an overview action.
+pub fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<OverviewKey> {
+    if control || alt {
+        return None;
+    }
+    match key {
+        "j" | "down" => Some(OverviewKey::Next),
+        "k" | "up" => Some(OverviewKey::Prev),
+        "enter" => Some(OverviewKey::Open),
+        "escape" => Some(OverviewKey::Escape),
+        _ => None,
+    }
+}
+
+/// Legend shown at the bottom of the overview screen.
+pub const OVERVIEW_FOOTER_HINTS: [&str; 4] = ["j k project", "↵ focus", "esc list", "read-only"];
+
+/// One waiting task as the Waiting screen shows it.
+///
+/// Built once per refresh; rendering reads the cache rather than the
+/// controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingRow {
+    /// Task this row represents.
+    pub task_id: TaskId,
+    /// Title, copied once per refresh.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// Name of the person the task waits on.
+    pub person: String,
+    /// Whole local days since delegation, never negative.
+    pub days_waiting: u32,
+    /// The date the task is next chased, or `None` for a legacy row without one.
+    pub chase_on: Option<LocalDate>,
+    /// Whether `chase_on` is today or earlier.
+    pub due: bool,
+}
+
+/// Cached per-person totals for the Waiting screen's headers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaitingPersonCount {
+    /// Tasks waiting on this person.
+    pub total: u32,
+    /// Chases due today or earlier.
+    pub due: u32,
+}
+
+/// The Waiting screen's rows and selection, without any GUI types.
+///
+/// Rows are grouped by person; groups are ordered by their earliest chase and
+/// rows within a group by chase, then title.
+pub struct WaitingViewModel {
+    /// Waiting tasks, in person-group display order.
+    pub rows: Vec<WaitingRow>,
+    /// Task the keyboard cursor is on, when the list is not empty.
+    pub selected: Option<TaskId>,
+    /// Per-person totals, built with the rows so headers never rescan.
+    counts: HashMap<String, WaitingPersonCount>,
+    error: Option<String>,
+}
+
+impl core::fmt::Debug for WaitingViewModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WaitingViewModel")
+            .field("row_count", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for WaitingViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WaitingViewModel {
+    /// Builds an empty Waiting view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            selected: None,
+            counts: HashMap::new(),
+            error: None,
+        }
+    }
+
+    /// Clears the last refusal; used when the screen is left.
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Returns the cached total and due count for one person.
+    #[must_use]
+    pub fn person_count(&self, person: &str) -> WaitingPersonCount {
+        self.counts.get(person).copied().unwrap_or_default()
+    }
+
+    /// Rebuilds the rows from the controller, keeping a still-visible selection.
+    ///
+    /// A resumed task leaves the list, so the selection clamps to the row that
+    /// moved into its place. Pushing a chase keeps the row and moves it in the
+    /// order, with the same task still selected.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
+        let previous = self.selected;
+        let previous_index =
+            previous.and_then(|id| self.rows.iter().position(|row| row.task_id == id));
+        let names: HashMap<PersonId, String> = controller
+            .persons()
+            .into_iter()
+            .map(|person| (person.id, person.name.clone()))
+            .collect();
+        let tasks = controller.tasks(&Query {
+            states: vec![State::Waiting],
+            include_snoozed: false,
+            ..Query::new(controller.now())
+        });
+        let mut rows: Vec<WaitingRow> = tasks
+            .into_iter()
+            .map(|task| {
+                let person = task
+                    .assignee_id
+                    .and_then(|id| names.get(&id))
+                    .cloned()
+                    .unwrap_or_default();
+                let chase_on = task.chase_on;
+                let delegated_date = task.delegated_at.map_or(today, local_date_of);
+                let days = (today - delegated_date).get_days().max(0);
+                WaitingRow {
+                    task_id: task.id,
+                    title_spans: parse_title(&task.title),
+                    title: task.title.clone(),
+                    person,
+                    days_waiting: u32::try_from(days).unwrap_or(u32::MAX),
+                    chase_on,
+                    due: chase_on.is_some_and(|chase_on| chase_on <= today),
+                }
+            })
+            .collect();
+        // Person groups by their earliest chase, then name; rows inside a group
+        // by chase and title. Cached keys lowercase each name and title once,
+        // not once per comparison, and the flat list stays ready for headers.
+        let earliest = earliest_chase_by_person(&rows);
+        rows.sort_by_cached_key(|row| {
+            (
+                earliest.get(&row.person).copied().unwrap_or(LocalDate::MAX),
+                row.person.to_lowercase(),
+                row.chase_on.unwrap_or(LocalDate::MAX),
+                row.title.to_lowercase(),
+                row.task_id,
+            )
+        });
+        let mut counts: HashMap<String, WaitingPersonCount> = HashMap::new();
+        for row in &rows {
+            let count = counts.entry(row.person.clone()).or_default();
+            count.total = count.total.saturating_add(1);
+            if row.due {
+                count.due = count.due.saturating_add(1);
+            }
+        }
+        self.rows = rows;
+        self.counts = counts;
+        self.selected = self.selection_after_refresh(previous, previous_index);
+    }
+
+    /// Handles one Waiting key, dispatching resume or push-chase through the
+    /// controller and returning whether to leave the screen.
+    ///
+    /// Refusals leave the rows untouched and record the error for the notice.
+    pub fn handle<S: TaskSink>(
+        &mut self,
+        key: WaitingKey,
+        controller: &mut Controller<S>,
+        today: LocalDate,
+    ) -> WaitingAction {
+        self.error = None;
+        match key {
+            WaitingKey::Next => {
+                self.move_by(1);
+                WaitingAction::Changed
+            }
+            WaitingKey::Prev => {
+                self.move_by(-1);
+                WaitingAction::Changed
+            }
+            WaitingKey::Resume => {
+                let Some(id) = self.selected else {
+                    return WaitingAction::Changed;
+                };
+                match controller.dispatch(Command::ResumeWaiting(id)) {
+                    Ok(_) => self.refresh(controller, today),
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not resume the task: {}",
+                            &[&localized_error(&error)],
+                        ));
+                    }
+                }
+                WaitingAction::Changed
+            }
+            WaitingKey::Push => {
+                let Some(id) = self.selected else {
+                    return WaitingAction::Changed;
+                };
+                match controller.dispatch(Command::PushChase { id, chase_on: None }) {
+                    Ok(_) => self.refresh(controller, today),
+                    Err(error) => {
+                        self.error = Some(tf(
+                            "could not push the chase: {}",
+                            &[&localized_error(&error)],
+                        ));
+                    }
+                }
+                WaitingAction::Changed
+            }
+            WaitingKey::Escape => {
+                self.error = None;
+                WaitingAction::Leave
+            }
+        }
+    }
+
+    /// Returns the message from the most recent failed action, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Returns the render index of the selected row, including person headers.
+    #[must_use]
+    pub fn selected_display_index(&self) -> Option<usize> {
+        let selected = self.selected?;
+        let mut headers = 0_usize;
+        let mut previous_person: Option<&str> = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            if previous_person != Some(row.person.as_str()) {
+                headers += 1;
+                previous_person = Some(row.person.as_str());
+            }
+            if row.task_id == selected {
+                return Some(index + headers);
+            }
+        }
+        None
+    }
+
+    fn selection_after_refresh(
+        &self,
+        previous: Option<TaskId>,
+        previous_index: Option<usize>,
+    ) -> Option<TaskId> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        if let Some(id) = previous.filter(|id| self.rows.iter().any(|row| row.task_id == *id)) {
+            return Some(id);
+        }
+        let index = previous_index
+            .unwrap_or(0)
+            .min(self.rows.len().saturating_sub(1));
+        self.rows.get(index).map(|row| row.task_id)
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        if self.rows.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let Some(current) = self
+            .selected
+            .and_then(|id| self.rows.iter().position(|row| row.task_id == id))
+        else {
+            let index = if delta < 0 {
+                self.rows.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.selected = self.rows.get(index).map(|row| row.task_id);
+            return;
+        };
+        let last = self.rows.len().saturating_sub(1);
+        let index = current.saturating_add_signed(delta).min(last);
+        self.selected = self.rows.get(index).map(|row| row.task_id);
+    }
+}
+
+/// Returns the earliest chase date for each person in `rows`.
+fn earliest_chase_by_person(rows: &[WaitingRow]) -> HashMap<String, LocalDate> {
+    let mut earliest: HashMap<String, LocalDate> = HashMap::new();
+    for row in rows {
+        let Some(chase_on) = row.chase_on else {
+            continue;
+        };
+        earliest
+            .entry(row.person.clone())
+            .and_modify(|date| *date = (*date).min(chase_on))
+            .or_insert(chase_on);
+    }
+    earliest
+}
+
+/// Returns the local civil date of `instant`.
+fn local_date_of(instant: Timestamp) -> LocalDate {
+    instant
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date()
+}
+
+/// One keystroke the Waiting screen understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingKey {
+    /// Select the next waiting row.
+    Next,
+    /// Select the previous waiting row.
+    Prev,
+    /// Resume the selected task as active work.
+    Resume,
+    /// Push the selected task's chase by the default two working days.
+    Push,
+    /// Return to the list.
+    Escape,
+}
+
+impl WaitingKey {
+    pub const fn accepts_repeat(self) -> bool {
+        matches!(self, Self::Next | Self::Prev)
+    }
+}
+
+/// What the app must do after a Waiting key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingAction {
+    /// The screen changed; repaint it.
+    Changed,
+    /// Return to the task list.
+    Leave,
+}
+
+/// Maps a keystroke to a Waiting action.
+pub fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey> {
+    if control || alt {
+        return None;
+    }
+    match key {
+        "j" | "down" => Some(WaitingKey::Next),
+        "k" | "up" => Some(WaitingKey::Prev),
+        "r" => Some(WaitingKey::Resume),
+        "p" => Some(WaitingKey::Push),
+        "escape" => Some(WaitingKey::Escape),
+        _ => None,
+    }
+}
+
+/// Legend shown at the bottom of the Waiting screen.
+pub const WAITING_FOOTER_HINTS: [&str; 4] =
+    ["j k waiting work", "r resume", "p chase +2wd", "esc list"];
+
+/// One keystroke the day view understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayKey {
+    /// Accept the whole proposal for the day.
+    AcceptAll,
+    /// Accept the proposal for the selected block.
+    AcceptBlock,
+    /// Move the block selection down one row.
+    NextBlock,
+    /// Move the block selection up one row.
+    PrevBlock,
+    /// Move the task cursor down one planned task in the selected block.
+    NextTask,
+    /// Move the task cursor up one planned task in the selected block.
+    PrevTask,
+    /// Remove the highlighted task from its block without changing the block.
+    UnplanTask,
+    /// Create the default afternoon block.
+    NewBlock,
+    /// Cycle the selected block's kind Deep → Reactive → Admin.
+    CycleKind,
+    /// Toggle the selected block between Committed and Flexible.
+    ToggleFlexibility,
+    /// Delete the selected block when it holds no planned work.
+    DeleteBlock,
+    /// Reveal and focus the held lane, or hide it when it is already open.
+    HoldSelected,
+    /// Move the held selection down one row.
+    NextHeld,
+    /// Move the held selection up one row.
+    PrevHeld,
+    /// Preview the selected held item's swap; a second press confirms it.
+    ResolveSwap,
+    /// Defer the selected held item to its next fitting block.
+    ResolveDefer,
+    /// Dismiss the selected held item without changing the plan.
+    ResolveDismiss,
+    /// Return to the list, or close the held preview/panel first.
+    Escape,
+}
+
+impl DayKey {
+    pub const fn accepts_repeat(self) -> bool {
+        matches!(
+            self,
+            Self::NextBlock
+                | Self::PrevBlock
+                | Self::NextTask
+                | Self::PrevTask
+                | Self::NextHeld
+                | Self::PrevHeld
+        )
+    }
+}
+
+/// Legend shown at the bottom of the normal Day view.
+pub const DAY_FOOTER_HINTS: [&str; 12] = [
+    "a accept all",
+    "↵ accept block",
+    "[ ] block",
+    "j k task",
+    "u unplan",
+    "t kind",
+    "c commit",
+    "n new block",
+    "d delete",
+    "h held",
+    "⌘1 list",
+    "esc list",
+];
+
+/// Legend shown instead of [`DAY_FOOTER_HINTS`] while the held panel owns keys.
+pub const HELD_FOOTER_HINTS: [&str; 5] =
+    ["j k move", "s swap", "f defer", "x dismiss", "esc close"];
+
+/// Maps a keystroke to the Day action for the current focus mode.
+///
+/// `f` is the only defer key; `d` deletes a block and is deliberately unbound
+/// while the held panel is focused. `t` cycles the selected block's kind, `u`
+/// unplans the highlighted task, and `c` toggles flexibility; all three are
+/// normal-mode keys only, so the held panel keeps `k` for moving its selection
+/// and never unplans work.
+///
+/// Normal mode splits navigation: `[`/`]` (and the arrows) move the block
+/// selection, while `j`/`k` move the task cursor inside the selected block.
+pub fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
+    if held_focused {
+        match key {
+            "h" => Some(DayKey::HoldSelected),
+            "j" | "down" => Some(DayKey::NextHeld),
+            "k" | "up" => Some(DayKey::PrevHeld),
+            "s" => Some(DayKey::ResolveSwap),
+            "f" => Some(DayKey::ResolveDefer),
+            "x" => Some(DayKey::ResolveDismiss),
+            "escape" => Some(DayKey::Escape),
+            _ => None,
+        }
+    } else {
+        match key {
+            "a" => Some(DayKey::AcceptAll),
+            "enter" => Some(DayKey::AcceptBlock),
+            "j" => Some(DayKey::NextTask),
+            "k" => Some(DayKey::PrevTask),
+            "down" | "]" => Some(DayKey::NextBlock),
+            "up" | "[" => Some(DayKey::PrevBlock),
+            "t" => Some(DayKey::CycleKind),
+            "u" => Some(DayKey::UnplanTask),
+            "c" => Some(DayKey::ToggleFlexibility),
+            "h" => Some(DayKey::HoldSelected),
+            "n" => Some(DayKey::NewBlock),
+            "d" => Some(DayKey::DeleteBlock),
+            "escape" => Some(DayKey::Escape),
+            _ => None,
+        }
+    }
+}
+
+/// What the view should do after a day key was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayAction {
+    /// The plan or a block changed, and the view should repaint.
+    Changed,
+    /// Return to the task list.
+    Leave,
+}
+
+/// One task row inside a block or the unplanned column.
+///
+/// Built once per [`DayViewModel::refresh`]; a frame only copies cached text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayItemRow {
+    /// Task this row represents.
+    pub task_id: TaskId,
+    /// Title, copied once per refresh.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// Estimated minutes the task needs.
+    pub minutes: u16,
+    /// Planner explanation; empty for work that is already planned.
+    pub explanation: String,
+    /// Whether this row is a proposal rather than accepted work.
+    pub proposed: bool,
+}
+
+/// One block on the day's timeline, with cached rows and usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayBlockRow {
+    /// Block this row represents.
+    pub id: BlockId,
+    /// First minute of the block, counted from local midnight.
+    pub start_min: u16,
+    /// One past the last minute of the block.
+    pub end_min: u16,
+    /// Display label such as `09:00–11:00 · Deep · Committed`.
+    pub label: String,
+    /// Minutes already committed to the block.
+    pub used_min: u16,
+    /// The block's whole length in minutes.
+    pub capacity_min: u16,
+    /// Planned work followed by the proposal's items, in plan order.
+    pub items: Vec<DayItemRow>,
+}
+
+/// The cached day timeline: blocks, their rows, and the work left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DayTimeline {
+    /// Blocks on the day, in start order.
+    pub blocks: Vec<DayBlockRow>,
+    /// Candidate work no block could take, in planner order.
+    pub unplanned: Vec<DayItemRow>,
+}
+
+/// The cached cost of swapping a held task into today's plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCost {
+    /// No block today can take the task by swapping.
+    NoFit,
+    /// A block has room without displacing planned work.
+    FitsFree,
+    /// The swap would displace this many planned minutes.
+    Displaces(u16),
+}
+
+/// One interruption waiting in the held lane, with its cached display text.
+///
+/// Built once per [`DayViewModel::refresh`]; a frame only copies the fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRow {
+    /// Held item this row represents.
+    pub id: HeldId,
+    /// Task that arrived.
+    pub task_id: TaskId,
+    /// Title, copied once per refresh.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// The action the controller proposes for this item.
+    pub proposed_action: ProposedAction,
+    /// Cached cost of swapping this task into today's plan.
+    pub cost: HeldCost,
+    /// Precomputed action label, so a frame does no formatting.
+    pub action_label: &'static str,
+    /// Precomputed cost line, so a frame does no formatting.
+    pub detail_label: String,
+}
+
+impl HeldRow {
+    fn new(
+        id: HeldId,
+        task_id: TaskId,
+        title: String,
+        proposed_action: ProposedAction,
+        cost: HeldCost,
+    ) -> Self {
+        let action_label = match proposed_action {
+            ProposedAction::Swap => t("swap"),
+            ProposedAction::Defer => t("defer"),
+        };
+        let detail_label = match cost {
+            HeldCost::NoFit => t("no swap fits — defer").to_owned(),
+            HeldCost::FitsFree => t("fits without displacing").to_owned(),
+            HeldCost::Displaces(minutes) => tf("displaces {} min", &[&minutes]),
+        };
+        Self {
+            id,
+            task_id,
+            title_spans: parse_title(&title),
+            title,
+            proposed_action,
+            cost,
+            action_label,
+            detail_label,
+        }
+    }
+}
+
+/// One displaced task inside the open swap preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPreviewRow {
+    /// Task that would leave its block.
+    pub task_id: TaskId,
+    /// Title, copied when the preview opens.
+    pub title: String,
+    /// Title parsed once as inline markdown, for styled drawing.
+    pub title_spans: Vec<InlineSpan>,
+    /// Minutes the task would free.
+    pub minutes: u16,
+    /// Block the task would fit into afterwards, or [`None`] for no fit.
+    pub next_fit: Option<BlockId>,
+}
+
+/// The day plan screen, without any GUI types.
+///
+/// [`refresh`](Self::refresh) reads the controller once and caches every string
+/// the timeline paints. Rendering then walks that cache, so a frame never scans
+/// the controller or clones a task.
+#[derive(Debug)]
+pub struct DayViewModel {
+    /// Day this plan covers.
+    pub date: LocalDate,
+    /// Whether the view should move to the new today at midnight.
+    ///
+    /// Opening today sets this; opening any other date clears it, so a pinned
+    /// date survives any number of midnights.
+    pub follows_today: bool,
+    /// Current planner proposal for [`DayViewModel::date`].
+    pub proposal: DayProposal,
+    /// Block the keyboard cursor is on, when the day has blocks.
+    pub selected_block: Option<BlockId>,
+    /// Planned task the cursor is on inside [`DayViewModel::selected_block`].
+    ///
+    /// Only accepted work takes the task cursor; proposal rows are not
+    /// planned yet and cannot be unplanned.
+    pub selected_task: Option<TaskId>,
+    /// Interruptions waiting in the held lane.
+    pub held_count: u32,
+    /// Cached held rows, oldest arrival first.
+    pub held: Vec<HeldRow>,
+    /// Whether the held panel is open and owns the navigation keys.
+    pub held_focused: bool,
+    /// Held item the held cursor is on.
+    pub selected_held: Option<HeldId>,
+    /// The open swap preview and the held item it was built for.
+    pub held_preview: Option<(HeldId, SwapPreview)>,
+    /// Displaced-task labels cached alongside [`DayViewModel::held_preview`].
+    pub held_preview_rows: Vec<HeldPreviewRow>,
+    /// Message from the most recent failed action.
+    pub notice: Option<String>,
+    /// Rows and labels cached for rendering.
+    pub timeline: DayTimeline,
+    /// Started task count and cap, for the footer meter.
+    pub wip: (u32, u8),
+}
+
+impl DayViewModel {
+    /// Builds an empty day view. Call [`refresh`](Self::refresh) to fill it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            date: LocalDate::MAX,
+            follows_today: false,
+            proposal: DayProposal {
+                date: LocalDate::MAX,
+                blocks: Vec::new(),
+                unplanned: Vec::new(),
+            },
+            selected_block: None,
+            selected_task: None,
+            held_count: 0,
+            held: Vec::new(),
+            held_focused: false,
+            selected_held: None,
+            held_preview: None,
+            held_preview_rows: Vec::new(),
+            notice: None,
+            timeline: DayTimeline::default(),
+            wip: (0, tally_core::WIP_CAP_DEFAULT),
+        }
+    }
+
+    /// Opens `date`, materialising its weekday template at most once.
+    ///
+    /// This is the app's path for changing the open date. Opening today makes
+    /// the view follow today across midnights; opening any other date pins it
+    /// there until the next open. Today and future dates apply the controller's
+    /// empty-day rule: a date that already has a block is left alone, while an
+    /// empty date receives its weekday template once. Past dates never
+    /// materialise a template; they show only the blocks already stored.
+    /// Materialisation is journal-suppressed, so opening a date never enables
+    /// undo or evicts history.
+    ///
+    /// Returns `Ok(true)` when an empty date received its template (including
+    /// the empty weekend template), `Ok(false)` when it already had blocks or
+    /// is in the past.
+    ///
+    /// # Errors
+    ///
+    /// Returns the notice to show when a block write failed partway.
+    pub fn open<S: TaskSink>(
+        &mut self,
+        date: LocalDate,
+        controller: &mut Controller<S>,
+    ) -> Result<bool, String> {
+        self.date = date;
+        let today = controller.today();
+        self.follows_today = date == today;
+        let outcome = if date < today || !controller.blocks(date).is_empty() {
+            Ok(false)
+        } else {
+            controller.materialise_day(date).map(|_| true)
+        };
+        self.refresh(controller);
+        outcome.map_err(|error| {
+            tf(
+                "could not create {}'s template blocks: {}",
+                &[&date, &localized_error(&error)],
+            )
+        })
+    }
+
+    /// Rebuilds the proposal and cached timeline for the open date.
+    ///
+    /// Once [`open`](Self::open) has set a date, every refresh stays on that
+    /// date. A brand-new view still has [`LocalDate::MAX`] as its sentinel and
+    /// adopts today's date on its first refresh, setting
+    /// [`follows_today`](Self::follows_today) so the adopted view behaves like
+    /// one opened today. This keeps the pre-calendar call sites and tests
+    /// behaving as before.
+    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let unopened = self.date == LocalDate::MAX;
+        let day = if unopened {
+            controller.today()
+        } else {
+            self.date
+        };
+        if unopened {
+            self.follows_today = true;
+        }
+        let proposal = controller.proposal(day);
+        let blocks = controller.blocks(day);
+        let previous = self.selected_block;
+        let previous_task = self.selected_task;
+        // Resolve the cursor's old position from the timeline being replaced.
+        // Looking it up in the new blocks would always fail for a delete, and
+        // every delete would fall back to the first row.
+        let previous_index =
+            previous.and_then(|id| self.timeline.blocks.iter().position(|row| row.id == id));
+        let previous_task_index = previous.and_then(|id| {
+            self.timeline
+                .blocks
+                .iter()
+                .find(|row| row.id == id)
+                .and_then(|row| {
+                    planned_tasks(&row.items).position(|task_id| Some(task_id) == previous_task)
+                })
+        });
+
+        let mut rows = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            let proposed = proposal
+                .blocks
+                .iter()
+                .find(|candidate| candidate.block_id == block.id);
+            let (used_min, capacity_min) = proposed.map_or_else(
+                || (0, block.duration_min()),
+                |candidate| (candidate.used_min, candidate.capacity_min),
+            );
+            let mut items = Vec::new();
+            for task in controller.tasks_in_block(block.id) {
+                items.push(item_from_task(task));
+            }
+            if let Some(proposed) = proposed {
+                items.extend(
+                    proposed
+                        .items
+                        .iter()
+                        .map(|item| item_from_proposal(item, controller)),
+                );
+            }
+            rows.push(DayBlockRow {
+                id: block.id,
+                start_min: block.start_min,
+                end_min: block.end_min,
+                label: block_label(block),
+                used_min,
+                capacity_min,
+                items,
+            });
+        }
+        let unplanned = proposal
+            .unplanned
+            .iter()
+            .map(|item| item_from_proposal(item, controller))
+            .collect();
+        self.selected_block = selection_after_refresh(previous, previous_index, &rows);
+        self.selected_task = task_selection_after_refresh(
+            previous,
+            previous_task,
+            previous_task_index,
+            self.selected_block,
+            &rows,
+        );
+        self.proposal = proposal;
+        self.timeline = DayTimeline {
+            blocks: rows,
+            unplanned,
+        };
+        self.date = day;
+        let previous_held = self.selected_held;
+        self.held = controller
+            .held()
+            .into_iter()
+            .map(|item| {
+                let title = controller
+                    .get(item.task_id)
+                    .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
+                let cost = match controller.hold_preview(item.id) {
+                    None => HeldCost::NoFit,
+                    Some(preview) if preview.freed_min == 0 => HeldCost::FitsFree,
+                    Some(preview) => HeldCost::Displaces(preview.freed_min),
+                };
+                HeldRow::new(item.id, item.task_id, title, item.proposed_action, cost)
+            })
+            .collect();
+        self.held_count = count(self.held.len());
+        self.selected_held = previous_held
+            .filter(|id| self.held.iter().any(|row| row.id == *id))
+            .or_else(|| self.held.first().map(|row| row.id));
+        // The open preview describes the plan being replaced; a refresh
+        // always invalidates it.
+        self.held_preview = None;
+        self.held_preview_rows.clear();
+        let (started, cap) = controller.wip();
+        self.wip = (started, cap.get());
+        self.notice = None;
+    }
+
+    /// Handles one day key.
+    ///
+    /// Successful writes refresh the cached timeline here. A refusal leaves the
+    /// controller untouched and records the message in
+    /// [`notice`](Self::notice).
+    pub fn handle<S: TaskSink>(
+        &mut self,
+        key: DayKey,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        self.notice = None;
+        if self.date < controller.today()
+            && matches!(
+                key,
+                DayKey::AcceptAll
+                    | DayKey::AcceptBlock
+                    | DayKey::NewBlock
+                    | DayKey::UnplanTask
+                    | DayKey::CycleKind
+                    | DayKey::ToggleFlexibility
+                    | DayKey::DeleteBlock
+                    | DayKey::ResolveSwap
+                    | DayKey::ResolveDefer
+                    | DayKey::ResolveDismiss
+            )
+        {
+            self.notice = Some(t("past dates are read-only; nothing was changed").to_owned());
+            return None;
+        }
+        match key {
+            DayKey::NextBlock => {
+                self.move_selection(1);
+                None
+            }
+            DayKey::PrevBlock => {
+                self.move_selection(-1);
+                None
+            }
+            DayKey::NextTask => {
+                self.move_task(1);
+                None
+            }
+            DayKey::PrevTask => {
+                self.move_task(-1);
+                None
+            }
+            DayKey::UnplanTask => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.unplan_selected(controller)
+                }
+            }
+            DayKey::Escape => self.escape(),
+            DayKey::HoldSelected => {
+                self.toggle_held();
+                None
+            }
+            DayKey::NextHeld => {
+                self.move_held(1);
+                None
+            }
+            DayKey::PrevHeld => {
+                self.move_held(-1);
+                None
+            }
+            DayKey::ResolveSwap => self.resolve_swap(controller),
+            DayKey::ResolveDefer => self.resolve_held(HeldResolution::Defer, controller),
+            DayKey::ResolveDismiss => self.resolve_held(HeldResolution::Dismiss, controller),
+            DayKey::AcceptAll => self.apply(
+                controller,
+                t("could not accept the plan"),
+                Command::AcceptPlan { date: self.date },
+            ),
+            DayKey::AcceptBlock => {
+                let block = self.selected_block?;
+                self.apply(
+                    controller,
+                    t("could not accept the block"),
+                    Command::AcceptBlock(block),
+                )
+            }
+            DayKey::NewBlock => self.create_default_block(controller),
+            DayKey::CycleKind => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.cycle_selected_kind(controller)
+                }
+            }
+            DayKey::ToggleFlexibility => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.toggle_selected_flexibility(controller)
+                }
+            }
+            DayKey::DeleteBlock => {
+                let block = self.selected_block?;
+                self.apply(
+                    controller,
+                    t("could not delete the block"),
+                    Command::DeleteBlock(block),
+                )
+            }
+        }
+    }
+
+    /// Moves the block selection by `delta`, clamped to the timeline.
+    ///
+    /// The task cursor restarts on the first planned task of the newly
+    /// selected block. An empty block has no task cursor.
+    fn move_selection(&mut self, delta: isize) {
+        if self.timeline.blocks.is_empty() {
+            self.selected_block = None;
+            self.selected_task = None;
+            return;
+        }
+        let index = match self
+            .selected_block
+            .and_then(|id| self.timeline.blocks.iter().position(|row| row.id == id))
+        {
+            Some(current) => {
+                let last = self.timeline.blocks.len().saturating_sub(1);
+                current.saturating_add_signed(delta).min(last)
+            }
+            None if delta < 0 => self.timeline.blocks.len().saturating_sub(1),
+            None => 0,
+        };
+        let row = self.timeline.blocks.get(index);
+        self.selected_block = row.map(|row| row.id);
+        self.selected_task = row.and_then(|row| planned_tasks(&row.items).next());
+    }
+
+    /// Moves the task cursor by `delta`, clamped inside the selected block.
+    ///
+    /// Only accepted work participates. An empty block, or a block showing
+    /// only proposals, has no task cursor.
+    fn move_task(&mut self, delta: isize) {
+        let Some(row) = self
+            .selected_block
+            .and_then(|id| self.timeline.blocks.iter().find(|row| row.id == id))
+        else {
+            self.selected_task = None;
+            return;
+        };
+        let tasks: Vec<TaskId> = planned_tasks(&row.items).collect();
+        if tasks.is_empty() {
+            self.selected_task = None;
+            return;
+        }
+        let last = tasks.len().saturating_sub(1);
+        let next = match self
+            .selected_task
+            .and_then(|id| tasks.iter().position(|task| *task == id))
+        {
+            Some(current) => current.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        self.selected_task = tasks.get(next).copied();
+    }
+
+    /// Unplans the highlighted task, leaving the block and its other work.
+    fn unplan_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let task = self.selected_task?;
+        self.apply(
+            controller,
+            t("could not unplan the task"),
+            Command::UnplanTask(task),
+        )
+    }
+
+    /// Reveals the held lane, or hides it when it already owns the keys.
+    fn toggle_held(&mut self) {
+        self.clear_held_preview();
+        if self.held_focused {
+            self.held_focused = false;
+            return;
+        }
+        self.held_focused = true;
+        if self.selected_held.is_none() {
+            self.selected_held = self.held.first().map(|row| row.id);
+        }
+    }
+
+    /// Moves the held selection by `delta`, clamped to the lane.
+    fn move_held(&mut self, delta: isize) {
+        if !self.held_focused {
+            return;
+        }
+        self.clear_held_preview();
+        if self.held.is_empty() {
+            self.selected_held = None;
+            return;
+        }
+        let last = self.held.len().saturating_sub(1);
+        let Some(current) = self
+            .selected_held
+            .and_then(|id| self.held.iter().position(|row| row.id == id))
+        else {
+            let index = if delta < 0 { last } else { 0 };
+            self.selected_held = self.held.get(index).map(|row| row.id);
+            return;
+        };
+        let next = current.saturating_add_signed(delta).min(last);
+        self.selected_held = self.held.get(next).map(|row| row.id);
+    }
+
+    /// Handles Escape: cancel a preview, then close the panel, then leave.
+    fn escape(&mut self) -> Option<DayAction> {
+        if self.held_preview.is_some() {
+            self.clear_held_preview();
+            return None;
+        }
+        if self.held_focused {
+            self.held_focused = false;
+            return None;
+        }
+        Some(DayAction::Leave)
+    }
+
+    fn clear_held_preview(&mut self) {
+        self.held_preview = None;
+        self.held_preview_rows.clear();
+    }
+
+    /// Opens the swap preview for the selected item, or confirms an open one.
+    fn resolve_swap<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<DayAction> {
+        if !self.held_focused {
+            return None;
+        }
+        let id = self.selected_held?;
+        if let Some((preview_id, _)) = self.held_preview.as_ref() {
+            if *preview_id == id {
+                return self.resolve_held(HeldResolution::Swap, controller);
+            }
+            self.clear_held_preview();
+            return None;
+        }
+        let Some(preview) = controller.hold_preview(id) else {
+            self.notice = Some(t("no swap fits today; defer instead").to_owned());
+            return None;
+        };
+        self.held_preview_rows = preview
+            .displaced
+            .iter()
+            .map(|(task_id, minutes)| {
+                let title = controller
+                    .get(*task_id)
+                    .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
+                HeldPreviewRow {
+                    task_id: *task_id,
+                    title_spans: parse_title(&title),
+                    title,
+                    minutes: *minutes,
+                    next_fit: preview
+                        .next_fit
+                        .iter()
+                        .find(|(candidate, _)| candidate == task_id)
+                        .and_then(|(_, block)| *block),
+                }
+            })
+            .collect();
+        self.held_preview = Some((id, preview));
+        None
+    }
+
+    /// Resolves the selected held item and refreshes.
+    ///
+    /// The controller re-flows the day inside the same command for a defer or
+    /// swap, so the resolution and the moves are one undo entry. Dismiss never
+    /// re-flows: it changes no plan.
+    ///
+    /// Failures leave the item and its selection in place so the person can
+    /// retry or choose a different action.
+    pub fn resolve_held<S: TaskSink>(
+        &mut self,
+        action: HeldResolution,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        if !self.held_focused {
+            return None;
+        }
+        let id = self.selected_held?;
+        let mut notice = None;
+        match controller.dispatch(Command::ResolveHeld { id, action }) {
+            Ok(change) => {
+                if let Change::HeldResolved {
+                    notice: Some(message),
+                    ..
+                } = change
+                {
+                    notice = Some(
+                        match message {
+                            "no compatible block today or tomorrow; left unplanned" => {
+                                t("no compatible block today or tomorrow; left unplanned")
+                            }
+                            _ => message,
+                        }
+                        .to_owned(),
+                    );
+                }
+                self.refresh(controller);
+                self.notice = notice;
+                Some(DayAction::Changed)
+            }
+            Err(error) => {
+                self.clear_held_preview();
+                self.notice = Some(tf(
+                    "could not resolve the held item: {}",
+                    &[&localized_error(&error)],
+                ));
+                None
+            }
+        }
+    }
+
+    fn apply<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        message: &str,
+        command: Command,
+    ) -> Option<DayAction> {
+        match controller.dispatch(command) {
+            Ok(_) => {
+                self.refresh(controller);
+                Some(DayAction::Changed)
+            }
+            Err(error) => {
+                self.notice = Some(format!("{message}: {}", localized_error(&error)));
+                None
+            }
+        }
+    }
+
+    fn create_default_block<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        const NEW_BLOCK_MINUTES: u16 = 60;
+        let blocks: Vec<Block> = controller.blocks(self.date).into_iter().cloned().collect();
+        let Some((start_min, end_min)) = find_slot(&blocks, NEW_BLOCK_MINUTES, self.date) else {
+            self.notice = Some(t("no free 60-minute slot left today").to_owned());
+            return None;
+        };
+        let created = controller.dispatch(Command::CreateBlock {
+            date: self.date,
+            start_min,
+            end_min,
+            kind: BlockKind::Admin,
+            flexibility: Flexibility::Flexible,
+            project: None,
+            section: None,
+        });
+        match created {
+            Ok(Change::BlockCreated(id)) => {
+                self.refresh(controller);
+                self.selected_block = Some(id);
+                Some(DayAction::Changed)
+            }
+            Ok(_) => {
+                self.refresh(controller);
+                Some(DayAction::Changed)
+            }
+            Err(error) => {
+                self.notice = Some(tf(
+                    "could not create the block: {}",
+                    &[&localized_error(&error)],
+                ));
+                None
+            }
+        }
+    }
+
+    /// Cycles the selected block's kind Deep → Reactive → Admin.
+    fn cycle_selected_kind<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let kind = controller
+            .blocks(self.date)
+            .into_iter()
+            .find(|candidate| candidate.id == block)?
+            .kind;
+        let kind = match kind {
+            BlockKind::Deep => BlockKind::Reactive,
+            BlockKind::Reactive => BlockKind::Admin,
+            BlockKind::Admin => BlockKind::Deep,
+        };
+        self.apply(
+            controller,
+            t("could not change the block kind"),
+            Command::SetBlockKind { block, kind },
+        )
+    }
+
+    /// Toggles the selected block between Committed and Flexible.
+    fn toggle_selected_flexibility<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let flexibility = controller
+            .blocks(self.date)
+            .into_iter()
+            .find(|candidate| candidate.id == block)?
+            .flexibility;
+        let flexibility = match flexibility {
+            Flexibility::Committed => Flexibility::Flexible,
+            Flexibility::Flexible => Flexibility::Committed,
+        };
+        self.apply(
+            controller,
+            t("could not change the block flexibility"),
+            Command::SetBlockFlexibility { block, flexibility },
+        )
+    }
+}
+
+impl Default for DayViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Resolves the block selection after a refresh.
+fn selection_after_refresh(
+    previous: Option<BlockId>,
+    previous_index: Option<usize>,
+    rows: &[DayBlockRow],
+) -> Option<BlockId> {
+    if rows.is_empty() {
+        return None;
+    }
+    if let Some(id) = previous.filter(|id| rows.iter().any(|row| row.id == *id)) {
+        return Some(id);
+    }
+    let index = previous_index
+        .unwrap_or(0)
+        .min(rows.len().saturating_sub(1));
+    rows.get(index).map(|row| row.id)
+}
+
+/// Resolves the task cursor after a refresh.
+///
+/// The cursor stays on its task while that task is still planned in the same
+/// block. When the task leaves the block (for example after `u` unplans it),
+/// the cursor takes the row that moved into its place and clamps at the end.
+/// A block change restarts the cursor on the block's first planned task, and
+/// an empty block clears it.
+fn task_selection_after_refresh(
+    previous_block: Option<BlockId>,
+    previous_task: Option<TaskId>,
+    previous_task_index: Option<usize>,
+    selected_block: Option<BlockId>,
+    rows: &[DayBlockRow],
+) -> Option<TaskId> {
+    let block_id = selected_block?;
+    let row = rows.iter().find(|row| row.id == block_id)?;
+    let tasks: Vec<TaskId> = planned_tasks(&row.items).collect();
+    if tasks.is_empty() {
+        return None;
+    }
+    if previous_block == selected_block
+        && let Some(task) = previous_task.filter(|task| tasks.contains(task))
+    {
+        return Some(task);
+    }
+    if previous_block == selected_block && previous_task.is_some() {
+        let index = previous_task_index
+            .unwrap_or(0)
+            .min(tasks.len().saturating_sub(1));
+        return tasks.get(index).copied();
+    }
+    tasks.first().copied()
+}
+
+/// Iterates the accepted (planned) task ids in a block's cached row list.
+fn planned_tasks(items: &[DayItemRow]) -> impl Iterator<Item = TaskId> + '_ {
+    items
+        .iter()
+        .filter(|item| !item.proposed)
+        .map(|item| item.task_id)
+}
+
+fn item_from_task(task: &Task) -> DayItemRow {
+    DayItemRow {
+        task_id: task.id,
+        title_spans: parse_title(&task.title),
+        title: task.title.clone(),
+        minutes: task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min()),
+        explanation: String::new(),
+        proposed: false,
+    }
+}
+
+fn item_from_proposal<S: TaskSink>(
+    item: &tally_core::ProposalItem,
+    controller: &Controller<S>,
+) -> DayItemRow {
+    let title = controller
+        .get(item.task_id)
+        .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
+    DayItemRow {
+        task_id: item.task_id,
+        title_spans: parse_title(&title),
+        title,
+        minutes: item.minutes,
+        explanation: item.explanation.clone(),
+        proposed: true,
+    }
+}
+
+fn block_label(block: &Block) -> String {
+    format!(
+        "{}–{} · {} · {}",
+        clock_time(block.start_min),
+        clock_time(block.end_min),
+        block_kind_label(block.kind),
+        flexibility_label(block.flexibility),
+    )
+}
+
+fn clock_time(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn block_kind_label(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => t("Deep"),
+        BlockKind::Reactive => t("Reactive"),
+        BlockKind::Admin => t("Admin"),
+    }
+}
+
+fn flexibility_label(flexibility: Flexibility) -> &'static str {
+    match flexibility {
+        Flexibility::Committed => t("Committed"),
+        Flexibility::Flexible => t("Flexible"),
+    }
+}
+
+/// Returns non-archived projects whose names contain `query`, folded with
+/// Unicode lowercase and sorted by name.
+pub fn filtered_projects<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    query: &str,
+) -> Vec<&'a Project> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Project> = controller
+        .projects()
+        .into_iter()
+        .filter(|project| !project.is_archived() && project.name.to_lowercase().contains(&folded))
+        .collect();
+    matches.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
+/// Returns sections of `project` whose names contain `query`, folded with
+/// Unicode lowercase and ordered by their position in the project.
+pub fn filtered_sections<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    project: ProjectId,
+    query: &str,
+) -> Vec<&'a Section> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Section> = controller
+        .sections()
+        .into_iter()
+        .filter(|section| {
+            section.project_id == project && section.name.to_lowercase().contains(&folded)
+        })
+        .collect();
+    matches.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
+/// Returns people whose names contain `query`, folded with Unicode lowercase
+/// and sorted by name.
+pub fn filtered_persons<'a, S: TaskSink>(
+    controller: &'a Controller<S>,
+    query: &str,
+) -> Vec<&'a Person> {
+    let folded = query.to_lowercase();
+    let mut matches: Vec<&Person> = controller
+        .persons()
+        .into_iter()
+        .filter(|person| person.name.to_lowercase().contains(&folded))
+        .collect();
+    matches.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+}
+
+pub const fn priority_label(priority: Priority) -> &'static str {
+    match priority {
+        Priority::P1 => "P1",
+        Priority::P2 => "P2",
+        Priority::P3 => "P3",
+        Priority::P4 => "P4",
+    }
+}
+
+/// Converts a collection length to the `u32` the badges use.
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn meta_line(
+    task: &Task,
+    project: Option<&str>,
+    section: Option<&str>,
+    person: Option<&str>,
+    today: LocalDate,
+) -> String {
+    let label = priority_label(task.priority);
+    let due_on = task.due_on.map(crate::i18n::numeric_date);
+    let deadline_on = task.deadline_on.map(crate::i18n::numeric_date);
+    let mut meta = match (due_on, deadline_on) {
+        (Some(due), Some(deadline)) => tf("{} · due {} · by {}", &[&label, &due, &deadline]),
+        (Some(due), None) => tf("{} · due {}", &[&label, &due]),
+        (None, Some(deadline)) => tf("{} · by {}", &[&label, &deadline]),
+        (None, None) => label.to_owned(),
+    };
+    if let Some(project) = project {
+        meta.push_str(" · ");
+        meta.push_str(project);
+    }
+    if let Some(section) = section {
+        meta.push_str(" · ");
+        meta.push_str(section);
+    }
+    if task.state == State::Waiting {
+        if let Some(person) = person {
+            meta.push_str(" · → ");
+            meta.push_str(person);
+        }
+        match task.chase_on {
+            Some(chase_on) if chase_on < today => meta.push_str(t(" · chase overdue")),
+            Some(chase_on) if chase_on == today => meta.push_str(t(" · chase today")),
+            _ => {}
+        }
+    }
+    meta
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sidebar_and_held_labels_have_portuguese_translations() {
+        use crate::i18n::{Lang, t_in};
+
+        assert_eq!(t_in(Lang::PtBr, "Projects"), "Projetos");
+        assert_eq!(t_in(Lang::PtBr, "No section"), "Sem seção");
+        assert_eq!(
+            t_in(Lang::PtBr, "no swap fits — defer"),
+            "nenhuma troca cabe — adie"
+        );
+    }
+    use super::*;
+    use tally_core::test_support::{
+        FixedClock, MemSink, controller_with, date, started_task, ts, ts_within,
+    };
+    use tally_core::{
+        Block, BlockKind, Change, Clock, ControllerSeed, Event, Flexibility, HeldId, HeldItem,
+        HeldResolution, Kind, LocalDate, Person, Project, ProposedAction, Section, SinkError,
+        State, Task, TaskSink, WipCap, default_template,
+    };
+
+    /// A stable ULID for the first fixture task.
+    const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    /// A stable ULID for the second fixture task.
+    const SECOND: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    /// A stable ULID for the third fixture task.
+    const THIRD: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+
+    /// A clock a test can move while the controller holds a shared handle.
+    #[derive(Debug, Clone)]
+    struct MovableClock(std::sync::Arc<std::sync::Mutex<FixedClock>>);
+
+    impl MovableClock {
+        fn at(day: LocalDate) -> Self {
+            Self(std::sync::Arc::new(std::sync::Mutex::new(FixedClock::at(
+                day,
+            ))))
+        }
+
+        fn advance(&self, to: Timestamp, day: LocalDate) {
+            *self.0.lock().unwrap() = FixedClock { now: to, date: day };
+        }
+    }
+
+    impl Clock for MovableClock {
+        fn now_utc(&self) -> Timestamp {
+            self.0.lock().unwrap().now
+        }
+
+        fn local_calendar(&self, _instant: Timestamp) -> (LocalDate, jiff::tz::TimeZone) {
+            (self.0.lock().unwrap().date, jiff::tz::TimeZone::UTC)
+        }
+    }
+
+    fn badge(vm: &TaskListViewModel, kind: SidebarKind) -> u32 {
+        vm.sidebar
+            .iter()
+            .find(|item| item.kind == kind)
+            .map_or(0, |item| item.count)
+    }
+
+    fn now() -> tally_core::Timestamp {
+        ts_within(date(2026, 11, 25), 9, 0)
+    }
+
+    #[test]
+    fn destructive_keys_ignore_repeat_but_navigation_does_not() {
+        assert!(!ViewKey::Enter.accepts_repeat());
+        assert!(!ViewKey::Snooze.accepts_repeat());
+        assert!(!ViewKey::Start.accepts_repeat());
+        assert!(!ViewKey::Drop.accepts_repeat());
+        assert!(ViewKey::Down.accepts_repeat());
+        assert!(ViewKey::Up.accepts_repeat());
+    }
+
+    #[test]
+    fn query_backspace_removes_a_whole_grapheme() {
+        let mut vm = TaskListViewModel::new();
+        vm.query = "a👨‍👩‍👧‍👦".into();
+        vm.backspace();
+        assert_eq!(vm.query, "a");
+    }
+
+    fn three_row_list() -> (TaskListViewModel, [TaskId; 3]) {
+        let tasks = [FIRST, SECOND, THIRD].map(|id| fixture_task(id, id));
+        let ids = [tasks[0].id, tasks[1].id, tasks[2].id];
+        let controller = controller_with(tasks.to_vec(), FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows, ids);
+        (vm, ids)
+    }
+
+    #[test]
+    fn begin_complete_keeps_the_row_but_moves_the_cursor_to_the_next_open_row() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        vm.selected = Some(first);
+
+        assert!(vm.begin_complete(first));
+        assert_eq!(vm.rows, [first, second, third], "the row stays to animate");
+        assert!(vm.completing().contains(&first));
+        assert_eq!(vm.selected, Some(second));
+
+        assert!(vm.begin_complete(second));
+        assert_eq!(vm.selected, Some(third));
+        assert!(vm.begin_complete(third));
+        assert_eq!(vm.selected, None, "every row is on its way out");
+    }
+
+    #[test]
+    fn begin_complete_on_the_last_row_steps_back_past_completing_rows() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        assert!(vm.begin_complete(second));
+        vm.selected = Some(third);
+        assert!(vm.begin_complete(third));
+        assert_eq!(vm.selected, Some(first));
+    }
+
+    #[test]
+    fn begin_complete_ignores_repeats_and_hidden_rows_and_leaves_other_selections() {
+        let (mut vm, [first, second, _]) = three_row_list();
+        vm.selected = Some(first);
+        assert!(vm.begin_complete(second));
+        assert_eq!(
+            vm.selected,
+            Some(first),
+            "completing another row keeps the cursor"
+        );
+        assert!(!vm.begin_complete(second));
+        assert!(!vm.begin_complete(TaskId::new()));
+    }
+
+    #[test]
+    fn pending_completions_drain_once_in_order() {
+        let (mut vm, [first, second, third]) = three_row_list();
+        vm.begin_complete(third);
+        vm.begin_complete(first);
+        vm.begin_complete(second);
+        assert!(vm.take_completing(first));
+        assert!(!vm.take_completing(first));
+        assert_eq!(vm.take_all_completing(), [third, second]);
+        assert_eq!(vm.take_all_completing(), []);
+        assert!(!vm.completing().contains(&third));
+    }
+
+    #[test]
+    fn idle_wake_refreshes_at_the_deadline_without_losing_query_or_selection() {
+        let day = date(2026, 11, 25);
+        let until = ts_within(day, 10, 0);
+        let mut waking = fixture_task(FIRST, "matching, hidden until ten");
+        waking.snooze_until = Some(until);
+        let selected = fixture_task(SECOND, "matching, always visible");
+        let id = selected.id;
+        let controller = controller_with(vec![waking, selected], FixedClock::at(day));
+        let mut vm = TaskListViewModel::new();
+        vm.query = "matching".into();
+        vm.refresh(&controller, ts(100));
+        let initial = Rc::clone(&vm.display_rows);
+
+        assert!(!vm.refresh_for_time(&controller, ts_within(day, 9, 59)));
+        assert!(Rc::ptr_eq(&vm.display_rows, &initial));
+        assert_eq!(vm.rows, [id]);
+        assert!(vm.refresh_for_time(&controller, until));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap(), id]);
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.query, "matching");
+        assert!(!vm.refresh_for_time(&controller, ts_within(day, 12, 0)));
+    }
+
+    #[test]
+    fn time_refresh_after_resume_catches_up_and_after_clock_rewind_hides_again() {
+        let day = date(2026, 11, 25);
+        let mut waking = fixture_task(FIRST, "wake later");
+        waking.snooze_until = Some(ts_within(day, 10, 0));
+        let controller = controller_with(vec![waking], FixedClock::at(day));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+        assert!(vm.refresh_for_time(&controller, ts_within(day, 18, 0)));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+        assert!(vm.refresh_for_time(&controller, now()));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+    }
+
+    fn fixture_task(id: &str, title: &str) -> Task {
+        let mut task = Task::new(title, ts(10)).unwrap();
+        task.id = id.parse().unwrap();
+        task
+    }
+
+    fn controller() -> Controller<MemSink> {
+        controller_with(
+            vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+            FixedClock::at(date(2026, 11, 25)),
+        )
+    }
+
+    fn vm_with_two_tasks() -> TaskListViewModel {
+        let controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        vm
+    }
+
+    fn vm_with_one_active_task() -> TaskListViewModel {
+        let mut task = fixture_task(FIRST, "first");
+        task.state = State::Active;
+        let controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        vm
+    }
+
+    fn controller_with_started(count: usize, cap: u8) -> Controller<MemSink> {
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: (0..count).map(|_| started_task()).collect(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::new(cap).unwrap(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    /// Three projects, one archived, with one open task in each live project and
+    /// one unassigned inbox task. The "Zed" project's task is its count.
+    fn controller_with_projects() -> (Controller<MemSink>, ProjectId, ProjectId, ProjectId) {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let beta = Project::new("beta", ts(2)).unwrap();
+        let mut archived = Project::new("Zed", ts(3)).unwrap();
+        archived.archive(ts(4));
+
+        let mut in_alpha = fixture_task(FIRST, "alpha task");
+        in_alpha.project_id = Some(alpha.id);
+        in_alpha.state = State::Active;
+        let mut in_beta = fixture_task(SECOND, "beta task");
+        in_beta.project_id = Some(beta.id);
+        in_beta.state = State::Waiting;
+        let mut in_archived = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "old task");
+        in_archived.project_id = Some(archived.id);
+        in_archived.state = State::Active;
+        let loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "loose task");
+
+        let alpha_id = alpha.id;
+        let beta_id = beta.id;
+        let archived_id = archived.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![in_alpha, in_beta, in_archived, loose],
+                projects: vec![alpha, beta, archived],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, alpha_id, beta_id, archived_id)
+    }
+
+    /// Overdue, due today, later, undated, and a completed task due today.
+    fn controller_with_due_dates() -> Controller<MemSink> {
+        let day = date(2026, 11, 25);
+        let mut overdue = fixture_task(FIRST, "overdue");
+        overdue.due_on = Some(date(2026, 11, 20));
+        let mut today = fixture_task(SECOND, "today");
+        today.due_on = Some(day);
+        let mut later = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAX", "later");
+        later.due_on = Some(date(2026, 12, 30));
+        let undated = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "undated");
+        let mut done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
+        done.due_on = Some(day);
+        done.complete(ts(20)).unwrap();
+        controller_with(
+            vec![overdue, today, later, undated, done],
+            FixedClock::at(day),
+        )
+    }
+
+    #[test]
+    fn space_starts_the_selected_task() {
+        let mut vm = vm_with_one_active_task();
+        let id = vm.rows.first().copied().unwrap();
+        vm.selected = Some(id);
+        let mut controller = controller();
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Start(id)));
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.state, State::Active);
+        assert!(task.started_at.is_some());
+    }
+
+    #[test]
+    fn space_refuses_to_start_waiting_work_and_keeps_its_delegation() {
+        let mut task = fixture_task(FIRST, "waiting on priya");
+        task.state = State::Waiting;
+        let assignee = PersonId::new();
+        task.assignee_id = Some(assignee);
+        task.delegated_at = Some(ts(15));
+        task.chase_on = Some(date(2026, 11, 27));
+        let mut controller = controller_with(vec![task], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let id = vm.rows.first().copied().unwrap();
+        vm.selected = Some(id);
+
+        let action = vm.handle_key(ViewKey::Start, &mut controller);
+
+        assert_eq!(action, None);
+        let task = controller.get(id).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(assignee));
+        assert_eq!(task.chase_on, Some(date(2026, 11, 27)));
+        assert_eq!(controller.wip().0, 0);
+        let message = vm.error().unwrap();
+        assert!(
+            message.contains("cannot start"),
+            "unexpected notice: {message}"
+        );
+    }
+
+    #[test]
+    fn a_refused_start_keeps_the_task_unstarted_and_reports_the_cap() {
+        let mut tasks = controller_with_started(8, 8);
+        let Change::Captured(id) = tasks.dispatch(Command::Capture("ninth".into())).unwrap() else {
+            unreachable!()
+        };
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&tasks, now());
+        assert_eq!(vm.selected, Some(id));
+
+        let action = vm.handle_key(ViewKey::Start, &mut tasks);
+
+        assert_eq!(action, None);
+        assert_eq!(tasks.get(id).unwrap().state, State::Inbox);
+        assert!(tasks.get(id).unwrap().started_at.is_none());
+        let message = vm.error().unwrap();
+        assert!(message.contains("cap is 8"), "unexpected notice: {message}");
+        assert_eq!(vm.wip, (8, 8));
+    }
+
+    #[test]
+    fn wip_meter_reflects_cap_and_count() {
+        let controller = controller_with_started(3, 8);
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.wip, (3, 8));
+    }
+
+    #[test]
+    fn the_wip_meter_buttons_change_the_cap_within_bounds() {
+        let mut controller = controller_with_started(0, 8);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        assert!(vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 9));
+        for _ in 0..40 {
+            vm.adjust_wip_cap(1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 32), "the cap saturates at 32");
+        for _ in 0..40 {
+            vm.adjust_wip_cap(-1, &mut controller);
+        }
+        assert_eq!(vm.wip, (0, 1), "the cap saturates at 1");
+    }
+
+    #[test]
+    fn adjusting_the_cap_at_a_bound_changes_nothing() {
+        let mut controller = controller_with_started(0, 32);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        assert!(!vm.adjust_wip_cap(1, &mut controller));
+        assert_eq!(vm.wip, (0, 32));
+        assert!(vm.error().is_none());
+    }
+
+    #[test]
+    fn sidebar_lists_live_projects_by_name_with_counts_and_omits_archived_ones() {
+        let (controller, alpha, beta, archived) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        let labels: Vec<&str> = vm.sidebar.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Inbox", "Today", "Waiting", "All", "Projects", "Alpha", "beta"
+            ]
+        );
+        assert_eq!(vm.sidebar[0].kind, SidebarKind::Inbox);
+        assert_eq!(vm.sidebar[0].count, 1);
+        assert_eq!(vm.sidebar[1].kind, SidebarKind::Today);
+        assert_eq!(vm.sidebar[2].kind, SidebarKind::Waiting);
+        assert_eq!(vm.sidebar[2].count, 1);
+        assert_eq!(vm.sidebar[3].kind, SidebarKind::All);
+        assert_eq!(vm.sidebar[3].count, 4, "every non-terminal task");
+        assert_eq!(vm.sidebar[4].kind, SidebarKind::Heading);
+        assert_eq!(vm.sidebar[5].kind, SidebarKind::Project(alpha));
+        assert_eq!(vm.sidebar[5].count, 1);
+        assert_eq!(vm.sidebar[6].kind, SidebarKind::Project(beta));
+        assert_eq!(vm.sidebar[6].count, 1);
+        assert!(
+            !vm.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(archived))
+        );
+        assert_eq!(vm.inbox_count, 1);
+    }
+
+    #[test]
+    fn inbox_count_covers_the_triage_queue() {
+        let (controller, _, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        let inbox = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Inbox)
+            .unwrap();
+        assert_eq!(vm.inbox_count, 1);
+        assert_eq!(inbox.count, 1);
+    }
+
+    #[test]
+    fn today_counts_tasks_due_today_or_earlier_and_still_open() {
+        let controller = controller_with_due_dates();
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        let row = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap();
+        assert_eq!(row.count, 2);
+    }
+
+    #[test]
+    fn sidebar_badges_match_the_visible_rows_when_work_is_snoozed() {
+        let day = date(2026, 11, 25);
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut hidden = fixture_task(FIRST, "hidden today");
+        hidden.project_id = Some(alpha_id);
+        hidden.due_on = Some(day);
+        hidden
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let mut visible = fixture_task(SECOND, "visible today");
+        visible.project_id = Some(alpha_id);
+        visible.due_on = Some(day);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![hidden, visible],
+                projects: vec![alpha],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        let all = badge(&vm, SidebarKind::All);
+        let today = badge(&vm, SidebarKind::Today);
+        let project = badge(&vm, SidebarKind::Project(alpha_id));
+        assert_eq!(all, 1, "the snoozed task is not visible under All");
+        assert_eq!(today, 1, "the snoozed task is not visible under Today");
+        assert_eq!(project, 1, "the snoozed task is not visible in its project");
+
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), today);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), project);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+    }
+
+    #[test]
+    fn today_rolls_over_at_local_midnight() {
+        let day = date(2026, 11, 25);
+        let next = date(2026, 11, 26);
+        let clock = MovableClock::at(day);
+        let mut first = fixture_task(FIRST, "due first day");
+        first.due_on = Some(day);
+        let mut second = fixture_task(SECOND, "due second day");
+        second.due_on = Some(next);
+        let mut third = fixture_task(THIRD, "also due second day");
+        third.due_on = Some(next);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![first, second, third],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts_within(day, 9, 0));
+        vm.handle_sidebar(SidebarKind::Today, &controller);
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+        assert_eq!(badge(&vm, SidebarKind::Today), 1);
+        assert!(
+            !vm.refresh_for_time(&controller, ts_within(day, 12, 0)),
+            "the same local day needs no rebuild"
+        );
+
+        clock.advance(ts_within(next, 9, 0), next);
+
+        assert!(
+            vm.refresh_for_time(&controller, ts_within(next, 9, 0)),
+            "a new local date must rebuild the list"
+        );
+        assert_eq!(vm.view_filter, ViewFilter::Today);
+        assert_eq!(
+            vm.rows,
+            [
+                FIRST.parse().unwrap(),
+                SECOND.parse().unwrap(),
+                THIRD.parse().unwrap()
+            ],
+            "the first task is now overdue and the next day's tasks join Today"
+        );
+        assert_eq!(badge(&vm, SidebarKind::Today), 3);
+        assert_eq!(badge(&vm, SidebarKind::All), 3);
+    }
+
+    #[test]
+    fn inbox_row_shows_only_tasks_waiting_to_be_triaged() {
+        let (controller, _, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let loose: TaskId = "01ARZ3NDEKTSV4RRFFQ69G5FAY".parse().unwrap();
+        let count = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Inbox)
+            .unwrap()
+            .count;
+
+        let action = vm.handle_sidebar(SidebarKind::Inbox, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Inbox)));
+        assert_eq!(vm.view_filter, ViewFilter::Inbox);
+        assert_eq!(vm.rows, [loose]);
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), count);
+    }
+
+    #[test]
+    fn today_row_shows_overdue_and_due_today_but_not_later_or_undated() {
+        let controller = controller_with_due_dates();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let today_count = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Today)
+            .unwrap()
+            .count;
+
+        let action = vm.handle_sidebar(SidebarKind::Today, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Today)));
+        assert_eq!(vm.view_filter, ViewFilter::Today);
+        assert_eq!(
+            vm.rows,
+            [FIRST.parse().unwrap(), SECOND.parse().unwrap()],
+            "overdue first, then due today; later, undated, and done stay out"
+        );
+        assert_eq!(u32::try_from(vm.rows.len()).unwrap(), today_count);
+
+        let action = vm.handle_sidebar(SidebarKind::All, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::All)));
+        assert_eq!(vm.view_filter, ViewFilter::All);
+        assert_eq!(vm.rows.len(), 4, "the four non-terminal tasks");
+    }
+
+    #[test]
+    fn choosing_a_project_filters_the_rows_and_choosing_all_clears_it() {
+        let (controller, alpha, _, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows.len(), 4);
+
+        let action = vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Project(alpha))));
+        assert_eq!(vm.view_filter, ViewFilter::Project(alpha));
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+
+        let action = vm.handle_sidebar(SidebarKind::All, &controller);
+
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::All)));
+        assert_eq!(vm.view_filter, ViewFilter::All);
+        assert_eq!(vm.rows.len(), 4);
+        assert_eq!(
+            vm.handle_sidebar(SidebarKind::All, &controller),
+            None,
+            "re-choosing the current view is a no-op"
+        );
+    }
+
+    #[test]
+    fn switching_filters_clears_the_selection() {
+        let (mut controller, alpha, beta, _) = controller_with_projects();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        vm.handle_sidebar(SidebarKind::Project(alpha), &controller);
+        assert_eq!(vm.rows, [FIRST.parse().unwrap()]);
+
+        // The old task is still in All, but a view change drops the cursor so a
+        // stray Enter cannot act on something the person did not pick here.
+        vm.handle_sidebar(SidebarKind::All, &controller);
+        assert_eq!(vm.selected, None);
+
+        vm.handle_sidebar(SidebarKind::Project(beta), &controller);
+        assert_eq!(vm.rows, [SECOND.parse().unwrap()]);
+        assert_eq!(vm.selected, None);
+
+        // The next arrow re-establishes a selection inside the new view.
+        vm.handle_key(ViewKey::Down, &mut controller);
+        assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+    }
+
+    #[test]
+    fn a_move_after_a_filter_change_lands_on_the_near_row_not_the_second_one() {
+        let alpha = Project::new("Alpha", ts(1)).unwrap();
+        let alpha_id = alpha.id;
+        let mut first = fixture_task(FIRST, "first alpha");
+        first.project_id = Some(alpha_id);
+        let mut second = fixture_task(SECOND, "second alpha");
+        second.project_id = Some(alpha_id);
+        let mut loose = fixture_task(THIRD, "loose");
+        loose.state = State::Waiting;
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![first, second, loose],
+                projects: vec![alpha],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
+
+        vm.handle_sidebar(SidebarKind::Project(alpha_id), &controller);
+        assert_eq!(vm.selected, None);
+
+        // Up from no selection lands on the last row. Down then applies a
+        // delta from there, but neither may skip the near row on first press.
+        vm.handle_key(ViewKey::Up, &mut controller);
+        assert_eq!(vm.selected, Some(SECOND.parse().unwrap()));
+
+        vm.selected = None;
+        vm.handle_key(ViewKey::Down, &mut controller);
+        assert_eq!(
+            vm.selected,
+            Some(FIRST.parse().unwrap()),
+            "Down must establish the cursor on the first row"
+        );
+
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(FIRST.parse().unwrap())));
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().state,
+            State::Done
+        );
+        assert_eq!(
+            controller.get(SECOND.parse().unwrap()).unwrap().state,
+            State::Inbox,
+            "Enter must not act on the row below"
+        );
+    }
+
+    #[test]
+    fn x_drops_a_started_active_task_and_lowers_wip() {
+        let task = started_task();
+        let id = task.id;
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.wip, (1, 8));
+
+        let action = vm.handle_key(ViewKey::Drop, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Drop(id)));
+        assert_eq!(controller.get(id).unwrap().state, State::Dropped);
+        assert_eq!(vm.wip, (0, 8));
+        assert_eq!(vm.rows, [] as [TaskId; 0]);
+    }
+
+    #[test]
+    fn project_rows_show_section_names_and_follow_section_position() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let later = Section::new(project_id, "Later", 1).unwrap();
+        let now_section = Section::new(project_id, "Now", 0).unwrap();
+        let mut first = fixture_task(FIRST, "first");
+        first
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut second = fixture_task(SECOND, "second");
+        second
+            .assign_section(Some(now_section.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut third = fixture_task(THIRD, "third");
+        third
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut loose = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "loose");
+        loose.project_id = Some(project_id);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![first, second, third, loose],
+                projects: vec![project],
+                sections: vec![later, now_section],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        vm.handle_sidebar(SidebarKind::Project(project_id), &controller);
+
+        assert_eq!(
+            vm.rows,
+            [
+                SECOND.parse().unwrap(),
+                FIRST.parse().unwrap(),
+                THIRD.parse().unwrap(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap(),
+            ],
+            "Now, then Later in existing order, then leftover work"
+        );
+        let meta = |id: &str| {
+            vm.display_rows
+                .iter()
+                .find(|row| row.id == id.parse().unwrap())
+                .map(|row| row.meta.clone())
+                .unwrap()
+        };
+        assert_eq!(meta(SECOND), "P4 · Work · Now");
+        assert_eq!(meta(FIRST), "P4 · Work · Later");
+        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4 · Work");
+    }
+
+    #[test]
+    fn management_input_ignores_command_control_and_alt_keystrokes() {
+        assert_eq!(management_text(Some("v"), true, false, false), None);
+        assert_eq!(management_text(Some("k"), false, true, false), None);
+        assert_eq!(management_text(Some("n"), false, false, true), None);
+        assert_eq!(management_text(Some("v"), false, false, false), Some("v"));
+        assert_eq!(management_text(Some("\u{7}"), false, false, false), None);
+        assert_eq!(management_text(None, false, false, false), None);
+    }
+
+    /// A sink whose updates fail, to exercise the command error path.
+    #[derive(Debug, Default)]
+    struct UpdateFails {
+        inner: MemSink,
+    }
+
+    impl TaskSink for UpdateFails {
+        fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_insert(task, event)
+        }
+
+        fn commit_update(&mut self, _task: &Task, _event: &Event) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
+        fn commit_update_unhold(
+            &mut self,
+            _task: &Task,
+            _held: Option<tally_core::HeldId>,
+            _event: &Event,
+        ) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected update failure".into()))
+        }
+
+        fn commit_project(
+            &mut self,
+            project: &tally_core::Project,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_project(project, event)
+        }
+
+        fn commit_section(
+            &mut self,
+            section: &tally_core::Section,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn commit_folders(
+            &mut self,
+            folders: &[tally_core::Folder],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_folders(folders, event)
+        }
+
+        fn delete_folder(
+            &mut self,
+            id: tally_core::FolderId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_folder(id, event)
+        }
+
+        fn set_project_folder(
+            &mut self,
+            project: tally_core::ProjectId,
+            folder: Option<tally_core::FolderId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_project_folder(project, folder, event)
+        }
+
+        fn set_icon(
+            &mut self,
+            target: tally_core::IconTarget,
+            icon: Option<&str>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_icon(target, icon, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
+
+        fn commit_plan(
+            &mut self,
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_plan(assignments, event)
+        }
+
+        fn commit_block(
+            &mut self,
+            block: &tally_core::Block,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_block(block, event)
+        }
+
+        fn delete_block(
+            &mut self,
+            id: tally_core::BlockId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_block(id, event)
+        }
+
+        fn commit_hold(
+            &mut self,
+            item: &tally_core::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: tally_core::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
+
+        fn push_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.push_undo(entry)
+        }
+
+        fn clear_redo(&mut self) -> Result<(), SinkError> {
+            self.inner.clear_redo()
+        }
+
+        fn commit_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+            event: &Event,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.commit_undo(entry, event)
+        }
+
+        fn apply_undo(
+            &mut self,
+            id: tally_core::UndoId,
+            undone: bool,
+            ops: &[tally_core::UndoOp],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.apply_undo(id, undone, ops, event)
+        }
+    }
+
+    #[test]
+    fn enter_completes_the_selected_row_and_advances() {
+        let mut vm = vm_with_two_tasks();
+        vm.selected = vm.rows.first().copied();
+        let action = vm.handle_key(ViewKey::Enter, &mut controller());
+        assert!(matches!(action, Some(ViewAction::Complete(_))));
+    }
+
+    #[test]
+    fn selection_stops_at_the_ends() {
+        let mut vm = vm_with_two_tasks();
+        vm.selected = vm.rows.first().copied();
+        vm.handle_key(ViewKey::Up, &mut controller());
+        assert_eq!(vm.selected, vm.rows.first().copied());
+    }
+
+    #[test]
+    fn enter_persists_the_completion_and_selects_the_next_row() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.rows.first().copied().unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        assert_eq!(vm.selected, Some(first));
+
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(first)));
+        assert_eq!(vm.selected, Some(second));
+        assert!(!vm.rows.contains(&first));
+        assert_eq!(controller.get(first).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn a_failed_completion_keeps_the_row_and_reports_the_error() {
+        let tasks = vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")];
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+            },
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.selected.unwrap();
+
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+
+        assert_eq!(action, None);
+        assert_eq!(
+            vm.rows.len(),
+            2,
+            "the row stays because nothing was written"
+        );
+        assert_eq!(vm.selected, Some(first));
+        assert!(vm.error().is_some());
+    }
+
+    #[test]
+    fn refresh_builds_the_display_rows() {
+        let controller = controller();
+        let mut vm = TaskListViewModel::new();
+        assert_eq!(vm.display_rows.len(), 0);
+
+        vm.refresh(&controller, ts(100));
+
+        let rows = vm.display_rows.as_slice();
+        assert_eq!(rows.len(), 2);
+        let first = rows.first().unwrap();
+        assert_eq!(first.id, FIRST.parse().unwrap());
+        assert_eq!(first.title, "first");
+        assert_eq!(first.priority, "P4");
+    }
+
+    #[test]
+    fn rows_cache_title_spans_at_refresh() {
+        let task = fixture_task(FIRST, "**ship**");
+        let row = TaskListRow::from_task(&task, None, None, None, date(2026, 11, 25));
+        assert_eq!(row.title, "**ship**");
+        assert_eq!(row.title_spans, crate::markdown::parse_title("**ship**"));
+        assert!(row.title_spans.iter().any(|span| span.style.bold));
+    }
+
+    #[test]
+    fn only_refresh_rebuilds_the_cached_display_rows() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let cached = Rc::clone(&vm.display_rows);
+
+        for key in [
+            ViewKey::Down,
+            ViewKey::Up,
+            ViewKey::CmdK,
+            ViewKey::Escape,
+            ViewKey::Snooze,
+        ] {
+            vm.handle_key(key, &mut controller);
+            assert!(
+                Rc::ptr_eq(&vm.display_rows, &cached),
+                "{key:?} rebuilt the display rows"
+            );
+        }
+        vm.handle_key(ViewKey::Enter, &mut controller);
+        assert!(
+            Rc::ptr_eq(&vm.display_rows, &cached),
+            "Enter rebuilt the display rows outside refresh"
+        );
+
+        vm.handle_key_in_mode(ViewKey::Enter, true, &mut controller);
+        assert!(
+            Rc::ptr_eq(&vm.display_rows, &cached),
+            "search-mode Enter rebuilt the display rows"
+        );
+
+        vm.refresh(&controller, ts(100));
+        assert!(
+            !Rc::ptr_eq(&vm.display_rows, &cached),
+            "refresh must replace the cache"
+        );
+    }
+
+    #[test]
+    fn enter_in_list_mode_completes_and_enter_in_search_mode_only_focuses_the_list() {
+        let mut list_controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&list_controller, now());
+        let first = vm.selected.unwrap();
+
+        let action = vm.handle_key_in_mode(ViewKey::Enter, false, &mut list_controller);
+
+        assert_eq!(action, Some(ViewAction::Complete(first)));
+        assert_eq!(list_controller.get(first).unwrap().state, State::Done);
+
+        let mut search_controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&search_controller, now());
+        let selected = vm.selected;
+        let rows = vm.rows.clone();
+
+        let action = vm.handle_key_in_mode(ViewKey::Enter, true, &mut search_controller);
+
+        assert_eq!(action, Some(ViewAction::FocusList));
+        assert_eq!(
+            search_controller.get(first).unwrap().state,
+            State::Inbox,
+            "Enter in search mode must not complete anything"
+        );
+        assert_eq!(vm.rows, rows);
+        assert_eq!(vm.selected, selected);
+    }
+
+    #[test]
+    fn escape_in_search_mode_clears_the_query() {
+        let mut vm = vm_with_two_tasks();
+        vm.query = "first".into();
+
+        let action = vm.handle_key_in_mode(ViewKey::Escape, true, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::ClearSearch));
+        assert_eq!(vm.query, "");
+    }
+
+    #[test]
+    fn a_snoozed_task_leaves_the_list_after_refresh() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.selected.unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        let until = ts_within(date(2026, 11, 26), 9, 0);
+        controller
+            .dispatch(Command::Snooze { id: first, until })
+            .unwrap();
+
+        vm.refresh(&controller, ts(100));
+
+        assert!(!vm.rows.contains(&first));
+        assert_eq!(vm.selected, Some(second));
+    }
+
+    #[test]
+    fn down_and_up_move_one_row_and_clamp_at_the_ends() {
+        let mut vm = vm_with_two_tasks();
+        let first = vm.rows.first().copied().unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        assert_eq!(vm.selected, Some(first), "the first row starts selected");
+
+        vm.handle_key(ViewKey::Down, &mut controller());
+        assert_eq!(vm.selected, Some(second));
+
+        vm.handle_key(ViewKey::Down, &mut controller());
+        assert_eq!(vm.selected, Some(second), "down stops at the last row");
+
+        vm.handle_key(ViewKey::Up, &mut controller());
+        assert_eq!(vm.selected, Some(first));
+    }
+
+    #[test]
+    fn refresh_keeps_the_selected_task_when_it_is_still_visible() {
+        let controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let second = vm.rows.get(1).copied().unwrap();
+        vm.selected = Some(second);
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.selected, Some(second));
+    }
+
+    #[test]
+    fn refresh_selects_the_row_that_took_the_removed_row_s_place() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.rows.first().copied().unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        controller
+            .dispatch(tally_core::Command::Complete(first))
+            .unwrap();
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.rows, vec![second]);
+        assert_eq!(vm.selected, Some(second));
+    }
+
+    #[test]
+    fn refresh_clamps_the_selection_when_the_last_row_disappears() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.rows.first().copied().unwrap();
+        let second = vm.rows.get(1).copied().unwrap();
+        vm.selected = Some(second);
+        controller
+            .dispatch(tally_core::Command::Complete(second))
+            .unwrap();
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.rows, vec![first]);
+        assert_eq!(vm.selected, Some(first));
+    }
+
+    #[test]
+    fn refresh_of_an_empty_list_clears_the_selection() {
+        let empty = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&empty, now());
+
+        assert_eq!(vm.rows.len(), 0);
+        assert_eq!(vm.selected, None);
+        assert_eq!(vm.handle_key(ViewKey::Enter, &mut controller()), None);
+    }
+
+    #[test]
+    fn refresh_uses_the_query_to_filter_rows() {
+        let controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.query = "second".into();
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.rows, vec![SECOND.parse().unwrap()]);
+    }
+
+    #[test]
+    fn refresh_hides_completed_tasks() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        let first = vm.rows.first().copied().unwrap();
+        controller
+            .dispatch(tally_core::Command::Complete(first))
+            .unwrap();
+
+        vm.refresh(&controller, ts(100));
+
+        assert!(!vm.rows.contains(&first));
+    }
+
+    #[test]
+    fn refresh_hides_tasks_snoozed_into_the_future() {
+        let mut snoozed = fixture_task(SECOND, "later");
+        snoozed
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let controller = controller_with(
+            vec![fixture_task(FIRST, "first"), snoozed],
+            FixedClock::at(date(2026, 11, 25)),
+        );
+        let mut vm = TaskListViewModel::new();
+
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.rows, vec![FIRST.parse().unwrap()]);
+    }
+
+    #[test]
+    fn cmd_k_asks_the_view_to_focus_search_without_changing_the_query() {
+        let mut vm = vm_with_two_tasks();
+        vm.query = "keep".into();
+
+        let action = vm.handle_key(ViewKey::CmdK, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::FocusSearch));
+        assert_eq!(vm.query, "keep");
+    }
+
+    #[test]
+    fn snooze_asks_the_view_to_snooze_the_selected_row_and_keeps_it_selected() {
+        let mut vm = vm_with_two_tasks();
+        let selected = vm.selected.unwrap();
+
+        let action = vm.handle_key(ViewKey::Snooze, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::Snooze(selected)));
+        assert_eq!(vm.selected, Some(selected));
+        assert_eq!(vm.rows.len(), 2, "the view model does not dispatch snooze");
+    }
+
+    #[test]
+    fn escape_clears_the_query_and_asks_the_view_to_clear_search() {
+        let mut vm = vm_with_two_tasks();
+        vm.query = "first".into();
+
+        let action = vm.handle_key(ViewKey::Escape, &mut controller());
+
+        assert_eq!(action, Some(ViewAction::ClearSearch));
+        assert_eq!(vm.query, "");
+    }
+
+    #[test]
+    fn refreshing_after_clearing_the_search_brings_every_row_back() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.query = "second".into();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.rows.len(), 1);
+
+        vm.handle_key(ViewKey::Escape, &mut controller);
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(vm.rows.len(), 2);
+    }
+
+    #[test]
+    fn typed_characters_append_to_the_query_and_backspace_removes_one() {
+        let mut vm = TaskListViewModel::new();
+        vm.type_char('a');
+        vm.type_char('b');
+
+        assert_eq!(vm.query, "ab");
+
+        vm.backspace();
+
+        assert_eq!(vm.query, "a");
+    }
+
+    #[test]
+    fn backspace_on_an_empty_query_is_a_no_op() {
+        let mut vm = TaskListViewModel::new();
+        vm.backspace();
+        assert_eq!(vm.query, "");
+    }
+
+    // Triage screen.
+
+    fn triage_with<S: TaskSink>(controller: &Controller<S>) -> TriageViewModel {
+        let mut triage = TriageViewModel::new();
+        triage.refresh(controller);
+        triage
+    }
+
+    fn triage_project_controller(projects: Vec<Project>) -> Controller<MemSink> {
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects,
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    fn triage_person_controller(persons: Vec<Person>) -> Controller<MemSink> {
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons,
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    #[test]
+    fn accept_advances_to_the_next_inbox_task() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        assert_eq!(first, FIRST.parse().unwrap());
+
+        let action = triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        assert_eq!(controller.get(first).unwrap().state, State::Active);
+        assert_ne!(triage.current, Some(first));
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn drop_advances_without_accepting() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        let action = triage.handle(TriageKey::Drop, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        let dropped = controller.get(first).unwrap();
+        assert_eq!(dropped.state, State::Dropped);
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_routes_printable_shortcut_letters_to_the_filter() {
+        let personal = Project::new("Personal", ts(1)).unwrap();
+        let work = Project::new("Work", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, personal]);
+        let mut triage = triage_with(&controller);
+        assert_eq!(
+            triage.handle(TriageKey::Project, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        // `p`, `s`, and `n` are triage shortcuts with no picker, but they are
+        // ordinary filter text while the project picker is open.
+        assert_eq!(
+            route_triage_key("p", Some("p"), false),
+            TriageInput::Command(TriageKey::Project)
+        );
+        let mut typed = String::new();
+        for ch in "personal".chars() {
+            let key = ch.to_string();
+            let key_char = ch.to_string();
+            match route_triage_key(&key, Some(&key_char), true) {
+                TriageInput::Text(text) => {
+                    typed.push_str(text);
+                    for typed_char in text.chars() {
+                        triage.type_char(typed_char);
+                    }
+                }
+                other => panic!("expected picker text for {ch:?}, got {other:?}"),
+            }
+        }
+
+        assert_eq!(typed, "personal");
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Personal"]);
+    }
+
+    #[test]
+    fn picker_filters_projects_case_insensitively() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let home = Project::new("Home", ts(2)).unwrap();
+        let work_id = work.id;
+        let mut controller = triage_project_controller(vec![work, home]);
+        let mut triage = triage_with(&controller);
+        assert_eq!(
+            triage.handle(TriageKey::Project, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(matches!(triage.picker, Some(Picker::Project { .. })));
+
+        triage.type_char('w');
+        triage.type_char('o');
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Work"]);
+
+        let action = triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(action, Some(TriageAction::Changed));
+        assert!(triage.picker.is_none());
+        let task = controller.get(FIRST.parse().unwrap()).unwrap();
+        assert_eq!(task.project_id, Some(work_id));
+        assert_eq!(
+            task.state,
+            State::Inbox,
+            "Enter in the picker must not accept the task"
+        );
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn picker_down_selects_the_next_match_and_enter_assigns_it() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let workshop_id = workshop.id;
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        assert_eq!(
+            triage.project_matches(&controller).len(),
+            2,
+            "both names contain the query"
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerDown, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(workshop_id)
+        );
+    }
+
+    #[test]
+    fn picker_up_at_the_top_stays_on_the_first_match() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerUp, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            1,
+            "down stops at the last match"
+        );
+
+        triage.handle(TriageKey::PickerUp, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+    }
+
+    #[test]
+    fn changing_the_picker_query_resets_the_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, workshop]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        triage.type_char('s');
+
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "a longer query restarts at the first match"
+        );
+        triage.backspace();
+        assert_eq!(
+            triage.picker.as_ref().unwrap().selected(),
+            0,
+            "backspace also restarts at the first match"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_picker_without_assigning() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let home = Project::new("Home", ts(2)).unwrap();
+        let mut controller = triage_project_controller(vec![work, home]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        triage.handle(TriageKey::PickerDown, &mut controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None,
+            "Esc must not assign the highlighted project"
+        );
+    }
+
+    #[test]
+    fn section_picker_down_selects_the_next_section() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let work_id = work.id;
+        let ops = Section::new(work_id, "Ops", 0).unwrap();
+        let admin = Section::new(work_id, "Admin", 1).unwrap();
+        let admin_id = admin.id;
+        let mut task = fixture_task(FIRST, "first");
+        task.project_id = Some(work_id);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: vec![work],
+                sections: vec![ops, admin],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Section, &mut controller);
+
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        triage.handle(TriageKey::Accept, &mut controller);
+
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().section_id,
+            Some(admin_id)
+        );
+    }
+
+    #[test]
+    fn picker_navigation_is_ignored_without_a_picker() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::PickerDown, &mut controller), None);
+        assert_eq!(triage.handle(TriageKey::PickerUp, &mut controller), None);
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn project_picker_omits_archived_projects() {
+        let live = Project::new("Live", ts(1)).unwrap();
+        let mut archived = Project::new("Archive", ts(2)).unwrap();
+        archived.archive(ts(3));
+        let mut controller = triage_project_controller(vec![live, archived]);
+        let mut triage = triage_with(&controller);
+
+        triage.handle(TriageKey::Project, &mut controller);
+
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Live"]);
+    }
+
+    #[test]
+    fn escape_closes_the_picker_then_leaves_triage() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        triage.handle(TriageKey::Project, &mut controller);
+        assert!(triage.picker.is_some());
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.current, Some(first));
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Exit)
+        );
+    }
+
+    #[test]
+    fn section_picker_without_a_project_asks_for_a_project_first() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+
+        let action = triage.handle(TriageKey::Section, &mut controller);
+
+        assert_eq!(action, None);
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.error(), Some("pick a project first"));
+    }
+
+    #[test]
+    fn section_picker_lists_only_the_current_project_s_sections() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let other = Project::new("Other", ts(2)).unwrap();
+        let work_id = work.id;
+        let ops = Section::new(work_id, "Ops", 0).unwrap();
+        let ops_id = ops.id;
+        let admin = Section::new(work_id, "Admin", 1).unwrap();
+        let elsewhere = Section::new(other.id, "Review", 0).unwrap();
+        let mut task = fixture_task(FIRST, "first");
+        task.project_id = Some(work_id);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: vec![work, other],
+                sections: vec![ops, admin, elsewhere],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Section, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        let names: Vec<&str> = triage
+            .section_matches(&controller)
+            .iter()
+            .map(|section| section.name.as_str())
+            .collect();
+        assert_eq!(names, ["Ops", "Admin"], "only this project's sections");
+
+        triage.type_char('o');
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().section_id,
+            Some(ops_id)
+        );
+    }
+
+    #[test]
+    fn priority_and_due_today_change_one_field_without_advancing() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(
+            triage.handle(TriageKey::Priority(Priority::P2), &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(controller.get(first).unwrap().priority, Priority::P2);
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 2);
+
+        assert_eq!(
+            triage.handle(TriageKey::DueToday, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(
+            controller.get(first).unwrap().due_on,
+            Some(date(2026, 11, 25))
+        );
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn snooze_asks_the_view_to_snooze_and_then_the_queue_advances() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(
+            triage.handle(TriageKey::Snooze, &mut controller),
+            Some(TriageAction::Snooze(first))
+        );
+        assert_eq!(
+            controller.get(first).unwrap().snooze_until,
+            None,
+            "the view model must not dispatch snooze"
+        );
+
+        controller.dispatch(Command::SnoozeTomorrow(first)).unwrap();
+        triage.refresh(&controller);
+
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn a_failed_triage_command_keeps_the_task_and_reports_the_error() {
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Accept, &mut controller), None);
+
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 1);
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        let message = triage.error().unwrap();
+        assert!(
+            message.contains("could not accept"),
+            "unexpected: {message}"
+        );
+    }
+
+    #[test]
+    fn a_failed_drop_keeps_the_task_and_does_not_advance() {
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first"), fixture_task(SECOND, "second")],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Drop, &mut controller), None);
+
+        assert_eq!(triage.current, Some(first));
+        assert_eq!(triage.remaining, 2);
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        let message = triage.error().unwrap();
+        assert!(message.contains("could not drop"), "unexpected: {message}");
+    }
+
+    #[test]
+    fn a_failed_picker_assign_keeps_the_picker_and_highlight() {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let workshop = Project::new("Workshop", ts(2)).unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![fixture_task(FIRST, "first")],
+                projects: vec![work, workshop],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            UpdateFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+        for ch in "work".chars() {
+            triage.type_char(ch);
+        }
+        triage.handle(TriageKey::PickerDown, &mut controller);
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+
+        assert_eq!(triage.handle(TriageKey::Accept, &mut controller), None);
+
+        assert!(triage.picker.is_some(), "the picker stays open");
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            None
+        );
+        let message = triage.error().unwrap();
+        assert!(
+            message.contains("could not assign the project"),
+            "unexpected: {message}"
+        );
+    }
+
+    #[test]
+    fn triage_starts_at_the_oldest_visible_inbox_task() {
+        let mut newer = fixture_task(FIRST, "newer");
+        newer.created_at = ts(20);
+        let mut hidden = fixture_task(SECOND, "hidden");
+        hidden
+            .snooze(ts(10), ts_within(date(2026, 11, 26), 9, 0))
+            .unwrap();
+        let mut oldest = fixture_task(THIRD, "oldest");
+        oldest.created_at = ts(5);
+        let controller = controller_with(
+            vec![newer, hidden, oldest],
+            FixedClock::at(date(2026, 11, 25)),
+        );
+
+        let triage = triage_with(&controller);
+
+        assert_eq!(triage.current, Some(THIRD.parse().unwrap()));
+        assert_eq!(triage.remaining, 2, "the future snooze is hidden");
+    }
+
+    #[test]
+    fn project_picker_folds_unicode_case() {
+        let project = Project::new("Équipe", ts(1)).unwrap();
+        let mut controller = triage_project_controller(vec![project]);
+        let mut triage = triage_with(&controller);
+        triage.handle(TriageKey::Project, &mut controller);
+
+        for ch in "éq".chars() {
+            triage.type_char(ch);
+        }
+
+        let names: Vec<&str> = triage
+            .project_matches(&controller)
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["Équipe"]);
+    }
+
+    #[test]
+    fn delegate_key_opens_a_person_picker_and_delegates_with_the_default_chase() {
+        let priya = Person::new("Priya", None, ts(1)).unwrap();
+        let priya_id = priya.id;
+        let sam = Person::new("Sam", None, ts(2)).unwrap();
+        let mut controller = triage_person_controller(vec![priya, sam]);
+        let mut triage = triage_with(&controller);
+
+        assert_eq!(
+            triage.handle(TriageKey::Delegate, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(matches!(triage.picker, Some(Picker::Person { .. })));
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Priya", "Sam"]);
+
+        triage.type_char('p');
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Priya"]);
+
+        assert_eq!(
+            triage.handle(TriageKey::Accept, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        let task = controller.get(FIRST.parse().unwrap()).unwrap();
+        assert_eq!(task.state, State::Waiting);
+        assert_eq!(task.assignee_id, Some(priya_id));
+        assert_eq!(
+            task.chase_on,
+            Some(tally_core::default_chase_date(date(2026, 11, 25)))
+        );
+        assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
+        assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn delegate_without_people_prompts_to_add_someone() {
+        let mut controller = triage_person_controller(Vec::new());
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+
+        assert_eq!(triage.handle(TriageKey::Delegate, &mut controller), None);
+
+        assert!(triage.picker.is_none());
+        assert_eq!(triage.error(), Some("add someone in People"));
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        assert_eq!(triage.current, Some(first));
+    }
+
+    #[test]
+    fn person_picker_filters_navigates_and_escape_cancels() {
+        let priya = Person::new("Priya", None, ts(1)).unwrap();
+        let sam = Person::new("Sam", None, ts(2)).unwrap();
+        let mut controller = triage_person_controller(vec![priya, sam]);
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        triage.handle(TriageKey::Delegate, &mut controller);
+
+        triage.type_char('s');
+        let names: Vec<&str> = triage
+            .person_matches(&controller)
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        assert_eq!(names, ["Sam"]);
+        triage.backspace();
+        assert_eq!(triage.person_matches(&controller).len(), 2);
+
+        assert_eq!(
+            triage.handle(TriageKey::PickerDown, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(
+            triage.handle(TriageKey::PickerUp, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert_eq!(triage.picker.as_ref().unwrap().selected(), 0);
+
+        assert_eq!(
+            triage.handle(TriageKey::Escape, &mut controller),
+            Some(TriageAction::Changed)
+        );
+        assert!(triage.picker.is_none());
+        assert_eq!(controller.get(first).unwrap().state, State::Inbox);
+        assert_eq!(controller.get(first).unwrap().assignee_id, None);
+    }
+
+    #[test]
+    fn d_is_bound_to_delegate_without_colliding_with_existing_triage_keys() {
+        assert_eq!(
+            route_triage_key("d", Some("d"), false),
+            TriageInput::Command(TriageKey::Delegate)
+        );
+        for (key, expected) in [
+            ("p", TriageKey::Project),
+            ("s", TriageKey::Section),
+            ("t", TriageKey::DueToday),
+            ("n", TriageKey::Snooze),
+            ("x", TriageKey::Drop),
+        ] {
+            assert_eq!(
+                route_triage_key(key, Some(key), false),
+                TriageInput::Command(expected)
+            );
+        }
+        assert_eq!(
+            route_triage_key("d", Some("d"), true),
+            TriageInput::Text("d")
+        );
+    }
+
+    #[test]
+    fn empty_triage_has_no_current_task() {
+        let controller = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+
+        let triage = triage_with(&controller);
+
+        assert_eq!(triage.current, None);
+        assert_eq!(triage.remaining, 0);
+    }
+
+    // Management modal.
+
+    fn management_controller() -> Controller<MemSink> {
+        controller_with(Vec::new(), FixedClock::at(date(2026, 11, 25)))
+    }
+
+    fn controller_with_project(name: &str) -> (Controller<MemSink>, ProjectId) {
+        let project = Project::new(name, ts(1)).unwrap();
+        let id = project.id;
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, id)
+    }
+
+    #[test]
+    fn creating_a_project_adds_it_to_the_sidebar_and_selects_it() {
+        let mut controller = management_controller();
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let project = controller
+            .projects()
+            .into_iter()
+            .find(|project| project.name == "Work")
+            .map(|project| project.id)
+            .unwrap();
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Project(project))
+        );
+        list.refresh(&controller, now());
+        assert!(
+            list.sidebar
+                .iter()
+                .any(|item| item.kind == SidebarKind::Project(project))
+        );
+        assert_eq!(
+            list.handle_sidebar(SidebarKind::Project(project), &controller),
+            Some(ViewAction::Filter(ViewFilter::Project(project)))
+        );
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+    }
+
+    #[test]
+    fn duplicate_project_name_shows_an_error_and_keeps_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("already exists"),
+            "expected the duplicate-name message, got {error}"
+        );
+        let inline = management.error().unwrap();
+        assert!(
+            inline.contains("already exists"),
+            "expected the duplicate-name message inline, got {inline}"
+        );
+        assert_eq!(management.input, "work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 1);
+    }
+
+    #[test]
+    fn editing_the_management_input_clears_the_inline_error() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+        management.submit(&mut controller).unwrap();
+
+        management.open_projects();
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.type_char('s');
+
+        assert!(
+            management.error().is_none(),
+            "typing must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "works");
+
+        management.input = "work".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.backspace();
+
+        assert!(
+            management.error().is_none(),
+            "backspace must clear the stale duplicate message"
+        );
+        assert_eq!(management.input, "wor");
+    }
+
+    #[test]
+    fn empty_and_oversized_names_surface_the_controller_error_and_keep_input() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "   ".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("a name is required"), "unexpected: {error}");
+        assert_eq!(management.input, "   ");
+        assert_eq!(management.mode, ManagementMode::Projects);
+
+        management.input = "é".repeat(101);
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("maximum is 100"),
+            "unexpected oversized-name message: {error}"
+        );
+        assert_eq!(management.input, "é".repeat(101));
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
+    }
+
+    #[test]
+    fn creating_a_section_targets_the_filtered_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+
+        management.open_section(project);
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        management.input = "Ops".into();
+        management.submit(&mut controller).unwrap();
+
+        let section = controller
+            .sections()
+            .into_iter()
+            .find(|section| section.name == "Ops")
+            .unwrap();
+        assert_eq!(section.project_id, project);
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Section(section.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_section(project);
+        management.input = "ops".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "ops");
+        assert_eq!(controller.sections().len(), 1);
+    }
+
+    #[test]
+    fn a_section_for_an_archived_project_reports_the_domain_error_inline() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::projects();
+        management.open_section(project);
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        management.input = "Ops".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("archived"),
+            "expected the ArchivedProject message, got {error}"
+        );
+        assert!(management.error().unwrap().contains("archived"));
+        assert_eq!(management.input, "Ops");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(management.target(), Some(project));
+        assert_eq!(controller.sections().len(), 0);
+    }
+
+    #[test]
+    fn creating_a_person_lists_it_and_rejects_a_duplicate() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::people();
+        management.input = "Priya".into();
+
+        management.submit(&mut controller).unwrap();
+
+        let person = controller
+            .persons()
+            .into_iter()
+            .find(|person| person.name == "Priya")
+            .unwrap();
+        assert_eq!(
+            management.created,
+            Some(ManagementCreated::Person(person.id))
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        management.input = "priya".into();
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(error.contains("already exists"), "unexpected: {error}");
+        assert_eq!(management.input, "priya");
+        assert_eq!(controller.persons().len(), 1);
+    }
+
+    #[test]
+    fn enter_submits_and_escape_closes_the_management_modal() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let action = management.handle_key(ManagementKey::Enter, &mut controller);
+
+        assert!(matches!(
+            action,
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(management.mode, ManagementMode::Closed);
+
+        management.open_people();
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Closed)
+        );
+        assert_eq!(management.mode, ManagementMode::Closed);
+        assert_eq!(management.input, "");
+    }
+
+    #[test]
+    fn close_drops_a_pending_project_rename() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::new();
+        management.open_project_rename(project, "Work");
+        management.close();
+        assert_eq!(management.renaming_project, None);
+
+        // Reopening + Project after closing creates instead of renaming.
+        management.open_projects();
+        management.input = "Home".into();
+        assert!(matches!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(controller.projects().len(), 2);
+        assert!(
+            controller
+                .projects()
+                .iter()
+                .any(|known| known.name == "Work")
+        );
+    }
+
+    #[test]
+    fn opening_projects_drops_pending_renames_and_choosers() {
+        let (mut controller, project) = controller_with_project("Work");
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Life".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        let mut management = ManagementViewModel::new();
+
+        management.open_project_rename(project, "Work");
+        management.open_projects();
+        assert_eq!(management.renaming_project, None);
+        assert_eq!(management.input, "");
+
+        management.open_folders();
+        management.start_rename(folder, "Life");
+        management.folder_confirm = Some(folder);
+        management.open_folder_picker(project);
+        management.open_icon_picker(tally_core::IconTarget::Folder(folder));
+        management.open_projects();
+        assert_eq!(management.renaming, None);
+        assert_eq!(management.folder_confirm, None);
+        assert_eq!(management.folder_picker, None);
+        assert_eq!(management.icon_picker, None);
+
+        // Enter on the fresh Projects tab creates a project; the folder keeps
+        // its name.
+        management.input = "Errands".into();
+        assert!(matches!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Created(ManagementCreated::Project(_)))
+        ));
+        assert_eq!(controller.folders()[0].name, "Life");
+
+        management.open_projects();
+        management.open_folder_picker(project);
+        management.open_projects();
+        assert_eq!(management.folder_picker, None);
+    }
+
+    #[test]
+    fn every_tab_switch_drops_a_pending_project_rename() {
+        let (_controller, project) = controller_with_project("Work");
+        let mut management = ManagementViewModel::new();
+        for open in [
+            ManagementViewModel::open_folders,
+            ManagementViewModel::open_sections,
+            ManagementViewModel::open_people,
+            ManagementViewModel::open_projects,
+        ] {
+            management.open_project_rename(project, "Work");
+            open(&mut management);
+            assert_eq!(management.renaming_project, None);
+        }
+    }
+
+    #[test]
+    fn set_input_replaces_the_text_and_clears_the_error() {
+        let mut controller = management_controller();
+        let mut management = ManagementViewModel::projects();
+        management.input = "   ".into();
+        management.submit(&mut controller).unwrap_err();
+        assert!(management.error().is_some());
+
+        management.set_input("Work");
+
+        assert_eq!(management.input, "Work");
+        assert!(management.error().is_none());
+    }
+
+    #[test]
+    fn typing_and_backspace_edit_the_input_by_grapheme() {
+        let mut management = ManagementViewModel::projects();
+        management.type_char('a');
+        management.type_char('b');
+        assert_eq!(management.input, "ab");
+
+        management.handle_key(ManagementKey::Backspace, &mut management_controller());
+        assert_eq!(management.input, "a");
+
+        management.input = "a👨‍👩‍👧‍👦".into();
+        management.backspace();
+        assert_eq!(
+            management.input, "a",
+            "backspace must delete the whole grapheme"
+        );
+    }
+
+    #[test]
+    fn archiving_needs_confirmation_and_keeps_the_project_tasks() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut task = fixture_task(FIRST, "still here");
+        task.project_id = Some(project_id);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Cancelled)
+        );
+        assert!(management.confirm.is_none());
+        assert!(!controller.projects()[0].is_archived());
+
+        management.request_archive(project_id);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Archived(project_id))
+        );
+        assert!(management.confirm.is_none());
+        assert!(controller.projects()[0].is_archived());
+        assert_eq!(
+            controller.get(FIRST.parse().unwrap()).unwrap().project_id,
+            Some(project_id),
+            "archiving must not detach the project's tasks"
+        );
+    }
+
+    /// A sink whose project writes fail, to exercise the archive error path.
+    #[derive(Debug, Default)]
+    struct ProjectWriteFails {
+        inner: MemSink,
+    }
+
+    impl TaskSink for ProjectWriteFails {
+        fn commit_insert(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_insert(task, event)
+        }
+
+        fn commit_update(&mut self, task: &Task, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_update(task, event)
+        }
+
+        fn commit_update_unhold(
+            &mut self,
+            task: &Task,
+            held: Option<tally_core::HeldId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_update_unhold(task, held, event)
+        }
+
+        fn commit_project(&mut self, _project: &Project, _event: &Event) -> Result<(), SinkError> {
+            Err(SinkError::Backend("injected project failure".into()))
+        }
+
+        fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError> {
+            self.inner.commit_section(section, event)
+        }
+
+        fn commit_person(
+            &mut self,
+            person: &tally_core::Person,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_person(person, event)
+        }
+
+        fn commit_folders(
+            &mut self,
+            folders: &[tally_core::Folder],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_folders(folders, event)
+        }
+
+        fn delete_folder(
+            &mut self,
+            id: tally_core::FolderId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_folder(id, event)
+        }
+
+        fn set_project_folder(
+            &mut self,
+            project: tally_core::ProjectId,
+            folder: Option<tally_core::FolderId>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_project_folder(project, folder, event)
+        }
+
+        fn set_icon(
+            &mut self,
+            target: tally_core::IconTarget,
+            icon: Option<&str>,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.set_icon(target, icon, event)
+        }
+
+        fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
+            self.inner.set_setting(key, value, event)
+        }
+
+        fn commit_plan(
+            &mut self,
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_plan(assignments, event)
+        }
+
+        fn commit_block(
+            &mut self,
+            block: &tally_core::Block,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_block(block, event)
+        }
+
+        fn delete_block(
+            &mut self,
+            id: tally_core::BlockId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_block(id, event)
+        }
+
+        fn commit_hold(
+            &mut self,
+            item: &tally_core::HeldItem,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_hold(item, event)
+        }
+
+        fn commit_held_resolution(
+            &mut self,
+            id: tally_core::HeldId,
+            unplan: &[TaskId],
+            assignments: &[(TaskId, tally_core::BlockId, u16)],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner
+                .commit_held_resolution(id, unplan, assignments, event)
+        }
+
+        fn push_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.push_undo(entry)
+        }
+
+        fn clear_redo(&mut self) -> Result<(), SinkError> {
+            self.inner.clear_redo()
+        }
+
+        fn commit_undo(
+            &mut self,
+            entry: &tally_core::UndoEntry,
+            event: &Event,
+        ) -> Result<tally_core::UndoEntry, SinkError> {
+            self.inner.commit_undo(entry, event)
+        }
+
+        fn apply_undo(
+            &mut self,
+            id: tally_core::UndoId,
+            undone: bool,
+            ops: &[tally_core::UndoOp],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.apply_undo(id, undone, ops, event)
+        }
+    }
+
+    #[test]
+    fn a_failed_archive_keeps_the_confirmation_and_reports_the_error() {
+        let project = Project::new("Work", ts(1)).unwrap();
+        let project_id = project.id;
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: vec![project],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::new();
+        management.request_archive(project_id);
+
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            None
+        );
+
+        assert_eq!(
+            management.confirm,
+            Some(Confirm {
+                project: project_id
+            })
+        );
+        assert!(management.error().unwrap().contains("could not archive"));
+        assert!(!controller.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn a_failed_create_keeps_the_input_and_reports_the_error() {
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            ProjectWriteFails::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        let mut management = ManagementViewModel::projects();
+        management.input = "Work".into();
+
+        let error = management.submit(&mut controller).unwrap_err();
+
+        assert!(
+            error.contains("could not create the project"),
+            "unexpected: {error}"
+        );
+        assert_eq!(management.input, "Work");
+        assert_eq!(management.mode, ManagementMode::Projects);
+        assert_eq!(controller.projects().len(), 0);
+    }
+
+    #[test]
+    fn archiving_clears_a_filter_pointing_at_that_project() {
+        let (mut controller, project) = controller_with_project("Work");
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, now());
+        list.handle_sidebar(SidebarKind::Project(project), &controller);
+        assert_eq!(list.view_filter, ViewFilter::Project(project));
+
+        controller
+            .dispatch(Command::ArchiveProject(project))
+            .unwrap();
+        assert!(list.clear_filter_if_project(project, &controller));
+
+        assert_eq!(list.view_filter, ViewFilter::All);
+        assert!(!list.clear_filter_if_project(project, &controller));
+    }
+
+    // Day view.
+
+    fn day_block(day: LocalDate, start: u16, end: u16, kind: BlockKind) -> Block {
+        Block::new(day, start, end, kind, Flexibility::Committed, ts(1)).unwrap()
+    }
+
+    fn flexible_day_block(day: LocalDate, start: u16, end: u16, kind: BlockKind) -> Block {
+        Block::new(day, start, end, kind, Flexibility::Flexible, ts(1)).unwrap()
+    }
+
+    fn day_controller(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
+        day_controller_with_held(tasks, blocks, Vec::new())
+    }
+
+    fn day_controller_with_held(
+        tasks: Vec<Task>,
+        blocks: Vec<Block>,
+        held: Vec<HeldItem>,
+    ) -> Controller<MemSink> {
+        let sink = MemSink::seeded(tasks.clone(), blocks.clone()).with_held(held.clone());
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks,
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held,
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            sink,
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        )
+    }
+
+    fn active_day_task(id: &str, title: &str, kind: Kind, minutes: u16) -> Task {
+        let mut task = fixture_task(id, title);
+        task.state = State::Active;
+        task.kind = kind;
+        task.estimate_min = Some(minutes);
+        task
+    }
+
+    #[test]
+    fn opening_another_date_materialises_only_that_date_and_keeps_today() {
+        let today = date(2026, 11, 25);
+        let tomorrow = date(2026, 11, 26);
+        let saturday = date(2026, 11, 28);
+        let templates = vec![
+            (
+                jiff::civil::Weekday::Wednesday,
+                default_template(jiff::civil::Weekday::Wednesday),
+            ),
+            (
+                jiff::civil::Weekday::Thursday,
+                default_template(jiff::civil::Weekday::Thursday),
+            ),
+        ];
+        let task = active_day_task(FIRST, "future work", Kind::Deep, 30);
+        let task_id = task.id;
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: vec![task.clone()],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::seeded(vec![task], Vec::new()),
+            Box::new(FixedClock::at(today)),
+        );
+        let mut day_view = DayViewModel::new();
+
+        assert_eq!(day_view.open(today, &mut controller), Ok(true));
+        let today_blocks: Vec<_> = controller
+            .blocks(today)
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(today_blocks.len(), 4);
+
+        assert_eq!(day_view.open(tomorrow, &mut controller), Ok(true));
+        assert_eq!(controller.blocks(tomorrow).len(), 4);
+        assert_eq!(
+            controller
+                .blocks(today)
+                .iter()
+                .map(|block| block.id)
+                .collect::<Vec<_>>(),
+            today_blocks,
+            "opening another date must not touch today's blocks"
+        );
+        assert_eq!(day_view.date, tomorrow);
+
+        assert_eq!(
+            day_view.open(tomorrow, &mut controller),
+            Ok(false),
+            "a date with blocks is not materialised again"
+        );
+        assert_eq!(controller.blocks(tomorrow).len(), 4);
+        assert_eq!(
+            day_view.open(saturday, &mut controller),
+            Ok(true),
+            "an empty weekend template is still a successful empty-day open"
+        );
+        assert_eq!(controller.blocks(saturday).len(), 0);
+
+        // A future date accepts its plan, and a rollover for today leaves it
+        // alone: rollover and expiry act on today only.
+        assert_eq!(day_view.open(tomorrow, &mut controller), Ok(false));
+        assert_eq!(
+            day_view.handle(DayKey::AcceptAll, &mut controller),
+            Some(DayAction::Changed)
+        );
+        let planned = controller.get(task_id).unwrap().block_id.unwrap();
+        assert!(
+            controller
+                .blocks(tomorrow)
+                .iter()
+                .any(|block| block.id == planned)
+        );
+        controller.rollover(today).unwrap();
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(planned));
+    }
+
+    #[test]
+    fn calendar_counts_match_the_blocks_and_open_tasks_due_that_day() {
+        let today = date(2026, 11, 25);
+        let monday = date(2026, 11, 23);
+        let saturday = date(2026, 11, 28);
+        let blocks = vec![
+            day_block(monday, 540, 600, BlockKind::Deep),
+            day_block(today, 540, 600, BlockKind::Deep),
+            day_block(today, 660, 720, BlockKind::Admin),
+            day_block(saturday, 540, 600, BlockKind::Admin),
+        ];
+        let mut due_monday = fixture_task(FIRST, "monday one");
+        due_monday.due_on = Some(monday);
+        let mut due_monday_later = fixture_task(SECOND, "monday two");
+        due_monday_later.due_on = Some(monday);
+        let mut due_today = fixture_task(THIRD, "today");
+        due_today.due_on = Some(today);
+        let mut due_today_done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
+        due_today_done.due_on = Some(today);
+        due_today_done.complete(ts(20)).unwrap();
+        let mut overdue = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "old");
+        overdue.due_on = Some(date(2026, 11, 20));
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![
+                    due_monday,
+                    due_monday_later,
+                    due_today,
+                    due_today_done,
+                    overdue,
+                ],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(today)),
+        );
+        let mut calendar = CalendarViewModel::new(today);
+
+        calendar.refresh(&controller, today);
+
+        assert_eq!(calendar.week_start, monday);
+        assert_eq!(calendar.days.len(), 7);
+        assert_eq!(calendar.days[0].date, monday);
+        assert_eq!(calendar.days[6].date, date(2026, 11, 29));
+        assert_eq!(calendar.selected_date(), today);
+        let counts: Vec<(u32, u32, bool)> = calendar
+            .days
+            .iter()
+            .map(|day| (day.block_count, day.open_count, day.is_today))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                (1, 2, false),
+                (0, 0, false),
+                (2, 1, true),
+                (0, 0, false),
+                (0, 0, false),
+                (1, 0, false),
+                (0, 0, false),
+            ]
+        );
+
+        calendar.move_day(100);
+        assert_eq!(calendar.selected_date(), date(2026, 11, 29));
+        calendar.move_day(-100);
+        assert_eq!(calendar.selected_date(), monday);
+        calendar.move_week(1);
+        assert_eq!(calendar.week_start, date(2026, 11, 30));
+        assert_eq!(calendar.selected_date(), date(2026, 11, 30));
+        assert!(!calendar.following, "a moved week stops following today");
+
+        calendar.refresh(&controller, date(2026, 12, 9));
+        assert_eq!(
+            calendar.week_start,
+            date(2026, 11, 30),
+            "a moved week stays put across refreshes"
+        );
+        assert!(!calendar.following);
+
+        calendar.follow_today(today);
+        assert!(calendar.following);
+        assert_eq!(calendar.week_start, monday);
+        assert_eq!(calendar.selected_date(), today);
+    }
+
+    #[test]
+    fn accept_all_moves_every_proposed_task_into_its_block() {
+        let day = date(2026, 11, 25);
+        let deep = day_block(day, 540, 600, BlockKind::Deep);
+        let admin = day_block(day, 660, 720, BlockKind::Admin);
+        let deep_task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin_task = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_task_id = deep_task.id;
+        let admin_task_id = admin_task.id;
+        let mut controller = day_controller(vec![deep_task, admin_task], vec![deep, admin]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.proposal.blocks.len(), 2);
+        assert_eq!(day_view.proposal.blocks[0].items.len(), 1);
+        assert_eq!(day_view.proposal.blocks[1].items.len(), 1);
+
+        let action = day_view.handle(DayKey::AcceptAll, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        let planned_deep = controller.get(deep_task_id).unwrap();
+        let planned_admin = controller.get(admin_task_id).unwrap();
+        assert_eq!(
+            planned_deep.block_id,
+            Some(day_view.proposal.blocks[0].block_id)
+        );
+        assert_eq!(
+            planned_admin.block_id,
+            Some(day_view.proposal.blocks[1].block_id)
+        );
+        assert!(
+            day_view
+                .proposal
+                .blocks
+                .iter()
+                .all(|block| block.items.is_empty())
+        );
+        let titles: Vec<&str> = day_view
+            .timeline
+            .blocks
+            .iter()
+            .flat_map(|block| block.items.iter())
+            .map(|item| item.title.as_str())
+            .collect();
+        assert_eq!(titles, ["deep task", "admin task"]);
+    }
+
+    #[test]
+    fn day_view_refreshes_after_accept_and_preserves_selection() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let second = day_block(day, 660, 720, BlockKind::Deep);
+        let second_id = second.id;
+        let task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let mut controller = day_controller(vec![task], vec![first, second]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(second_id);
+
+        let action = day_view.handle(DayKey::AcceptAll, &mut controller);
+
+        assert_eq!(
+            action,
+            Some(DayAction::Changed),
+            "notice: {:?}",
+            day_view.notice
+        );
+        assert_eq!(day_view.selected_block, Some(second_id));
+        assert_eq!(controller.blocks(day).len(), 2);
+        assert_eq!(day_view.timeline.blocks[1].id, second_id);
+        assert!(
+            day_view
+                .timeline
+                .blocks
+                .iter()
+                .flat_map(|block| block.items.iter())
+                .any(|item| item.title == "deep task")
+        );
+    }
+
+    #[test]
+    fn timeline_caches_titles_explanations_usage_and_unplanned_work() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let too_big = active_day_task(FIRST, "too big", Kind::Deep, 90);
+        let controller = day_controller(vec![too_big], vec![block]);
+        let mut day_view = DayViewModel::new();
+
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.date, day);
+        assert!(
+            day_view.follows_today,
+            "a sentinel refresh that adopts today follows it"
+        );
+        assert_eq!(day_view.timeline.blocks.len(), 1);
+        let row = &day_view.timeline.blocks[0];
+        assert_eq!((row.start_min, row.end_min), (540, 600));
+        assert_eq!(row.capacity_min, 60);
+        assert_eq!(row.used_min, 0);
+        assert_eq!(row.items.len(), 0);
+        assert_eq!(day_view.timeline.unplanned.len(), 1);
+        let item = &day_view.timeline.unplanned[0];
+        assert_eq!(item.title, "too big");
+        assert_eq!(item.minutes, 90);
+        assert!(
+            !item.explanation.is_empty(),
+            "unplanned rows explain why they are out"
+        );
+    }
+
+    #[test]
+    fn accept_block_plans_only_the_selected_block() {
+        let day = date(2026, 11, 25);
+        let deep = day_block(day, 540, 600, BlockKind::Deep);
+        let admin = day_block(day, 660, 720, BlockKind::Admin);
+        let deep_id = deep.id;
+        let deep_task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin_task = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_task_id = deep_task.id;
+        let admin_task_id = admin_task.id;
+        let mut controller = day_controller(vec![deep_task, admin_task], vec![deep, admin]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(deep_id);
+
+        let action = day_view.handle(DayKey::AcceptBlock, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        assert_eq!(
+            controller.get(deep_task_id).unwrap().block_id,
+            Some(deep_id)
+        );
+        assert_eq!(controller.get(admin_task_id).unwrap().block_id, None);
+    }
+
+    #[test]
+    fn new_block_uses_the_first_free_hour_and_selects_it() {
+        let day = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.selected_block, None);
+
+        let action = day_view.handle(DayKey::NewBlock, &mut controller);
+
+        assert_eq!(action, Some(DayAction::Changed));
+        let blocks = controller.blocks(day);
+        assert_eq!(blocks.len(), 1);
+        let created = blocks[0];
+        assert_eq!((created.start_min, created.end_min), (7 * 60, 8 * 60));
+        assert_eq!(created.kind, BlockKind::Admin);
+        assert_eq!(created.flexibility, Flexibility::Flexible);
+        assert_eq!(created.project_id, None);
+        assert_eq!(day_view.selected_block, Some(created.id));
+        assert_eq!(day_view.timeline.blocks[0].id, created.id);
+    }
+
+    #[test]
+    fn a_second_new_block_takes_the_next_free_hour() {
+        let day = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::NewBlock, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::NewBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let blocks = controller.blocks(day);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].start_min, blocks[0].end_min), (7 * 60, 8 * 60));
+        assert_eq!((blocks[1].start_min, blocks[1].end_min), (8 * 60, 9 * 60));
+        assert_eq!(day_view.selected_block, Some(blocks[1].id));
+    }
+
+    #[test]
+    fn new_block_reports_when_the_day_has_no_free_hour() {
+        let day = date(2026, 11, 25);
+        let full = day_block(day, 7 * 60, 21 * 60, BlockKind::Admin);
+        let mut controller = day_controller(Vec::new(), vec![full]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.handle(DayKey::NewBlock, &mut controller), None);
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(
+            notice.contains("no free 60-minute slot"),
+            "unexpected: {notice}"
+        );
+    }
+
+    #[test]
+    fn cycling_kind_persists_and_changes_the_proposals_kind_fit() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Admin);
+        let block_id = block.id;
+        let deep = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let admin = active_day_task(SECOND, "admin task", Kind::Admin, 30);
+        let deep_id = deep.id;
+        let admin_id = admin.id;
+        let mut controller = day_controller(vec![deep, admin], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+        assert_eq!(
+            day_view.proposal.blocks[0].items[0].task_id, admin_id,
+            "an Admin/Committed block proposes only Admin work"
+        );
+
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let changed = controller.blocks(day)[0];
+        assert_eq!(changed.kind, BlockKind::Deep);
+        assert!(
+            day_view.timeline.blocks[0].label.contains("Deep"),
+            "the cached label must show the new kind"
+        );
+        let proposed: Vec<_> = day_view.proposal.blocks[0]
+            .items
+            .iter()
+            .map(|item| item.task_id)
+            .collect();
+        assert_eq!(proposed, [deep_id], "kind fit follows the new block kind");
+
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].kind, BlockKind::Reactive);
+        assert_eq!(
+            day_view.handle(DayKey::CycleKind, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].kind, BlockKind::Admin);
+    }
+
+    #[test]
+    fn toggling_flexibility_persists_and_a_committed_planned_block_stays_put() {
+        let day = date(2026, 11, 25);
+        let block = Block::new(
+            day,
+            900,
+            960,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap();
+        let block_id = block.id;
+        let mut task = active_day_task(FIRST, "admin task", Kind::Admin, 30);
+        task.block_id = Some(block_id);
+        task.planned_order = Some(0);
+        let task_id = task.id;
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let changed = controller.blocks(day)[0];
+        assert_eq!(changed.flexibility, Flexibility::Committed);
+        assert!(day_view.timeline.blocks[0].label.contains("Committed"));
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(block_id));
+
+        controller
+            .dispatch(Command::ReflowDay(day))
+            .expect("re-flow must accept a now-committed block");
+        let after = controller.blocks(day)[0];
+        assert_eq!((after.start_min, after.end_min), (900, 960));
+        assert_eq!(controller.get(task_id).unwrap().block_id, Some(block_id));
+
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.blocks(day)[0].flexibility, Flexibility::Flexible);
+    }
+
+    #[test]
+    fn kind_and_flexibility_keys_do_nothing_while_the_held_panel_owns_the_keys() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Admin);
+        let block_id = block.id;
+        let mut controller = day_controller(Vec::new(), vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(block_id);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        assert!(day_view.held_focused);
+
+        assert_eq!(day_view.handle(DayKey::CycleKind, &mut controller), None);
+        assert_eq!(
+            day_view.handle(DayKey::ToggleFlexibility, &mut controller),
+            None
+        );
+
+        let unchanged = controller.blocks(day)[0];
+        assert_eq!(unchanged.kind, BlockKind::Admin);
+        assert_eq!(unchanged.flexibility, Flexibility::Committed);
+        assert!(day_view.notice.is_none());
+    }
+
+    #[test]
+    fn deleting_an_empty_block_works_but_a_populated_one_is_refused() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let task = active_day_task(FIRST, "deep task", Kind::Deep, 30);
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::AcceptBlock, &mut controller);
+
+        assert_eq!(day_view.handle(DayKey::DeleteBlock, &mut controller), None);
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(notice.contains("planned tasks"), "unexpected: {notice}");
+        assert_eq!(controller.blocks(day).len(), 1);
+
+        let Change::BlockCreated(empty_id) = controller
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min: 780,
+                end_min: 840,
+                kind: BlockKind::Admin,
+                flexibility: Flexibility::Flexible,
+                project: None,
+                section: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(empty_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert!(day_view.notice.is_none());
+        assert_eq!(controller.blocks(day).len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_middle_block_selects_the_one_that_takes_its_place() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let middle = day_block(day, 660, 720, BlockKind::Admin);
+        let last = day_block(day, 780, 840, BlockKind::Admin);
+        let first_id = first.id;
+        let middle_id = middle.id;
+        let last_id = last.id;
+        let mut controller = day_controller(Vec::new(), vec![first, middle, last]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(middle_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let remaining: Vec<_> = controller
+            .blocks(day)
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(remaining, [first_id, last_id]);
+        assert_eq!(day_view.selected_block, Some(last_id));
+    }
+
+    #[test]
+    fn deleting_the_last_block_selects_the_previous_last() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let last = day_block(day, 660, 720, BlockKind::Admin);
+        let first_id = first.id;
+        let last_id = last.id;
+        let mut controller = day_controller(Vec::new(), vec![first, last]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.selected_block = Some(last_id);
+
+        assert_eq!(
+            day_view.handle(DayKey::DeleteBlock, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        assert_eq!(controller.blocks(day).len(), 1);
+        assert_eq!(day_view.selected_block, Some(first_id));
+    }
+
+    #[test]
+    fn selection_wraps_within_the_timeline() {
+        let day = date(2026, 11, 25);
+        let first = day_block(day, 540, 600, BlockKind::Deep);
+        let second = day_block(day, 660, 720, BlockKind::Deep);
+        let first_id = first.id;
+        let second_id = second.id;
+        let mut controller = day_controller(Vec::new(), vec![first, second]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.selected_block, Some(first_id));
+        day_view.handle(DayKey::NextBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(second_id));
+        day_view.handle(DayKey::NextBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(second_id));
+        day_view.handle(DayKey::PrevBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(first_id));
+        day_view.handle(DayKey::PrevBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(first_id));
+    }
+
+    #[test]
+    fn held_count_comes_from_the_controller() {
+        let day = date(2026, 11, 25);
+        let task = active_day_task(FIRST, "held task", Kind::Deep, 30);
+        let held = HeldItem {
+            id: HeldId::new(),
+            task_id: task.id,
+            arrived_at: ts(10),
+            expires_at: ts_within(day, 17, 0),
+            proposed_action: ProposedAction::Defer,
+            created_at: ts(10),
+        };
+        let controller = day_controller_with_held(vec![task], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.held_count, 1);
+    }
+
+    #[test]
+    fn escape_asks_the_view_to_leave_the_day() {
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
+    }
+
+    fn held_for(task: &Task, action: ProposedAction, arrived_ms: i64) -> HeldItem {
+        HeldItem {
+            id: HeldId::new(),
+            task_id: task.id,
+            arrived_at: ts(arrived_ms),
+            expires_at: ts_within(date(2026, 11, 25), 17, 0),
+            proposed_action: action,
+            created_at: ts(arrived_ms),
+        }
+    }
+
+    fn planned_day_task(id: &str, title: &str, kind: Kind, minutes: u16, block: BlockId) -> Task {
+        let mut task = active_day_task(id, title, kind, minutes);
+        task.block_id = Some(block);
+        task.planned_order = Some(0);
+        task
+    }
+
+    #[test]
+    fn swap_resolution_moves_the_displaced_tasks_out_and_the_new_task_in() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block_id);
+        let planned_id = planned.id;
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let incoming_id = incoming.id;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.held.len(), 1);
+        let row = &day_view.held[0];
+        assert_eq!(row.title, "incoming");
+        assert_eq!(row.proposed_action, ProposedAction::Swap);
+        assert_eq!(row.cost, HeldCost::Displaces(60));
+        assert_eq!(row.detail_label, "displaces 60 min");
+        let held_id = row.id;
+
+        assert_eq!(day_view.handle(DayKey::HoldSelected, &mut controller), None);
+        assert!(day_view.held_focused);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveSwap, &mut controller),
+            None,
+            "the first swap key only opens the preview"
+        );
+        let (preview_id, preview) = day_view.held_preview.as_ref().unwrap();
+        assert_eq!(*preview_id, held_id);
+        assert_eq!(preview.block_id, block_id);
+        assert_eq!(day_view.held_preview_rows.len(), 1);
+        let displaced = &day_view.held_preview_rows[0];
+        assert_eq!(displaced.title, "planned");
+        assert_eq!(displaced.minutes, 60);
+        assert_eq!(displaced.next_fit, None, "no other block can take it");
+        assert!(controller.get(incoming_id).unwrap().block_id.is_none());
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveSwap, &mut controller),
+            Some(DayAction::Changed),
+            "notice: {:?}",
+            day_view.notice
+        );
+        assert_eq!(controller.get(planned_id).unwrap().block_id, None);
+        assert_eq!(
+            controller.get(incoming_id).unwrap().block_id,
+            Some(block_id)
+        );
+        assert_eq!(day_view.held, Vec::new());
+        assert_eq!(day_view.held_count, 0);
+        assert!(day_view.held_focused);
+        assert!(day_view.held_preview.is_none());
+    }
+
+    #[test]
+    fn defer_falls_back_to_tomorrow_when_today_has_no_fit() {
+        let day = date(2026, 11, 25);
+        let tomorrow = date(2026, 11, 26);
+        let today_block = day_block(day, 540, 600, BlockKind::Deep);
+        let tomorrow_block = day_block(tomorrow, 540, 600, BlockKind::Deep);
+        let tomorrow_id = tomorrow_block.id;
+        let filler = planned_day_task(FIRST, "filler", Kind::Deep, 60, today_block.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let incoming_id = incoming.id;
+        let held = held_for(&incoming, ProposedAction::Defer, 10);
+        let mut controller = day_controller_with_held(
+            vec![filler, incoming],
+            vec![today_block, tomorrow_block],
+            vec![held],
+        );
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveDefer, &mut controller),
+            Some(DayAction::Changed),
+            "notice: {:?}",
+            day_view.notice
+        );
+
+        assert_eq!(
+            controller.get(incoming_id).unwrap().block_id,
+            Some(tomorrow_id)
+        );
+        assert_eq!(day_view.held, Vec::new());
+        assert_eq!(day_view.held_count, 0);
+    }
+
+    #[test]
+    fn held_panel_opens_selects_and_moves_between_items() {
+        let first = active_day_task(FIRST, "first held", Kind::Deep, 30);
+        let second = active_day_task(SECOND, "second held", Kind::Deep, 30);
+        let first_held = held_for(&first, ProposedAction::Defer, 10);
+        let second_held = held_for(&second, ProposedAction::Defer, 20);
+        let first_id = first_held.id;
+        let second_id = second_held.id;
+        let mut controller = day_controller_with_held(
+            vec![first, second],
+            Vec::new(),
+            vec![first_held, second_held],
+        );
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.held_count, 2);
+        assert!(!day_view.held_focused);
+        assert_eq!(day_view.selected_block, None);
+
+        assert_eq!(day_view.handle(DayKey::HoldSelected, &mut controller), None);
+        assert!(day_view.held_focused);
+        assert_eq!(day_view.selected_held, Some(first_id));
+
+        assert_eq!(day_view.handle(DayKey::NextHeld, &mut controller), None);
+        assert_eq!(day_view.selected_held, Some(second_id));
+        assert_eq!(day_view.handle(DayKey::NextHeld, &mut controller), None);
+        assert_eq!(day_view.selected_held, Some(second_id));
+        assert_eq!(day_view.handle(DayKey::PrevHeld, &mut controller), None);
+        assert_eq!(day_view.selected_held, Some(first_id));
+
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            None,
+            "Escape closes the panel before leaving the day"
+        );
+        assert!(!day_view.held_focused);
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
+    }
+
+    #[test]
+    fn swap_preview_lists_each_displaced_task_and_its_next_fit() {
+        let day = date(2026, 11, 25);
+        let full = day_block(day, 540, 600, BlockKind::Deep);
+        let spare = day_block(day, 660, 720, BlockKind::Deep);
+        let spare_id = spare.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, full.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![full, spare], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(day_view.handle(DayKey::ResolveSwap, &mut controller), None);
+
+        assert_eq!(day_view.held_preview_rows.len(), 1);
+        let row = &day_view.held_preview_rows[0];
+        assert_eq!(row.title, "planned");
+        assert_eq!(row.minutes, 60);
+        assert_eq!(row.next_fit, Some(spare_id));
+    }
+
+    #[test]
+    fn escape_closes_an_open_swap_preview_first() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        day_view.handle(DayKey::ResolveSwap, &mut controller);
+        assert!(day_view.held_preview.is_some());
+
+        assert_eq!(day_view.handle(DayKey::Escape, &mut controller), None);
+
+        assert!(day_view.held_preview.is_none());
+        assert!(
+            day_view.held_focused,
+            "the item stays selected after cancel"
+        );
+        assert_eq!(day_view.held_count, 1);
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_held_item_and_selection() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block_id);
+        let planned_id = planned.id;
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let held_id = held.id;
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        day_view.handle(DayKey::ResolveSwap, &mut controller);
+        assert!(day_view.held_preview.is_some());
+
+        // Remove the plan the preview was built from, so confirmation fails.
+        controller
+            .dispatch(Command::UnplanTask(planned_id))
+            .unwrap();
+        controller.dispatch(Command::DeleteBlock(block_id)).unwrap();
+
+        assert_eq!(day_view.handle(DayKey::ResolveSwap, &mut controller), None);
+
+        assert_eq!(day_view.held_count, 1);
+        assert_eq!(day_view.held.len(), 1);
+        assert_eq!(day_view.selected_held, Some(held_id));
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(
+            notice.contains("could not resolve the held item"),
+            "unexpected: {notice}"
+        );
+    }
+
+    #[test]
+    fn a_swap_with_no_fit_is_reported_and_the_item_stays() {
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let held_id = held.id;
+        let mut controller = day_controller_with_held(vec![incoming], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(day_view.handle(DayKey::ResolveSwap, &mut controller), None);
+
+        assert!(day_view.held_preview.is_none());
+        assert_eq!(day_view.selected_held, Some(held_id));
+        assert_eq!(day_view.held_count, 1);
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(notice.contains("no swap fits"), "unexpected: {notice}");
+    }
+
+    #[test]
+    fn dismiss_removes_the_item_without_touching_the_plan() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 30, block_id);
+        let planned_id = planned.id;
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Defer, 10);
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveDismiss, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        assert_eq!(controller.get(planned_id).unwrap().block_id, Some(block_id));
+        assert_eq!(day_view.held, Vec::new());
+    }
+
+    #[test]
+    fn dismiss_does_not_reflow_a_flexible_block() {
+        let day = date(2026, 11, 25);
+        let block = Block::new(
+            day,
+            660,
+            720,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            ts(1),
+        )
+        .unwrap();
+        let block_id = block.id;
+        let incoming = active_day_task(FIRST, "incoming", Kind::Admin, 30);
+        let held = held_for(&incoming, ProposedAction::Defer, 10);
+        let mut controller = day_controller_with_held(vec![incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveDismiss, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        let after = controller.blocks(day)[0];
+        assert_eq!(after.id, block_id);
+        assert_eq!(
+            (after.start_min, after.end_min),
+            (660, 720),
+            "dismiss must not re-flow a flexible block to 07:00"
+        );
+    }
+
+    #[test]
+    fn defer_without_any_fit_reports_and_removes_the_item() {
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Defer, 10);
+        let mut controller = day_controller_with_held(vec![incoming], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(
+            day_view.handle(DayKey::ResolveDefer, &mut controller),
+            Some(DayAction::Changed)
+        );
+
+        assert_eq!(day_view.held, Vec::new());
+        let notice = day_view.notice.as_deref().unwrap();
+        assert!(notice.contains("left unplanned"), "unexpected: {notice}");
+    }
+
+    #[test]
+    fn held_cost_reports_no_fit_free_fit_and_displacement() {
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![incoming], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::NoFit);
+        assert_eq!(day_view.held[0].detail_label, "no swap fits — defer");
+
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let mut incoming = active_day_task(FIRST, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![incoming], vec![block], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::FitsFree);
+        assert_eq!(day_view.held[0].detail_label, "fits without displacing");
+
+        let full = day_block(day, 540, 600, BlockKind::Deep);
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, full.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let controller = day_controller_with_held(vec![planned, incoming], vec![full], vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(day_view.held[0].cost, HeldCost::Displaces(60));
+        assert_eq!(day_view.held[0].detail_label, "displaces 60 min");
+    }
+
+    #[test]
+    fn confirming_a_preview_after_the_selection_moved_does_nothing() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block_id);
+        let planned_id = planned.id;
+        let mut first = active_day_task(SECOND, "first", Kind::Deep, 30);
+        first.priority = Priority::P1;
+        let first_id = first.id;
+        let mut second = active_day_task(THIRD, "second", Kind::Deep, 30);
+        second.priority = Priority::P1;
+        let second_id = second.id;
+        let first_held = held_for(&first, ProposedAction::Swap, 10);
+        let second_held = held_for(&second, ProposedAction::Swap, 20);
+        let second_held_id = second_held.id;
+        let mut controller = day_controller_with_held(
+            vec![planned, first, second],
+            vec![block],
+            vec![first_held, second_held],
+        );
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        day_view.handle(DayKey::ResolveSwap, &mut controller);
+        assert!(day_view.held_preview.is_some());
+
+        day_view.selected_held = Some(second_held_id);
+        assert_eq!(day_view.handle(DayKey::ResolveSwap, &mut controller), None);
+
+        assert!(day_view.held_preview.is_none());
+        assert_eq!(day_view.held_count, 2);
+        assert_eq!(controller.get(first_id).unwrap().block_id, None);
+        assert_eq!(controller.get(second_id).unwrap().block_id, None);
+        assert_eq!(controller.get(planned_id).unwrap().block_id, Some(block_id));
+    }
+
+    #[test]
+    fn held_panel_can_open_empty_and_closes_before_leaving() {
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.handle(DayKey::HoldSelected, &mut controller), None);
+        assert!(day_view.held_focused);
+        assert_eq!(day_view.selected_held, None);
+        assert_eq!(day_view.handle(DayKey::NextHeld, &mut controller), None);
+        assert_eq!(day_view.selected_held, None);
+
+        assert_eq!(day_view.handle(DayKey::Escape, &mut controller), None);
+        assert!(!day_view.held_focused);
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
+    }
+
+    #[test]
+    fn held_footer_and_day_map_never_offer_d_as_defer() {
+        assert!(HELD_FOOTER_HINTS.contains(&"f defer"));
+        assert!(
+            !HELD_FOOTER_HINTS.iter().any(|hint| hint.starts_with('d')),
+            "the held legend must not advertise d"
+        );
+        assert!(DAY_FOOTER_HINTS.contains(&"d delete"));
+        assert!(DAY_FOOTER_HINTS.contains(&"t kind"));
+        assert!(DAY_FOOTER_HINTS.contains(&"u unplan"));
+        assert!(DAY_FOOTER_HINTS.contains(&"j k task"));
+        assert!(DAY_FOOTER_HINTS.contains(&"[ ] block"));
+        assert!(DAY_FOOTER_HINTS.contains(&"c commit"));
+        assert!(
+            !DAY_FOOTER_HINTS.iter().any(|hint| hint.contains("f defer")),
+            "the normal legend must not advertise a held-only key"
+        );
+        assert_eq!(day_key_for(true, "f"), Some(DayKey::ResolveDefer));
+        assert_eq!(day_key_for(true, "d"), None);
+        assert_eq!(day_key_for(true, "k"), Some(DayKey::PrevHeld));
+        assert_eq!(day_key_for(true, "c"), None);
+        assert_eq!(day_key_for(true, "t"), None);
+        assert_eq!(day_key_for(true, "u"), None);
+        assert_eq!(day_key_for(true, "s"), Some(DayKey::ResolveSwap));
+        assert_eq!(day_key_for(true, "x"), Some(DayKey::ResolveDismiss));
+        assert_eq!(day_key_for(false, "d"), Some(DayKey::DeleteBlock));
+        assert_eq!(day_key_for(false, "f"), None);
+        assert_eq!(day_key_for(false, "j"), Some(DayKey::NextTask));
+        assert_eq!(day_key_for(false, "k"), Some(DayKey::PrevTask));
+        assert_eq!(day_key_for(false, "t"), Some(DayKey::CycleKind));
+        assert_eq!(day_key_for(false, "u"), Some(DayKey::UnplanTask));
+        assert_eq!(day_key_for(false, "["), Some(DayKey::PrevBlock));
+        assert_eq!(day_key_for(false, "]"), Some(DayKey::NextBlock));
+        assert_eq!(day_key_for(false, "up"), Some(DayKey::PrevBlock));
+        assert_eq!(day_key_for(false, "c"), Some(DayKey::ToggleFlexibility));
+    }
+
+    #[test]
+    fn refresh_rebuilds_held_rows_and_drops_resolved_items() {
+        let first = active_day_task(FIRST, "first held", Kind::Deep, 30);
+        let first_id = first.id;
+        let held = held_for(&first, ProposedAction::Defer, 10);
+        let held_id = held.id;
+        let mut controller = day_controller_with_held(vec![first], Vec::new(), vec![held]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        assert_eq!(day_view.selected_held, Some(held_id));
+
+        controller
+            .dispatch(Command::ResolveHeld {
+                id: held_id,
+                action: HeldResolution::Dismiss,
+            })
+            .unwrap();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.held, Vec::new());
+        assert_eq!(day_view.held_count, 0);
+        assert_eq!(day_view.selected_held, None);
+        assert!(day_view.held_focused, "the empty panel is a real state");
+        assert_eq!(controller.get(first_id).unwrap().state, State::Active);
+    }
+
+    #[test]
+    fn task_cursor_navigates_planned_work_clamps_and_resets_per_block() {
+        let day = date(2026, 11, 25);
+        let first_block = day_block(day, 540, 600, BlockKind::Deep);
+        let empty_block = day_block(day, 660, 720, BlockKind::Admin);
+        let first_block_id = first_block.id;
+        let empty_block_id = empty_block.id;
+        let mut first = planned_day_task(FIRST, "first", Kind::Deep, 10, first_block_id);
+        first.planned_order = Some(0);
+        let first_id = first.id;
+        let mut second = planned_day_task(SECOND, "second", Kind::Deep, 10, first_block_id);
+        second.planned_order = Some(1);
+        let second_id = second.id;
+        let mut third = planned_day_task(THIRD, "third", Kind::Deep, 10, first_block_id);
+        third.planned_order = Some(2);
+        let third_id = third.id;
+        let mut controller =
+            day_controller(vec![third, first, second], vec![first_block, empty_block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+
+        assert_eq!(day_view.selected_block, Some(first_block_id));
+        assert_eq!(day_view.selected_task, Some(first_id));
+
+        day_view.handle(DayKey::NextTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(second_id));
+        day_view.handle(DayKey::NextTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(third_id));
+        day_view.handle(DayKey::NextTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(third_id), "clamped at the end");
+        day_view.handle(DayKey::PrevTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(second_id));
+        day_view.handle(DayKey::PrevTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(first_id));
+        day_view.handle(DayKey::PrevTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(first_id), "clamped at the top");
+
+        day_view.handle(DayKey::NextBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(empty_block_id));
+        assert_eq!(day_view.selected_task, None, "an empty block has no cursor");
+
+        day_view.handle(DayKey::PrevBlock, &mut controller);
+        assert_eq!(day_view.selected_block, Some(first_block_id));
+        assert_eq!(
+            day_view.selected_task,
+            Some(first_id),
+            "the cursor restarts on the block's first planned task"
+        );
+    }
+
+    #[test]
+    fn unplanning_the_highlighted_task_moves_the_cursor_and_leaves_the_block() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let mut first = planned_day_task(FIRST, "first", Kind::Deep, 10, block_id);
+        first.planned_order = Some(0);
+        let first_id = first.id;
+        let mut second = planned_day_task(SECOND, "second", Kind::Deep, 10, block_id);
+        second.planned_order = Some(1);
+        let second_id = second.id;
+        let mut third = planned_day_task(THIRD, "third", Kind::Deep, 10, block_id);
+        third.planned_order = Some(2);
+        let third_id = third.id;
+        let mut controller = day_controller(vec![first, second, third], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::NextTask, &mut controller);
+        assert_eq!(day_view.selected_task, Some(second_id));
+
+        assert_eq!(
+            day_view.handle(DayKey::UnplanTask, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.get(second_id).unwrap().block_id, None);
+        assert_eq!(
+            day_view.selected_task,
+            Some(third_id),
+            "the cursor follows the row that moved into place"
+        );
+
+        assert_eq!(
+            day_view.handle(DayKey::UnplanTask, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.get(third_id).unwrap().block_id, None);
+        assert_eq!(
+            day_view.selected_task,
+            Some(first_id),
+            "the cursor clamps at the end"
+        );
+
+        assert_eq!(
+            day_view.handle(DayKey::UnplanTask, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.get(first_id).unwrap().block_id, None);
+        assert_eq!(day_view.selected_task, None);
+        assert_eq!(controller.blocks(day).len(), 1, "the block itself remains");
+        assert!(day_view.notice.is_none());
+    }
+
+    #[test]
+    fn held_keys_keep_navigating_held_items_and_never_unplan() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let block_id = block.id;
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 30, block_id);
+        let planned_id = planned.id;
+        let first_held = active_day_task(SECOND, "first held", Kind::Deep, 30);
+        let first_held_item = held_for(&first_held, ProposedAction::Defer, 10);
+        let first_held_id = first_held_item.id;
+        let second_held = active_day_task(THIRD, "second held", Kind::Deep, 30);
+        let second_held_item = held_for(&second_held, ProposedAction::Defer, 20);
+        let second_held_id = second_held_item.id;
+        let mut controller = day_controller_with_held(
+            vec![planned, first_held, second_held],
+            vec![block],
+            vec![first_held_item, second_held_item],
+        );
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+
+        assert_eq!(day_key_for(true, "j"), Some(DayKey::NextHeld));
+        assert_eq!(day_key_for(true, "k"), Some(DayKey::PrevHeld));
+        assert_eq!(day_key_for(true, "u"), None);
+        let cursor = day_view.selected_task;
+        day_view.handle(DayKey::NextHeld, &mut controller);
+        assert_eq!(day_view.selected_held, Some(second_held_id));
+        assert_eq!(day_view.selected_task, cursor, "the task cursor stays put");
+        day_view.handle(DayKey::PrevHeld, &mut controller);
+        assert_eq!(day_view.selected_held, Some(first_held_id));
+
+        assert_eq!(day_view.handle(DayKey::UnplanTask, &mut controller), None);
+        assert_eq!(
+            controller.get(planned_id).unwrap().block_id,
+            Some(block_id),
+            "u must not unplan while the held panel owns the keys"
+        );
+        assert!(day_view.notice.is_none());
+    }
+
+    // Calendar, focus, and overview.
+
+    fn project_fixture(name: &str, created: i64) -> Project {
+        Project::new(name, ts(created)).unwrap()
+    }
+
+    fn focus_controller() -> (Controller<MemSink>, ProjectId, ProjectId) {
+        let day = date(2026, 11, 25);
+        let alpha = project_fixture("Alpha", 1);
+        let beta = project_fixture("Beta", 2);
+        let mut alpha_task = active_day_task(FIRST, "alpha task", Kind::Deep, 30);
+        alpha_task.project_id = Some(alpha.id);
+        let mut beta_task = active_day_task(SECOND, "beta task", Kind::Deep, 30);
+        beta_task.project_id = Some(beta.id);
+        let mut archived = project_fixture("Hidden", 3);
+        archived.archive(ts(4));
+        let mut archived_task = active_day_task(THIRD, "hidden task", Kind::Deep, 30);
+        archived_task.project_id = Some(archived.id);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![alpha_task, beta_task, archived_task],
+                projects: vec![alpha.clone(), beta.clone(), archived],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![day_block(day, 540, 660, BlockKind::Deep)],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        (controller, alpha.id, beta.id)
+    }
+
+    #[test]
+    fn focus_isolates_the_selected_project_and_never_lists_other_work() {
+        let day = date(2026, 11, 25);
+        let (mut controller, alpha, beta) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(alpha));
+        focus.refresh(&controller, day);
+
+        assert_eq!(focus.project_name.as_deref(), Some("Alpha"));
+        assert_eq!(focus.next.len(), 1);
+        assert_eq!(focus.next[0].task_id, FIRST.parse().unwrap());
+        assert!(
+            focus
+                .next
+                .iter()
+                .all(|item| item.task_id != SECOND.parse().unwrap()),
+            "Beta's task must not leak into Alpha's focus"
+        );
+
+        focus.show(Some(beta));
+        focus.refresh(&controller, day);
+        assert_eq!(focus.next.len(), 1);
+        assert_eq!(focus.next[0].task_id, SECOND.parse().unwrap());
+
+        // A change to Alpha's task leaves Beta's focus row untouched.
+        controller
+            .dispatch(Command::Start(FIRST.parse().unwrap()))
+            .unwrap();
+        focus.refresh(&controller, day);
+        assert_eq!(focus.next[0].task_id, SECOND.parse().unwrap());
+    }
+
+    #[test]
+    fn focus_takes_the_top_three_proposal_items_with_their_reasons() {
+        let day = date(2026, 11, 25);
+        let project = project_fixture("Alpha", 1);
+        let mut tasks = Vec::new();
+        for (id, title) in [
+            (FIRST, "one"),
+            (SECOND, "two"),
+            (THIRD, "three"),
+            ("01ARZ3NDEKTSV4RRFFQ69G5FAY", "four"),
+        ] {
+            let mut task = active_day_task(id, title, Kind::Admin, 15);
+            task.project_id = Some(project.id);
+            tasks.push(task);
+        }
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks,
+                projects: vec![project.clone()],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![flexible_day_block(day, 540, 600, BlockKind::Admin)],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let proposal = controller.proposal(day);
+        let expected: Vec<TaskId> = proposal
+            .blocks
+            .iter()
+            .flat_map(|block| block.items.iter())
+            .chain(proposal.unplanned.iter())
+            .map(|item| item.task_id)
+            .take(3)
+            .collect();
+        assert_eq!(expected.len(), 3);
+
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(project.id));
+        focus.refresh(&controller, day);
+
+        assert_eq!(
+            focus
+                .next
+                .iter()
+                .map(|item| item.task_id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            focus.next.iter().all(|item| !item.explanation.is_empty()),
+            "each next priority keeps the planner's explanation"
+        );
+    }
+
+    #[test]
+    fn focus_groups_planned_work_by_section_position() {
+        let day = date(2026, 11, 25);
+        let project = project_fixture("Alpha", 1);
+        let now_section = Section::new(project.id, "Now", 0).unwrap();
+        let later_section = Section::new(project.id, "Later", 10).unwrap();
+        let block = day_block(day, 540, 660, BlockKind::Deep);
+        let mut later = active_day_task(FIRST, "later task", Kind::Deep, 30);
+        later.project_id = Some(project.id);
+        later.section_id = Some(later_section.id);
+        later.block_id = Some(block.id);
+        later.planned_order = Some(0);
+        let mut now = active_day_task(SECOND, "now task", Kind::Deep, 30);
+        now.project_id = Some(project.id);
+        now.section_id = Some(now_section.id);
+        now.block_id = Some(block.id);
+        now.planned_order = Some(1);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![later, now],
+                projects: vec![project.clone()],
+                sections: vec![later_section, now_section],
+                persons: Vec::new(),
+                blocks: vec![block],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(project.id));
+        focus.refresh(&controller, day);
+
+        assert_eq!(
+            focus
+                .sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Now", "Later"],
+            "sections follow position, not plan order"
+        );
+        assert_eq!(focus.sections[0].tasks[0].task_id, SECOND.parse().unwrap());
+        assert_eq!(focus.sections[1].tasks[0].task_id, FIRST.parse().unwrap());
+    }
+
+    #[test]
+    fn focus_without_a_project_prompts_and_clears_project_data() {
+        let day = date(2026, 11, 25);
+        let (controller, _, _) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(None);
+        focus.refresh(&controller, day);
+
+        assert!(focus.project.is_none());
+        assert!(focus.project_name.is_none());
+        assert_eq!(focus.next, [] as [FocusItem; 0]);
+        assert_eq!(focus.sections, [] as [FocusSection; 0]);
+        assert!(focus.current_block.is_none());
+        assert_eq!(focus.wip, (0, tally_core::WIP_CAP_DEFAULT));
+    }
+
+    #[test]
+    fn focus_clears_a_retained_project_when_it_is_archived_or_missing() {
+        let day = date(2026, 11, 25);
+        let (mut controller, alpha, _) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(alpha));
+        focus.refresh(&controller, day);
+        assert_eq!(focus.project, Some(alpha));
+        assert_ne!(focus.next, [] as [FocusItem; 0]);
+
+        controller.dispatch(Command::ArchiveProject(alpha)).unwrap();
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.project, None,
+            "an archived project must not stay focused"
+        );
+        assert!(focus.project_name.is_none());
+        assert_eq!(focus.next, [] as [FocusItem; 0]);
+        assert_eq!(focus.sections, [] as [FocusSection; 0]);
+        assert!(focus.current_block.is_none());
+
+        let missing: ProjectId = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+        focus.show(Some(missing));
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.project, None,
+            "a project missing from the vault must not stay focused"
+        );
+        assert!(focus.project_name.is_none());
+    }
+
+    #[test]
+    fn focus_picker_filters_moves_and_confirms_a_project() {
+        let day = date(2026, 11, 25);
+        let (controller, alpha, beta) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(None);
+        focus.refresh(&controller, day);
+
+        assert_eq!(
+            focus.handle(FocusKey::OpenPicker, &controller, day),
+            FocusAction::Changed
+        );
+        assert_eq!(
+            focus
+                .picker_rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Beta"],
+            "the picker hides archived projects and sorts by name"
+        );
+        focus.handle(FocusKey::Char('b'), &controller, day);
+        assert_eq!(
+            focus
+                .picker_rows
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            [beta]
+        );
+        focus.handle(FocusKey::Backspace, &controller, day);
+        focus.handle(FocusKey::PickerDown, &controller, day);
+        assert_eq!(focus.picker.as_ref().unwrap().selected, 1);
+        focus.handle(FocusKey::PickerUp, &controller, day);
+        assert_eq!(focus.picker.as_ref().unwrap().selected, 0);
+        assert_eq!(
+            focus.handle(FocusKey::Confirm, &controller, day),
+            FocusAction::Changed
+        );
+        assert_eq!(focus.project, Some(alpha));
+        assert!(focus.picker.is_none());
+
+        focus.handle(FocusKey::OpenPicker, &controller, day);
+        focus.handle(FocusKey::Escape, &controller, day);
+        assert!(focus.picker.is_none());
+        assert_eq!(
+            focus.handle(FocusKey::Escape, &controller, day),
+            FocusAction::Leave
+        );
+        assert_eq!(
+            focus.handle(FocusKey::Confirm, &controller, day),
+            FocusAction::OpenDay
+        );
+    }
+
+    #[test]
+    fn focus_key_mapping_ignores_control_and_alt_chords() {
+        assert_eq!(
+            focus_key_for(false, "p", false, false),
+            Some(FocusKey::OpenPicker)
+        );
+        assert_eq!(focus_key_for(false, "p", true, false), None);
+        assert_eq!(focus_key_for(false, "enter", false, true), None);
+        assert_eq!(focus_key_for(true, "j", true, false), None);
+        assert_eq!(
+            focus_key_for(true, "down", false, false),
+            Some(FocusKey::PickerDown)
+        );
+        assert_eq!(
+            focus_key_for(true, "up", false, false),
+            Some(FocusKey::PickerUp)
+        );
+        assert_eq!(
+            focus_key_for(true, "j", false, false),
+            None,
+            "j types into the picker filter instead of moving the highlight"
+        );
+        assert_eq!(
+            focus_key_for(true, "k", false, false),
+            None,
+            "k types into the picker filter instead of moving the highlight"
+        );
+        assert_eq!(focus_key_for(false, "j", false, false), None);
+
+        let day = date(2026, 11, 25);
+        let (controller, alpha, _) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(alpha));
+        focus.refresh(&controller, day);
+        let before = focus.project;
+        assert_eq!(
+            focus.handle(FocusKey::Escape, &controller, day),
+            FocusAction::Leave
+        );
+        assert_eq!(focus.project, before, "Escape keeps the picker project");
+    }
+
+    #[test]
+    fn focus_current_block_is_the_one_containing_now_or_the_next_today() {
+        let day = date(2026, 11, 25);
+        let project = project_fixture("Alpha", 1);
+        let morning = day_block(day, 540, 660, BlockKind::Deep);
+        let afternoon = flexible_day_block(day, 780, 900, BlockKind::Deep);
+        for (now, minute, expected) in [
+            (ts_within(day, 10, 30), 630, 540),
+            (ts_within(day, 11, 30), 690, 780),
+            (ts_within(day, 18, 0), 1_080, u16::MAX),
+        ] {
+            let controller = Controller::new(
+                ControllerSeed {
+                    undo_entries: Vec::new(),
+                    templates: Vec::new(),
+                    tasks: Vec::new(),
+                    projects: vec![project.clone()],
+                    sections: Vec::new(),
+                    persons: Vec::new(),
+                    blocks: vec![morning.clone(), afternoon.clone()],
+                    held: Vec::new(),
+                    cap: WipCap::default(),
+                    cap_persisted: false,
+                },
+                MemSink::default(),
+                Box::new(FixedClock { now, date: day }),
+            );
+            let mut focus = FocusViewModel::new();
+            focus.show(Some(project.id));
+            focus.refresh(&controller, day);
+            let actual = focus
+                .current_block
+                .as_ref()
+                .map_or(u16::MAX, |block| block.start_min);
+            assert_eq!(actual, expected, "at minute {minute}");
+        }
+    }
+
+    #[test]
+    fn focus_refreshes_when_the_clock_crosses_a_block_boundary() {
+        let day = date(2026, 11, 25);
+        let project = project_fixture("Alpha", 1);
+        let clock = MovableClock::at(day);
+        clock.advance(ts_within(day, 10, 59), day);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: vec![project.clone()],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![
+                    day_block(day, 540, 660, BlockKind::Deep),
+                    flexible_day_block(day, 780, 900, BlockKind::Deep),
+                ],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(clock.clone()),
+        );
+        let mut focus = FocusViewModel::new();
+        focus.show(Some(project.id));
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.current_block.as_ref().map(|block| block.start_min),
+            Some(540)
+        );
+        assert!(
+            !focus.needs_refresh(controller.now(), day),
+            "before 11:00 the cached block is current"
+        );
+
+        clock.advance(ts_within(day, 11, 0), day);
+        assert!(
+            focus.needs_refresh(controller.now(), day),
+            "the 11:00 boundary invalidates the cached block"
+        );
+        focus.refresh(&controller, day);
+        assert_eq!(
+            focus.current_block.as_ref().map(|block| block.start_min),
+            Some(780),
+            "11:00 moves Focus to the next block"
+        );
+        assert!(!focus.needs_refresh(controller.now(), day));
+        assert!(focus.needs_refresh(ts_within(day, 11, 0), date(2026, 11, 26)));
+    }
+
+    fn overview_controller() -> Controller<MemSink> {
+        let day = date(2026, 11, 25);
+        let alpha = project_fixture("Alpha", 1);
+        let beta = project_fixture("Beta", 2);
+        let mut archived = project_fixture("Hidden", 3);
+        archived.archive(ts(4));
+
+        let mut alpha_overdue = fixture_task(FIRST, "alpha late");
+        alpha_overdue.project_id = Some(alpha.id);
+        alpha_overdue.state = State::Active;
+        alpha_overdue.due_on = Some(date(2026, 11, 20));
+        let mut alpha_deadline = fixture_task(SECOND, "alpha deadline");
+        alpha_deadline.project_id = Some(alpha.id);
+        alpha_deadline.state = State::Waiting;
+        alpha_deadline.deadline_on = Some(date(2026, 11, 24));
+        let mut alpha_open = fixture_task(THIRD, "alpha open");
+        alpha_open.project_id = Some(alpha.id);
+        alpha_open.state = State::Active;
+        alpha_open.estimate_min = Some(30);
+        let mut beta_waiting = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "beta waiting");
+        beta_waiting.project_id = Some(beta.id);
+        beta_waiting.state = State::Waiting;
+        let mut hidden = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "hidden");
+        hidden.project_id = Some(archived.id);
+        hidden.state = State::Active;
+        let mut done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FA0", "done");
+        done.project_id = Some(alpha.id);
+        done.due_on = Some(day);
+        done.complete(ts(20)).unwrap();
+
+        let blocks = vec![
+            day_block(date(2026, 11, 23), 540, 600, BlockKind::Deep),
+            flexible_day_block(date(2026, 11, 23), 660, 690, BlockKind::Admin),
+            day_block(day, 780, 900, BlockKind::Deep),
+            day_block(date(2026, 11, 30), 540, 600, BlockKind::Deep),
+        ];
+        Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![
+                    alpha_overdue,
+                    alpha_deadline,
+                    alpha_open,
+                    beta_waiting,
+                    hidden,
+                    done,
+                ],
+                projects: vec![alpha, beta, archived],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks,
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        )
+    }
+
+    #[test]
+    fn overview_counts_match_controller_data_and_hide_archived_projects() {
+        let day = date(2026, 11, 25);
+        let controller = overview_controller();
+        let mut overview = OverviewViewModel::new();
+        overview.refresh(&controller, day);
+
+        assert_eq!(
+            overview
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Beta"],
+            "archived projects are hidden and names are sorted"
+        );
+        let alpha = &overview.rows[0];
+        assert_eq!((alpha.open, alpha.overdue, alpha.waiting), (3, 2, 1));
+        let beta = &overview.rows[1];
+        assert_eq!((beta.open, beta.overdue, beta.waiting), (1, 0, 1));
+        assert_eq!(overview.unscheduled, 3, "active tasks without a block");
+        assert_eq!(overview.wip, (0, tally_core::WIP_CAP_DEFAULT));
+    }
+
+    #[test]
+    fn overview_week_totals_equal_the_block_sums() {
+        let day = date(2026, 11, 25);
+        let controller = overview_controller();
+        let mut overview = OverviewViewModel::new();
+        overview.refresh(&controller, day);
+
+        assert_eq!(
+            overview.week,
+            WeekSummary {
+                committed_min: 180,
+                flexible_min: 30,
+                block_count: 3,
+            },
+            "Monday through Sunday only; next Monday's block is excluded"
+        );
+    }
+
+    #[test]
+    fn overview_selection_clamps_and_an_empty_table_selects_nothing() {
+        let day = date(2026, 11, 25);
+        let controller = overview_controller();
+        let mut overview = OverviewViewModel::new();
+        overview.refresh(&controller, day);
+
+        overview.move_selection(-5);
+        assert_eq!(overview.selected, Some(overview.rows[0].project));
+        overview.move_selection(100);
+        assert_eq!(overview.selected_project(), Some(overview.rows[1].project));
+        assert_eq!(overview.selected_index(), 1);
+
+        let empty = controller_with(Vec::new(), FixedClock::at(day));
+        overview.refresh(&empty, day);
+        assert_eq!(overview.rows, [] as [ProjectRow; 0]);
+        assert_eq!(overview.selected, None);
+        assert!(overview.selected_project().is_none());
+        overview.move_selection(1);
+        assert_eq!(overview.selected, None);
+    }
+
+    #[test]
+    fn overview_selection_is_by_project_id_and_survives_refresh() {
+        let day = date(2026, 11, 25);
+        let projects: Vec<Project> = (0..30)
+            .map(|index| project_fixture(&format!("Project{index:02}"), i64::from(index) + 1))
+            .collect();
+        let keep: Vec<Project> = projects.iter().take(5).cloned().collect();
+        let controller_with_projects = |projects: Vec<Project>| {
+            Controller::new(
+                ControllerSeed {
+                    undo_entries: Vec::new(),
+                    templates: Vec::new(),
+                    tasks: Vec::new(),
+                    projects,
+                    sections: Vec::new(),
+                    persons: Vec::new(),
+                    blocks: Vec::new(),
+                    held: Vec::new(),
+                    cap: WipCap::default(),
+                    cap_persisted: false,
+                },
+                MemSink::default(),
+                Box::new(FixedClock::at(day)),
+            )
+        };
+        let controller = controller_with_projects(projects);
+        let mut overview = OverviewViewModel::new();
+        overview.refresh(&controller, day);
+        assert_eq!(overview.rows.len(), 30);
+        let first = overview.selected_project().unwrap();
+        assert_eq!(first, overview.rows[0].project);
+
+        overview.move_selection(100);
+        let last = overview.selected_project().unwrap();
+        assert_eq!(last, overview.rows[29].project);
+        overview.refresh(&controller, day);
+        assert_eq!(
+            overview.selected_project(),
+            Some(last),
+            "a refresh keeps the selected project"
+        );
+
+        let smaller = controller_with_projects(keep);
+        overview.refresh(&smaller, day);
+        assert_eq!(overview.rows.len(), 5);
+        assert_eq!(
+            overview.selected_project(),
+            Some(overview.rows[0].project),
+            "a vanished selection falls back to the first row"
+        );
+        overview.move_selection(-100);
+        assert_eq!(overview.selected_index(), 0);
+    }
+
+    #[test]
+    fn past_dates_do_not_materialise_a_template_or_change_week_totals() {
+        let today = date(2026, 11, 25);
+        let monday = date(2026, 11, 23);
+        let templates = vec![(
+            jiff::civil::Weekday::Monday,
+            default_template(jiff::civil::Weekday::Monday),
+        )];
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates,
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(today)),
+        );
+        let mut overview = OverviewViewModel::new();
+        overview.refresh(&controller, today);
+        let before = overview.week;
+
+        let mut day_view = DayViewModel::new();
+        assert_eq!(day_view.open(monday, &mut controller), Ok(false));
+        assert_eq!(day_view.date, monday);
+        assert_eq!(controller.blocks(monday), Vec::<&Block>::new());
+        assert_eq!(day_view.timeline.blocks, Vec::<DayBlockRow>::new());
+
+        overview.refresh(&controller, today);
+        assert_eq!(overview.week, before, "past-date opening adds no blocks");
+        assert_eq!(overview.week.block_count, 0);
+    }
+
+    #[test]
+    fn past_dates_refuse_every_mutating_key_without_writing() {
+        let past = date(2026, 11, 24);
+        let task = active_day_task(FIRST, "past work", Kind::Deep, 30);
+        let task_id = task.id;
+        let block = day_block(past, 540, 660, BlockKind::Deep);
+        let block_id = block.id;
+        let mut controller = day_controller(vec![task], vec![block]);
+        let mut day_view = DayViewModel::new();
+        assert_eq!(day_view.open(past, &mut controller), Ok(false));
+        assert_eq!(day_view.selected_block, Some(block_id));
+        let blocks_before = controller.blocks(past).len();
+
+        for key in [
+            DayKey::AcceptAll,
+            DayKey::AcceptBlock,
+            DayKey::NewBlock,
+            DayKey::UnplanTask,
+            DayKey::CycleKind,
+            DayKey::ToggleFlexibility,
+            DayKey::DeleteBlock,
+            DayKey::ResolveSwap,
+            DayKey::ResolveDefer,
+            DayKey::ResolveDismiss,
+        ] {
+            assert_eq!(day_view.handle(key, &mut controller), None, "{key:?}");
+            assert_eq!(
+                day_view.notice.as_deref(),
+                Some("past dates are read-only; nothing was changed"),
+                "{key:?}"
+            );
+            assert_eq!(
+                controller.get(task_id).unwrap().block_id,
+                None,
+                "{key:?} must not plan a past task"
+            );
+            assert_eq!(
+                controller.blocks(past).len(),
+                blocks_before,
+                "{key:?} must not add or delete a past block"
+            );
+            assert_eq!(
+                controller.blocks(past)[0].kind,
+                BlockKind::Deep,
+                "{key:?} must not change a past block"
+            );
+            assert!(
+                !controller.can_undo(),
+                "{key:?} must not write a journal entry"
+            );
+        }
+    }
+
+    #[test]
+    fn calendar_keys_move_weeks_and_days_open_and_return_to_today() {
+        let today = date(2027, 1, 1);
+        let mut calendar = CalendarViewModel::new(today);
+        assert_eq!(calendar.week_start, date(2026, 12, 28));
+        assert_eq!(calendar.selected_date(), today);
+
+        assert_eq!(
+            calendar.handle(CalendarKey::PrevWeek, today),
+            CalendarAction::Changed
+        );
+        assert_eq!(calendar.week_start, date(2026, 12, 21));
+        assert_eq!(calendar.selected_date(), date(2026, 12, 25));
+        assert_eq!(
+            calendar.handle(CalendarKey::NextWeek, today),
+            CalendarAction::Changed
+        );
+        assert_eq!(calendar.week_start, date(2026, 12, 28));
+
+        assert_eq!(
+            calendar.handle(CalendarKey::NextDay, today),
+            CalendarAction::SelectionChanged
+        );
+        assert_eq!(calendar.selected_date(), date(2027, 1, 2));
+        assert_eq!(
+            calendar.handle(CalendarKey::PrevDay, today),
+            CalendarAction::SelectionChanged
+        );
+        assert_eq!(calendar.selected_date(), today);
+        assert_eq!(
+            calendar.handle(CalendarKey::Open, today),
+            CalendarAction::OpenDay(today)
+        );
+
+        calendar.handle(CalendarKey::NextWeek, today);
+        assert_eq!(
+            calendar.handle(CalendarKey::Today, today),
+            CalendarAction::Changed
+        );
+        assert_eq!(calendar.week_start, date(2026, 12, 28));
+        assert_eq!(calendar.selected_date(), today);
+        assert_eq!(
+            calendar.handle(CalendarKey::Escape, today),
+            CalendarAction::Leave
+        );
+
+        assert_eq!(
+            calendar_key_for("h", false, false),
+            Some(CalendarKey::PrevWeek)
+        );
+        assert_eq!(
+            calendar_key_for("right", false, false),
+            Some(CalendarKey::NextWeek)
+        );
+        assert_eq!(
+            calendar_key_for("j", false, false),
+            Some(CalendarKey::NextDay)
+        );
+        assert_eq!(
+            calendar_key_for("up", false, false),
+            Some(CalendarKey::PrevDay)
+        );
+        assert_eq!(
+            calendar_key_for("t", false, false),
+            Some(CalendarKey::Today)
+        );
+        assert_eq!(
+            calendar_key_for("enter", false, false),
+            Some(CalendarKey::Open)
+        );
+        assert_eq!(
+            calendar_key_for("escape", false, false),
+            Some(CalendarKey::Escape)
+        );
+        assert_eq!(calendar_key_for("j", true, false), None);
+        assert_eq!(calendar_key_for("j", false, true), None);
+        assert_eq!(overview_key_for("j", false, false), Some(OverviewKey::Next));
+        assert_eq!(
+            overview_key_for("up", false, false),
+            Some(OverviewKey::Prev)
+        );
+        assert_eq!(
+            overview_key_for("enter", false, false),
+            Some(OverviewKey::Open)
+        );
+        assert_eq!(
+            overview_key_for("escape", false, false),
+            Some(OverviewKey::Escape)
+        );
+        assert_eq!(overview_key_for("j", true, false), None);
+        assert_eq!(overview_key_for("j", false, true), None);
+    }
+
+    #[test]
+    fn calendar_caches_block_bars_for_rendering() {
+        let day = date(2026, 11, 25);
+        let committed = day_block(day, 540, 660, BlockKind::Deep);
+        let flexible = flexible_day_block(day, 660, 720, BlockKind::Reactive);
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: Vec::new(),
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: vec![committed, flexible],
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut calendar = CalendarViewModel::new(day);
+        calendar.refresh(&controller, day);
+        let bars = &calendar.days[2].blocks;
+        assert_eq!(bars.len(), 2);
+        assert_eq!(
+            (bars[0].start_min, bars[0].end_min, bars[0].kind),
+            (540, 660, BlockKind::Deep)
+        );
+        assert_eq!(bars[0].flexibility, Flexibility::Committed);
+        assert_eq!(bars[1].flexibility, Flexibility::Flexible);
+    }
+
+    /// Builds an instant at local noon on `date`.
+    fn local_noon(date: LocalDate) -> Timestamp {
+        date.at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp()
+    }
+
+    /// Four waiting tasks across two people plus one active task.
+    ///
+    /// Sam's oldest chase (day − 2) makes Sam's group first, then Priya's
+    /// (day − 1). The ids are returned in group order: Sam overdue, Sam today,
+    /// Priya overdue, Priya later.
+    fn waiting_controller(day: LocalDate) -> (Controller<MemSink>, [TaskId; 4]) {
+        let priya = Person::new("Priya", None, ts(1)).unwrap();
+        let sam = Person::new("Sam", None, ts(2)).unwrap();
+        let waiting = |id: &str, title: &str, person: &Person, delegated_days: i64, chase_on| {
+            let mut task = fixture_task(id, title);
+            task.state = State::Waiting;
+            task.assignee_id = Some(person.id);
+            task.delegated_at = Some(local_noon(
+                day.saturating_add(jiff::ToSpan::days(-delegated_days)),
+            ));
+            task.chase_on = Some(chase_on);
+            task
+        };
+        let sam_overdue = waiting(
+            "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+            "sam overdue",
+            &sam,
+            10,
+            day.saturating_add((-2).days()),
+        );
+        let sam_today = waiting("01ARZ3NDEKTSV4RRFFQ69G5FB2", "sam today", &sam, 1, day);
+        let priya_overdue = waiting(
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            "priya overdue",
+            &priya,
+            5,
+            day.saturating_add((-1).days()),
+        );
+        let priya_later = waiting(
+            "01ARZ3NDEKTSV4RRFFQ69G5FB3",
+            "priya later",
+            &priya,
+            2,
+            day.saturating_add(2.days()),
+        );
+        let active = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FB4", "active task");
+        let ids = [
+            sam_overdue.id,
+            sam_today.id,
+            priya_overdue.id,
+            priya_later.id,
+        ];
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![sam_overdue, priya_overdue, sam_today, priya_later, active],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![priya, sam],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        (controller, ids)
+    }
+
+    #[test]
+    fn waiting_rows_group_by_person_and_order_groups_by_earliest_chase() {
+        let day = date(2026, 11, 25);
+        let (controller, ids) = waiting_controller(day);
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+
+        assert_eq!(
+            waiting
+                .rows
+                .iter()
+                .map(|row| row.task_id)
+                .collect::<Vec<_>>(),
+            ids,
+            "Sam's day-2 chase beats Priya's day-1 chase"
+        );
+        assert_eq!(
+            waiting
+                .rows
+                .iter()
+                .map(|row| row.person.as_str())
+                .collect::<Vec<_>>(),
+            ["Sam", "Sam", "Priya", "Priya"]
+        );
+        assert_eq!(
+            waiting
+                .rows
+                .iter()
+                .map(|row| row.days_waiting)
+                .collect::<Vec<_>>(),
+            [10, 1, 5, 2]
+        );
+        assert_eq!(
+            waiting.rows.iter().map(|row| row.due).collect::<Vec<_>>(),
+            [true, true, true, false],
+            "chase today or earlier is due"
+        );
+        assert_eq!(waiting.selected, Some(ids[0]));
+        assert_eq!(
+            waiting.selected_display_index(),
+            Some(1),
+            "after Sam's header"
+        );
+        assert_eq!(
+            waiting.person_count("Sam"),
+            WaitingPersonCount { total: 2, due: 2 }
+        );
+        assert_eq!(
+            waiting.person_count("Priya"),
+            WaitingPersonCount { total: 2, due: 1 }
+        );
+    }
+
+    #[test]
+    fn resume_removes_the_row_and_clamps_the_selection() {
+        let day = date(2026, 11, 25);
+        let (mut controller, ids) = waiting_controller(day);
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+        waiting.selected = Some(ids[1]);
+
+        let action = waiting.handle(WaitingKey::Resume, &mut controller, day);
+        assert_eq!(action, WaitingAction::Changed);
+        assert_eq!(
+            controller.get(ids[1]).unwrap().state,
+            State::Active,
+            "resume moves the task back to active"
+        );
+        assert_eq!(
+            waiting
+                .rows
+                .iter()
+                .map(|row| row.task_id)
+                .collect::<Vec<_>>(),
+            [ids[0], ids[2], ids[3]]
+        );
+        assert_eq!(
+            waiting.selected,
+            Some(ids[2]),
+            "the row that moved into the removed place is selected"
+        );
+    }
+
+    #[test]
+    fn push_chase_updates_the_row_moves_the_group_and_keeps_the_selection() {
+        let day = date(2026, 11, 25);
+        let (mut controller, ids) = waiting_controller(day);
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+        waiting.selected = Some(ids[2]);
+        let default_chase = tally_core::default_chase_date(day);
+
+        let action = waiting.handle(WaitingKey::Push, &mut controller, day);
+        assert_eq!(action, WaitingAction::Changed);
+        let task = controller.get(ids[2]).unwrap();
+        assert_eq!(task.chase_on, Some(default_chase));
+        assert!(!task.is_chase_due(day), "two working days ahead is not due");
+        assert_eq!(
+            waiting
+                .rows
+                .iter()
+                .map(|row| row.task_id)
+                .collect::<Vec<_>>(),
+            [ids[0], ids[1], ids[3], ids[2]],
+            "Sam's day-2 group still sorts before Priya's pushed Friday group"
+        );
+        assert_eq!(
+            waiting.selected,
+            Some(ids[2]),
+            "the pushed task stays selected"
+        );
+        assert_eq!(
+            waiting.rows.last().map(|row| row.chase_on),
+            Some(Some(default_chase))
+        );
+        assert_eq!(waiting.rows.last().map(|row| row.due), Some(false));
+    }
+
+    #[test]
+    fn resume_of_the_last_waiting_task_clears_the_selection() {
+        let day = date(2026, 11, 25);
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        let mut task = fixture_task(FIRST, "only waiting");
+        task.state = State::Waiting;
+        task.assignee_id = Some(person.id);
+        task.delegated_at = Some(local_noon(day));
+        task.chase_on = Some(day);
+        let mut controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+        assert_eq!(waiting.selected, Some(FIRST.parse().unwrap()));
+
+        waiting.handle(WaitingKey::Resume, &mut controller, day);
+        assert_eq!(waiting.rows, [] as [WaitingRow; 0]);
+        assert_eq!(waiting.selected, None);
+        assert_eq!(waiting.selected_display_index(), None);
+    }
+
+    #[test]
+    fn waiting_filter_orders_by_chase_and_appends_person_and_chase_metadata() {
+        let day = date(2026, 11, 25);
+        let (controller, ids) = waiting_controller(day);
+        let mut vm = TaskListViewModel::new();
+        vm.view_filter = ViewFilter::Waiting;
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(
+            vm.rows,
+            [ids[0], ids[2], ids[1], ids[3]],
+            "due chases first, then oldest chase, then title"
+        );
+        assert_eq!(
+            vm.display_rows
+                .iter()
+                .map(|row| row.meta.clone())
+                .collect::<Vec<_>>(),
+            [
+                "P4 · → Sam · chase overdue",
+                "P4 · → Priya · chase overdue",
+                "P4 · → Sam · chase today",
+                "P4 · → Priya",
+            ],
+            "waiting rows append the person and a due chase, cached per refresh"
+        );
+    }
+
+    #[test]
+    fn waiting_sidebar_counts_every_row_and_the_due_badge() {
+        let day = date(2026, 11, 25);
+        let (controller, _) = waiting_controller(day);
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        let waiting = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Waiting)
+            .unwrap();
+        assert_eq!(waiting.label, "Waiting");
+        assert_eq!(waiting.count, 4);
+        assert_eq!(waiting.due, 3, "three chases are due today or earlier");
+        assert!(
+            vm.sidebar
+                .iter()
+                .filter(|item| item.kind != SidebarKind::Waiting)
+                .all(|item| item.due == 0)
+        );
+
+        let action = vm.handle_sidebar(SidebarKind::Waiting, &controller);
+        assert_eq!(action, Some(ViewAction::Filter(ViewFilter::Waiting)));
+        assert_eq!(vm.rows.len(), 4);
+    }
+
+    #[test]
+    fn list_delegation_moves_started_active_work_to_waiting_and_frees_wip() {
+        let day = date(2026, 11, 25);
+        let task = started_task();
+        let id = task.id;
+        let mut controller = controller_with(vec![task], FixedClock::at(day));
+        let Change::PersonCreated(person) = controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.selected, Some(id));
+        assert_eq!(vm.wip.0, 1, "the started task counts before delegation");
+
+        vm.open_delegate_picker(&controller);
+        assert!(vm.delegate_picker.is_some());
+        assert!(vm.handle_delegate_picker(DelegatePickerKey::Confirm, &mut controller));
+
+        let waiting = controller.get(id).unwrap();
+        assert_eq!(waiting.state, State::Waiting);
+        assert_eq!(waiting.assignee_id, Some(person));
+        assert_eq!(waiting.chase_on, Some(tally_core::default_chase_date(day)));
+        assert_eq!(vm.wip.0, 0, "waiting work leaves the WIP meter");
+        assert!(vm.delegate_picker.is_none());
+        assert!(vm.error().is_none());
+
+        vm.open_delegate_picker(&controller);
+        assert!(vm.delegate_picker.is_none());
+        assert_eq!(vm.error(), Some("that task is already waiting on someone"));
+    }
+
+    #[test]
+    fn waiting_keeps_a_chase_less_row_and_counts_it() {
+        let day = date(2026, 11, 25);
+        let person = Person::new("Priya", None, ts(1)).unwrap();
+        let mut task = fixture_task(FIRST, "legacy waiting");
+        task.state = State::Waiting;
+        task.assignee_id = Some(person.id);
+        task.delegated_at = Some(local_noon(day));
+        let controller = Controller::new(
+            ControllerSeed {
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+                tasks: vec![task],
+                projects: Vec::new(),
+                sections: Vec::new(),
+                persons: vec![person],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(day)),
+        );
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+
+        assert_eq!(waiting.rows.len(), 1, "no waiting row is silently dropped");
+        assert_eq!(waiting.rows[0].chase_on, None);
+        assert!(!waiting.rows[0].due);
+        assert_eq!(
+            waiting.person_count("Priya"),
+            WaitingPersonCount { total: 1, due: 0 }
+        );
+        assert_eq!(waiting.selected, Some(FIRST.parse().unwrap()));
+    }
+
+    #[test]
+    fn waiting_keys_map_and_ignore_chords() {
+        assert_eq!(waiting_key_for("j", false, false), Some(WaitingKey::Next));
+        assert_eq!(
+            waiting_key_for("down", false, false),
+            Some(WaitingKey::Next)
+        );
+        assert_eq!(waiting_key_for("k", false, false), Some(WaitingKey::Prev));
+        assert_eq!(waiting_key_for("r", false, false), Some(WaitingKey::Resume));
+        assert_eq!(waiting_key_for("p", false, false), Some(WaitingKey::Push));
+        assert_eq!(
+            waiting_key_for("escape", false, false),
+            Some(WaitingKey::Escape)
+        );
+        assert_eq!(waiting_key_for("enter", false, false), None);
+        assert_eq!(waiting_key_for("j", true, false), None);
+        assert_eq!(waiting_key_for("j", false, true), None);
+        assert!(WaitingKey::Next.accepts_repeat());
+        assert!(WaitingKey::Prev.accepts_repeat());
+        assert!(!WaitingKey::Resume.accepts_repeat());
+        assert!(!WaitingKey::Push.accepts_repeat());
+        assert!(!WaitingKey::Escape.accepts_repeat());
+    }
+}
+
+#[cfg(test)]
+mod folder_view_tests {
+    use super::*;
+    use tally_core::test_support::*;
+    use tally_core::{Controller, ControllerSeed, IconTarget, Project};
+
+    fn controller() -> (Controller<MemSink>, ProjectId, ProjectId) {
+        let website = Project::new("Website", ts(1)).unwrap();
+        let reading = Project::new("Reading", ts(2)).unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: Vec::new(),
+                projects: vec![website.clone(), reading.clone()],
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, website.id, reading.id)
+    }
+
+    fn kinds(vm: &TaskListViewModel) -> Vec<SidebarKind> {
+        vm.sidebar.iter().map(|item| item.kind).collect()
+    }
+
+    #[test]
+    fn folders_group_projects_and_unfiled_projects_come_last() {
+        let (mut controller, website, reading) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(
+            kinds(&vm),
+            [
+                SidebarKind::Inbox,
+                SidebarKind::Today,
+                SidebarKind::Waiting,
+                SidebarKind::All,
+                SidebarKind::Folder(work),
+                SidebarKind::Project(website),
+                SidebarKind::Heading,
+                SidebarKind::Project(reading),
+            ]
+        );
+        let depths: Vec<u8> = vm.sidebar.iter().map(|item| item.depth).collect();
+        assert_eq!(depths, [0, 0, 0, 0, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn collapsing_a_folder_hides_its_projects_but_keeps_its_count() {
+        let (mut controller, website, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        vm.toggle_folder(work);
+        vm.refresh(&controller, ts(100));
+        assert!(vm.folder_collapsed(work));
+        assert!(!kinds(&vm).contains(&SidebarKind::Project(website)));
+        let folder = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Folder(work))
+            .unwrap();
+        assert_eq!(folder.count, 0);
+
+        vm.handle_sidebar(SidebarKind::Folder(work), &controller);
+        assert!(!vm.folder_collapsed(work));
+        assert!(kinds(&vm).contains(&SidebarKind::Project(website)));
+    }
+
+    #[test]
+    fn folder_and_project_icons_reach_the_sidebar() {
+        let (mut controller, website, _) = controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap();
+        let work = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetIcon {
+                target: IconTarget::Folder(work),
+                icon: Some("tabler:briefcase".into()),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetIcon {
+                target: IconTarget::Project(website),
+                icon: Some("tabler:world".into()),
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: website,
+                folder: Some(work),
+            })
+            .unwrap();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+
+        let folder = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Folder(work))
+            .unwrap();
+        assert_eq!(folder.icon.as_deref(), Some("tabler:briefcase"));
+        let project = vm
+            .sidebar
+            .iter()
+            .find(|item| item.kind == SidebarKind::Project(website))
+            .unwrap();
+        assert_eq!(project.icon.as_deref(), Some("tabler:world"));
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+    use tally_core::test_support::*;
+    use tally_core::{Controller, ControllerSeed, Project, Section, Task};
+
+    fn controller() -> (Controller<MemSink>, ProjectId) {
+        let project = Project::new("Website", ts(1)).unwrap();
+        let project_id = project.id;
+        let later = Section::new(project_id, "Later", 1).unwrap();
+        let now = Section::new(project_id, "Now", 0).unwrap();
+        let mut first = Task::new("first", ts(10)).unwrap();
+        first
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut second = Task::new("second", ts(10)).unwrap();
+        second
+            .assign_section(Some(now.id), Some(project_id), ts(11))
+            .unwrap();
+        let mut third = Task::new("third", ts(10)).unwrap();
+        third
+            .assign_section(Some(later.id), Some(project_id), ts(11))
+            .unwrap();
+        let controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![first, second, third],
+                projects: vec![project],
+                sections: vec![later, now],
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        (controller, project_id)
+    }
+
+    #[test]
+    fn project_view_interleaves_one_heading_per_populated_section() {
+        let (controller, project) = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.view_filter = ViewFilter::Project(project);
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(
+            vm.headings
+                .iter()
+                .map(|heading| (heading.at, heading.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "Now"), (1, "Later")]
+        );
+        assert_eq!(vm.visual_index(0), 1);
+        assert_eq!(vm.visual_index(2), 4);
+    }
+
+    #[test]
+    fn flat_views_have_no_headings() {
+        let (controller, _) = controller();
+        let mut vm = TaskListViewModel::new();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(vm.headings, []);
+    }
+}
