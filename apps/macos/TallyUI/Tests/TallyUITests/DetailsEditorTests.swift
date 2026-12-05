@@ -74,13 +74,21 @@ final class DetailsEditorTests: XCTestCase {
     }
 
     func testRowsSwallowTextKeysButNotTabEscOrSave() {
+        // The drop-down rows open on typing (see
+        // testTypingOnAClosedDropDownOpensItFiltered); Priority swallows.
         let (_, editor) = make(draftTask())
-        editor.focusField(.project)
-        for key: DetailsKey in [.character("x"), .backspace, .left, .other] {
+        editor.focusField(.priority)
+        for key: DetailsKey in [.character("x"), .space, .backspace, .other] {
             XCTAssertTrue(editor.handle(key))
         }
         XCTAssertNil(editor.picker)
         XCTAssertEqual(editor.title, "draft")
+        XCTAssertEqual(editor.priority, 4, "unchanged")
+        editor.focusField(.project)
+        for key: DetailsKey in [.backspace, .left, .right, .other] {
+            XCTAssertTrue(editor.handle(key))
+        }
+        XCTAssertNil(editor.picker, "keys that do not open the list are swallowed")
     }
 
     // `the_details_modal_is_fully_keyboard_driven`
@@ -256,12 +264,71 @@ final class DetailsEditorTests: XCTestCase {
         editor.handle(.down)
         XCTAssertEqual(editor.picker?.selected, 2)
         editor.setPickerQuery("o")
-        XCTAssertEqual(editor.picker?.selected, 0, "a new filter resets the highlight")
+        XCTAssertEqual(editor.picker?.selected, 1, "a new filter highlights its first match")
         XCTAssertEqual(editor.pickerRows.map(\.label), ["No project", "Home", "Work"])
         for _ in 0..<10 { editor.handle(.down) }
         XCTAssertEqual(editor.picker?.selected, 2, "the highlight is clamped")
         editor.handle(.up)
         XCTAssertEqual(editor.picker?.selected, 1)
+    }
+
+    func testArrowsSpaceAndEnterOpenAFocusedDropDown() {
+        for key in [DetailsKey.down, .up, .space, .enter] {
+            let (_, editor) = make(draftTask())
+            editor.focusField(.project)
+            XCTAssertTrue(editor.handle(key))
+            XCTAssertEqual(editor.picker?.kind, .project, "\(key) opens the project list")
+            XCTAssertEqual(editor.focusTarget, .filter)
+        }
+        let (_, editor) = make(draftTask())
+        editor.focusField(.project)
+        editor.handle(.down, isRepeat: true)
+        XCTAssertNil(editor.picker, "a held arrow does not open it")
+    }
+
+    func testAKeyboardOnlyProjectAndSectionChoice() {
+        var task = draftTask()
+        task.projectID = "work"
+        let (_, editor) = make(task)
+        editor.focusField(.project)
+        editor.handle(.down)
+        XCTAssertEqual(editor.picker?.selected, 5, "the current project is highlighted")
+        editor.handle(.up)
+        editor.handle(.enter)
+        XCTAssertEqual(editor.projectID, "travel")
+        editor.handle(.tab)
+        XCTAssertEqual(editor.focus, .section)
+        editor.handle(.space)
+        XCTAssertEqual(editor.picker?.kind, .section)
+        XCTAssertEqual(editor.picker?.selected, 0, "no section yet: No section is highlighted")
+    }
+
+    func testTypingOnAClosedDropDownOpensItFiltered() {
+        let (_, editor) = make(draftTask())
+        editor.hasTextResponder = { false }
+        editor.focusField(.project)
+        XCTAssertTrue(editor.handle(.character("h")))
+        XCTAssertEqual(editor.picker?.query, "h")
+        // The filter field has not taken the keyboard yet: the editor keeps typing.
+        XCTAssertTrue(editor.handle(.character("o")))
+        XCTAssertTrue(editor.handle(.character("x")))
+        XCTAssertTrue(editor.handle(.backspace))
+        XCTAssertEqual(editor.picker?.query, "ho")
+        XCTAssertEqual(editor.pickerRows.map(\.label), ["No project", "Home"])
+        // Once it has, characters go to it natively.
+        editor.hasTextResponder = { true }
+        XCTAssertFalse(editor.handle(.character("m")))
+        XCTAssertEqual(editor.picker?.selected, 1, "the first match, not No project")
+        editor.handle(.enter)
+        XCTAssertEqual(editor.projectID, "home")
+    }
+
+    func testTypingOnTheSectionRowWithoutAProjectRefuses() {
+        let (_, editor) = make(draftTask())
+        editor.focusField(.section)
+        editor.handle(.character("p"))
+        XCTAssertNil(editor.picker)
+        XCTAssertNotNil(editor.error)
     }
 
     func testCommandEnterWithAPickerOpenOnlyConfirmsIt() {

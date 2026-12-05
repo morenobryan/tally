@@ -61,6 +61,7 @@ public struct DetailsOverlay: View {
         .background(DetailsKeyMonitor(editor: editor, windowRef: windowRef, reassertFocus: reassertFocus))
         .onAppear {
             editor.isComposing = { [windowRef] in detailsIsComposing(windowRef.window) }
+            editor.hasTextResponder = { [windowRef] in detailsHasTextResponder(windowRef.window) }
             // A click on the focused date's text opens its grid; a
             // click from another field arrives as a focus change instead.
             windowRef.onClickInFocusedText = { [editor] in
@@ -514,9 +515,17 @@ private struct DetailsCard: View {
 
     // MARK: Footer
 
+    /// The footer's key hint: how to work a focused drop-down, else how to
+    /// save and close.
+    private var footerHint: String {
+        if editor.picker != nil { return "\(L("↑↓ move")) · \(L("↵ select"))" }
+        if editor.focus.pickerKind != nil { return L("space or ↓ to choose · type to filter") }
+        return L("⌘↵ to save · esc to close")
+    }
+
     private var footer: some View {
         HStack(spacing: 8) {
-            Text(L("⌘↵ to save · esc to close"))
+            Text(footerHint)
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)

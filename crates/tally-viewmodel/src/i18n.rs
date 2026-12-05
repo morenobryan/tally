@@ -1073,6 +1073,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("snoozed less than a day ago", "adiada há menos de um dia"),
     ("snoozed over a day ago", "adiada há mais de um dia"),
+    (
+        "space or ↓ to choose · type to filter",
+        "espaço ou ↓ para escolher · digite para filtrar",
+    ),
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
     ("start task", "iniciar tarefa"),

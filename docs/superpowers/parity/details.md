@@ -121,6 +121,17 @@ dark; or by the Rust tests in `crates/tally-shell/src/screens/details_tests.rs`
   month `[t]`; ↵ picks the day and closes; esc closes only the grid.
 - [x] Typing in a date field re-centres the grid on the parsed text `[t]`.
 - [x] ↵ or Space on Project, Section or Person opens its picker.
+- [x] ↓ or ↑ also opens it (like a native pop-up button, and like ↓ on the
+  date fields), not on auto-repeat. Typing a character on the closed row opens
+  it filtered by that character; until the filter field takes the keyboard the
+  editor appends further characters itself (`hasTextResponder`), so fast typing
+  is not lost. The open picker highlights the current value. A non-empty filter
+  highlights its first match, past `No project`/`No section`, so `ho` ↵ picks
+  Home. While a drop-down row is focused the footer reads "space or ↓ to choose
+  · type to filter", and "↑↓ move · ↵ select" while its picker is open.
+  (Additions on request, 2026-12-05; GPUI opened only on ↵/Space and swallowed
+  typing.) `[t]` *verified in the app: Tab×4, `ho`, ↵ → Home; Tab, ↓↓ ↵ →
+  Errands*
 - [x] Priority: 1–4 choose; ←/↑ towards P1, →/↓ towards P4, stopping at the ends.
 - [x] Rows swallow text keys (typing `e` on Priority leaves the title alone).
 - [x] ⌘↵ saves from any field.

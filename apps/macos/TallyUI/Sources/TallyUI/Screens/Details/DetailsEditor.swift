@@ -21,6 +21,16 @@ public enum DetailsField: Int, CaseIterable, Hashable, Sendable {
     /// Whether the field edits text, so typing and caret keys apply to it.
     public var isText: Bool { rawValue <= DetailsField.deadline.rawValue }
     var isDate: Bool { self == .due || self == .deadline }
+
+    /// The picker a row opens: Project, Section and Person are drop-downs.
+    var pickerKind: DetailsPickerKind? {
+        switch self {
+        case .project: .project
+        case .section: .section
+        case .person: .person
+        default: nil
+        }
+    }
 }
 
 /// Which text control should be first responder.
@@ -126,6 +136,11 @@ public final class DetailsEditor {
     /// Whether the focused text control holds IME marked text. The view
     /// installs the real check; saving is refused while it is true.
     var isComposing: () -> Bool = { false }
+
+    /// Whether a text control holds the first responder. While a picker has
+    /// just opened its filter may not have it yet: the editor takes typed
+    /// characters itself until it does, so fast typing is not lost.
+    var hasTextResponder: () -> Bool = { true }
 
     /// Opens `taskID`, or returns nil when the task no longer exists.
     public convenience init?(backend: DetailsBackend, taskID: String) {
@@ -261,10 +276,30 @@ public final class DetailsEditor {
         }
     }
 
-    /// Toggles a picker, replacing any different picker already open.
+    /// Toggles a picker, replacing any different picker already open. A new
+    /// picker highlights the current value, so ↑/↓ move from there.
     private func togglePicker(_ kind: DetailsPickerKind) {
         calendar = nil
-        picker = picker?.kind == kind ? nil : DetailsPicker(kind: kind)
+        guard picker?.kind != kind else {
+            picker = nil
+            return
+        }
+        picker = DetailsPicker(kind: kind)
+        let current: String? = switch kind {
+        case .project: projectID
+        case .section: sectionID
+        case .person: task.assigneeID
+        }
+        if let index = pickerRows.firstIndex(where: { $0.id == current }) {
+            picker?.selected = index
+        }
+    }
+
+    /// Opens the focused row's picker already filtered by `text`: typing on
+    /// a closed Project, Section or Person row starts a search.
+    private func openPicker(_ kind: DetailsPickerKind, filter text: String) {
+        openPicker(kind)
+        if picker?.kind == kind { setPickerQuery(text) }
     }
 
     func closePicker() {
@@ -287,12 +322,16 @@ public final class DetailsEditor {
         }
     }
 
-    /// The filter field's edit: a new query resets the highlight.
+    /// The filter field's edit: a new query moves the highlight to the first
+    /// match, past `No project`/`No section`, so typing and ↵ picks it.
     func setPickerQuery(_ query: String) {
         guard var current = picker, current.query != query else { return }
         current.query = query
         current.selected = 0
         picker = current
+        if !query.isEmpty, pickerRows.first?.id == nil, pickerRows.count > 1 {
+            picker?.selected = 1
+        }
     }
 
     /// Moves the highlight by `delta`, clamped to the rows.
@@ -486,6 +525,13 @@ public final class DetailsEditor {
             // ⌘↵ only confirms the picker, as in Rust; it does not save.
             case .enter, .commandEnter: if !isRepeat { confirmPicker() }
             case .tab, .backtab, .pageUp, .pageDown: break
+            // Until the filter field has the keyboard, typing edits the query here.
+            case .character(let text) where !hasTextResponder():
+                setPickerQuery((picker?.query ?? "") + text)
+            case .space where !hasTextResponder():
+                setPickerQuery((picker?.query ?? "") + " ")
+            case .backspace where !hasTextResponder():
+                setPickerQuery(String((picker?.query ?? "").dropLast()))
             case .space, .left, .right, .backspace, .character, .other: return false
             }
             return true
@@ -553,18 +599,22 @@ public final class DetailsEditor {
             return true
         }
 
-        switch (focus, key) {
-        case (.project, .enter), (.project, .space),
-             (.section, .enter), (.section, .space),
-             (.person, .enter), (.person, .space):
-            if !isRepeat {
-                switch focus {
-                case .project: openProjectPicker()
-                case .section: openSectionPicker()
-                default: openPersonPicker()
-                }
+        if let kind = focus.pickerKind {
+            switch key {
+            // Like a native pop-up button: ↵, space, ↓ or ↑ open the list.
+            case .enter, .space, .down, .up:
+                if !isRepeat { openPicker(kind) }
+                return true
+            // Typing opens it filtered by what was typed.
+            case .character(let text):
+                openPicker(kind, filter: text)
+                return true
+            default:
+                break
             }
-            return true
+        }
+
+        switch (focus, key) {
         case (.priority, .left), (.priority, .up):
             stepPriority(-1)
             return true
