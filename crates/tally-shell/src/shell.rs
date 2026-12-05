@@ -312,8 +312,9 @@ impl Shell {
     /// inside one and the text names no other.
     ///
     /// Clears the app notice first: filing is a new mutation, so earlier undo
-    /// feedback is stale. On success the list, Waiting, calendar, focus and
-    /// overview caches are rebuilt, plus Day or triage when showing.
+    /// feedback is stale. On success the list, the sidebar and the visible
+    /// screen are rebuilt ([`refresh_after_write`](Self::refresh_after_write));
+    /// hidden screens catch up when shown.
     ///
     /// # Errors
     ///
@@ -325,18 +326,15 @@ impl Shell {
             .controller
             .as_mut()
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
-        capture_into(
-            controller,
-            &mut self.view_model,
-            &mut self.day,
-            &mut self.triage,
-            &mut self.waiting,
-            self.mode,
-            capture_command(text, project),
-        )?;
-        self.refresh_calendar();
-        self.refresh_focus();
-        self.refresh_overview();
+        controller
+            .dispatch(capture_command(text, project))
+            .map_err(|error| {
+                tf(
+                    "could not capture the task: {}",
+                    &[&localized_error(&error)],
+                )
+            })?;
+        self.refresh_after_write();
         Ok(())
     }
 
@@ -899,9 +897,10 @@ impl Shell {
             if self.mode == AppMode::Overview {
                 self.overview.refresh(controller, today);
             }
-            // The Waiting cache is rebuilt on every wake that changes data, so
-            // entering the screen later never shows a stale chase.
-            self.waiting.refresh(controller, today);
+            // Hidden, Waiting catches up in `show_waiting`, as after a write.
+            if self.mode == AppMode::Waiting {
+                self.waiting.refresh(controller, today);
+            }
         }
         WakeOutcome { delay, changed }
     }
@@ -979,39 +978,6 @@ pub(crate) fn capture_command(text: &str, project: Option<ProjectId>) -> Command
             project,
         },
     )
-}
-
-/// Captures through any controller and refreshes every visible screen.
-///
-/// Extracted from [`Shell::capture`] so the triage-visible refresh can be
-/// tested with an in-memory sink.
-pub(crate) fn capture_into<S: TaskSink>(
-    controller: &mut Controller<S>,
-    view_model: &mut TaskListViewModel,
-    day: &mut DayViewModel,
-    triage: &mut TriageViewModel,
-    waiting: &mut WaitingViewModel,
-    mode: AppMode,
-    command: Command,
-) -> Result<(), String> {
-    controller.dispatch(command).map_err(|error| {
-        tf(
-            "could not capture the task: {}",
-            &[&localized_error(&error)],
-        )
-    })?;
-    view_model.refresh(controller, controller.now());
-    waiting.refresh(controller, controller.today());
-    match mode {
-        AppMode::Day => day.refresh(controller),
-        AppMode::Triage => triage.refresh(controller),
-        AppMode::List
-        | AppMode::Calendar
-        | AppMode::Focus
-        | AppMode::Overview
-        | AppMode::Waiting => {}
-    }
-    Ok(())
 }
 
 /// Resolves held items whose expiry has passed, returning whether any moved.
