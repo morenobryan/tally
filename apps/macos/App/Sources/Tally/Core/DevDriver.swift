@@ -301,7 +301,7 @@ enum DevDriver {
             + "firstResponder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "none") "
             + "listFocus=\(String(describing: app.core.listModel?.focus)) "
             + "selected=\(app.core.listModel?.selected.map { String($0.suffix(6)) } ?? "-") "
-            + "counts=\(s.sidebar.filter { $0.count != nil }.prefix(4).map { "\($0.label)=\($0.count ?? 0)" }) "
+            + "counts=\(s.sidebar.prefix(4).map { "\($0.label)=\($0.count)" }) "
             + "undoBlocked=\(app.core.undoBlocked)")
     }
 

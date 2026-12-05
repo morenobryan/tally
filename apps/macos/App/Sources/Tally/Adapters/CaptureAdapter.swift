@@ -47,11 +47,7 @@ enum CaptureHotkeyChoice {
     static func spelling(devVault: Bool, environment: [String: String] = ProcessInfo.processInfo.environment)
         -> String?
     {
-        var dev = devVault
-        #if DEBUG
-        dev = true
-        #endif
-        guard dev else { return HotkeySpec.defaultCaptureSpelling }
+        guard devVault || isDebugBuild else { return HotkeySpec.defaultCaptureSpelling }
         let wanted = environment[devVariable]?.trimmingCharacters(in: .whitespaces) ?? devDefault
         if wanted.isEmpty || wanted == "none" { return nil }
         if let spec = try? HotkeySpec.parse(wanted), spec == HotkeySpec.defaultCapture {
@@ -59,5 +55,16 @@ enum CaptureHotkeyChoice {
             return devDefault
         }
         return wanted
+    }
+
+    /// Whether this is a DEBUG build. A computed property rather than an
+    /// inline `#if`, so the release branch above is not flagged as dead code
+    /// in debug builds.
+    private static var isDebugBuild: Bool {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
     }
 }
