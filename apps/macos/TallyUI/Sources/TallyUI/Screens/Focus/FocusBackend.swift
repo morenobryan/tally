@@ -13,12 +13,24 @@ public struct FocusItem: Hashable, Sendable {
     public var titleSpans: [InlineSpanModel]
     /// Planner explanation, localized by the backend; empty for planned work.
     public var explanation: String
+    /// The task has a hard deadline inside the planner's window (drawn with a flag).
+    public var hardDeadline: Bool
+    /// Priority 1 (P1) through 4 (P4): the ring's colour.
+    public var priority: Int
+    /// Active and started: the ring's half-fill.
+    public var started: Bool
+    /// Relative due wording ("due Fri"); empty without a due date.
+    public var dueLabel: String
 
-    public init(taskId: String, title: String, titleSpans: [InlineSpanModel] = [], explanation: String = "") {
+    public init(taskId: String, title: String, titleSpans: [InlineSpanModel] = [], explanation: String = "", hardDeadline: Bool = false, priority: Int = 4, started: Bool = false, dueLabel: String = "") {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans.isEmpty ? [InlineSpanModel(text: title)] : titleSpans
         self.explanation = explanation
+        self.hardDeadline = hardDeadline
+        self.priority = priority
+        self.started = started
+        self.dueLabel = dueLabel
     }
 }
 

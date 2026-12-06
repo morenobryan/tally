@@ -14,10 +14,10 @@ public struct FocusScreen: View {
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            CalendarChrome.Header(
-                kicker: snapshot.projectName == nil ? L("No project selected") : L("Focus"),
+            ScreenHeader(
                 title: snapshot.projectName ?? L("Focus"),
-                meta: LF("WIP {} / {}", String(snapshot.wipStarted), String(snapshot.wipCap))
+                side: snapshot.projectName == nil ? nil : L("Focus"),
+                wip: TaskList.Wip(started: UInt32(max(snapshot.wipStarted, 0)), cap: UInt8(clamping: snapshot.wipCap))
             )
             if let picker = snapshot.picker {
                 FocusPickerPanel(picker: picker, rows: snapshot.pickerRows)
@@ -200,6 +200,8 @@ private struct FocusNextPanel: View {
                                     Text(String(index + 1))
                                         .font(TallyType.serif(14))
                                         .foregroundStyle(PaperInk.accent)
+                                    TaskRing(priority: item.priority, started: item.started)
+                                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                                     InlineMarkdownText(item.titleSpans, look: .title(size: 13))
                                     Spacer(minLength: 0)
                                 }
@@ -207,10 +209,13 @@ private struct FocusNextPanel: View {
                                 .contentShape(Rectangle())
                                 .focusTaskDraggable(item)
                                 if !item.explanation.isEmpty {
-                                    Text(item.explanation)
-                                        .font(TallyType.sans(11))
-                                        .foregroundStyle(PaperInk.muted)
-                                        .padding(.leading, 22)
+                                    HStack(spacing: 5) {
+                                        if item.hardDeadline { HardDeadlineGlyph() }
+                                        Text(item.explanation)
+                                            .font(TallyType.sans(11))
+                                            .foregroundStyle(PaperInk.muted)
+                                    }
+                                    .padding(.leading, 22 + 10 + TaskRingLook.size)
                                 }
                             }
                         }
@@ -238,9 +243,10 @@ private struct FocusSectionColumn: View {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         FocusCard(padding: 14) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                // Work with no section is not a section: a quiet label, not a card title.
                                 Text(section.name)
-                                    .font(TallyType.cardTitle)
-                                    .foregroundStyle(PaperInk.text)
+                                    .font(section.section == nil ? TallyType.sans(12) : TallyType.cardTitle)
+                                    .foregroundStyle(section.section == nil ? PaperInk.muted : PaperInk.text)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
                                 Text(String(section.tasks.count))
@@ -248,10 +254,23 @@ private struct FocusSectionColumn: View {
                                     .foregroundStyle(PaperInk.muted)
                             }
                             ForEach(Array(section.tasks.enumerated()), id: \.offset) { _, task in
-                                InlineMarkdownText(task.titleSpans, look: .title(size: 12.5))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                    .focusTaskDraggable(task)
+                                HStack(spacing: 8) {
+                                    TaskRing(priority: task.priority, started: task.started)
+                                    InlineMarkdownText(task.titleSpans, look: .title(size: 12.5))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !task.dueLabel.isEmpty {
+                                        HStack(spacing: 4) {
+                                            if task.hardDeadline { HardDeadlineGlyph() }
+                                            Text(task.dueLabel)
+                                                .font(TallyType.sans(11))
+                                                .foregroundStyle(PaperInk.muted)
+                                                .lineLimit(1)
+                                        }
+                                        .fixedSize()
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .focusTaskDraggable(task)
                             }
                         }
                     }

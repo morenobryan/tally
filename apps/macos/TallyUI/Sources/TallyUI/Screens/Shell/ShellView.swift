@@ -133,12 +133,12 @@ public struct ShellView: View {
         }
     }
 
-    /// Calendar, Focus, Overview and Waiting show the app notice as a banner
-    /// (`render_named_screen`); List, Day and Triage render their own.
+    /// Calendar, Focus and Overview show the app notice as a banner
+    /// (`render_named_screen`); List, Day, Triage and Waiting render their own.
     static func showsBanner(_ mode: AppMode) -> Bool {
         switch mode {
-        case .calendar, .focus, .overview, .waiting: true
-        case .list, .day, .triage: false
+        case .calendar, .focus, .overview: true
+        case .list, .day, .triage, .waiting: false
         }
     }
 

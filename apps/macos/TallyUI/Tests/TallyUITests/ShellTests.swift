@@ -75,7 +75,7 @@ final class ShellTests: XCTestCase {
     }
 
     func testOnlyNamedScreensShowTheBanner() {
-        XCTAssertEqual(AppMode.allCases.filter(ShellView.showsBanner), [.calendar, .focus, .overview, .waiting])
+        XCTAssertEqual(AppMode.allCases.filter(ShellView.showsBanner), [.calendar, .focus, .overview])
     }
 
     // MARK: Drops (drag.rs)

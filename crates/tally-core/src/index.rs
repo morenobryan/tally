@@ -196,6 +196,11 @@ impl TaskIndex {
         wip::started_count(&self.tasks)
     }
 
+    /// Iterates every task in storage order, without filtering or sorting.
+    pub fn iter(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.iter()
+    }
+
     /// Returns the non-terminal task count for every project that has one.
     ///
     /// Results are sorted by project id; unassigned tasks are excluded.

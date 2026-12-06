@@ -54,9 +54,9 @@ final class WaitingAdapter: WaitingBackend {
     static func chase(_ chase: WaitingBridgeChase) -> WaitingChase {
         switch chase {
         case .none: .none
-        case .overdue(let date): .overdue(date)
+        case .overdue: .overdue
         case .today: .today
-        case .upcoming(let date): .upcoming(date)
+        case .upcoming: .upcoming
         }
     }
 
@@ -69,16 +69,18 @@ final class WaitingAdapter: WaitingBackend {
                     titleSpans: triageWaitingSpans(row.titleSpans),
                     person: row.person,
                     daysWaiting: row.daysWaiting,
+                    waitedLabel: row.waitedLabel,
                     chase: chase(row.chase),
-                    due: row.due
+                    chaseLabel: row.chaseLabel,
+                    due: row.due,
+                    priority: Int(row.priority),
+                    started: row.started,
+                    projectName: row.projectName
                 )
             },
             selected: snapshot.selected,
-            counts: Dictionary(
-                snapshot.counts.map { ($0.person, WaitingPersonCount(total: $0.total, due: $0.due)) },
-                uniquingKeysWith: { first, _ in first }
-            ),
-            error: snapshot.error
+            error: snapshot.error,
+            wip: TaskList.Wip(started: snapshot.wipStarted, cap: snapshot.wipCap)
         )
     }
 }

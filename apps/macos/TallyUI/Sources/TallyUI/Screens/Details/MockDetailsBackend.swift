@@ -259,7 +259,7 @@ public final class MockDetailsBackend: DetailsBackend {
         case .success(let value): deadlineOn = value
         }
         if let dueOn, let deadlineOn, dueOn > deadlineOn {
-            return .failure(BackendError(message: L("the due date is after the deadline")))
+            return .failure(BackendError(message: L("the due date is after the hard due date")))
         }
         task.title = text.title
         task.notes = text.notes

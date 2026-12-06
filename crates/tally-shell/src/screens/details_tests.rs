@@ -163,7 +163,7 @@ fn refusals_come_back_localized_and_change_nothing() {
     draft.deadline = numeric_date(date(2026, 12, 1));
     assert_eq!(
         shell.save_details(&draft),
-        DetailsSave::Refused("the due date is after the deadline".into())
+        DetailsSave::Refused("the due date is after the hard due date".into())
     );
     let task = shell.details_task(id).unwrap();
     assert_eq!(task.title, "draft");

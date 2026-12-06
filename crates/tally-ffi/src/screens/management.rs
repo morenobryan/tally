@@ -19,7 +19,7 @@
 //! `management_set_project_color`) the list and sidebar are already rebuilt
 //! in Rust; the app re-reads its other snapshots.
 
-use tally_core::{FolderId, IconTarget, ProjectId, SectionId};
+use tally_core::{FolderId, IconTarget, PersonId, ProjectId, SectionId};
 use tally_shell::Shell;
 use tally_shell::screens::management::{ManagementEdit, ManagementLists};
 use tally_viewmodel::view_model::{
@@ -124,6 +124,9 @@ pub struct ManagementSectionRow {
     pub name: String,
     /// Stored icon, if any.
     pub icon: Option<String>,
+    /// Tasks in the section, finished ones included: what a delete moves to no
+    /// section.
+    pub tasks: u32,
 }
 
 /// One active project's sections.
@@ -146,6 +149,8 @@ pub struct ManagementPersonRow {
     pub name: String,
     /// Optional handle.
     pub handle: Option<String>,
+    /// Tasks waiting on them; a person with any cannot be deleted.
+    pub waiting: u32,
 }
 
 /// Everything the panel draws.
@@ -165,6 +170,14 @@ pub struct ManagementPanelSnapshot {
     pub renaming_folder: Option<String>,
     /// Project whose name is loaded into the input.
     pub renaming_project: Option<String>,
+    /// Person whose name is loaded into the input.
+    pub renaming_person: Option<String>,
+    /// Section whose name is loaded into the input.
+    pub renaming_section: Option<String>,
+    /// Person awaiting a delete confirmation (ULID).
+    pub person_confirm: Option<String>,
+    /// Section awaiting a delete confirmation (ULID).
+    pub section_confirm: Option<String>,
     /// Project whose folder chooser is open.
     pub folder_picker: Option<String>,
     /// Project a section is being added to.
@@ -188,7 +201,8 @@ pub struct ManagementPanelSnapshot {
 pub enum ManagementPanelKey {
     /// Submit; cancels while a confirmation is open.
     Enter,
-    /// The confirm button: carry out the pending archive.
+    /// The confirm button: carry out the pending archive, person delete or
+    /// section delete. The only way to confirm one.
     Confirm,
     /// Step back: rename, choosers, confirmation, then close.
     Escape,
@@ -271,6 +285,14 @@ fn folder_id(id: &str) -> Option<FolderId> {
     id.parse().ok()
 }
 
+fn person_id(id: &str) -> Option<PersonId> {
+    id.parse().ok()
+}
+
+fn section_id(id: &str) -> Option<SectionId> {
+    id.parse().ok()
+}
+
 const fn mode(mode: ManagementMode) -> ManagementPanelMode {
     match mode {
         ManagementMode::Closed => ManagementPanelMode::Closed,
@@ -323,6 +345,10 @@ pub fn build(shell: &Shell) -> ManagementPanelSnapshot {
         folder_confirm: panel.folder_confirm.map(|id| id.to_string()),
         renaming_folder: panel.renaming.map(|id| id.to_string()),
         renaming_project: panel.renaming_project.map(|id| id.to_string()),
+        renaming_person: panel.renaming_person.map(|id| id.to_string()),
+        renaming_section: panel.renaming_section.map(|id| id.to_string()),
+        person_confirm: panel.person_confirm.map(|id| id.to_string()),
+        section_confirm: panel.section_confirm.map(|id| id.to_string()),
         folder_picker: panel.folder_picker.map(|id| id.to_string()),
         section_target: panel.target().map(|id| id.to_string()),
         icon_picker: panel
@@ -366,6 +392,7 @@ pub fn build(shell: &Shell) -> ManagementPanelSnapshot {
                         id: section.id.to_string(),
                         name: section.name,
                         icon: section.icon,
+                        tasks: section.tasks,
                     })
                     .collect(),
             })
@@ -376,6 +403,7 @@ pub fn build(shell: &Shell) -> ManagementPanelSnapshot {
                 id: person.id.to_string(),
                 name: person.name,
                 handle: person.handle,
+                waiting: person.waiting,
             })
             .collect(),
     }
@@ -391,6 +419,10 @@ fn stopped_snapshot() -> ManagementPanelSnapshot {
         folder_confirm: None,
         renaming_folder: None,
         renaming_project: None,
+        renaming_person: None,
+        renaming_section: None,
+        person_confirm: None,
+        section_confirm: None,
         folder_picker: None,
         section_target: None,
         icon_picker: None,
@@ -678,6 +710,57 @@ impl TallySession {
         self.management(move |state| {
             if let Some(id) = folder_id(&folder) {
                 let _ = state.shell.delete_folder(id);
+            }
+        })
+    }
+
+    /// A person name click: their name loaded for renaming.
+    pub fn management_start_person_rename(&self, person: String) -> ManagementPanelSnapshot {
+        self.management(move |state| {
+            if let Some(id) = person_id(&person) {
+                state.shell.start_person_rename(id);
+            }
+        })
+    }
+
+    /// A section name click: its name loaded for renaming.
+    pub fn management_start_section_rename(&self, section: String) -> ManagementPanelSnapshot {
+        self.management(move |state| {
+            if let Some(id) = section_id(&section) {
+                state.shell.start_section_rename(id);
+            }
+        })
+    }
+
+    /// ✕ on a person row: asks for the delete confirmation, or shows the
+    /// refusal at once when tasks are waiting on them. `Confirm` (the key)
+    /// carries it out.
+    pub fn management_request_person_delete(&self, person: String) -> ManagementPanelSnapshot {
+        self.management(move |state| {
+            if let Some(id) = person_id(&person) {
+                state.shell.request_person_delete(id);
+            }
+        })
+    }
+
+    /// ✕ on a section row: asks for the delete confirmation. `Confirm` (the
+    /// key) carries it out; its tasks move to no section.
+    pub fn management_request_section_delete(&self, section: String) -> ManagementPanelSnapshot {
+        self.management(move |state| {
+            if let Some(id) = section_id(&section) {
+                state.shell.request_section_delete(id);
+            }
+        })
+    }
+
+    /// ↑ / ↓ on a section row: moves it one place within its project. At
+    /// either end nothing changes.
+    pub fn management_move_section(&self, section: String, up: bool) -> ManagementPanelSnapshot {
+        self.management(move |state| {
+            if let Some(id) = section_id(&section) {
+                let _ = state
+                    .shell
+                    .manage_edit(ManagementEdit::MoveSection { id, up });
             }
         })
     }

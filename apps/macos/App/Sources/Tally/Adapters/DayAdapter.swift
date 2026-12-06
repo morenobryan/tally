@@ -101,12 +101,13 @@ final class DayAdapter: DayBackend {
 
     private static func item(_ row: DayItem) -> DayItemRow {
         DayItemRow(taskId: row.taskId, title: row.title, titleSpans: spans(row.titleSpans),
-                   minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed)
+                   minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed,
+                   hardDeadline: row.hardDeadline, priority: Int(row.priority), started: row.started)
     }
 
     private static func block(_ row: DayBlock) -> DayBlockRow {
         DayBlockRow(id: row.id, startMin: Int(row.startMin), endMin: Int(row.endMin), label: row.label,
-                    usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
+                    kind: CalendarBlockKind(row.kind), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
     }
 
     private static func held(_ row: DayHeld) -> DayHeldRow {

@@ -433,14 +433,14 @@ private struct DetailsCard: View {
         let active = editor.focus == field
         let target: DetailsFocusTarget = field == .due ? .due : .deadline
         return DetailsPropertyLine(
-            icon: field == .due ? "tabler:calendar" : "tabler:hourglass-high",
-            label: field == .due ? L("Due") : L("Deadline"),
+            icon: field == .due ? "tabler:calendar" : "tabler:flag",
+            label: field == .due ? L("Due") : L("Hard due"),
             ring: false,
             wash: active || open ? PaperInk.selected : nil
         ) {
             HStack(spacing: 8) {
                 TextField("", text: binding(field),
-                          prompt: Text(field == .due ? L("due…") : L("by…")).foregroundStyle(PaperInk.muted))
+                          prompt: Text(field == .due ? L("due…") : L("hard due…")).foregroundStyle(PaperInk.muted))
                     .textFieldStyle(.plain)
                     .font(TallyType.sans(12.5))
                     .focused(focused, equals: target)
@@ -450,6 +450,7 @@ private struct DetailsCard: View {
                     .onTapGesture { editor.openCalendar(field, toggle: true) }
             }
         }
+        .modifier(OptionalHelp(text: field == .due ? editor.task.dueRelative : editor.task.deadlineRelative))
         .contentShape(Rectangle())
         .onTapGesture {} // a click on the row keeps its calendar open
         .id(field)
@@ -536,5 +537,15 @@ private struct DetailsCard: View {
         .padding(.trailing, 18)
         .padding(.vertical, 12)
         .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
+    }
+}
+
+/// A tooltip only when there is text for it.
+private struct OptionalHelp: ViewModifier {
+    let text: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let text { content.help(text) } else { content }
     }
 }

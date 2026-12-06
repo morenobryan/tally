@@ -430,6 +430,124 @@ final class ManagementTests: XCTestCase {
         XCTAssertNil(model.snapshot.error)
     }
 
+    // MARK: People and sections: rename, move, safe delete
+
+    func test_peopleRow_showsWaitingCount() throws {
+        let backend = MockManagementBackend.sample()
+        backend.openPeople()
+        let people = backend.snapshot.people
+        let priya = try XCTUnwrap(people.first { $0.id == "u-priya" })
+        let sam = try XCTUnwrap(people.first { $0.id == "u-sam" })
+        XCTAssertEqual(priya.waiting, 2)
+        XCTAssertEqual(priya.waitingLabel, "2 waiting")
+        XCTAssertNil(sam.waitingLabel, "a person nobody waits on shows no count")
+    }
+
+    func test_personDelete_refusedWhileTasksWait_opensNoConfirm() {
+        let backend = MockManagementBackend.sample()
+        backend.openPeople()
+        backend.requestPersonDelete("u-priya")
+        XCTAssertNil(backend.snapshot.personConfirm)
+        XCTAssertEqual(backend.snapshot.error, "Priya Raman has 2 waiting tasks. Reassign them first.")
+        XCTAssertTrue(backend.snapshot.people.contains { $0.id == "u-priya" })
+    }
+
+    func test_personDelete_enterCancels_confirmDeletes_andPostsANotice() {
+        let (model, backend) = makeModel()
+        model.perform { $0.openPeople() }
+        model.perform { $0.requestPersonDelete("u-sam") }
+        XCTAssertEqual(model.snapshot.personConfirm, "u-sam")
+        XCTAssertTrue(model.handle(.enter), "a bare return is consumed by the confirmation")
+        XCTAssertNil(model.snapshot.personConfirm)
+        XCTAssertTrue(model.snapshot.people.contains { $0.id == "u-sam" }, "a bare return must not delete")
+
+        model.perform { $0.requestPersonDelete("u-sam") }
+        model.confirmDelete() // only the confirm button deletes
+        XCTAssertFalse(model.snapshot.people.contains { $0.id == "u-sam" })
+        XCTAssertEqual(model.notice, Notice("Deleted Sam", style: .info))
+        XCTAssertEqual(backend.commands.last, "DeletePerson(u-sam)")
+    }
+
+    func test_personDelete_cancelButtonAndEscapeKeepThePerson() {
+        let (model, _) = makeModel()
+        model.perform { $0.openPeople() }
+        model.perform { $0.requestPersonDelete("u-sam") }
+        model.cancelDelete()
+        XCTAssertNil(model.snapshot.personConfirm)
+        model.perform { $0.requestPersonDelete("u-sam") }
+        model.handle(.escape)
+        XCTAssertNil(model.snapshot.personConfirm)
+        XCTAssertTrue(model.snapshot.people.contains { $0.id == "u-sam" })
+    }
+
+    func test_personRename_loadsTheNameAndEnterRenames() {
+        let backend = MockManagementBackend.sample()
+        backend.openPeople()
+        backend.startRename(person: "u-sam")
+        XCTAssertEqual(backend.snapshot.renamingPerson, "u-sam")
+        XCTAssertEqual(backend.snapshot.input, "Sam")
+        XCTAssertTrue(backend.snapshot.isRenaming)
+        backend.setInput("priya raman")
+        XCTAssertNil(backend.handleKey(.enter))
+        XCTAssertEqual(backend.snapshot.error, "Could not rename the person. A person with that name already exists. Pick another name.")
+        XCTAssertEqual(backend.snapshot.renamingPerson, "u-sam", "a refusal keeps the rename open")
+        backend.setInput("Samir")
+        _ = backend.handleKey(.enter)
+        XCTAssertEqual(backend.snapshot.people.map(\.name), ["Priya Raman", "Samir"])
+        XCTAssertNil(backend.snapshot.renamingPerson)
+    }
+
+    func test_sectionRename_moveAndDelete() {
+        let backend = MockManagementBackend.sample()
+        backend.openSections()
+        func names() -> [String] {
+            backend.snapshot.sectionGroups.first { $0.project == "p-work" }?.sections.map(\.name) ?? []
+        }
+        XCTAssertEqual(names(), ["Ops", "Hiring"])
+        backend.moveSection("s-hiring", up: true)
+        XCTAssertEqual(names(), ["Hiring", "Ops"])
+        backend.moveSection("s-hiring", up: true)
+        XCTAssertEqual(names(), ["Hiring", "Ops"], "at the top nothing changes")
+        backend.moveSection("s-ops", up: false)
+        XCTAssertEqual(names(), ["Hiring", "Ops"], "at the bottom nothing changes")
+
+        backend.startRename(section: "s-ops")
+        XCTAssertEqual(backend.snapshot.renamingSection, "s-ops")
+        XCTAssertEqual(backend.snapshot.input, "Ops")
+        backend.setInput("two words")
+        XCTAssertNil(backend.handleKey(.enter))
+        XCTAssertEqual(backend.snapshot.error, "Could not rename the section. Project and section names cannot contain spaces. Use a dash instead.")
+        backend.setInput("Operations")
+        _ = backend.handleKey(.enter)
+        XCTAssertEqual(names(), ["Hiring", "Operations"])
+
+        backend.requestSectionDelete("s-hiring")
+        XCTAssertEqual(backend.snapshot.sectionConfirm, "s-hiring")
+        XCTAssertEqual(backend.handleKey(.enter), .changed, "a bare return cancels")
+        XCTAssertEqual(names(), ["Hiring", "Operations"])
+        backend.requestSectionDelete("s-hiring")
+        XCTAssertEqual(backend.handleKey(.confirm), .changed)
+        XCTAssertEqual(names(), ["Operations"])
+    }
+
+    func test_sectionDelete_consequenceNamesTheTasksThatMove() {
+        XCTAssertEqual(ManagedSection(id: "s", name: "Ops", tasks: 0).deleteConsequence,
+                       "It has no tasks. Close this panel and press ⌘Z to undo.")
+        XCTAssertEqual(ManagedSection(id: "s", name: "Ops", tasks: 1).deleteConsequence,
+                       "Its 1 task moves to no section. Close this panel and press ⌘Z to undo.")
+        XCTAssertEqual(ManagedSection(id: "s", name: "Ops", tasks: 3).deleteConsequence,
+                       "Its 3 tasks move to no section. Close this panel and press ⌘Z to undo.")
+        XCTAssertEqual(ManagedPerson(id: "u", name: "Sam").deleteConsequence,
+                       "Sam leaves your people list. Close this panel and press ⌘Z to undo.")
+    }
+
+    func test_rowActionIcons_exist_andTargetsAre24Points() {
+        for slug in ["arrow-up", "arrow-down", "x", "plus", "folder"] {
+            XCTAssertNotNil(TablerIcons.image(slug), slug)
+        }
+        XCTAssertEqual(ManagementIconRowAction.size, 24)
+    }
+
     func testScrimDarkensThePageInBothAppearances() throws {
         for (name, alpha) in [(NSAppearance.Name.aqua, 0.4), (.darkAqua, 0.5)] {
             let appearance = try XCTUnwrap(NSAppearance(named: name))

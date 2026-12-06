@@ -27,6 +27,7 @@ use tally_viewmodel::view_model::{
 
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
 use crate::error::BridgeError;
+use crate::screens::calendar::PlanningBlockKind;
 use crate::session::{STOPPED, TallySession};
 
 /// One task row inside a block or the unplanned column (`DayItemRow`).
@@ -44,6 +45,12 @@ pub struct DayItem {
     pub explanation: String,
     /// A proposal rather than accepted work.
     pub proposed: bool,
+    /// The explanation cites a hard deadline (marked with a glyph).
+    pub hard_deadline: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started (the ring's half-fill).
+    pub started: bool,
 }
 
 /// One block on the timeline (`DayBlockRow`).
@@ -57,6 +64,8 @@ pub struct DayBlock {
     pub end_min: u16,
     /// `09:00–11:00 · Deep · Committed`, translated.
     pub label: String,
+    /// What kind of work the block holds (the items' stripe colour).
+    pub kind: PlanningBlockKind,
     /// Minutes already committed.
     pub used_min: u16,
     /// The block's length in minutes.
@@ -298,6 +307,9 @@ fn item(row: &ViewItemRow) -> DayItem {
         minutes: row.minutes,
         explanation: planning_explanation(&row.explanation),
         proposed: row.proposed,
+        hard_deadline: row.hard_deadline,
+        priority: row.priority,
+        started: row.started,
     }
 }
 
@@ -307,6 +319,7 @@ fn block(row: &ViewBlockRow) -> DayBlock {
         start_min: row.start_min,
         end_min: row.end_min,
         label: row.label.clone(),
+        kind: row.kind.into(),
         used_min: row.used_min,
         capacity_min: row.capacity_min,
         items: row.items.iter().map(item).collect(),

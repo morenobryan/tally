@@ -4392,3 +4392,105 @@ fn a_failed_backup_copy_leaves_no_final_or_temp_file() {
         "a failed copy must remove its .tmp file"
     );
 }
+
+#[test]
+fn a_real_store_section_and_person_deletes_undo_and_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let day = date(2026, 11, 25);
+    let mut controller = controller_with_created_blocks(&path, day, &[]);
+    let Change::ProjectCreated(project) = controller
+        .dispatch(Command::CreateProject {
+            name: "Website".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected a project");
+    };
+    let Change::SectionCreated(section) = controller
+        .dispatch(Command::CreateSection {
+            project,
+            name: "Ops".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected a section");
+    };
+    let Change::PersonCreated(person) = controller
+        .dispatch(Command::CreatePerson {
+            name: "Priya".into(),
+            handle: None,
+        })
+        .unwrap()
+    else {
+        panic!("expected a person");
+    };
+    let Change::Captured(task) = controller
+        .dispatch(Command::Capture("patch servers".into()))
+        .unwrap()
+    else {
+        panic!("expected a capture");
+    };
+    controller
+        .dispatch(Command::AssignProject {
+            id: task,
+            project: Some(project),
+        })
+        .unwrap();
+    controller
+        .dispatch(Command::AssignSection {
+            id: task,
+            section: Some(section),
+        })
+        .unwrap();
+
+    controller
+        .dispatch(Command::DeleteSection(section))
+        .unwrap();
+    controller.dispatch(Command::DeletePerson(person)).unwrap();
+    controller
+        .dispatch(Command::RenameSection {
+            id: section,
+            name: "Nope".into(),
+        })
+        .unwrap_err();
+    drop(controller);
+
+    // Both deletes are durable: reopen and read the rows back.
+    let store = TaskStore::open(&path, &[3u8; 32]).unwrap();
+    assert_eq!(store.all_sections().unwrap(), vec![]);
+    assert_eq!(store.all_persons().unwrap(), vec![]);
+    assert_eq!(store.get(&task).unwrap().unwrap().section_id, None);
+    drop(store);
+
+    let store = TaskStore::open(&path, &[3u8; 32]).unwrap();
+    let mut restarted = Controller::new(
+        ControllerSeed {
+            tasks: store.all().unwrap(),
+            projects: store.all_projects().unwrap(),
+            sections: store.all_sections().unwrap(),
+            persons: store.all_persons().unwrap(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+            undo_entries: store.undo_entries(50).unwrap(),
+            templates: Vec::new(),
+        },
+        store,
+        Box::new(FixedClock {
+            now: ts_within(day, 6, 0),
+            date: day,
+        }),
+    );
+    assert_eq!(restarted.undo().unwrap().label, "delete person");
+    assert_eq!(restarted.undo().unwrap().label, "delete section");
+    assert_eq!(restarted.persons().len(), 1);
+    assert_eq!(restarted.sections().len(), 1);
+    assert_eq!(restarted.get(task).unwrap().section_id, Some(section));
+    restarted.redo().unwrap();
+    restarted.redo().unwrap();
+    assert_eq!(restarted.sections(), [] as [&Section; 0]);
+    assert_eq!(restarted.persons(), [] as [&Person; 0]);
+    assert_eq!(restarted.get(task).unwrap().section_id, None);
+}

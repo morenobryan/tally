@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import TallyUI
 
@@ -19,6 +20,17 @@ final class WaitingTests: XCTestCase {
         TriageWaitingKeystroke(key: k, keyChar: k, control: control, isRepeat: isRepeat)
     }
 
+    func testRowsCarryPriorityStartedAndProjectName() {
+        let b = MockWaitingBackend(tasks: [
+            .init(id: "S0", title: "sam", person: "Sam", delegatedOn: day.adding(days: -3), chaseOn: day, priority: 1, projectName: "Launch"),
+        ], today: day)
+        let row = b.snapshot().rows[0]
+        XCTAssertEqual(row.priority, 1)
+        XCTAssertFalse(row.started)
+        XCTAssertEqual(row.projectName, "Launch")
+        XCTAssertEqual(b.snapshot().wip, TaskList.Wip(started: 0, cap: 3), "the header shows WIP read-only")
+    }
+
     func testKeysMapAndIgnoreChords() {
         XCTAssertEqual(waitingKey(for: "j", control: false, alt: false), .next)
         XCTAssertEqual(waitingKey(for: "down", control: false, alt: false), .next)
@@ -38,14 +50,30 @@ final class WaitingTests: XCTestCase {
         let snap = backend().snapshot()
         XCTAssertEqual(snap.rows.map(\.id), ["S0", "S2", "P1", "P3"], "Sam's day-2 chase beats Priya's day-1 chase")
         XCTAssertEqual(snap.groups.map(\.person), ["Sam", "Priya"])
-        XCTAssertEqual(snap.personCount("Sam"), WaitingPersonCount(total: 2, due: 2))
-        XCTAssertEqual(snap.personCount("Priya"), WaitingPersonCount(total: 2, due: 1))
         XCTAssertEqual(snap.dueCount, 3)
         XCTAssertEqual(snap.rows[0].daysWaiting, 10)
-        XCTAssertEqual(snap.rows[0].chase, .overdue(day.adding(days: -2).formatted))
+        XCTAssertEqual(snap.rows[0].chase, .overdue)
         XCTAssertEqual(snap.rows[1].chase, .today)
-        XCTAssertEqual(snap.rows[3].chase, .upcoming(day.adding(days: 2).formatted))
+        XCTAssertEqual(snap.rows[3].chase, .upcoming)
+        // Relative wording only: no absolute dates reach the rows.
+        XCTAssertEqual(snap.rows[0].waitedLabel, "10 days")
+        XCTAssertEqual(snap.rows[0].chaseLabel, "chase 2 days overdue")
+        XCTAssertEqual(snap.rows[1].waitedLabel, "1 day")
+        XCTAssertEqual(snap.rows[1].chaseLabel, "chase today")
+        XCTAssertEqual(snap.rows[3].chaseLabel, "chase \(day.adding(days: 2).weekdayShort)")
+        for row in snap.rows {
+            XCTAssertFalse(row.chaseLabel.contains("/") || row.chaseLabel.contains("."), row.chaseLabel)
+        }
         XCTAssertEqual(snap.selected, "S0")
+    }
+
+    /// The longest pt-BR labels must fit the 90 and 190 pt columns at 11 pt.
+    func testLongestPortugueseLabelsFitTheColumns() {
+        let font = NSFont(name: "Instrument Sans", size: 11) ?? NSFont.systemFont(ofSize: 11)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        XCTAssertLessThan(width("cobrança atrasada há 100 dias"), 190)
+        XCTAssertLessThan(width("cobrar em 30 set"), 190)
+        XCTAssertLessThan(width("100 dias"), 90)
     }
 
     func testSelectionClampsAndWraps() {
@@ -91,7 +119,6 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(snap.rows.count, 1)
         XCTAssertEqual(snap.rows[0].chase, WaitingChase.none)
         XCTAssertFalse(snap.rows[0].due)
-        XCTAssertEqual(snap.personCount("Priya"), WaitingPersonCount(total: 1, due: 0))
         XCTAssertEqual(snap.selected, "A")
     }
 

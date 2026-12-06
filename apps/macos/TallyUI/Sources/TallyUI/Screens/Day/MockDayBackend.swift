@@ -16,6 +16,10 @@ import Foundation
 public final class MockDayBackend: DayBackend {
     // MARK: Controller stand-in
 
+    static func calendarKind(_ kind: Kind) -> CalendarBlockKind {
+        switch kind { case .deep: .deep; case .reactive: .reactive; case .admin: .admin }
+    }
+
     public enum Kind: Sendable { case deep, reactive, admin }
     public enum Flexibility: Sendable { case committed, flexible }
 
@@ -28,8 +32,12 @@ public final class MockDayBackend: DayBackend {
         /// Planner explanation the fixture wants shown for this candidate.
         public var explanation: String
         public var started: Bool
+        /// Whether the explanation cites a hard deadline.
+        public var hardDeadline: Bool
+        /// 1 (P1) through 4 (P4).
+        public var priority: Int
 
-        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false) {
+        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false, hardDeadline: Bool = false, priority: Int = 4) {
             self.id = id
             self.title = title
             self.kind = kind
@@ -37,6 +45,8 @@ public final class MockDayBackend: DayBackend {
             self.blockId = blockId
             self.explanation = explanation
             self.started = started
+            self.hardDeadline = hardDeadline
+            self.priority = priority
         }
 
         var minutes: Int {
@@ -148,18 +158,19 @@ public final class MockDayBackend: DayBackend {
         for block in dayBlocks {
             let proposed = proposal.blocks[block.id] ?? []
             var items = tasks.filter { $0.blockId == block.id }.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: "", proposed: false)
+                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: "", proposed: false, priority: task.priority, started: task.started)
             }
             items += proposed.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: task.explanation, proposed: true)
+                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, priority: task.priority, started: task.started)
             }
             rows.append(DayBlockRow(
                 id: block.id, startMin: block.start, endMin: block.end, label: label(block),
+                kind: Self.calendarKind(block.kind),
                 usedMin: items.reduce(0) { $0 + $1.minutes }, capacityMin: block.duration, items: items
             ))
         }
         let unplanned = proposal.unplanned.map {
-            DayItemRow(taskId: $0.id, title: $0.title, minutes: $0.minutes, explanation: $0.explanation, proposed: true)
+            DayItemRow(taskId: $0.id, title: $0.title, minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, priority: $0.priority, started: $0.started)
         }
         let selectedBlock = Self.selectionAfterRefresh(previous: previous, previousIndex: previousIndex, rows: rows)
         snapshot.selectedTask = Self.taskSelectionAfterRefresh(

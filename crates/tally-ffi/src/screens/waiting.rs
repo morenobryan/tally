@@ -10,48 +10,40 @@
 //!   [`waiting_refresh`](TallySession::waiting_refresh) is a fresh entry
 //!   (`show_waiting` clears the refusal before rebuilding).
 //!
-//! Each row carries its chase state against today ([`WaitingChase`]) with
-//! the date already formatted (`i18n::numeric_date`). The screen paints the
+//! Each row carries its chase state against today ([`WaitingChase`]) and the
+//! relative labels already formatted (`i18n::chase_label`, `i18n::waited_label`):
+//! no absolute dates reach the screen. The screen paints the
 //! refusal (`error`) itself; the shell must not paint it again.
 
 use tally_shell::Shell;
 use tally_shell::screens::waiting::WaitingChase;
-use tally_viewmodel::i18n::numeric_date;
+use tally_viewmodel::i18n::{chase_label, lang, t, waited_label};
 use tally_viewmodel::view_model::WaitingKey;
 
 use crate::common::{BridgeSpan, bridge_spans};
 use crate::session::{STOPPED, SessionState, TallySession};
 
-/// How a row's chase date compares with today.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+/// How a row's chase date compares with today (the tone; the wording is
+/// `WaitingBridgeRow::chase_label`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WaitingBridgeChase {
-    /// No chase date: "no chase date".
+    /// No chase date.
     None,
-    /// Before today: "chase {} · overdue".
-    Overdue {
-        /// The chase date, formatted.
-        date: String,
-    },
-    /// Today: "chase today".
+    /// Before today.
+    Overdue,
+    /// Today.
     Today,
-    /// After today: "chase {}".
-    Upcoming {
-        /// The chase date, formatted.
-        date: String,
-    },
+    /// After today.
+    Upcoming,
 }
 
 impl From<WaitingChase> for WaitingBridgeChase {
     fn from(chase: WaitingChase) -> Self {
         match chase {
             WaitingChase::None => Self::None,
-            WaitingChase::Overdue(date) => Self::Overdue {
-                date: numeric_date(date),
-            },
+            WaitingChase::Overdue(_) => Self::Overdue,
             WaitingChase::Today => Self::Today,
-            WaitingChase::Upcoming(date) => Self::Upcoming {
-                date: numeric_date(date),
-            },
+            WaitingChase::Upcoming(_) => Self::Upcoming,
         }
     }
 }
@@ -69,21 +61,21 @@ pub struct WaitingBridgeRow {
     pub person: String,
     /// Whole local days since delegation.
     pub days_waiting: u32,
+    /// How long it has waited: "10 days".
+    pub waited_label: String,
     /// The chase state against today.
     pub chase: WaitingBridgeChase,
+    /// The chase, relative to today: "chase today", "chase Fri",
+    /// "chase 2 days overdue", or "no chase date".
+    pub chase_label: String,
     /// Whether the chase is today or earlier.
     pub due: bool,
-}
-
-/// One person's header totals.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct WaitingBridgePersonCount {
-    /// The person's name, as on the rows.
-    pub person: String,
-    /// Tasks waiting on them.
-    pub total: u32,
-    /// Chases due today or earlier.
-    pub due: u32,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// Started before it was delegated (resuming takes a WIP slot): the ring's half-fill.
+    pub started: bool,
+    /// The task's project name; empty for Inbox work.
+    pub project_name: String,
 }
 
 /// Everything the Waiting screen draws.
@@ -93,12 +85,14 @@ pub struct WaitingBridgeSnapshot {
     pub rows: Vec<WaitingBridgeRow>,
     /// The selected task's ULID.
     pub selected: Option<String>,
-    /// Per-person totals, one per group, in display order.
-    pub counts: Vec<WaitingBridgePersonCount>,
     /// Rows due for a chase.
     pub due_count: u32,
     /// The last refusal ("could not resume the task: …").
     pub error: Option<String>,
+    /// Started tasks (resuming started work takes a slot).
+    pub wip_started: u32,
+    /// The WIP cap.
+    pub wip_cap: u8,
 }
 
 /// A Waiting keystroke.
@@ -145,6 +139,15 @@ pub struct WaitingBridge;
 /// Builds the snapshot.
 pub fn waiting_snapshot(shell: &Shell) -> WaitingBridgeSnapshot {
     let waiting = &shell.waiting;
+    let today = shell.today();
+    let (wip_started, wip_cap) =
+        shell
+            .controller
+            .as_ref()
+            .map_or((0, tally_core::WIP_CAP_DEFAULT), |controller| {
+                let (started, cap) = controller.wip();
+                (started, cap.get())
+            });
     let rows: Vec<WaitingBridgeRow> = waiting
         .rows
         .iter()
@@ -155,27 +158,25 @@ pub fn waiting_snapshot(shell: &Shell) -> WaitingBridgeSnapshot {
             title_spans: bridge_spans(&row.title_spans),
             person: row.person.clone(),
             days_waiting: row.days_waiting,
+            waited_label: waited_label(lang(), row.days_waiting),
+            chase_label: row.chase_on.map_or_else(
+                || t("no chase date").to_owned(),
+                |date| chase_label(lang(), date, today),
+            ),
             chase: chase.into(),
             due: row.due,
+            priority: row.priority,
+            started: row.started,
+            project_name: row.project_name.clone(),
         })
         .collect();
-    let mut counts: Vec<WaitingBridgePersonCount> = Vec::new();
-    for row in &waiting.rows {
-        if counts.iter().all(|count| count.person != row.person) {
-            let count = waiting.person_count(&row.person);
-            counts.push(WaitingBridgePersonCount {
-                person: row.person.clone(),
-                total: count.total,
-                due: count.due,
-            });
-        }
-    }
     WaitingBridgeSnapshot {
         rows,
         selected: waiting.selected.map(|id| id.to_string()),
-        counts,
         due_count: shell.waiting_due_count(),
         error: waiting.error().map(str::to_owned),
+        wip_started,
+        wip_cap,
     }
 }
 
@@ -183,9 +184,10 @@ fn stopped_snapshot() -> WaitingBridgeSnapshot {
     WaitingBridgeSnapshot {
         rows: Vec::new(),
         selected: None,
-        counts: Vec::new(),
         due_count: 0,
         error: Some(STOPPED.to_owned()),
+        wip_started: 0,
+        wip_cap: tally_core::WIP_CAP_DEFAULT,
     }
 }
 

@@ -145,9 +145,12 @@ public struct DayScreen: View {
 /// A task title as inline markdown (the shared `InlineMarkdownText`), one
 /// line, truncated at the tail like the original `styled_inline` rows.
 @MainActor
-func dayTitle(_ spans: [InlineSpanModel], size: CGFloat = 12.5) -> some View {
-    InlineMarkdownText(spans, look: .title(size: size, color: PaperInk.text))
+func dayTitle(_ spans: [InlineSpanModel], size: CGFloat = 12.5, color: Color = PaperInk.text) -> some View {
+    InlineMarkdownText(spans, look: .title(size: size, color: color))
 }
+
+/// A proposal reads quieter than accepted work: `muted` against `text`.
+func dayTitleColor(proposed: Bool) -> Color { proposed ? PaperInk.muted : PaperInk.text }
 
 /// The shared task drag payload (`TaskList.DraggedTask`, `UTType.tallyTask`):
 /// the sidebar's Inbox and project rows accept it (`draggable_task`).
@@ -161,34 +164,19 @@ struct DayHeader: View {
     let day: DaySnapshot
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(day.dateLabel.uppercased())
-                    .font(TallyType.label)
-                    .foregroundStyle(PaperInk.muted)
-                Text(L("Day"))
-                    .font(TallyType.screenTitle)
-                    .foregroundStyle(PaperInk.text)
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 18) {
-                Text(LF("Held {}", String(day.heldCount)))
-                    .font(TallyType.sans(11))
-                    .foregroundStyle(day.heldCount == 0 ? PaperInk.muted : PaperInk.text)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(day.heldFocused ? PaperInk.selected : Color.clear))
-                    .overlay(Capsule().strokeBorder(day.heldFocused ? PaperInk.accent : PaperInk.border, lineWidth: 1))
-                Text(LF("WIP {} / {}", String(day.wipStarted), String(day.wipCap)))
-                    .font(TallyType.meta)
-                    .foregroundStyle(PaperInk.muted)
-                    .fixedSize()
-            }
-            .padding(.bottom, 8)
+        ScreenHeader(
+            title: L("Day"),
+            side: day.dateLabel,
+            wip: TaskList.Wip(started: UInt32(max(day.wipStarted, 0)), cap: UInt8(clamping: day.wipCap))
+        ) {
+            Text(LF("Held {}", String(day.heldCount)))
+                .font(TallyType.sans(11))
+                .foregroundStyle(day.heldCount == 0 ? PaperInk.muted : PaperInk.text)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(day.heldFocused ? PaperInk.selected : Color.clear))
+                .overlay(Capsule().strokeBorder(day.heldFocused ? PaperInk.accent : PaperInk.border, lineWidth: 1))
         }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 16)
     }
 }
 
@@ -256,7 +244,7 @@ struct DayBlockCard: View {
                     .foregroundStyle(PaperInk.muted)
             } else {
                 ForEach(block.items) { item in
-                    DayItemRowView(item: item, selected: !item.proposed && selectedTask == item.taskId)
+                    DayItemRowView(item: item, kind: block.kind, selected: !item.proposed && selectedTask == item.taskId)
                 }
             }
         }
@@ -269,37 +257,46 @@ struct DayBlockCard: View {
 
 struct DayItemRowView: View {
     let item: DayItemRow
+    let kind: CalendarBlockKind
     let selected: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                // The stripe means the block's kind and nothing else; the ring
+                // carries priority and started, the title colour proposed (muted) vs planned (text),
+                // and VoiceOver and the tooltip say "proposed" for the proposals.
                 Capsule()
-                    .fill(selected || item.proposed ? PaperInk.accent : PaperInk.faint)
+                    .fill(CalendarChrome.kindColor(kind))
                     .frame(width: 2, height: 14)
-                dayTitle(item.titleSpans)
+                TaskRing(priority: item.priority, started: item.started, selected: selected)
+                dayTitle(item.titleSpans, color: dayTitleColor(proposed: item.proposed))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: "\(item.minutes) min")
                     .font(TallyType.sans(11))
                     .foregroundStyle(PaperInk.muted)
                     .fixedSize()
-                Text(item.proposed ? L("proposed") : L("planned"))
-                    .font(TallyType.sans(10))
-                    .foregroundStyle(PaperInk.muted)
-                    .fixedSize()
             }
             if !item.explanation.isEmpty {
-                Text(item.explanation)
-                    .font(TallyType.sans(11.5))
-                    .foregroundStyle(PaperInk.muted)
-                    .padding(.leading, 12)
+                DayExplanation(item: item, size: 11.5)
+                    .padding(.leading, 10 + TaskRingLook.size + 8)
             }
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(selected ? PaperInk.hover : Color.clear))
         .contentShape(Rectangle())
+        .proposedMark(item.proposed)
         .draggable(dayDragPayload(item.taskId, title: item.title))
+    }
+}
+
+extension View {
+    /// Colour alone must not carry proposed vs planned: VoiceOver reads the
+    /// value and sighted users get a tooltip.
+    func proposedMark(_ proposed: Bool) -> some View {
+        accessibilityValue(proposed ? L("proposed") : "")
+            .help(proposed ? L("proposed") : "")
     }
 }
 
@@ -352,28 +349,44 @@ struct DayUnplannedColumn: View {
     }
 }
 
+/// The planner's reason, with a flag when it cites a hard deadline.
+struct DayExplanation: View {
+    let item: DayItemRow
+    let size: CGFloat
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if item.hardDeadline { HardDeadlineGlyph() }
+            Text(item.explanation)
+                .font(TallyType.sans(size))
+                .foregroundStyle(PaperInk.muted)
+        }
+    }
+}
+
 struct DayUnplannedRow: View {
     let item: DayItemRow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
-                dayTitle(item.titleSpans)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                TaskRing(priority: item.priority, started: item.started)
+                dayTitle(item.titleSpans, color: dayTitleColor(proposed: item.proposed))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: "\(item.minutes) min")
                     .font(TallyType.sans(11))
                     .foregroundStyle(PaperInk.muted)
                     .fixedSize()
             }
-            Text(item.explanation)
-                .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.muted)
+            DayExplanation(item: item, size: 11)
+                .padding(.leading, TaskRingLook.size + 8)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(PaperInk.border).frame(height: 1) }
         .contentShape(Rectangle())
+        .proposedMark(item.proposed)
         .draggable(dayDragPayload(item.taskId, title: item.title))
     }
 }

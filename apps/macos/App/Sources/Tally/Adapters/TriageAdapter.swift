@@ -94,8 +94,9 @@ final class TriageAdapter: TriageBackend {
                     priority: Int(task.priority),
                     project: task.project,
                     section: task.section,
-                    dueOn: task.dueOn,
-                    deadlineOn: task.deadlineOn
+                    dueLabel: task.dueLabel,
+                    deadlineLabel: task.deadlineLabel,
+                    hardDeadline: task.hardDeadline
                 )
             },
             remaining: snapshot.remaining,
@@ -108,7 +109,8 @@ final class TriageAdapter: TriageBackend {
                     defaultChaseOn: picker.defaultChaseOn
                 )
             },
-            error: snapshot.error
+            error: snapshot.error,
+            wip: TaskList.Wip(started: snapshot.wipStarted, cap: snapshot.wipCap)
         )
     }
 }

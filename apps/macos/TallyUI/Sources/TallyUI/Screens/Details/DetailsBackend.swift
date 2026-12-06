@@ -106,10 +106,15 @@ public struct DetailsTask: Hashable, Sendable {
     public var priority: Int
     public var state: DetailsTaskState
     public var assigneeID: String?
+    /// The due date relative to today ("due Fri"), for a tooltip.
+    public var dueRelative: String?
+    /// The hard deadline relative to today, worded "due Mon", for a tooltip.
+    public var deadlineRelative: String?
 
     public init(id: String, title: String, notes: String? = nil, dueOn: DetailsDate? = nil,
                 deadlineOn: DetailsDate? = nil, projectID: String? = nil, sectionID: String? = nil,
-                priority: Int = 4, state: DetailsTaskState = .inbox, assigneeID: String? = nil) {
+                priority: Int = 4, state: DetailsTaskState = .inbox, assigneeID: String? = nil,
+                dueRelative: String? = nil, deadlineRelative: String? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -120,6 +125,8 @@ public struct DetailsTask: Hashable, Sendable {
         self.priority = priority
         self.state = state
         self.assigneeID = assigneeID
+        self.dueRelative = dueRelative
+        self.deadlineRelative = deadlineRelative
     }
 }
 

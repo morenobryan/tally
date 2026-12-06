@@ -57,7 +57,7 @@ final class DetailsMockBackendTests: XCTestCase {
                        .refused("Notes are too long: 10001 characters, limit 10000. Shorten them and try again."))
         XCTAssertEqual(backend.save(draft(backend) { $0.due = "someday" }), .refused("“someday” is not a date"))
         XCTAssertEqual(backend.save(draft(backend) { $0.due = "2026-12-10"; $0.deadline = "2026-12-09" }),
-                       .refused("the due date is after the deadline"))
+                       .refused("the due date is after the hard due date"))
         backend.refuseNextDispatch = "disk full"
         XCTAssertEqual(backend.save(draft(backend) { $0.title = "x" }), .refused("disk full"))
         XCTAssertEqual(backend.dispatched, [])

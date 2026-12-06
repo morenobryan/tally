@@ -3,6 +3,7 @@
 use super::*;
 use crate::screens::shell::BridgeAppMode;
 use crate::session::tests::open_seeded;
+use tally_core::{Command, TaskId};
 
 #[test]
 fn the_picker_filters_chooses_and_gates_undo() {
@@ -168,4 +169,86 @@ fn explanations_arrive_translated_and_empty_stays_empty() {
         }
     }
     assert!(seen > 0, "the seed proposes work for some project");
+}
+
+#[test]
+fn focus_rows_carry_priority_started_and_due_labels() {
+    let (_temp, session) = open_seeded(300);
+    let project = session
+        .run(|state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            controller
+                .projects()
+                .iter()
+                .max_by_key(|project| {
+                    controller
+                        .tasks(&tally_core::Query::new(controller.now()))
+                        .iter()
+                        .filter(|task| task.project_id == Some(project.id))
+                        .count()
+                })
+                .unwrap()
+                .id
+                .to_string()
+        })
+        .unwrap();
+    session.focus_show_for(Some(project));
+    let first = session.focus_snapshot();
+    let candidates: Vec<String> = first.next.iter().map(|row| row.id.clone()).collect();
+    assert_ne!(candidates.len(), 0, "the project has proposed work");
+    // Make one row urgent, started and due today so every field is non-default
+    // (R17 clears a due date behind an earlier deadline, so try each row).
+    let target = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            for candidate in candidates {
+                let id: TaskId = candidate.parse().unwrap();
+                controller
+                    .dispatch(Command::SetPriority {
+                        id,
+                        priority: tally_core::Priority::P1,
+                    })
+                    .unwrap();
+                if controller.get(id).unwrap().started_at.is_none() {
+                    controller.dispatch(Command::Start(id)).unwrap();
+                }
+                if controller.get(id).unwrap().due_on != Some(controller.today()) {
+                    controller.dispatch(Command::SetDueToday(id)).unwrap();
+                }
+                if controller.get(id).unwrap().due_on == Some(controller.today()) {
+                    return Some(candidate);
+                }
+            }
+            None
+        })
+        .unwrap()
+        .expect("one proposed task can be due today");
+    let snap = session.focus_refresh();
+    let rows: Vec<FocusTask> = snap
+        .next
+        .iter()
+        .chain(snap.sections.iter().flat_map(|section| &section.tasks))
+        .cloned()
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row.id == target)
+        .expect("still listed");
+    assert_eq!(row.priority, 1);
+    assert!(row.started);
+    assert_eq!(row.due_label, "due today");
+    assert!(rows.iter().any(|row| row.priority == 4 && !row.started));
+    let all_match = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            rows.iter().all(|row| {
+                let task = controller.get(row.id.parse().unwrap()).unwrap();
+                let started = task.state == tally_core::State::Active && task.started_at.is_some();
+                row.priority == task.priority as u8
+                    && row.started == started
+                    && row.due_label.is_empty() == task.due_on.is_none()
+            })
+        })
+        .unwrap();
+    assert!(all_match);
 }

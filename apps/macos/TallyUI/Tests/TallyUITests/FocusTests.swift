@@ -35,6 +35,26 @@ final class FocusTests: XCTestCase {
         )
     }
 
+    func testFocusRowsCarryPriorityAndStarted() {
+        let backend = MockFocusBackend(
+            projects: [.init(id: "A", name: "Alpha")],
+            tasks: [.init(id: "a1", title: "one", projectId: "A", priority: 2, started: true, dueLabel: "due Fri", hardDeadline: true),
+                    .init(id: "a2", title: "two", projectId: "A")],
+            blocks: [.init(id: "B1", startMin: 540, endMin: 660, kind: .deep, taskIds: ["a1", "a2"])],
+            proposal: [.init("a1")]
+        )
+        backend.show(project: "A")
+        let rows = backend.snapshot.next + backend.snapshot.sections.flatMap(\.tasks)
+        XCTAssertEqual(rows.first { $0.taskId == "a1" }?.priority, 2)
+        XCTAssertEqual(rows.first { $0.taskId == "a1" }?.started, true)
+        let sectionRow = backend.snapshot.sections.flatMap(\.tasks).first { $0.taskId == "a1" }
+        XCTAssertEqual(sectionRow?.dueLabel, "due Fri")
+        XCTAssertEqual(sectionRow?.hardDeadline, true)
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.dueLabel, "")
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.priority, 4)
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.started, false)
+    }
+
     func testNeverListsOtherWork() {
         let backend = world()
         backend.show(project: "A")

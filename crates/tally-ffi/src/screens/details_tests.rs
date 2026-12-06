@@ -243,7 +243,7 @@ fn refusals_come_back_on_the_modal() {
     assert_eq!(
         session.details_save(draft),
         DetailsSaveOutcome::Refused {
-            message: "the due date is after the deadline".into()
+            message: "the due date is after the hard due date".into()
         }
     );
 
@@ -380,4 +380,18 @@ fn markdown_crosses_as_spans_and_a_flat_block_table() {
     };
     assert_eq!((header.len(), rows.len()), (2, 1));
     assert_eq!(roots[5], &DetailsBlock::Rule);
+}
+
+#[test]
+fn dates_carry_relative_tooltips_while_fields_stay_absolute() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let mut draft = draft_of_task(&task);
+    let today = session.details_today();
+    draft.original_due = Some(today.clone());
+    draft.due = details_format_date(today);
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+    let saved = session.details_task(task.id).unwrap();
+    assert_eq!(saved.due_relative.as_deref(), Some("due today"));
+    assert_eq!(saved.deadline_relative, None);
 }

@@ -58,6 +58,24 @@ final class DayMockTests: XCTestCase {
         return backend
     }
 
+    func testDayItemsCarryPriorityStartedAndTheBlockKind() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60, started: true, priority: 1),
+            .init(id: "b", title: "B", kind: .reactive, estimate: 15),
+        ])
+        backend.open(date: "2026-12-04")
+        let items = backend.snapshot.timeline.blocks.flatMap(\.items) + backend.snapshot.timeline.unplanned
+        XCTAssertEqual(items.first { $0.taskId == "a" }?.priority, 1)
+        XCTAssertEqual(items.first { $0.taskId == "a" }?.started, true)
+        XCTAssertEqual(items.first { $0.taskId == "b" }?.priority, 4)
+        XCTAssertEqual(items.first { $0.taskId == "b" }?.started, false)
+        let kinds = backend.snapshot.timeline.blocks.map(\.kind)
+        XCTAssertEqual(kinds, backend.blocksOn("2026-12-04").map { MockDayBackend.calendarKind($0.kind) })
+        XCTAssertGreaterThan(Set(kinds).count, 1, "the Friday template mixes kinds")
+        XCTAssertEqual(dayTitleColor(proposed: true), PaperInk.muted)
+        XCTAssertEqual(dayTitleColor(proposed: false), PaperInk.text)
+    }
+
     func testOpeningMaterialisesTheWeekdayTemplateOnceAndFollowsToday() {
         let backend = backend()
         let day = backend.snapshot

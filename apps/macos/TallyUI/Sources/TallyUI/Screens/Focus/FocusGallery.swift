@@ -22,6 +22,8 @@ private struct FocusGalleryHost: View {
 
     var body: some View {
         FocusScreen(model: model)
+            .padding(.top, PaperInk.titleStrip)
+            .background(PaperInk.background)
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: 0) {
                     CalendarChromeIntentBadge(text: lastIntent)

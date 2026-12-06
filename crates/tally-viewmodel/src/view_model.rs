@@ -1387,6 +1387,14 @@ pub struct ManagementViewModel {
     pub renaming: Option<FolderId>,
     /// Project whose name is loaded into the input.
     pub renaming_project: Option<ProjectId>,
+    /// Person whose name is loaded into the input.
+    pub renaming_person: Option<PersonId>,
+    /// Section whose name is loaded into the input.
+    pub renaming_section: Option<SectionId>,
+    /// Person waiting for a delete confirmation.
+    pub person_confirm: Option<PersonId>,
+    /// Section waiting for a delete confirmation.
+    pub section_confirm: Option<SectionId>,
     /// Project whose folder chooser is open.
     pub folder_picker: Option<ProjectId>,
     /// Open icon picker, when one is showing over the panel.
@@ -1442,6 +1450,10 @@ impl ManagementViewModel {
             folder_confirm: None,
             renaming: None,
             renaming_project: None,
+            renaming_person: None,
+            renaming_section: None,
+            person_confirm: None,
+            section_confirm: None,
             folder_picker: None,
             icon_picker: None,
             recents: Vec::new(),
@@ -1481,6 +1493,7 @@ impl ManagementViewModel {
         self.folder_confirm = None;
         self.renaming = None;
         self.renaming_project = None;
+        self.clear_pending_entity_actions();
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1502,6 +1515,7 @@ impl ManagementViewModel {
         self.folder_confirm = None;
         self.renaming = None;
         self.renaming_project = None;
+        self.clear_pending_entity_actions();
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1517,6 +1531,7 @@ impl ManagementViewModel {
         self.folder_confirm = None;
         self.renaming = None;
         self.renaming_project = None;
+        self.clear_pending_entity_actions();
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1532,6 +1547,7 @@ impl ManagementViewModel {
         self.folder_confirm = None;
         self.renaming = None;
         self.renaming_project = None;
+        self.clear_pending_entity_actions();
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1608,9 +1624,56 @@ impl ManagementViewModel {
         self.error = None;
     }
 
+    /// Starts renaming person `id` with `name` in the input.
+    pub fn start_rename_person(&mut self, id: PersonId, name: &str) {
+        self.renaming_person = Some(id);
+        self.person_confirm = None;
+        name.clone_into(&mut self.input);
+        self.error = None;
+    }
+
+    /// Starts renaming section `id` with `name` in the input.
+    pub fn start_rename_section(&mut self, id: SectionId, name: &str) {
+        self.renaming_section = Some(id);
+        self.section_confirm = None;
+        name.clone_into(&mut self.input);
+        self.error = None;
+    }
+
+    /// Abandons a person or section rename, so Escape on a fresh delete
+    /// confirmation cancels the confirmation and nothing else.
+    fn drop_entity_rename(&mut self) {
+        let person = self.renaming_person.take().is_some();
+        let section = self.renaming_section.take().is_some();
+        if person || section {
+            self.input.clear();
+        }
+    }
+
+    /// Drops the person and section rename and delete states, which every tab
+    /// switch and a close discard together.
+    const fn clear_pending_entity_actions(&mut self) {
+        self.renaming_person = None;
+        self.renaming_section = None;
+        self.person_confirm = None;
+        self.section_confirm = None;
+    }
+
+    /// Returns whether any rename (folder, project, person or section) is
+    /// loaded into the input.
+    #[must_use]
+    pub const fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+            || self.renaming_project.is_some()
+            || self.renaming_person.is_some()
+            || self.renaming_section.is_some()
+    }
+
     /// Cancels a pending rename and clears the input.
     pub fn cancel_rename(&mut self) {
         self.renaming = None;
+        self.renaming_person = None;
+        self.renaming_section = None;
         self.input.clear();
     }
 
@@ -1640,6 +1703,7 @@ impl ManagementViewModel {
         self.folder_confirm = None;
         self.renaming = None;
         self.renaming_project = None;
+        self.clear_pending_entity_actions();
         self.folder_picker = None;
         self.icon_picker = None;
         self.target = None;
@@ -1682,6 +1746,48 @@ impl ManagementViewModel {
                 Err(error) => {
                     let message = tf(
                         "Could not rename the project. {}",
+                        &[&localized_error(&error)],
+                    );
+                    self.error = Some(message.clone());
+                    Err(message)
+                }
+            };
+        }
+        if let Some(id) = self.renaming_person {
+            return match controller.dispatch(Command::RenamePerson {
+                id,
+                name: self.input.clone(),
+            }) {
+                Ok(_) => {
+                    self.renaming_person = None;
+                    self.input.clear();
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = tf(
+                        "Could not rename the person. {}",
+                        &[&localized_error(&error)],
+                    );
+                    self.error = Some(message.clone());
+                    Err(message)
+                }
+            };
+        }
+        if let Some(id) = self.renaming_section {
+            return match controller.dispatch(Command::RenameSection {
+                id,
+                name: self.input.clone(),
+            }) {
+                Ok(_) => {
+                    self.renaming_section = None;
+                    self.input.clear();
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = tf(
+                        "Could not rename the section. {}",
                         &[&localized_error(&error)],
                     );
                     self.error = Some(message.clone());
@@ -1820,6 +1926,56 @@ impl ManagementViewModel {
         }
     }
 
+    /// Asks for confirmation before deleting person `id`.
+    ///
+    /// A person with waiting tasks cannot be deleted, so the refusal shows at
+    /// once and no confirmation opens for a delete that would only fail.
+    pub fn request_person_delete<S: TaskSink>(&mut self, id: PersonId, controller: &Controller<S>) {
+        self.error = None;
+        self.drop_entity_rename();
+        let waiting = controller.waiting_on(id);
+        if waiting > 0 {
+            let name = controller
+                .persons()
+                .into_iter()
+                .find(|person| person.id == id)
+                .map_or_else(String::new, |person| person.name.clone());
+            self.person_confirm = None;
+            self.error = Some(localized_error(&DomainError::PersonHasWaiting {
+                name,
+                count: waiting,
+            }));
+            return;
+        }
+        self.person_confirm = Some(id);
+    }
+
+    /// Asks for confirmation before deleting section `id`.
+    pub fn request_section_delete(&mut self, id: SectionId) {
+        self.error = None;
+        self.drop_entity_rename();
+        self.section_confirm = Some(id);
+    }
+
+    /// Dispatches a confirmed person or section delete. The refusal, if any,
+    /// shows inline unprefixed, like a refused row action.
+    fn delete_entity<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        command: Command,
+    ) -> Option<ManagementAction> {
+        match controller.dispatch(command) {
+            Ok(_) => {
+                self.error = None;
+                Some(ManagementAction::Changed)
+            }
+            Err(error) => {
+                self.error = Some(localized_error(&error));
+                None
+            }
+        }
+    }
+
     /// Handles one key and reports what the view should do next.
     pub fn handle_key<S: TaskSink>(
         &mut self,
@@ -1831,7 +1987,11 @@ impl ManagementViewModel {
                 if self.confirm.take().is_some() {
                     self.error = None;
                     Some(ManagementAction::Cancelled)
-                } else if self.folder_confirm.take().is_some() {
+                } else if self.folder_confirm.take().is_some()
+                    || self.person_confirm.take().is_some()
+                    || self.section_confirm.take().is_some()
+                {
+                    self.error = None;
                     Some(ManagementAction::Changed)
                 } else {
                     self.submit(controller)
@@ -1840,19 +2000,31 @@ impl ManagementViewModel {
                 }
             }
             ManagementKey::Confirm => {
-                let confirm = self.confirm?;
-                self.archive(controller)
-                    .ok()
-                    .map(|()| ManagementAction::Archived(confirm.project))
+                if let Some(confirm) = self.confirm {
+                    return self
+                        .archive(controller)
+                        .ok()
+                        .map(|()| ManagementAction::Archived(confirm.project));
+                }
+                if let Some(id) = self.person_confirm.take() {
+                    return self.delete_entity(controller, Command::DeletePerson(id));
+                }
+                let id = self.section_confirm.take()?;
+                self.delete_entity(controller, Command::DeleteSection(id))
             }
             ManagementKey::Escape => {
-                if self.renaming.is_some() {
+                if self.renaming.is_some()
+                    || self.renaming_person.is_some()
+                    || self.renaming_section.is_some()
+                {
                     self.cancel_rename();
                     return Some(ManagementAction::Changed);
                 }
                 if self.icon_picker.take().is_some()
                     || self.folder_picker.take().is_some()
                     || self.folder_confirm.take().is_some()
+                    || self.person_confirm.take().is_some()
+                    || self.section_confirm.take().is_some()
                 {
                     return Some(ManagementAction::Changed);
                 }
@@ -2760,6 +2932,14 @@ pub struct FocusItem {
     pub title_spans: Vec<InlineSpan>,
     /// Planner explanation; empty for work that is already planned.
     pub explanation: String,
+    /// The task has a hard deadline inside the planner's window (drawn with a flag).
+    pub hard_deadline: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started, the same predicate the WIP meter counts.
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty when the task has no due date.
+    pub due_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -2927,7 +3107,7 @@ impl FocusViewModel {
         self.current_block = focus_block(&blocks, now_min);
         self.next_boundary = focus_boundary(&blocks, now_min, today, controller);
         self.next = focus_next(controller, project, today);
-        self.sections = focus_sections(controller, project, &blocks);
+        self.sections = focus_sections(controller, project, &blocks, today);
     }
 
     /// Returns whether the clock crossed the cached current/next block boundary.
@@ -3103,11 +3283,16 @@ fn focus_next<S: TaskSink>(
         if task.project_id != Some(project) {
             continue;
         }
+        let started = is_started(&task);
         next.push(FocusItem {
             task_id: item.task_id,
             title_spans: parse_title(&task.title),
             title: task.title,
             explanation: item.explanation.clone(),
+            hard_deadline: in_deadline_window(task.deadline_on, today),
+            priority: task.priority as u8,
+            started,
+            due_label: focus_due_label(task.due_on, today),
         });
         if next.len() == 3 {
             break;
@@ -3116,11 +3301,19 @@ fn focus_next<S: TaskSink>(
     next
 }
 
+/// The row's relative due wording, empty without a due date.
+fn focus_due_label(due_on: Option<LocalDate>, today: LocalDate) -> String {
+    due_on.map_or_else(String::new, |due| {
+        crate::i18n::due_label(crate::i18n::lang(), due, today)
+    })
+}
+
 /// Groups planned work for `project` by section position, unsectioned last.
 fn focus_sections<S: TaskSink>(
     controller: &Controller<S>,
     project: ProjectId,
     blocks: &[&Block],
+    today: LocalDate,
 ) -> Vec<FocusSection> {
     let mut grouped: HashMap<Option<SectionId>, Vec<FocusItem>> = HashMap::new();
     for block in blocks {
@@ -3133,6 +3326,10 @@ fn focus_sections<S: TaskSink>(
                 title_spans: parse_title(&task.title),
                 title: task.title.clone(),
                 explanation: String::new(),
+                hard_deadline: in_deadline_window(task.deadline_on, today),
+                priority: task.priority as u8,
+                started: is_started(task),
+                due_label: focus_due_label(task.due_on, today),
             });
         }
     }
@@ -3448,6 +3645,13 @@ pub struct WaitingRow {
     pub chase_on: Option<LocalDate>,
     /// Whether `chase_on` is today or earlier.
     pub due: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task was started before it was delegated (`started_at` is kept
+    /// while waiting): resuming it takes a WIP slot.
+    pub started: bool,
+    /// The task's project name; empty for Inbox work.
+    pub project_name: String,
 }
 
 /// Cached per-person totals for the Waiting screen's headers.
@@ -3524,6 +3728,11 @@ impl WaitingViewModel {
             .into_iter()
             .map(|person| (person.id, person.name.clone()))
             .collect();
+        let project_names: HashMap<ProjectId, String> = controller
+            .projects()
+            .into_iter()
+            .map(|project| (project.id, project.name.clone()))
+            .collect();
         let tasks = controller.tasks(&Query {
             states: vec![State::Waiting],
             include_snoozed: false,
@@ -3548,6 +3757,13 @@ impl WaitingViewModel {
                     days_waiting: u32::try_from(days).unwrap_or(u32::MAX),
                     chase_on,
                     due: chase_on.is_some_and(|chase_on| chase_on <= today),
+                    priority: task.priority as u8,
+                    started: task.started_at.is_some(),
+                    project_name: task
+                        .project_id
+                        .and_then(|id| project_names.get(&id))
+                        .cloned()
+                        .unwrap_or_default(),
                 }
             })
             .collect();
@@ -3912,6 +4128,12 @@ pub struct DayItemRow {
     pub explanation: String,
     /// Whether this row is a proposal rather than accepted work.
     pub proposed: bool,
+    /// The task has a hard deadline inside the planner's window (drawn with a flag).
+    pub hard_deadline: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started, the same predicate the WIP meter counts.
+    pub started: bool,
 }
 
 /// One block on the day's timeline, with cached rows and usage.
@@ -3925,6 +4147,8 @@ pub struct DayBlockRow {
     pub end_min: u16,
     /// Display label such as `09:00–11:00 · Deep · Committed`.
     pub label: String,
+    /// What kind of work the block holds, for its items' stripe.
+    pub kind: BlockKind,
     /// Minutes already committed to the block.
     pub used_min: u16,
     /// The block's whole length in minutes.
@@ -4167,38 +4391,10 @@ impl DayViewModel {
                 })
         });
 
-        let mut rows = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            let proposed = proposal
-                .blocks
-                .iter()
-                .find(|candidate| candidate.block_id == block.id);
-            let (used_min, capacity_min) = proposed.map_or_else(
-                || (0, block.duration_min()),
-                |candidate| (candidate.used_min, candidate.capacity_min),
-            );
-            let mut items = Vec::new();
-            for task in controller.tasks_in_block(block.id) {
-                items.push(item_from_task(task));
-            }
-            if let Some(proposed) = proposed {
-                items.extend(
-                    proposed
-                        .items
-                        .iter()
-                        .map(|item| item_from_proposal(item, controller)),
-                );
-            }
-            rows.push(DayBlockRow {
-                id: block.id,
-                start_min: block.start_min,
-                end_min: block.end_min,
-                label: block_label(block),
-                used_min,
-                capacity_min,
-                items,
-            });
-        }
+        let rows: Vec<DayBlockRow> = blocks
+            .iter()
+            .map(|block| day_block_row(block, &proposal, controller))
+            .collect();
         let unplanned = proposal
             .unplanned
             .iter()
@@ -4737,6 +4933,45 @@ fn planned_tasks(items: &[DayItemRow]) -> impl Iterator<Item = TaskId> + '_ {
         .map(|item| item.task_id)
 }
 
+/// One block's cached row: its planned work, then the proposal's items.
+fn day_block_row<S: TaskSink>(
+    block: &Block,
+    proposal: &tally_core::DayProposal,
+    controller: &Controller<S>,
+) -> DayBlockRow {
+    let proposed = proposal
+        .blocks
+        .iter()
+        .find(|candidate| candidate.block_id == block.id);
+    let (used_min, capacity_min) = proposed.map_or_else(
+        || (0, block.duration_min()),
+        |candidate| (candidate.used_min, candidate.capacity_min),
+    );
+    let mut items: Vec<DayItemRow> = controller
+        .tasks_in_block(block.id)
+        .into_iter()
+        .map(item_from_task)
+        .collect();
+    if let Some(proposed) = proposed {
+        items.extend(
+            proposed
+                .items
+                .iter()
+                .map(|item| item_from_proposal(item, controller)),
+        );
+    }
+    DayBlockRow {
+        id: block.id,
+        start_min: block.start_min,
+        end_min: block.end_min,
+        label: block_label(block),
+        kind: block.kind,
+        used_min,
+        capacity_min,
+        items,
+    }
+}
+
 fn item_from_task(task: &Task) -> DayItemRow {
     DayItemRow {
         task_id: task.id,
@@ -4747,16 +4982,29 @@ fn item_from_task(task: &Task) -> DayItemRow {
             .unwrap_or_else(|| task.kind.default_estimate_min()),
         explanation: String::new(),
         proposed: false,
+        hard_deadline: false,
+        priority: task.priority as u8,
+        started: is_started(task),
     }
+}
+
+/// Whether a hard deadline is close enough for the planner to cite it
+/// (overdue, today, or within six days: `score_task`'s deadline buckets).
+fn in_deadline_window(deadline_on: Option<LocalDate>, today: LocalDate) -> bool {
+    deadline_on.is_some_and(|deadline| (deadline - today).get_days() <= 6)
 }
 
 fn item_from_proposal<S: TaskSink>(
     item: &tally_core::ProposalItem,
     controller: &Controller<S>,
 ) -> DayItemRow {
-    let title = controller
-        .get(item.task_id)
-        .map_or_else(|| t("Missing task").to_owned(), |task| task.title);
+    let task = controller.get(item.task_id);
+    let hard_deadline = task
+        .as_ref()
+        .is_some_and(|task| in_deadline_window(task.deadline_on, controller.today()));
+    let priority = task.as_ref().map_or(4, |task| task.priority as u8);
+    let started = task.as_ref().is_some_and(is_started);
+    let title = task.map_or_else(|| t("Missing task").to_owned(), |task| task.title);
     DayItemRow {
         task_id: item.task_id,
         title_spans: parse_title(&title),
@@ -4764,6 +5012,9 @@ fn item_from_proposal<S: TaskSink>(
         minutes: item.minutes,
         explanation: item.explanation.clone(),
         proposed: true,
+        hard_deadline,
+        priority,
+        started,
     }
 }
 
@@ -5215,6 +5466,29 @@ mod tests {
         let mut task = Task::new(title, ts(10)).unwrap();
         task.id = id.parse().unwrap();
         task
+    }
+
+    #[test]
+    fn hard_deadline_window_matches_real_planner_output() {
+        let today = date(2026, 11, 25);
+        for offset in -3_i32..=10 {
+            let mut task = fixture_task(FIRST, "t");
+            task.deadline_on = Some(today.saturating_add(jiff::Span::new().days(offset)));
+            let scored = tally_core::score_task(
+                &task,
+                today,
+                None,
+                &std::collections::HashMap::new(),
+                ts(10),
+            );
+            let cited = tally_core::explain(&scored).contains("deadline ");
+            assert_eq!(
+                in_deadline_window(task.deadline_on, today),
+                cited,
+                "deadline {offset} days out"
+            );
+        }
+        assert!(!in_deadline_window(None, today));
     }
 
     fn controller() -> Controller<MemSink> {
@@ -5911,6 +6185,30 @@ mod tests {
             event: &Event,
         ) -> Result<(), SinkError> {
             self.inner.commit_person(person, event)
+        }
+
+        fn delete_person(
+            &mut self,
+            id: tally_core::PersonId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_person(id, event)
+        }
+
+        fn commit_sections(
+            &mut self,
+            sections: &[tally_core::Section],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_sections(sections, event)
+        }
+
+        fn delete_section(
+            &mut self,
+            id: tally_core::SectionId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_section(id, event)
         }
 
         fn commit_folders(
@@ -7758,6 +8056,156 @@ mod tests {
         assert_eq!(management.folder_confirm, None);
     }
 
+    fn people_and_sections_controller() -> (Controller<MemSink>, PersonId, SectionId) {
+        let mut controller = management_controller();
+        let Change::PersonCreated(person) = controller
+            .dispatch(Command::CreatePerson {
+                name: "Priya".into(),
+                handle: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let Change::ProjectCreated(project) = controller
+            .dispatch(Command::CreateProject {
+                name: "Work".into(),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let Change::SectionCreated(section) = controller
+            .dispatch(Command::CreateSection {
+                project,
+                name: "Ops".into(),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        (controller, person, section)
+    }
+
+    #[test]
+    fn enter_cancels_a_person_or_section_delete_and_only_confirm_deletes() {
+        let (mut controller, person, section) = people_and_sections_controller();
+        let mut management = ManagementViewModel::new();
+
+        management.request_person_delete(person, &controller);
+        assert_eq!(management.person_confirm, Some(person));
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Changed),
+            "a bare return cancels"
+        );
+        assert_eq!(management.person_confirm, None);
+        assert_eq!(controller.persons().len(), 1);
+
+        management.request_person_delete(person, &controller);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(controller.persons(), [] as [&Person; 0]);
+
+        management.request_section_delete(section);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(management.section_confirm, None);
+        assert_eq!(controller.sections().len(), 1);
+
+        management.request_section_delete(section);
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(controller.sections().len(), 1);
+
+        management.request_section_delete(section);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(controller.sections(), [] as [&Section; 0]);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            None,
+            "Confirm with nothing pending does nothing"
+        );
+    }
+
+    #[test]
+    fn deleting_a_person_with_waiting_tasks_refuses_inline_and_opens_no_confirmation() {
+        let (mut controller, person, _) = people_and_sections_controller();
+        let Change::Captured(task) = controller
+            .dispatch(Command::Capture("send the deck".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        controller
+            .dispatch(Command::Delegate {
+                id: task,
+                person,
+                chase_on: None,
+            })
+            .unwrap();
+        let mut management = ManagementViewModel::new();
+        management.open_people();
+
+        management.request_person_delete(person, &controller);
+
+        assert_eq!(management.person_confirm, None);
+        assert_eq!(
+            management.error(),
+            Some("Priya has 1 waiting task. Reassign it first.")
+        );
+        assert_eq!(controller.persons().len(), 1);
+    }
+
+    #[test]
+    fn renaming_a_person_and_a_section_goes_through_enter_and_escape_cancels() {
+        let (mut controller, person, section) = people_and_sections_controller();
+        let mut management = ManagementViewModel::new();
+        management.open_people();
+
+        management.start_rename_person(person, "Priya");
+        assert_eq!(management.input, "Priya");
+        assert!(management.is_renaming());
+        assert_eq!(
+            management.handle_key(ManagementKey::Escape, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert!(!management.is_renaming());
+        assert_eq!(management.input, "");
+
+        management.start_rename_person(person, "Priya");
+        management.set_input("Priya Raman");
+        management.submit(&mut controller).unwrap();
+        assert_eq!(controller.persons()[0].name, "Priya Raman");
+        assert!(!management.is_renaming());
+
+        management.open_sections();
+        management.start_rename_section(section, "Ops");
+        management.set_input("two words");
+        let error = management.submit(&mut controller).unwrap_err();
+        assert!(
+            error.starts_with("Could not rename the section."),
+            "{error}"
+        );
+        assert!(management.is_renaming(), "a refusal keeps the rename open");
+        management.set_input("Operations");
+        management.submit(&mut controller).unwrap();
+        assert_eq!(controller.sections()[0].name, "Operations");
+
+        management.start_rename_section(section, "Operations");
+        management.open_people();
+        assert!(!management.is_renaming(), "a tab switch drops the rename");
+    }
+
     #[test]
     fn close_drops_a_pending_project_rename() {
         let (mut controller, project) = controller_with_project("Work");
@@ -7962,6 +8410,30 @@ mod tests {
             event: &Event,
         ) -> Result<(), SinkError> {
             self.inner.commit_person(person, event)
+        }
+
+        fn delete_person(
+            &mut self,
+            id: tally_core::PersonId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_person(id, event)
+        }
+
+        fn commit_sections(
+            &mut self,
+            sections: &[tally_core::Section],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_sections(sections, event)
+        }
+
+        fn delete_section(
+            &mut self,
+            id: tally_core::SectionId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_section(id, event)
         }
 
         fn commit_folders(

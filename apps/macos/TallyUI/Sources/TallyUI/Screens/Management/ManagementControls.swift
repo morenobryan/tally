@@ -90,47 +90,44 @@ struct ManagementPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// `row_action`: a small muted text action (↑, ↓, ✕, + Section).
-struct ManagementRowAction: View {
-    let label: String
-    /// What VoiceOver reads when the label is a symbol (↑, ↓, ✕).
-    var accessibility: String?
-    let action: () -> Void
-    @State private var hovering = false
+/// Whether the row holding an action is hovered or selected, so an action
+/// that only shows then (the ↑ ↓ arrows) knows when to appear.
+private struct ManagementRowActiveKey: EnvironmentKey {
+    static let defaultValue = false
+}
 
-    var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(TallyType.sans(10.5))
-                .foregroundStyle(hovering ? PaperInk.text : PaperInk.muted)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel(accessibility ?? label)
+extension EnvironmentValues {
+    var managementRowActive: Bool {
+        get { self[ManagementRowActiveKey.self] }
+        set { self[ManagementRowActiveKey.self] = newValue }
     }
 }
 
-/// `icon_row_action`: a 22 pt raised square with a muted icon.
+/// The one row action: a 24 pt raised square with a muted icon (file, move,
+/// delete, add). With `revealOnActive` it draws only while its row is hovered
+/// or selected; it stays in the accessibility tree either way.
 struct ManagementIconRowAction: View {
+    /// The edge of the square, which is also the click target.
+    static let size: CGFloat = 24
+
     let icon: String
     let help: String
+    var revealOnActive = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.managementRowActive) private var rowActive
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 4)
         Button(action: action) {
             TallyIcon(icon, size: 14, color: PaperInk.muted)
-                .frame(width: 22, height: 22)
+                .frame(width: Self.size, height: Self.size)
                 .background(hovering ? PaperInk.hover : PaperInk.surface, in: shape)
                 .raisedShadow(shape)
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .opacity(revealOnActive && !rowActive && !hovering ? 0 : 1)
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(help)
@@ -192,6 +189,7 @@ struct ManagementHoverRow<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 8, content: content)
+            .environment(\.managementRowActive, hovering || selected)
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
             .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 5))

@@ -53,7 +53,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// contrast: title and label are `muted` (5.07:1 light, 6.58:1 dark on the
     /// background), and on the selected pill `selectedText` at
     /// `snoozedSelectedAlpha` (5.67:1 light, 8.46:1 dark).
-    static let snoozedMarkOpacity: Float = 0.45
+    static let snoozedMarkOpacity: Float = TaskRingLook.snoozedOpacity
     static let snoozedSelectedAlpha: CGFloat = 0.8
     private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
 
@@ -147,13 +147,10 @@ final class TaskRowCell: NSView, NSDraggingSource {
         x += 2 + Self.spacing
         checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
-        circle.path = CGPath(ellipseIn: CGRect(x: 4.5, y: 4.5, width: 15, height: 15), transform: nil)
+        circle.path = TaskRingLook.circlePath
         // The started look: the circle's left half, filled.
         startedHalf.frame = checkWash.frame
-        let half = CGMutablePath()
-        half.addArc(center: CGPoint(x: 12, y: 12), radius: 7.5, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: false)
-        half.closeSubpath()
-        startedHalf.path = half
+        startedHalf.path = TaskRingLook.halfPath
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
@@ -268,25 +265,23 @@ final class TaskRowCell: NSView, NSDraggingSource {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             func cg(_ color: Color) -> CGColor { NSColor(color).cgColor }
             pill.backgroundColor = selected ? cg(PaperInk.selected) : hovered ? cg(PaperInk.hover) : nil
-            marker.backgroundColor = selected ? cg(PaperInk.accent) : nil
+            marker.backgroundColor = TaskRingLook.bar(selected: selected).map(cg)
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
-            let accent = cg(PaperInk.accent)
-            let started = model.row.started
-            // The ring carries the priority: P1 to P3 in their colour, P4 neutral.
-            // Hover and completing keep the accent look; a started P4 uses accent.
-            let level = model.row.priorityLevel
-            // `faint` is under 3:1 on the selected pill, so a selected P4 uses accent.
-            let ring = level < 4 ? cg(PaperInk.priority(level)) : selected ? accent : cg(PaperInk.faint)
             let highlighted = completing || checkHovered
-            circle.fillColor = highlighted ? accent : nil
-            circle.strokeColor = highlighted ? accent : started && level == 4 ? accent : ring
-            circle.lineWidth = started && !highlighted ? 1.5 : 1
-            // A snoozed row: dim, dashed ring (hover and completing restore it).
-            let snoozed = !model.row.snoozedLabel.isEmpty && !highlighted
-            circle.opacity = snoozed ? Self.snoozedMarkOpacity : 1
-            circle.lineDashPattern = snoozed ? [2.5, 2.5] : nil
-            startedHalf.fillColor = level < 4 ? ring : accent
-            startedHalf.isHidden = !started || highlighted
+            let look = TaskRingLook(
+                priority: model.row.priorityLevel,
+                started: model.row.started,
+                snoozed: !model.row.snoozedLabel.isEmpty,
+                selected: selected,
+                highlighted: highlighted
+            )
+            circle.fillColor = look.fill.map(cg)
+            circle.strokeColor = cg(look.stroke)
+            circle.lineWidth = look.lineWidth
+            circle.opacity = look.opacity
+            circle.lineDashPattern = look.dash.map { $0.map { NSNumber(value: Double($0)) } }
+            startedHalf.fillColor = cg(look.halfFill ?? look.tint)
+            startedHalf.isHidden = look.halfFill == nil
             strike.backgroundColor = cg(PaperInk.text)
         }
         CATransaction.commit()

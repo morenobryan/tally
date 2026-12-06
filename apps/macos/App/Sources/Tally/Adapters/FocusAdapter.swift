@@ -86,7 +86,11 @@ final class FocusAdapter: FocusBackend {
             titleSpans: task.titleSpans.map {
                 InlineSpanModel(text: $0.text, bold: $0.bold, italic: $0.italic, code: $0.code, strike: $0.strike, link: $0.link)
             },
-            explanation: task.explanation
+            explanation: task.explanation,
+            hardDeadline: task.hardDeadline,
+            priority: Int(task.priority),
+            started: task.started,
+            dueLabel: task.dueLabel
         )
     }
 }

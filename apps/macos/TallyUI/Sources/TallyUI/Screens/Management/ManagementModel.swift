@@ -166,6 +166,25 @@ public final class ManagementModel: ObservableObject {
     /// The archive confirm button.
     public func confirmArchive() { sendKey(.confirm) }
 
+    /// The person or section delete confirm button. Rust deletes through the
+    /// `.confirm` key and a return key only cancels, so a bare return never
+    /// destroys. A refusal stays inline in the snapshot; a delete posts a notice.
+    public func confirmDelete() {
+        let gone = snapshot.personConfirm.flatMap { id in
+            snapshot.people.first { $0.id == id }.map { (id: id, name: $0.name) }
+        } ?? snapshot.sectionConfirm.flatMap { id in
+            snapshot.sectionGroups.lazy.flatMap(\.sections).first { $0.id == id }.map { (id: id, name: $0.name) }
+        }
+        sendKey(.confirm)
+        guard let gone else { return }
+        let stillThere = snapshot.people.contains { $0.id == gone.id }
+            || snapshot.sectionGroups.contains { $0.sections.contains { $0.id == gone.id } }
+        if !stillThere { notice = Notice(LF("Deleted {}", gone.name), style: .info) }
+    }
+
+    /// Cancel on a person or section delete confirmation (same as esc).
+    public func cancelDelete() { sendKey(.escape) }
+
     public func openTab(_ mode: ManagementMode) {
         perform { backend in
             switch mode {

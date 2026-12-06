@@ -101,6 +101,10 @@ public final class MockTriageBackend: TriageBackend {
         refreshQueue()
     }
 
+    /// Started tasks and the cap, for the header's read-only WIP status.
+    public var wipStarted = 1
+    public var wipCap = 3
+
     public func task(_ id: String) -> Task? { tasks.first { $0.id == id } }
 
     // MARK: TriageBackend
@@ -111,7 +115,8 @@ public final class MockTriageBackend: TriageBackend {
             picker!.matches = pickerMatches()
             if picker!.kind == .person { picker!.defaultChaseOn = today.defaultChaseDate.formatted }
         }
-        return TriageSnapshot(current: current.flatMap(taskModel), remaining: remaining, picker: picker, error: error)
+        return TriageSnapshot(current: current.flatMap(taskModel), remaining: remaining, picker: picker, error: error,
+                              wip: TaskList.Wip(started: UInt32(wipStarted), cap: UInt8(wipCap)))
     }
 
     public func refresh() -> TriageSnapshot {
@@ -192,7 +197,7 @@ public final class MockTriageBackend: TriageBackend {
             let today = today
             return apply(L("Could not set the due date.")) { task in
                 if let deadline = task.deadlineOn, today > deadline {
-                    return LF("The due date {} is after the deadline {}. Pick an earlier due date or move the deadline.", today.formatted, deadline.formatted)
+                    return LF("The due date {} is after the hard due date {}. Pick an earlier due date or move the hard due date.", today.formatted, deadline.formatted)
                 }
                 task.dueOn = today
                 return nil
@@ -333,7 +338,9 @@ public final class MockTriageBackend: TriageBackend {
         return TriageTaskModel(
             id: task.id, title: task.title, titleSpans: task.titleSpans, priority: task.priority,
             project: project, section: section,
-            dueOn: task.dueOn?.formatted, deadlineOn: task.deadlineOn?.formatted
+            dueLabel: task.dueOn.map { $0.dueLabel(today: today) },
+            deadlineLabel: task.deadlineOn.map { $0.hardDueLabel(today: today) },
+            hardDeadline: task.deadlineOn != nil
         )
     }
 }

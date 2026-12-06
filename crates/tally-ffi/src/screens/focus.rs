@@ -34,6 +34,14 @@ pub struct FocusTask {
     pub title_spans: Vec<BridgeSpan>,
     /// The planner's explanation in the app language; empty for planned work.
     pub explanation: String,
+    /// The task has a hard deadline inside the planner's window (drawn with a flag).
+    pub hard_deadline: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started (the ring's half-fill).
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty when the task has no due date.
+    pub due_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -160,6 +168,10 @@ fn task(item: &FocusItem) -> FocusTask {
         title: item.title.clone(),
         title_spans: bridge_spans(&item.title_spans),
         explanation: focus_explanation(item),
+        hard_deadline: item.hard_deadline,
+        priority: item.priority,
+        started: item.started,
+        due_label: item.due_label.clone(),
     }
 }
 

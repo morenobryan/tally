@@ -28,6 +28,31 @@ fn entering_shows_the_oldest_inbox_task_with_its_lookups() {
 }
 
 #[test]
+fn cards_carry_relative_date_labels_and_the_hard_deadline_flag() {
+    let (_temp, session, mut snap) = open_triage();
+    let mut seen = 0;
+    while let Some(task) = snap.current.clone() {
+        assert_eq!(task.hard_deadline, task.deadline_label.is_some());
+        for (label, prefix) in [
+            (&task.due_label, "due "),
+            (&task.deadline_label, "hard due "),
+        ] {
+            let Some(label) = label else { continue };
+            assert!(label.starts_with(prefix), "{label:?}");
+            assert!(!label.contains('.'), "{label:?} is an absolute date");
+            assert!(!label.contains("deadline"));
+            seen += 1;
+        }
+        let next = session.triage_handle(TriageBridgeKey::Drop).snapshot;
+        if next.current.as_ref().map(|task| &task.id) == Some(&task.id) {
+            break;
+        }
+        snap = next;
+    }
+    assert_ne!(seen, 0, "the seed dates some inbox tasks");
+}
+
+#[test]
 fn priority_and_project_assignment_update_the_card() {
     let (_temp, session, snap) = open_triage();
     let id = snap.current.unwrap().id;

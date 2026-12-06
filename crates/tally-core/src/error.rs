@@ -91,7 +91,7 @@ pub enum DomainError {
 
     /// A due date later than the task's deadline was rejected.
     #[error(
-        "The due date {due_on} is after the deadline {deadline_on}. Pick an earlier due date or move the deadline."
+        "The due date {due_on} is after the hard due date {deadline_on}. Pick an earlier due date or move the hard due date."
     )]
     DueAfterDeadline {
         /// Rejected due date.
@@ -209,6 +209,30 @@ pub enum DomainError {
         name: String,
     },
 
+    /// Undoing a rename or delete would reuse a name another person now has.
+    #[error("Another person is named {name}. Rename them, then undo again.")]
+    PersonNameTaken {
+        /// The name both people want.
+        name: String,
+    },
+
+    /// Undoing a rename or delete would reuse a name another section of the
+    /// same project now has.
+    #[error("Another section in this project is named {name}. Rename it, then undo again.")]
+    SectionNameTaken {
+        /// The name both sections want.
+        name: String,
+    },
+
+    /// A person still has tasks waiting on them, so they cannot be deleted.
+    #[error("{}", person_has_waiting_text(.name, *.count))]
+    PersonHasWaiting {
+        /// The person's name.
+        name: String,
+        /// How many waiting tasks name them.
+        count: usize,
+    },
+
     /// A name that must be unique is already taken.
     #[error("A {entity} with that name already exists. Pick another name.")]
     DuplicateName {
@@ -240,4 +264,13 @@ pub enum DomainError {
     /// The persistence port failed the write.
     #[error("Could not save the change: {0}. Try again.")]
     Persistence(#[from] SinkError),
+}
+
+/// The English refusal for deleting a person who still has waiting tasks.
+fn person_has_waiting_text(name: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{name} has 1 waiting task. Reassign it first.")
+    } else {
+        format!("{name} has {count} waiting tasks. Reassign them first.")
+    }
 }

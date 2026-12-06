@@ -104,6 +104,47 @@ pub(crate) fn rewrite_person(conn: &Connection, person: &Person) -> Result<(), S
     Ok(())
 }
 
+/// Writes `person`, inserting the row when it does not exist and rewriting it
+/// when it does. The undo journal and rename both go through here.
+///
+/// # Errors
+///
+/// Returns [`StoreError::DuplicateName`] when another person holds the name
+/// ignoring case, and [`StoreError::Sqlite`] for any other write failure.
+pub(crate) fn upsert_person(conn: &Connection, person: &Person) -> Result<(), StoreError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM persons WHERE id = ?1",
+        [person.id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        write_person(conn, person)
+    } else {
+        rewrite_person(conn, person)
+    }
+}
+
+/// Deletes the person row, inside a transaction the caller owns.
+///
+/// A task row that still names the person makes the foreign key refuse the
+/// delete, so a person with waiting work can never be removed here.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when no row has the id, and
+/// [`StoreError::Sqlite`] when the write fails or a task still names them.
+pub(crate) fn delete_person_in(
+    conn: &Connection,
+    id: tally_core::PersonId,
+) -> Result<(), StoreError> {
+    let id = id.to_string();
+    let changed = conn.execute("DELETE FROM persons WHERE id = ?1", params![id])?;
+    if changed == 0 {
+        return Err(StoreError::NotFound { id });
+    }
+    Ok(())
+}
+
 /// Returns every person ordered by the Rust-computed folded name, then id.
 ///
 /// # Errors

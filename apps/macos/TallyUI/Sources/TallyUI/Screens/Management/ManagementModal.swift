@@ -80,11 +80,15 @@ public struct ManagementModal: View {
 
     /// What decides where focus belongs.
     private func focusKey(_ snap: ManagementSnapshot) -> String {
-        "\(snap.mode)-\(snap.iconPicker != nil)-\(snap.confirm != nil)"
+        "\(snap.mode)-\(snap.iconPicker != nil)-\(snap.confirm != nil)-\(snap.renamingSection != nil)-\(snap.personConfirm != nil)-\(snap.sectionConfirm != nil)"
     }
 
     private func focusForState(_ snap: ManagementSnapshot) {
-        let wantsInput = snap.iconPicker == nil && snap.confirm == nil && snap.mode != .sections && snap.mode != .closed
+        // The Sections tab has a field only while a section is being renamed,
+        // and an open delete confirmation owns the keyboard (return cancels).
+        let hasField = snap.mode != .closed && (snap.mode != .sections || snap.renamingSection != nil)
+        let wantsInput = snap.iconPicker == nil && snap.confirm == nil && hasField
+            && snap.personConfirm == nil && snap.sectionConfirm == nil
         // Defer one turn: the field must be in the hierarchy before it can focus.
         DispatchQueue.main.async {
             focus = wantsInput ? .input : .surface
@@ -163,7 +167,7 @@ public struct ManagementModal: View {
             ManagementTitle(snap.renamingFolder != nil ? L("Rename folder") : L("Folders"))
             input(placeholder: L("New folder name"))
             errorBanner(snap)
-            boundedList(maxHeight: 280, count: max(snap.folders.count, 1), rowHeight: 34) {
+            boundedList(maxHeight: 280, count: max(snap.folders.count, 1), rowHeight: 36) {
                 if snap.folders.isEmpty {
                     Text(L("No folders yet. Type a name above."))
                         .font(TallyType.sans(12))
@@ -194,13 +198,13 @@ public struct ManagementModal: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { model.perform { $0.startRename(folder: folder.id) } }
-            ManagementRowAction(label: "↑", accessibility: L("Move up")) {
+            ManagementIconRowAction(icon: "tabler:arrow-up", help: L("Move up"), revealOnActive: true) {
                 model.perform { $0.moveFolder(folder.id, position: max(position - 1, 0)) }
             }
-            ManagementRowAction(label: "↓", accessibility: L("Move down")) {
+            ManagementIconRowAction(icon: "tabler:arrow-down", help: L("Move down"), revealOnActive: true) {
                 model.perform { $0.moveFolder(folder.id, position: position + 1) }
             }
-            ManagementRowAction(label: "✕", accessibility: L("Delete")) { model.perform { $0.requestFolderDelete(folder.id) } }
+            ManagementIconRowAction(icon: "tabler:x", help: L("Delete")) { model.perform { $0.requestFolderDelete(folder.id) } }
         }
     }
 
@@ -257,7 +261,7 @@ public struct ManagementModal: View {
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)
                 .fixedSize()
-            ManagementIconRowAction(icon: "tabler:plus", help: L("+ Section")) {
+            ManagementIconRowAction(icon: "tabler:plus", help: L("Add section…")) {
                 model.perform { $0.openSection(project: project.id) }
             }
         }
@@ -281,11 +285,13 @@ public struct ManagementModal: View {
     // MARK: Sections
 
     private func sectionsBody(_ snap: ManagementSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ManagementTitle(L("Sections"))
+        let renaming = snap.renamingSection != nil
+        return VStack(alignment: .leading, spacing: 14) {
+            ManagementTitle(renaming ? L("Rename section") : L("Sections"))
+            if renaming { input(placeholder: L("Section name")) }
             errorBanner(snap)
             let rows = snap.sectionGroups.reduce(0) { $0 + 1 + $1.sections.count }
-            boundedList(maxHeight: 320, count: rows, rowHeight: 30, spacing: 12) {
+            boundedList(maxHeight: 320, count: rows, rowHeight: 32, spacing: 12) {
                 ForEach(snap.sectionGroups) { group in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -293,45 +299,105 @@ public struct ManagementModal: View {
                                 .font(TallyType.sans(10, weight: .semibold))
                                 .foregroundStyle(PaperInk.muted)
                             Spacer()
-                            ManagementRowAction(label: L("+ Section")) {
+                            ManagementIconRowAction(icon: "tabler:plus", help: L("Add section…")) {
                                 model.perform { $0.openSection(project: group.project) }
                             }
                         }
                         ForEach(group.sections) { section in
-                            HStack(spacing: 8) {
-                                ManagementEntityIconButton(stored: section.icon) {
-                                    model.perform { $0.openIconPicker(target: .section(section.id)) }
-                                }
-                                Text(section.name).font(TallyType.sans(12.5))
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(model.flashedRow == section.id ? PaperInk.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            sectionRow(section, selected: model.flashedRow == section.id || snap.renamingSection == section.id)
                         }
                     }
                 }
             }
+            if let id = snap.sectionConfirm, let section = snap.sectionGroups.lazy.flatMap(\.sections).first(where: { $0.id == id }) {
+                sectionDeleteConfirm(section)
+            }
+            if renaming { actions(snap) }
         }
+    }
+
+    private func sectionRow(_ section: ManagedSection, selected: Bool) -> some View {
+        ManagementHoverRow(selected: selected) {
+            ManagementEntityIconButton(stored: section.icon) {
+                model.perform { $0.openIconPicker(target: .section(section.id)) }
+            }
+            Text(section.name)
+                .font(TallyType.sans(12.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { model.perform { $0.startRename(section: section.id) } }
+            ManagementIconRowAction(icon: "tabler:arrow-up", help: L("Move up"), revealOnActive: true) {
+                model.perform { $0.moveSection(section.id, up: true) }
+            }
+            ManagementIconRowAction(icon: "tabler:arrow-down", help: L("Move down"), revealOnActive: true) {
+                model.perform { $0.moveSection(section.id, up: false) }
+            }
+            ManagementIconRowAction(icon: "tabler:x", help: L("Delete")) {
+                model.perform { $0.requestSectionDelete(section.id) }
+            }
+        }
+    }
+
+    private func sectionDeleteConfirm(_ section: ManagedSection) -> some View {
+        deleteConfirm(title: LF("Delete {}?", section.name), consequence: section.deleteConsequence)
+    }
+
+    /// The person and section delete confirmation: return cancels (in Rust,
+    /// through `handleKey`), and only the danger button sends `.confirm`.
+    private func deleteConfirm(title: String, consequence: String) -> some View {
+        DestructiveConfirm(
+            title: title,
+            consequence: consequence,
+            confirmLabel: L("Delete"),
+            error: nil,
+            onCancel: { model.cancelDelete() },
+            onConfirm: { model.confirmDelete() }
+        )
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: People
 
     private func peopleBody(_ snap: ManagementSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ManagementTitle(L("People"))
-            input(placeholder: L("New person name"))
+            ManagementTitle(snap.renamingPerson != nil ? L("Rename person") : L("People"))
+            input(placeholder: snap.renamingPerson != nil ? L("Person name") : L("New person name"))
             errorBanner(snap)
-            boundedList(maxHeight: 240, count: snap.people.count, rowHeight: 24) {
+            boundedList(maxHeight: 240, count: snap.people.count, rowHeight: 36) {
                 ForEach(snap.people) { person in
-                    Text(person.handle.map { "\(person.name) · \($0)" } ?? person.name)
-                        .font(TallyType.sans(12))
-                        .foregroundStyle(PaperInk.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(model.flashedRow == person.id ? PaperInk.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                    personRow(person, selected: model.flashedRow == person.id || snap.renamingPerson == person.id)
                 }
             }
+            if let id = snap.personConfirm, let person = snap.people.first(where: { $0.id == id }) {
+                deleteConfirm(title: LF("Delete {}?", person.name), consequence: person.deleteConsequence)
+            }
             actions(snap)
+        }
+    }
+
+    private func personRow(_ person: ManagedPerson, selected: Bool) -> some View {
+        ManagementHoverRow(selected: selected) {
+            Text(person.handle.map { "\(person.name) · \($0)" } ?? person.name)
+                .font(TallyType.sans(12.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { model.perform { $0.startRename(person: person.id) } }
+            if let waiting = person.waitingLabel {
+                Text(waiting)
+                    .font(TallyType.meta)
+                    .foregroundStyle(PaperInk.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            ManagementIconRowAction(icon: "tabler:x", help: L("Delete")) {
+                model.perform { $0.requestPersonDelete(person.id) }
+            }
         }
     }
 

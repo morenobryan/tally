@@ -36,11 +36,19 @@ public final class MockFocusBackend: FocusBackend {
         public var title: String
         public var projectId: String?
         public var sectionId: String?
-        public init(id: String, title: String, projectId: String?, sectionId: String? = nil) {
+        public var priority: Int
+        public var started: Bool
+        public var dueLabel: String
+        public var hardDeadline: Bool
+        public init(id: String, title: String, projectId: String?, sectionId: String? = nil, priority: Int = 4, started: Bool = false, dueLabel: String = "", hardDeadline: Bool = false) {
             self.id = id
             self.title = title
             self.projectId = projectId
             self.sectionId = sectionId
+            self.priority = priority
+            self.started = started
+            self.dueLabel = dueLabel
+            self.hardDeadline = hardDeadline
         }
     }
 
@@ -66,9 +74,11 @@ public final class MockFocusBackend: FocusBackend {
     public struct ProposalItem: Sendable {
         public var taskId: String
         public var explanation: String
-        public init(_ taskId: String, _ explanation: String = "") {
+        public var hardDeadline: Bool
+        public init(_ taskId: String, _ explanation: String = "", hardDeadline: Bool = false) {
             self.taskId = taskId
             self.explanation = explanation
+            self.hardDeadline = hardDeadline
         }
     }
 
@@ -205,15 +215,15 @@ public final class MockFocusBackend: FocusBackend {
         return found.map { FocusBlock(id: $0.id, startMin: $0.startMin, endMin: $0.endMin, kind: $0.kind, flexibility: $0.flexibility) }
     }
 
-    private func item(_ task: Task, explanation: String = "") -> FocusItem {
-        FocusItem(taskId: task.id, title: task.title, explanation: explanation)
+    private func item(_ task: Task, explanation: String = "", hardDeadline: Bool = false) -> FocusItem {
+        FocusItem(taskId: task.id, title: task.title, explanation: explanation, hardDeadline: hardDeadline, priority: task.priority, started: task.started, dueLabel: task.dueLabel)
     }
 
     private func nextItems(_ project: String) -> [FocusItem] {
         var next: [FocusItem] = []
         for entry in proposal {
             guard let task = tasks.first(where: { $0.id == entry.taskId }), task.projectId == project else { continue }
-            next.append(item(task, explanation: entry.explanation))
+            next.append(item(task, explanation: entry.explanation, hardDeadline: entry.hardDeadline))
             if next.count == 3 { break }
         }
         return next
@@ -224,7 +234,7 @@ public final class MockFocusBackend: FocusBackend {
         for block in blocks {
             for id in block.taskIds {
                 guard let task = tasks.first(where: { $0.id == id }), task.projectId == project else { continue }
-                grouped[task.sectionId, default: []].append(item(task))
+                grouped[task.sectionId, default: []].append(item(task, hardDeadline: task.hardDeadline))
             }
         }
         let ordered = sections
@@ -258,11 +268,11 @@ extension MockFocusBackend {
             Section(id: "S2", projectId: "P1", name: "Walls and roof", position: 1),
         ]
         let tasks = [
-            Task(id: "T1", title: "Level the gravel bed", projectId: "P1", sectionId: "S1"),
-            Task(id: "T2", title: "Order **treated** timber", projectId: "P1", sectionId: "S2"),
-            Task(id: "T3", title: "Call the council about permits", projectId: "P1"),
+            Task(id: "T1", title: "Level the gravel bed", projectId: "P1", sectionId: "S1", priority: 2, started: true, dueLabel: "due today"),
+            Task(id: "T2", title: "Order **treated** timber", projectId: "P1", sectionId: "S2", priority: 1),
+            Task(id: "T3", title: "Call the council about permits", projectId: "P1", dueLabel: "due Fri", hardDeadline: true),
             Task(id: "T4", title: "Collect receipts", projectId: "P2"),
-            Task(id: "T5", title: "Sketch the roof pitch", projectId: "P1", sectionId: "S2"),
+            Task(id: "T5", title: "Sketch the roof pitch", projectId: "P1", sectionId: "S2", priority: 3),
             Task(id: "T6", title: "Pour the concrete footings", projectId: "P1", sectionId: "S1"),
         ]
         let blocks = [
@@ -271,7 +281,7 @@ extension MockFocusBackend {
         ]
         let proposal = [
             ProposalItem("T1"), ProposalItem("T4", "due today"), ProposalItem("T6"),
-            ProposalItem("T2", "deadline in 3 days · project focus"), ProposalItem("T5", "active for 2 days"),
+            ProposalItem("T2", "hard due in 3 days · project focus", hardDeadline: true), ProposalItem("T5", "active for 2 days"),
         ]
         return MockFocusBackend(projects: projects, sections: sections, tasks: tasks, blocks: blocks, proposal: proposal, nowMinute: 570, wipStarted: 2, wipCap: 3)
     }

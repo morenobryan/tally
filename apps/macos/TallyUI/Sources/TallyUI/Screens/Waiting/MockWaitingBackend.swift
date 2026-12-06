@@ -1,6 +1,6 @@
 // A behaviourally faithful in-memory `WaitingBackend`, mirroring
 // `WaitingViewModel` over a tiny controller: grouping and ordering, the
-// per-person counts, selection after refresh, resume (with the WIP-cap check
+// selection after refresh, resume (with the WIP-cap check
 // for started work), push-chase by two working days, and the refusals.
 //
 // It exists for the gallery and tests only; the real app goes through Rust.
@@ -23,8 +23,11 @@ public final class MockWaitingBackend: WaitingBackend {
         /// Whether the task was started before it was delegated (resuming it
         /// takes a WIP slot).
         public var started: Bool
+        /// 1 (P1) through 4 (P4).
+        public var priority: Int
+        public var projectName: String
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, delegatedOn: TriageWaitingDay?, chaseOn: TriageWaitingDay?, started: Bool = false) {
+        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, delegatedOn: TriageWaitingDay?, chaseOn: TriageWaitingDay?, started: Bool = false, priority: Int = 4, projectName: String = "") {
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
@@ -32,6 +35,8 @@ public final class MockWaitingBackend: WaitingBackend {
             self.delegatedOn = delegatedOn
             self.chaseOn = chaseOn
             self.started = started
+            self.priority = priority
+            self.projectName = projectName
         }
     }
 
@@ -45,7 +50,6 @@ public final class MockWaitingBackend: WaitingBackend {
 
     private var rows: [WaitingRowModel] = []
     private var selected: String?
-    private var counts: [String: WaitingPersonCount] = [:]
     private var error: String?
 
     public init(tasks: [Task], today: TriageWaitingDay = .today(), startedElsewhere: Int = 0, wipCap: Int = 3) {
@@ -61,7 +65,8 @@ public final class MockWaitingBackend: WaitingBackend {
     // MARK: WaitingBackend
 
     public func snapshot() -> WaitingSnapshot {
-        WaitingSnapshot(rows: rows, selected: selected, counts: counts, error: error)
+        WaitingSnapshot(rows: rows, selected: selected, error: error,
+                        wip: TaskList.Wip(started: UInt32(startedElsewhere), cap: UInt8(clamping: wipCap)))
     }
 
     public func refresh() -> WaitingSnapshot {
@@ -134,21 +139,17 @@ public final class MockWaitingBackend: WaitingBackend {
             let days = max(today.days(since: delegated), 0)
             let chase: WaitingChase = switch task.chaseOn {
             case nil: .none
-            case let day? where day < today: .overdue(day.formatted)
+            case let day? where day < today: .overdue
             case let day? where day == today: .today
-            case let day?: .upcoming(day.formatted)
+            case .some: .upcoming
             }
             return WaitingRowModel(
                 id: task.id, title: task.title, titleSpans: task.titleSpans, person: task.person,
-                daysWaiting: UInt32(days), chase: chase, due: task.chaseOn.map { $0 <= today } ?? false
+                daysWaiting: UInt32(days), waitedLabel: LN(days, "{} day", "{} days"), chase: chase,
+                chaseLabel: task.chaseOn.map { $0.chaseLabel(today: today) } ?? L("no chase date"),
+                due: task.chaseOn.map { $0 <= today } ?? false,
+                priority: task.priority, started: task.started, projectName: task.projectName
             )
-        }
-        counts = [:]
-        for row in rows {
-            var count = counts[row.person] ?? WaitingPersonCount()
-            count.total += 1
-            if row.due { count.due += 1 }
-            counts[row.person] = count
         }
         selected = selectionAfterRefresh(previous: previous, previousIndex: previousIndex)
     }
@@ -180,10 +181,10 @@ public extension MockWaitingBackend {
     static func sample(today: TriageWaitingDay = TriageWaitingDay(2026, 12, 4)) -> MockWaitingBackend {
         MockWaitingBackend(
             tasks: [
-                Task(id: "01W0", title: "Contract redlines back from legal", person: "Sam", delegatedOn: today.adding(days: -10), chaseOn: today.adding(days: -2), started: true),
-                Task(id: "01W2", title: "Venue quote for the offsite", person: "Sam", delegatedOn: today.adding(days: -1), chaseOn: today),
-                Task(id: "01W1", title: "Review the onboarding doc", person: "Priya", delegatedOn: today.adding(days: -5), chaseOn: today.adding(days: -1)),
-                Task(id: "01W3", title: "Design feedback on the settings sheet", person: "Priya", delegatedOn: today.adding(days: -2), chaseOn: today.adding(days: 2)),
+                Task(id: "01W0", title: "Contract redlines back from legal", person: "Sam", delegatedOn: today.adding(days: -10), chaseOn: today.adding(days: -2), started: true, priority: 1, projectName: "Launch"),
+                Task(id: "01W2", title: "Venue quote for the offsite", person: "Sam", delegatedOn: today.adding(days: -1), chaseOn: today, priority: 3, projectName: "Offsite"),
+                Task(id: "01W1", title: "Review the onboarding doc", person: "Priya", delegatedOn: today.adding(days: -5), chaseOn: today.adding(days: -1), priority: 2, projectName: "Onboarding"),
+                Task(id: "01W3", title: "Design feedback on the settings sheet", person: "Priya", delegatedOn: today.adding(days: -2), chaseOn: today.adding(days: 2), projectName: "Onboarding"),
                 Task(id: "01W4", title: "Invoice for November", person: "Noor", delegatedOn: today.adding(days: -3), chaseOn: today.adding(days: 5)),
                 Task(id: "01W5", title: "Old request without a chase date", person: "Noor", delegatedOn: today.adding(days: -40), chaseOn: nil),
             ],

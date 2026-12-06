@@ -25,14 +25,17 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
     public var project: String?
     /// Section name, when the task has one.
     public var section: String?
-    /// Due date in the locale's short format (`i18n::numeric_date`).
-    public var dueOn: String?
-    /// Deadline in the locale's short format.
-    public var deadlineOn: String?
+    /// The due date relative to today: "due Fri" (`i18n::due_label`).
+    public var dueLabel: String?
+    /// The hard deadline relative to today, worded as "due Mon".
+    public var deadlineLabel: String?
+    /// The task has a hard deadline (drawn with a glyph).
+    public var hardDeadline: Bool
 
     public init(
         id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4,
-        project: String? = nil, section: String? = nil, dueOn: String? = nil, deadlineOn: String? = nil
+        project: String? = nil, section: String? = nil, dueLabel: String? = nil, deadlineLabel: String? = nil,
+        hardDeadline: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -40,8 +43,9 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
         self.priority = priority
         self.project = project
         self.section = section
-        self.dueOn = dueOn
-        self.deadlineOn = deadlineOn
+        self.dueLabel = dueLabel
+        self.deadlineLabel = deadlineLabel
+        self.hardDeadline = hardDeadline ?? (deadlineLabel != nil)
     }
 }
 
@@ -92,12 +96,15 @@ public struct TriageSnapshot: Hashable, Sendable {
     public var picker: TriagePickerModel?
     /// The most recent refusal (`TriageViewModel::error`).
     public var error: String?
+    /// Started tasks and the cap: accepting work can take a slot (read-only here).
+    public var wip: TaskList.Wip
 
-    public init(current: TriageTaskModel? = nil, remaining: UInt32 = 0, picker: TriagePickerModel? = nil, error: String? = nil) {
+    public init(current: TriageTaskModel? = nil, remaining: UInt32 = 0, picker: TriagePickerModel? = nil, error: String? = nil, wip: TaskList.Wip = TaskList.Wip(started: 0, cap: 3)) {
         self.current = current
         self.remaining = remaining
         self.picker = picker
         self.error = error
+        self.wip = wip
     }
 
     /// Whether a picker owns the keyboard (the Shell also uses this to keep

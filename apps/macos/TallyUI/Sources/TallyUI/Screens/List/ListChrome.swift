@@ -5,49 +5,26 @@
 
 import SwiftUI
 
-/// The serif screen title, with quiet status right. On Today the date sits
+/// The shared screen header, fed from the list model. On Today the date sits
 /// beside the title; a project's folder does the same.
 struct ListHeader: View {
     let model: TaskListScreenModel
 
     var body: some View {
-        HStack(alignment: .lastTextBaseline, spacing: 24) {
-            HStack(alignment: .lastTextBaseline, spacing: 12) {
-                if let project = model.projectHeader {
-                    ProjectTitle(project: project, model: model)
-                    if let folder = project.folder {
-                        sideText(folder)
-                    }
-                } else {
-                    Text(model.title)
-                        .font(TallyType.screenTitle)
-                        .foregroundStyle(PaperInk.text)
-                        .lineLimit(1)
-                    if model.viewFilter == .today, !model.todayLabel.isEmpty {
-                        sideText(model.todayLabel)
-                    }
-                }
+        if let project = model.projectHeader {
+            ScreenHeader(side: project.folder, meta: model.summary, wip: model.wip,
+                         onAdjustWip: { model.adjustCap($0) }) {
+                ProjectTitle(project: project, model: model)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 18) {
-                Text(model.summary)
-                    .font(TallyType.meta)
-                    .foregroundStyle(PaperInk.muted)
-                    .fixedSize()
-                WipStatus(wip: model.wip) { model.adjustCap($0) }
-            }
-            .fixedSize()
+        } else {
+            ScreenHeader(
+                title: model.title,
+                side: model.viewFilter == .today ? model.todayLabel : nil,
+                meta: model.summary,
+                wip: model.wip,
+                onAdjustWip: { model.adjustCap($0) }
+            )
         }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
-    }
-
-    private func sideText(_ text: String) -> some View {
-        Text(text)
-            .font(TallyType.sans(13))
-            .foregroundStyle(PaperInk.muted)
-            .lineLimit(1)
     }
 }
 
@@ -103,31 +80,6 @@ private struct PressableStyle<S: Shape>: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .overlay(configuration.isPressed ? shape.fill(PaperInk.pressed.opacity(0.6)) : nil)
-    }
-}
-
-/// The WIP status text: `started of cap in progress`. The cap changes from a
-/// right-click menu, which calls the same adjustments the stepper used.
-struct WipStatus: View {
-    let wip: TaskList.Wip
-    let adjust: (Int8) -> Void
-
-    var body: some View {
-        let status = LF("{} of {} in progress", String(wip.started), String(wip.cap))
-        Text(status)
-            .font(TallyType.sans(12))
-            .foregroundStyle(wip.started >= UInt32(wip.cap) ? PaperInk.danger : PaperInk.muted)
-            .monospacedDigit()
-            .lineLimit(1)
-            .help(L("Right-click to change the limit"))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(status)
-            .accessibilityAction(named: L("Raise the WIP cap")) { adjust(1) }
-            .accessibilityAction(named: L("Lower the WIP cap")) { adjust(-1) }
-            .contextMenu {
-                Button(L("Raise the WIP cap")) { adjust(1) }
-                Button(L("Lower the WIP cap")) { adjust(-1) }
-            }
     }
 }
 

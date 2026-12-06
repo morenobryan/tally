@@ -109,7 +109,8 @@ extension DetailsTask {
             deadlineOn: record.deadlineOn.flatMap(DetailsDate.init(detailsISO:)),
             projectID: record.projectId, sectionID: record.sectionId,
             priority: Int(record.priority), state: DetailsTaskState(record.state),
-            assigneeID: record.assigneeId)
+            assigneeID: record.assigneeId,
+            dueRelative: record.dueRelative, deadlineRelative: record.deadlineRelative)
     }
 }
 

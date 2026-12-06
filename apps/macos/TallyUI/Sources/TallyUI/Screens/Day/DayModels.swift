@@ -22,16 +22,25 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
     public var explanation: String
     /// Whether this row is a proposal rather than accepted work.
     public var proposed: Bool
+    /// The explanation cites a hard deadline (drawn with a flag).
+    public var hardDeadline: Bool
+    /// Priority 1 (P1) through 4 (P4): the ring's colour.
+    public var priority: Int
+    /// Active and started: the ring's half-fill.
+    public var started: Bool
 
     public var id: String { (proposed ? "p:" : "t:") + taskId }
 
-    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool) {
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, priority: Int = 4, started: Bool = false) {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
         self.minutes = minutes
         self.explanation = explanation
         self.proposed = proposed
+        self.hardDeadline = hardDeadline
+        self.priority = priority
+        self.started = started
     }
 }
 
@@ -44,6 +53,8 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var endMin: Int
     /// Display label such as `09:00–11:00 · Deep · Committed`.
     public var label: String
+    /// What kind of work the block holds: the items' stripe colour.
+    public var kind: CalendarBlockKind
     /// Minutes already committed to the block.
     public var usedMin: Int
     /// The block's whole length in minutes.
@@ -51,11 +62,12 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     /// Planned work followed by the proposal's items, in plan order.
     public var items: [DayItemRow]
 
-    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
         self.id = id
         self.startMin = startMin
         self.endMin = endMin
         self.label = label
+        self.kind = kind
         self.usedMin = usedMin
         self.capacityMin = capacityMin
         self.items = items

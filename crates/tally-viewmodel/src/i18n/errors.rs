@@ -67,7 +67,7 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             deadline_on,
         } => tf_in(
             language,
-            "The due date {} is after the deadline {}. Pick an earlier due date or move the deadline.",
+            "The due date {} is after the hard due date {}. Pick an earlier due date or move the hard due date.",
             &[due_on, deadline_on],
         ),
         DomainError::SnoozeStarted => t_in(
@@ -140,6 +140,26 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             language,
             "Another project is named {}. Rename it, then undo again.",
             &[name],
+        ),
+        DomainError::PersonNameTaken { name } => tf_in(
+            language,
+            "Another person is named {}. Rename them, then undo again.",
+            &[name],
+        ),
+        DomainError::SectionNameTaken { name } => tf_in(
+            language,
+            "Another section in this project is named {}. Rename it, then undo again.",
+            &[name],
+        ),
+        DomainError::PersonHasWaiting { name, count: 1 } => tf_in(
+            language,
+            "{} has 1 waiting task. Reassign it first.",
+            &[name],
+        ),
+        DomainError::PersonHasWaiting { name, count } => tf_in(
+            language,
+            "{} has {} waiting tasks. Reassign them first.",
+            &[name, count],
         ),
         DomainError::WipLimit { cap, started } => tf_in(
             language,
@@ -270,6 +290,20 @@ mod tests {
             DomainError::DuplicateName { entity: "project" },
             DomainError::ProjectNameTaken {
                 name: "Work".to_owned(),
+            },
+            DomainError::PersonNameTaken {
+                name: "Priya".to_owned(),
+            },
+            DomainError::SectionNameTaken {
+                name: "Ops".to_owned(),
+            },
+            DomainError::PersonHasWaiting {
+                name: "Priya".to_owned(),
+                count: 1,
+            },
+            DomainError::PersonHasWaiting {
+                name: "Priya".to_owned(),
+                count: 2,
             },
             DomainError::WipLimit { cap: 3, started: 3 },
             DomainError::NotFound(TaskId::new()),

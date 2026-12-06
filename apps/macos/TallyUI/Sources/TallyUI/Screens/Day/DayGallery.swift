@@ -20,7 +20,7 @@ enum DayGallery {
             backend.setNotice("esc → the shell would show the list")
             model?.reload()
         }
-        return AnyView(DayScreen(model: model))
+        return AnyView(DayScreen(model: model).padding(.top, PaperInk.titleStrip).background(PaperInk.background))
     }
 
     /// A day with planned work, proposals, unplanned candidates and held items.
@@ -31,20 +31,20 @@ enum DayGallery {
             today: today,
             nowMin: 10 * 60,
             tasks: [
-                T(id: "t1", title: "Draft the Q1 hiring plan", kind: .deep, estimate: 60, started: true),
-                T(id: "t2", title: "Review **Ana's** architecture doc", kind: .deep, estimate: 45),
+                T(id: "t1", title: "Draft the Q1 hiring plan", kind: .deep, estimate: 60, started: true, priority: 2),
+                T(id: "t2", title: "Review **Ana's** architecture doc", kind: .deep, estimate: 45, priority: 3),
                 T(id: "t3", title: "Reply to vendor contract thread", kind: .reactive, estimate: 15,
-                  explanation: "deadline today · project focus"),
+                  explanation: "hard due today · project focus", hardDeadline: true, priority: 1),
                 T(id: "t4", title: "Triage support escalations", kind: .reactive, estimate: 30,
-                  explanation: "due today"),
+                  explanation: "due today", priority: 2),
                 T(id: "t5", title: "Expense report for November", kind: .admin, estimate: 30,
-                  explanation: "deadline in 3 days"),
+                  explanation: "hard due in 3 days", hardDeadline: true),
                 T(id: "t6", title: "Rewrite onboarding guide", kind: .deep, estimate: 120,
                   explanation: "project idle for 9 days · active for 12 days"),
                 T(id: "t7", title: "Book offsite venue", kind: .admin, estimate: 45,
                   explanation: "due in 5 days"),
                 T(id: "t8", title: "Prepare board update slides", kind: .deep, estimate: 150,
-                  explanation: "deadline overdue"),
+                  explanation: "hard due date passed", hardDeadline: true),
                 T(id: "t9", title: "Production incident follow-up", kind: .reactive, estimate: 30),
                 T(id: "t10", title: "Sign the security questionnaire", kind: .admin, estimate: 20),
             ],

@@ -234,6 +234,43 @@ pub fn due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) 
     tf_in(lang, "due {}", &[&relative_date(lang, date, today)])
 }
 
+/// "hard due yesterday" / "hard due Fri": a hard deadline's label.
+pub fn hard_due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    tf_in(lang, "hard due {}", &[&relative_date(lang, date, today)])
+}
+
+/// "chase today" / "chase tomorrow" / "chase Fri" / "chase 12 Dec" / "chase 2 days overdue":
+/// the Waiting and Triage chase label.
+pub fn chase_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    let days = (date - today).get_days();
+    match days {
+        ..=-1 => tn_in(
+            lang,
+            u64::from(days.unsigned_abs()),
+            "chase {} day overdue",
+            "chase {} days overdue",
+        ),
+        0 => t_in(lang, "chase today").to_owned(),
+        1 => t_in(lang, "chase tomorrow").to_owned(),
+        _ => tf_in(lang, "chase {}", &[&relative_date(lang, date, today)]),
+    }
+}
+
+/// "1 day" / "10 days": how long a task has waited.
+pub fn waited_label(lang: Lang, days: u32) -> String {
+    tn_in(lang, u64::from(days), "{} day", "{} days")
+}
+
+/// "Friday" / "sexta-feira".
+pub fn weekday_long(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str {
+    let names = match lang {
+        Lang::En => &EN_WEEKDAYS,
+        Lang::PtBr => &PT_WEEKDAYS,
+    };
+    let index = usize::try_from(weekday.to_monday_zero_offset()).unwrap_or_default();
+    name(names, index)
+}
+
 const EN_WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PT_WEEKDAYS_SHORT: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
 
@@ -276,7 +313,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("+ Folder", "+ Pasta"),
     ("+ Project", "+ Projeto"),
-    ("+ Section", "+ Seção"),
     ("1–4 priority", "1–4 prioridade"),
     ("? or esc to close", "? ou esc para fechar"),
     (
@@ -331,8 +367,16 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("All tasks", "Todas as tarefas"),
     ("Animals", "Animais"),
     (
+        "Another person is named {}. Rename them, then undo again.",
+        "Outra pessoa se chama {}. Renomeie-a e desfaça de novo.",
+    ),
+    (
         "Another project is named {}. Rename it, then undo again.",
         "Outro projeto se chama {}. Renomeie-o e desfaça de novo.",
+    ),
+    (
+        "Another section in this project is named {}. Rename it, then undo again.",
+        "Outra seção deste projeto se chama {}. Renomeie-a e desfaça de novo.",
     ),
     ("Appearance", "Aparência"),
     ("Archive", "Arquivar"),
@@ -489,8 +533,16 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Não foi possível renomear a pasta. {}",
     ),
     (
+        "Could not rename the person. {}",
+        "Não foi possível renomear a pessoa. {}",
+    ),
+    (
         "Could not rename the project. {}",
         "Não foi possível renomear o projeto. {}",
+    ),
+    (
+        "Could not rename the section. {}",
+        "Não foi possível renomear a seção. {}",
     ),
     (
         "Could not resolve the held item. {}",
@@ -540,14 +592,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Database", "Banco de dados"),
     ("Dates", "Datas"),
     ("Day", "Dia"),
-    ("Deadline", "Prazo"),
     ("Deep", "Foco profundo"),
     ("Delegate to", "Delegar para"),
-    ("Delegated", "Delegadas"),
     ("Delegated · ⌘Z", "Delegada · ⌘Z"),
     ("Delegate…", "Delegar…"),
     ("Delete", "Excluir"),
     ("Delete this folder?", "Excluir esta pasta?"),
+    ("Delete {}?", "Excluir {}?"),
+    ("Deleted {}", "Excluído: {}"),
     ("Delete…", "Excluir…"),
     ("Design", "Design gráfico"),
     ("Development", "Desenvolvimento"),
@@ -571,6 +623,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Follow System", "Seguir o sistema"),
     ("Frees {} min", "Libera {} min"),
     ("Global", "Global"),
+    ("Hard due", "Vencimento fixo"),
     ("Held", "Urgentes"),
     ("Held {}", "Urgentes {}"),
     ("Inbox", "Entrada"),
@@ -580,8 +633,20 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Instale uma versão do Tally com SQLCipher. O Tally se recusa a guardar tarefas em texto simples.",
     ),
     (
+        "It has no tasks. Close this panel and press ⌘Z to undo.",
+        "Ela não tem tarefas. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
+    (
         "Its projects move to unfiled.",
         "Os projetos dela ficam sem pasta.",
+    ),
+    (
+        "Its {} task moves to no section. Close this panel and press ⌘Z to undo.",
+        "Sua {} tarefa fica sem seção. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
+    (
+        "Its {} tasks move to no section. Close this panel and press ⌘Z to undo.",
+        "Suas {} tarefas ficam sem seção. Feche este painel e pressione ⌘Z para desfazer.",
     ),
     ("Kept · ⌘Z", "Mantida · ⌘Z"),
     ("Keyboard", "Teclado"),
@@ -632,7 +697,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("No open tasks", "Nenhuma tarefa aberta"),
     ("No planned work yet.", "Nenhum trabalho planejado ainda."),
     ("No project", "Sem projeto"),
-    ("No project selected", "Nenhum projeto selecionado"),
     ("No section", "Sem seção"),
     ("No waiting work.", "Nada aguardando."),
     ("Not planned", "Não planejadas"),
@@ -659,7 +723,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Nada proposto para este projeto hoje.",
     ),
     ("Now / next", "Agora / em seguida"),
-    ("One at a time", "Um de cada vez"),
     (
         "Only unplanned, unfinished tasks can be held. Pick another task.",
         "Só tarefas não planejadas e não concluídas podem ser retidas. Escolha outra tarefa.",
@@ -671,6 +734,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Overview", "Visão geral"),
     ("People", "Pessoas"),
     ("Person", "Pessoa"),
+    ("Person name", "Nome da pessoa"),
     ("Person: {} · chase {}", "Pessoa: {} · cobrar em {}"),
     (
         "Pick a project first, then press return.",
@@ -720,7 +784,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Rename", "Renomear"),
     ("Rename folder", "Renomear pasta"),
+    ("Rename person", "Renomear pessoa"),
     ("Rename project", "Renomear projeto"),
+    ("Rename section", "Renomear seção"),
     ("Rename…", "Renomear…"),
     (
         "Restore the database from a backup and relaunch Tally.",
@@ -753,6 +819,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Search icons…", "Buscar ícones…"),
     ("Search tasks…", "Buscar tarefas…"),
     ("Section", "Seção"),
+    ("Section name", "Nome da seção"),
     ("Section: {}", "Seção: {}"),
     ("Sections", "Seções"),
     (
@@ -904,8 +971,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "O plano do dia mudou. Recalcule a proposta.",
     ),
     (
-        "The due date {} is after the deadline {}. Pick an earlier due date or move the deadline.",
-        "A data {} é posterior ao prazo {}. Escolha uma data anterior ou mude o prazo.",
+        "The due date {} is after the hard due date {}. Pick an earlier due date or move the hard due date.",
+        "A data {} é posterior ao vencimento fixo {}. Escolha uma data anterior ou mude o vencimento fixo.",
     ),
     (
         "The held lane is full. Clear an item first.",
@@ -1001,8 +1068,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("back up vault", "fazer backup do cofre"),
     ("backed up to {}", "backup salvo em {}"),
     ("block kind", "tipo de bloco"),
-    ("by {}", "prazo {}"),
-    ("by…", "prazo…"),
     ("c commit", "c confirmar"),
     ("capture anywhere", "capturar em qualquer lugar"),
     ("capture task", "capturar tarefa"),
@@ -1011,8 +1076,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("change project colour", "alterar cor do projeto"),
     ("chase +2 working days", "cobrar em +2 dias úteis"),
     ("chase today", "cobrar hoje"),
+    ("chase tomorrow", "cobrar amanhã"),
     ("chase {}", "cobrar em {}"),
-    ("chase {} · overdue", "cobrar em {} · atrasada"),
+    ("chase {} day overdue", "cobrança atrasada há {} dia"),
+    ("chase {} days overdue", "cobrança atrasada há {} dias"),
     (
         "choose a project for the section",
         "escolha um projeto para a seção",
@@ -1029,20 +1096,19 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("d delegate", "d delegar"),
     ("d delete", "d excluir"),
     ("day plan", "plano do dia"),
-    ("deadline overdue", "prazo atrasado"),
-    ("deadline today", "prazo hoje"),
     ("defer", "adiar"),
     ("delegate", "delegar"),
     ("delegate task", "delegar tarefa"),
     ("delete block", "excluir bloco"),
     ("delete folder", "excluir pasta"),
+    ("delete person", "excluir pessoa"),
+    ("delete section", "excluir seção"),
     ("displaces {} min", "desloca {} min"),
     ("drop", "descartar"),
     ("drop task", "descartar tarefa"),
     ("due date passed", "data vencida"),
     ("due today", "vence hoje"),
     ("due {}", "vence {}"),
-    ("due {} · by {}", "vence {} · prazo {}"),
     ("due…", "data…"),
     ("edit task", "editar tarefa"),
     ("esc back", "esc voltar"),
@@ -1056,6 +1122,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("folder", "pasta"),
     ("h held", "h urgentes"),
     ("h l week", "h l semana"),
+    ("hard due date", "data de vencimento fixo"),
+    ("hard due date passed", "vencimento fixo já passou"),
+    ("hard due today", "vencimento fixo hoje"),
+    ("hard due {}", "vencimento fixo {}"),
+    ("hard due…", "vencimento fixo…"),
     ("held lane", "faixa de urgentes"),
     ("hold task", "suspender tarefa"),
     ("j / k move", "j / k mover"),
@@ -1068,6 +1139,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("move", "mover"),
     ("move block", "mover bloco"),
     ("move folder", "mover pasta"),
+    ("move section", "mover seção"),
     ("move task", "mover tarefa"),
     ("n new block", "n novo bloco"),
     ("n snooze", "n adiar"),
@@ -1116,7 +1188,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "datas passadas são somente leitura; nada foi alterado",
     ),
     ("person", "pessoa"),
-    ("planned", "planejada"),
     ("previous / next block", "bloco anterior / seguinte"),
     ("previous / next day", "dia anterior / seguinte"),
     ("previous / next week", "semana anterior / seguinte"),
@@ -1137,7 +1208,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("redo", "refazer"),
     ("reflow day", "reorganizar dia"),
     ("rename folder", "renomear pasta"),
+    ("rename person", "renomear pessoa"),
     ("rename project", "renomear projeto"),
+    ("rename section", "renomear seção"),
     ("resolve held item", "resolver item suspenso"),
     ("resume (waiting)", "retomar (aguardando)"),
     ("resume task", "retomar tarefa"),
@@ -1177,8 +1250,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("tab triage", "tab triagem"),
     ("task list", "lista de tarefas"),
     (
-        "the due date is after the deadline",
-        "a data é posterior ao prazo",
+        "the due date is after the hard due date",
+        "a data é posterior ao vencimento fixo",
     ),
     ("this project", "este projeto"),
     ("this reference", "esta referência"),
@@ -1220,25 +1293,43 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("yesterday", "ontem"),
     ("{} block", "{} bloco"),
     ("{} blocks", "{} blocos"),
+    ("{} day", "{} dia"),
     ("{} day active", "ativa há {} dia"),
     ("{} day project idle", "projeto parado há {} dia"),
-    ("{} day until deadline", "prazo em {} dia"),
     ("{} day until due", "vence em {} dia"),
+    ("{} day until hard due", "vencimento fixo em {} dia"),
+    ("{} days", "{} dias"),
     ("{} days active", "ativa há {} dias"),
     ("{} days project idle", "projeto parado há {} dias"),
-    ("{} days until deadline", "prazo em {} dias"),
     ("{} days until due", "vence em {} dias"),
+    ("{} days until hard due", "vencimento fixo em {} dias"),
+    (
+        "{} delegated · {} to chase",
+        "{} delegadas · {} para cobrar",
+    ),
     ("{} due", "{} a cobrar"),
     (
         "{} has 1 open task. It stays in All.",
         "{} tem 1 tarefa aberta. Ela continua em Todas.",
+    ),
+    (
+        "{} has 1 waiting task. Reassign it first.",
+        "{} tem 1 tarefa aguardando. Reatribua-a primeiro.",
     ),
     ("{} has no open tasks.", "{} não tem tarefas abertas."),
     (
         "{} has {} open tasks. They stay in All.",
         "{} tem {} tarefas abertas. Elas continuam em Todas.",
     ),
+    (
+        "{} has {} waiting tasks. Reassign them first.",
+        "{} tem {} tarefas aguardando. Reatribua-as primeiro.",
+    ),
     ("{} icons", "{} ícones"),
+    (
+        "{} leaves your people list. Close this panel and press ⌘Z to undo.",
+        "{} sai da sua lista de pessoas. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
     (
         "{} min committed · {} min flexible · {} block",
         "{} min comprometidos · {} min flexíveis · {} bloco",
@@ -1258,9 +1349,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} tasks", "{} tarefas"),
     ("{} tasks remaining", "{} tarefas para triar"),
     ("{} waiting", "{} aguardando"),
-    ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
     ("{} · by {}", "{} · prazo {}"),
-    ("{}d waiting", "{}d aguardando"),
     ("· {} snoozed", "· {} adiadas"),
     ("· {} snoozed (singular)", "· {} adiada"),
     ("“{}” is not a date", "“{}” não é uma data"),
@@ -1345,6 +1434,11 @@ mod tests {
         "archive project",
         "create section",
         "create person",
+        "rename person",
+        "delete person",
+        "rename section",
+        "move section",
+        "delete section",
         "set WIP cap",
     ];
 
@@ -1436,6 +1530,54 @@ mod tests {
             ],
             ["0 aberta", "1 aberta", "2 abertas"]
         );
+    }
+
+    #[test]
+    fn chase_label_relative_en() {
+        use super::{chase_label, waited_label};
+
+        let today = date(2026, 12, 2);
+        let chase = |day| chase_label(Lang::En, date(2026, 12, day), today);
+        assert_eq!(chase(2), "chase today");
+        assert_eq!(chase(3), "chase tomorrow");
+        assert_eq!(chase(4), "chase Fri");
+        assert_eq!(chase(12), "chase 12 Dec");
+        assert_eq!(chase(1), "chase 1 day overdue");
+        assert_eq!(
+            chase_label(Lang::En, date(2026, 11, 30), today),
+            "chase 2 days overdue"
+        );
+        assert_eq!(waited_label(Lang::En, 10), "10 days");
+        assert_eq!(waited_label(Lang::En, 1), "1 day");
+    }
+
+    #[test]
+    fn chase_label_pt_br() {
+        use super::{chase_label, waited_label};
+
+        let today = date(2026, 12, 2);
+        let chase = |day| chase_label(Lang::PtBr, date(2026, 12, day), today);
+        assert_eq!(chase(2), "cobrar hoje");
+        assert_eq!(chase(3), "cobrar amanhã");
+        assert_eq!(chase(4), "cobrar em sex");
+        assert_eq!(chase(12), "cobrar em 12 dez");
+        assert_eq!(chase(1), "cobrança atrasada há 1 dia");
+        assert_eq!(
+            chase_label(Lang::PtBr, date(2026, 11, 30), today),
+            "cobrança atrasada há 2 dias"
+        );
+        assert_eq!(waited_label(Lang::PtBr, 10), "10 dias");
+        assert_eq!(waited_label(Lang::PtBr, 1), "1 dia");
+    }
+
+    #[test]
+    fn weekday_names_are_public_and_localised() {
+        use super::{weekday_long, weekday_short};
+        use jiff::civil::Weekday;
+
+        assert_eq!(weekday_long(Lang::En, Weekday::Friday), "Friday");
+        assert_eq!(weekday_long(Lang::PtBr, Weekday::Friday), "sexta-feira");
+        assert_eq!(weekday_short(Lang::PtBr, Weekday::Friday), "sex");
     }
 
     #[test]

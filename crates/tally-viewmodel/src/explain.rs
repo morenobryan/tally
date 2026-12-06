@@ -7,8 +7,9 @@ pub fn planning_explanation(text: &str) -> String {
     text.split(" · ")
         .map(|part| {
             let fixed = match part {
-                "deadline overdue" => Some(t("deadline overdue")),
-                "deadline today" => Some(t("deadline today")),
+                // A hard deadline reads "hard due"; the row's `hard_deadline` adds the flag.
+                "deadline overdue" => Some(t("hard due date passed")),
+                "deadline today" => Some(t("hard due today")),
                 "due today" => Some(t("due today")),
                 "due date passed" => Some(t("due date passed")),
                 "project focus" => Some(t("project focus")),
@@ -30,13 +31,13 @@ pub fn planning_explanation(text: &str) -> String {
                     .and_then(|s| s.strip_suffix(" days").or_else(|| s.strip_suffix(" day")))
                     .and_then(|s| s.parse::<u64>().ok())
                 {
-                    // Preserve the planner's exact English text.
+                    // The planner's English text, except that a hard deadline says "hard due".
                     return if lang() == Lang::En {
-                        part.to_owned()
+                        part.replacen("deadline in ", "hard due in ", 1)
                     } else {
                         match prefix {
                             "deadline in " => {
-                                tn(n, "{} day until deadline", "{} days until deadline")
+                                tn(n, "{} day until hard due", "{} days until hard due")
                             }
                             "due in " => tn(n, "{} day until due", "{} days until due"),
                             "project idle for " => {
@@ -51,4 +52,39 @@ pub fn planning_explanation(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Lang, t_in};
+
+    #[test]
+    fn day_reason_uses_due_not_deadline() {
+        assert_eq!(
+            planning_explanation("deadline overdue"),
+            "hard due date passed"
+        );
+        assert_eq!(planning_explanation("deadline today"), "hard due today");
+        assert_eq!(
+            planning_explanation("deadline in 3 days · project focus"),
+            "hard due in 3 days · project focus"
+        );
+        assert_eq!(
+            planning_explanation("deadline in 1 day"),
+            "hard due in 1 day"
+        );
+        assert_eq!(planning_explanation("due today"), "due today");
+        for text in ["deadline overdue", "deadline today", "deadline in 2 days"] {
+            assert!(
+                !planning_explanation(text).contains("deadline"),
+                "{text} still says deadline"
+            );
+        }
+        assert_eq!(t_in(Lang::PtBr, "hard due today"), "vencimento fixo hoje");
+        assert_eq!(
+            t_in(Lang::PtBr, "hard due date passed"),
+            "vencimento fixo já passou"
+        );
+    }
 }

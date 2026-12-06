@@ -38,6 +38,30 @@ public final class WaitingScreenModel {
         snapshot = backend.snapshot()
     }
 
+    /// The shell notice the user already saw time out.
+    private var dismissedAppNotice: String?
+
+    /// The notice to float over the list: the shell's undo and redo feedback
+    /// wins over this screen's refusal (`named_screen_notice`).
+    func displayedNotice(appNotice: String? = nil) -> Notice? {
+        if let appNotice, appNotice != dismissedAppNotice {
+            return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice))
+        }
+        if let error = snapshot.error { return Notice(error, style: .error) }
+        return nil
+    }
+
+    /// An info notice timed out; the shell's current one stays hidden until it
+    /// posts a different one or clears it.
+    func dismissNotice(appNotice: String?) {
+        dismissedAppNotice = appNotice
+    }
+
+    /// Once the shell's notice is gone, a later identical text is a new message.
+    func appNoticeChanged(_ appNotice: String?) {
+        if appNotice == nil { dismissedAppNotice = nil }
+    }
+
     /// Handles one key press; returns whether the screen consumed it.
     func press(_ keystroke: TriageWaitingKeystroke) -> Bool {
         if keystroke.command { return false }
@@ -98,10 +122,7 @@ public struct WaitingScreen: View {
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            if let message = appNotice ?? snapshot.error {
-                TriageNoticeBanner(message: message)
-            }
-            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount)
+            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount, wip: snapshot.wip)
             ScrollViewReader { proxy in
                 ScrollView {
                     WaitingList(snapshot: snapshot)
@@ -112,6 +133,8 @@ public struct WaitingScreen: View {
                     // including a push that moves the selected row.
                     if let selected = model.snapshot.selected { proxy.scrollTo(selected) }
                 }
+                .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+                               onDismiss: { model.dismissNotice(appNotice: appNotice) })
             }
             TriageWaitingFooter(hints: [L("j k waiting work"), L("r resume"), L("p chase +2wd"), L("esc list")])
         }
@@ -132,6 +155,7 @@ public struct WaitingScreen: View {
         }
         .reclaimsFocus($focused)
         .onChange(of: revision) { model.reload() }
+        .onChange(of: appNotice) { _, new in model.appNoticeChanged(new) }
     }
 }
 
@@ -140,26 +164,10 @@ public struct WaitingScreen: View {
 struct WaitingHeader: View {
     let total: Int
     let due: Int
+    var wip: TaskList.Wip?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L("Delegated").uppercased())
-                    .font(TallyType.label)
-                    .foregroundStyle(PaperInk.muted)
-                Text(L("Waiting"))
-                    .font(TallyType.screenTitle)
-                    .foregroundStyle(PaperInk.text)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(LF("{} waiting · {} due", String(total), String(due)))
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .fixedSize()
-        }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
+        ScreenHeader(title: L("Waiting"), meta: LF("{} delegated · {} to chase", String(total), String(due)), wip: wip)
     }
 }
 
@@ -176,7 +184,7 @@ struct WaitingList: View {
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(snapshot.groups, id: \.person) { group in
-                    WaitingPersonHeader(person: group.person, count: snapshot.personCount(group.person).total)
+                    WaitingPersonHeader(person: group.person)
                     ForEach(group.rows) { row in
                         WaitingRowView(row: row, selected: snapshot.selected == row.id)
                             .id(row.id)
@@ -189,7 +197,6 @@ struct WaitingList: View {
 
 struct WaitingPersonHeader: View {
     let person: String
-    let count: UInt32
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -197,9 +204,6 @@ struct WaitingPersonHeader: View {
                 .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
             Spacer(minLength: 0)
-            Text(LF("{} waiting", String(count)))
-                .font(TallyType.sans(10.5))
-                .foregroundStyle(PaperInk.muted)
         }
         .padding(.top, 20)
         .padding(.bottom, 6)
@@ -215,13 +219,25 @@ struct WaitingRowView: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            InlineMarkdownText(
-                row.titleSpans,
-                look: .title(size: 13, color: selected ? PaperInk.selectedText : PaperInk.text)
-            )
+        HStack(spacing: 12) {
+            TaskAccentBar(selected: selected)
+            TaskRing(priority: row.priority, started: row.started, selected: selected)
+            HStack(spacing: 10) {
+                InlineMarkdownText(
+                    row.titleSpans,
+                    look: .title(size: 13, color: selected ? PaperInk.selectedText : PaperInk.text)
+                )
+                if !row.projectName.isEmpty {
+                    Text(verbatim: row.projectName)
+                        .font(TallyType.sans(12))
+                        // `selectedText` at 0.8 on the selected pill: 5.69:1 light, 8.46:1 dark
+                        // (0.7 measured 4.34:1 in light, under 4.5:1).
+                        .foregroundStyle(selected ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
+                        .lineLimit(1)
+                }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(LF("{}d waiting", String(row.daysWaiting)))
+            Text(verbatim: row.waitedLabel)
                 .font(TallyType.sans(11))
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)
@@ -249,10 +265,10 @@ struct WaitingRowView: View {
     /// `waiting_row`'s chase text and colour.
     private var chase: (text: String, color: Color) {
         switch row.chase {
-        case .none: (L("no chase date"), PaperInk.muted)
-        case .overdue(let date): (LF("chase {} · overdue", date), PaperInk.danger)
-        case .today: (L("chase today"), PaperInk.text)
-        case .upcoming(let date): (LF("chase {}", date), PaperInk.muted)
+        case .none: (row.chaseLabel, PaperInk.muted)
+        case .overdue: (row.chaseLabel, PaperInk.danger)
+        case .today: (row.chaseLabel, PaperInk.text)
+        case .upcoming: (row.chaseLabel, PaperInk.muted)
         }
     }
 }

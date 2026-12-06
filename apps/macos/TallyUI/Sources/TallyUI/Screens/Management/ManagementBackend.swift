@@ -103,11 +103,24 @@ public struct ManagedSection: Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var icon: String?
+    /// Tasks in the section, finished ones included: what a delete moves to
+    /// no section.
+    public var tasks: Int
 
-    public init(id: String, name: String, icon: String? = nil) {
+    public init(id: String, name: String, icon: String? = nil, tasks: Int = 0) {
         self.id = id
         self.name = name
         self.icon = icon
+        self.tasks = tasks
+    }
+
+    /// What deleting the section does to its tasks, as the confirm's second line.
+    public var deleteConsequence: String {
+        switch tasks {
+        case 0: L("It has no tasks. Close this panel and press ⌘Z to undo.")
+        default: LN(tasks, "Its {} task moves to no section. Close this panel and press ⌘Z to undo.",
+                    "Its {} tasks move to no section. Close this panel and press ⌘Z to undo.")
+        }
     }
 }
 
@@ -129,11 +142,24 @@ public struct ManagedPerson: Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var handle: String?
+    /// Tasks waiting on them; a person with any cannot be deleted.
+    public var waiting: Int
 
-    public init(id: String, name: String, handle: String? = nil) {
+    public init(id: String, name: String, handle: String? = nil, waiting: Int = 0) {
         self.id = id
         self.name = name
         self.handle = handle
+        self.waiting = waiting
+    }
+
+    /// The trailing "N waiting" in meta type, or nil when nothing waits on them.
+    public var waitingLabel: String? {
+        waiting > 0 ? LF("{} waiting", String(waiting)) : nil
+    }
+
+    /// What deleting the person does, as the confirm's second line.
+    public var deleteConsequence: String {
+        LF("{} leaves your people list. Close this panel and press ⌘Z to undo.", name)
     }
 }
 
@@ -153,6 +179,14 @@ public struct ManagementSnapshot: Hashable, Sendable {
     public var renamingFolder: String?
     /// Project whose name is loaded into the input.
     public var renamingProject: String?
+    /// Person whose name is loaded into the input.
+    public var renamingPerson: String?
+    /// Section whose name is loaded into the input.
+    public var renamingSection: String?
+    /// Person waiting for a delete confirmation.
+    public var personConfirm: String?
+    /// Section waiting for a delete confirmation.
+    public var sectionConfirm: String?
     /// Project whose folder chooser is open.
     public var folderPicker: String?
     /// Project a section is being added to (`target`).
@@ -173,9 +207,9 @@ public struct ManagementSnapshot: Hashable, Sendable {
         confirm != nil || iconPicker != nil || mode != .closed
     }
 
-    /// Whether either rename is in progress (footer hint and button label).
+    /// Whether any rename is in progress (footer hint and button label).
     public var isRenaming: Bool {
-        renamingFolder != nil || renamingProject != nil
+        renamingFolder != nil || renamingProject != nil || renamingPerson != nil || renamingSection != nil
     }
 }
 
@@ -185,7 +219,8 @@ public struct ManagementSnapshot: Hashable, Sendable {
 public enum ManagementKey: Sendable {
     /// Submit; cancels while a confirmation is open.
     case enter
-    /// The confirm button: carries out the pending archive.
+    /// The confirm button: carries out the pending archive, person delete or
+    /// section delete. It is the only way to confirm one.
     case confirm
     case escape, backspace
 }
@@ -230,6 +265,10 @@ public protocol ManagementBackend: AnyObject {
     // backend loads the current name into the input.
     func openProjectRename(project: String)
     func startRename(folder: String)
+    /// A person's name click: their name loaded for renaming.
+    func startRename(person: String)
+    /// A section's name click: its name loaded for renaming.
+    func startRename(section: String)
     func cancelRename()
 
     /// Replaces the name input (the field's edit) and drops a stale error.
@@ -262,6 +301,15 @@ public protocol ManagementBackend: AnyObject {
     func cancelFolderDelete()
     /// Clears the confirmation and deletes; its projects become unfiled.
     func deleteFolder(_ folder: String)
+
+    // People and sections (`RenamePerson`, `DeletePerson`, `RenameSection`,
+    // `MoveSection`, `DeleteSection`). Both deletes are confirmed through
+    // `handleKey(.confirm)`; a person with waiting tasks is refused at the
+    // request, in `snapshot.error`, and no confirmation opens.
+    func requestPersonDelete(_ person: String)
+    func requestSectionDelete(_ section: String)
+    /// One place up (`up`) or down within the project; at an end nothing changes.
+    func moveSection(_ section: String, up: Bool)
 
     /// `SetProjectColor` from the project menu's colour row (nil clears).
     func setProjectColor(_ project: String, color: String?)

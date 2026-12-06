@@ -185,6 +185,27 @@ final class TriageTests: XCTestCase {
         XCTAssertNil(backend().handle(.pickerDown).action)
     }
 
+    func testHardDeadlineGlyphIsARegisteredRenderableIcon() {
+        XCTAssertTrue(TablerIcons.has("flag"))
+        XCTAssertNotNil(TablerIcons.image("flag"))
+    }
+
+    func testCardCarriesRelativeDueLabelsAndTheHardDeadlineFlag() {
+        let mock = MockTriageBackend(tasks: [
+            .init(id: "A", title: "a", dueOn: day.adding(days: 1), deadlineOn: day, createdAt: 1),
+            .init(id: "B", title: "b", dueOn: day.adding(days: -1), createdAt: 2),
+        ], today: day)
+        let first = mock.snapshot().current
+        XCTAssertEqual(first?.dueLabel, "due tomorrow")
+        XCTAssertEqual(first?.deadlineLabel, "hard due today")
+        XCTAssertEqual(first?.hardDeadline, true)
+        _ = mock.handle(.drop)
+        let second = mock.snapshot().current
+        XCTAssertEqual(second?.dueLabel, "due yesterday")
+        XCTAssertNil(second?.deadlineLabel)
+        XCTAssertEqual(second?.hardDeadline, false)
+    }
+
     func testDueTodayRefusalAfterTheDeadline() {
         let mock = MockTriageBackend(tasks: [.init(id: "A", title: "a", deadlineOn: day.adding(days: -1), createdAt: 1)], today: day)
         XCTAssertNil(mock.handle(.dueToday).action)

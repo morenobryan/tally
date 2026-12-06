@@ -307,3 +307,46 @@ fn the_held_lane_previews_swaps_defers_and_dismisses() {
         Some(DayAction::Leave)
     );
 }
+
+#[test]
+fn day_items_carry_priority_and_started() {
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    session.day_handle(DayKey::AcceptAll);
+    let snap = session.day_snapshot();
+    let items: Vec<DayItem> = snap
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.clone())
+        .chain(snap.unplanned.clone())
+        .collect();
+    assert_ne!(items.len(), 0);
+    let expected = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            items
+                .iter()
+                .map(|item| {
+                    let task = controller.get(item.task_id.parse().unwrap()).unwrap();
+                    let started =
+                        task.state == tally_core::State::Active && task.started_at.is_some();
+                    (
+                        item.priority == task.priority as u8,
+                        item.started == started,
+                        item.priority,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|(priority, started, _)| *priority && *started)
+    );
+    assert!(
+        expected.iter().any(|(_, _, priority)| *priority != 4),
+        "the seed has urgent work"
+    );
+}

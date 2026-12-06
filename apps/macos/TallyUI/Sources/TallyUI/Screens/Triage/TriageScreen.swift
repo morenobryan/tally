@@ -187,7 +187,7 @@ public struct TriageScreen: View {
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            TriageHeader(remaining: snapshot.remaining)
+            TriageHeader(remaining: snapshot.remaining, wip: snapshot.wip)
             Group {
                 if let task = snapshot.current {
                     TriageCard(task: task)
@@ -227,26 +227,10 @@ public struct TriageScreen: View {
 
 struct TriageHeader: View {
     let remaining: UInt32
+    var wip: TaskList.Wip?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L("One at a time").uppercased())
-                    .font(TallyType.label)
-                    .foregroundStyle(PaperInk.muted)
-                Text(L("Triage"))
-                    .font(TallyType.screenTitle)
-                    .foregroundStyle(PaperInk.text)
-            }
-            Spacer(minLength: 0)
-            Text(summary)
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .fixedSize()
-        }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
+        ScreenHeader(title: L("Triage"), meta: summary, wip: wip)
     }
 
     /// As the Rust `header`: English says "{} remaining"; pt-BR uses the
@@ -257,21 +241,6 @@ struct TriageHeader: View {
             return LN(Int(remaining), "{} task remaining", "{} tasks remaining")
         }
         return LF("{} remaining", String(remaining))
-    }
-}
-
-/// Still used by the Waiting screen.
-struct TriageNoticeBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(verbatim: message)
-            .font(TallyType.sans(12))
-            .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 9)
-            .background(PaperInk.dangerBackground)
     }
 }
 
@@ -292,17 +261,13 @@ struct TriageCard: View {
                 .frame(maxWidth: 680)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 18) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(PaperInk.priority(task.priority))
-                        .frame(width: 6, height: 6)
+                HStack(spacing: 4) {
+                    TaskRing(priority: task.priority, started: false)
                     Text(verbatim: "P\(task.priority)")
-                        .font(TallyType.sans(11))
+                        .font(TallyType.sans(13))
                         .foregroundStyle(PaperInk.muted)
                 }
-                Text(dateLine)
-                    .font(TallyType.meta)
-                    .foregroundStyle(PaperInk.muted)
+                dateLine
             }
         }
         .padding(.horizontal, 48)
@@ -319,14 +284,25 @@ struct TriageCard: View {
         }
     }
 
-    /// `date_line`.
-    private var dateLine: String {
-        switch (task.dueOn, task.deadlineOn) {
-        case let (due?, deadline?): LF("due {} · by {}", due, deadline)
-        case let (due?, nil): LF("due {}", due)
-        case let (nil, deadline?): LF("by {}", deadline)
-        case (nil, nil): L("no date")
+    /// `date_line`: relative wording, with a flag on a hard deadline.
+    private var dateLine: some View {
+        HStack(spacing: 6) {
+            if let due = task.dueLabel {
+                Text(verbatim: due)
+            }
+            if task.dueLabel != nil, task.deadlineLabel != nil {
+                Text(verbatim: "·")
+            }
+            if let deadline = task.deadlineLabel {
+                if task.hardDeadline { HardDeadlineGlyph() }
+                Text(verbatim: deadline)
+            }
+            if task.dueLabel == nil, task.deadlineLabel == nil {
+                Text(L("no date"))
+            }
         }
+        .font(TallyType.sans(13))
+        .foregroundStyle(PaperInk.muted)
     }
 }
 

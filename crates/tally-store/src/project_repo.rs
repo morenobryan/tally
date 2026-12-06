@@ -235,6 +235,63 @@ pub(crate) fn rewrite_section(conn: &Connection, section: &Section) -> Result<()
     Ok(())
 }
 
+/// Writes `section` and its `icon`, inserting the row when it does not exist
+/// and rewriting it when it does. The undo journal goes through here.
+///
+/// # Errors
+///
+/// Returns [`StoreError::DuplicateName`] when another section of the project
+/// holds the name ignoring case, and [`StoreError::Sqlite`] for any other write
+/// failure.
+pub(crate) fn upsert_section(
+    conn: &Connection,
+    section: &Section,
+    icon: Option<&str>,
+) -> Result<(), StoreError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sections WHERE id = ?1",
+        [section.id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        write_section(conn, section)?;
+    } else {
+        rewrite_section(conn, section)?;
+    }
+    conn.execute(
+        "UPDATE sections SET icon = ?1 WHERE id = ?2",
+        params![icon, section.id.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Deletes the section row and moves every task and block that named it to no
+/// section, inside a transaction the caller owns.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when no row has the id, and
+/// [`StoreError::Sqlite`] when a write fails.
+pub(crate) fn delete_section_in(
+    conn: &Connection,
+    id: tally_core::SectionId,
+) -> Result<(), StoreError> {
+    let id = id.to_string();
+    conn.execute(
+        "UPDATE tasks SET section_id = NULL WHERE section_id = ?1",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE blocks SET section_id = NULL WHERE section_id = ?1",
+        params![id],
+    )?;
+    let changed = conn.execute("DELETE FROM sections WHERE id = ?1", params![id])?;
+    if changed == 0 {
+        return Err(StoreError::NotFound { id });
+    }
+    Ok(())
+}
+
 /// Returns every section ordered by project id, then position, then id.
 ///
 /// # Errors
