@@ -35,7 +35,7 @@ private struct FocusIntegrationView: View {
     var body: some View {
         FocusScreen(model: model)
             .onAppear {
-                // ⌘4 / Overview ↵ already entered Focus; the dev hook did not.
+                // ⌘3 and the sidebar row already entered Focus; the dev hook did not.
                 if core.mode != .focus { core.show(.focus) }
                 model.reload()
             }

@@ -350,3 +350,44 @@ fn day_items_carry_priority_and_started() {
         "the seed has urgent work"
     );
 }
+
+#[test]
+fn week_strip_follows_the_shown_day_and_arrow_keys_open_neighbours() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let snap = session.day_snapshot();
+    assert_eq!(snap.week.days.len(), 7);
+    let marked: Vec<_> = snap.week.days.iter().filter(|day| day.is_today).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].date, iso_date(today));
+    assert!(marked[0].is_shown, "today is shown when Day opens on today");
+    assert!(snap.week.totals_label.contains(" committed · "));
+    assert!(snap.week.totals_label.ends_with(" unscheduled"));
+
+    let outcome = session.day_handle(DayKey::NextDay);
+    assert_eq!(outcome.action, None);
+    let tomorrow = today.saturating_add(1.day());
+    assert_eq!(outcome.snapshot.date, iso_date(tomorrow));
+    assert!(!outcome.snapshot.follows_today);
+    let shown: Vec<_> = outcome
+        .snapshot
+        .week
+        .days
+        .iter()
+        .filter(|day| day.is_shown)
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].date, iso_date(tomorrow));
+
+    let outcome = session.day_handle(DayKey::PrevWeek);
+    assert_eq!(
+        outcome.snapshot.date,
+        iso_date(tomorrow.saturating_sub(7.days()))
+    );
+    let outcome = session.day_handle(DayKey::PrevDay);
+    assert_eq!(
+        outcome.snapshot.date,
+        iso_date(today.saturating_sub(7.days()))
+    );
+}

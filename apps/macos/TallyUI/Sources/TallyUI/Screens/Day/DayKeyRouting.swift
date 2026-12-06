@@ -16,6 +16,15 @@ public enum DayKeyRouting {
     /// `day_key_for(held_focused, key)` with Rust key names
     /// (`"enter"`, `"escape"`, `"up"`, `"down"`, single characters).
     public static func dayKey(heldFocused: Bool, key: String) -> DayKey? {
+        // The week strip's keys work in both modes: they change the day, never
+        // the focus. `alt-left` / `alt-right` are the ⌥ chords.
+        switch key {
+        case "left": return .prevDay
+        case "right": return .nextDay
+        case "alt-left": return .prevWeek
+        case "alt-right": return .nextWeek
+        default: break
+        }
         if heldFocused {
             switch key {
             case "h": return .holdSelected
@@ -46,8 +55,9 @@ public enum DayKeyRouting {
         }
     }
 
-    /// Routes a SwiftUI key press. Keys with ⌘, ⌃ or ⌥ always pass, so the
-    /// shell's menu shortcuts (⌘1 list, ⌘Z undo) keep working.
+    /// Routes a SwiftUI key press. Keys with ⌘ or ⌃ always pass, so the
+    /// shell's menu shortcuts (⌘1 list, ⌘Z undo) keep working; so does ⌥ with
+    /// anything but an arrow, since ⌥← and ⌥→ page the week strip.
     public static func route(
         key: KeyEquivalent,
         characters: String,
@@ -55,11 +65,13 @@ public enum DayKeyRouting {
         isRepeat: Bool,
         heldFocused: Bool
     ) -> DayKeyRoute {
-        if modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option) {
-            return .pass
+        if modifiers.contains(.command) || modifiers.contains(.control) { return .pass }
+        guard var name = keyName(key: key, characters: characters) else { return .pass }
+        if modifiers.contains(.option) {
+            guard name == "left" || name == "right" else { return .pass }
+            name = "alt-" + name
         }
-        guard let name = keyName(key: key, characters: characters),
-              let dayKey = dayKey(heldFocused: heldFocused, key: name) else { return .pass }
+        guard let dayKey = dayKey(heldFocused: heldFocused, key: name) else { return .pass }
         if isRepeat && !dayKey.acceptsRepeat { return .swallow }
         return .run(dayKey)
     }
@@ -71,6 +83,8 @@ public enum DayKeyRouting {
         case .escape: return "escape"
         case .upArrow: return "up"
         case .downArrow: return "down"
+        case .leftArrow: return "left"
+        case .rightArrow: return "right"
         default: break
         }
         let lower = characters.lowercased()

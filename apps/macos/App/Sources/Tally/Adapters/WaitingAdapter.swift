@@ -22,7 +22,7 @@ final class WaitingAdapter: WaitingBackend {
     func snapshot() -> WaitingSnapshot { Self.map(session.waitingSnapshot()) }
 
     /// Rebuilds the rows. A screen shown on its own (TALLY_DEV_SCREEN) enters
-    /// Waiting through the shell first, as ⌘6 does (`show_waiting`).
+    /// Waiting through the shell first, as ⌘4 does (`show_waiting`).
     func refresh() -> WaitingSnapshot {
         if core.mode != .waiting { core.show(.waiting) }
         return Self.map(session.waitingRefresh())

@@ -51,3 +51,23 @@ private struct FocusGalleryHost: View {
             }
     }
 }
+
+/// A gallery-only readout of the last intent a screen raised (not localized:
+/// it never ships).
+struct CalendarChromeIntentBadge: View {
+    let text: String
+
+    var body: some View {
+        if !text.isEmpty {
+            Text(verbatim: text)
+                .font(TallyType.sans(11))
+                .foregroundStyle(PaperInk.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(PaperInk.panel, in: Capsule())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("gallery-intent")
+        }
+    }
+}

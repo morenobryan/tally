@@ -34,7 +34,7 @@ fn the_sidebar_width_is_remembered_in_the_dev_folder() {
 #[test]
 fn choosing_a_sidebar_row_from_another_screen_returns_to_the_list() {
     let (_temp, session) = open_seeded(20);
-    session.shell_show(BridgeAppMode::Calendar);
+    session.shell_show(BridgeAppMode::Waiting);
     let snapshot = session.shell_choose_sidebar("today".to_owned());
     assert_eq!(snapshot.mode, BridgeAppMode::List);
     assert_eq!(snapshot.active_sidebar_id.as_deref(), Some("today"));
@@ -70,4 +70,66 @@ fn toggling_an_unknown_folder_changes_nothing() {
     let before = session.shell_snapshot();
     let after = session.shell_toggle_folder("not-a-ulid".to_owned());
     assert_eq!(before.sidebar, after.sidebar);
+}
+
+#[test]
+fn the_sidebar_sort_is_a_session_toggle_that_starts_manual() {
+    let (_temp, session) = open_seeded(30);
+    assert_eq!(
+        session.shell_snapshot().sidebar_sort,
+        BridgeSidebarSort::Manual
+    );
+    let manual: Vec<String> = session
+        .shell_snapshot()
+        .sidebar
+        .iter()
+        .map(|row| row.label.clone())
+        .collect();
+
+    let attention = session.shell_set_sidebar_sort(BridgeSidebarSort::NeedsAttention);
+    assert_eq!(attention.sidebar_sort, BridgeSidebarSort::NeedsAttention);
+    assert!(
+        attention.sidebar.iter().any(|row| row.overdue > 0),
+        "the seeded vault has overdue work, or this test proves nothing"
+    );
+    // Within one run of projects, overdue never rises and, at equal overdue,
+    // waiting never rises.
+    let mut previous: Option<(u32, u32)> = None;
+    for row in &attention.sidebar {
+        if matches!(row.kind, crate::common::BridgeSidebarKind::Project { .. }) {
+            let key = (row.overdue, row.waiting);
+            if let Some(before) = previous {
+                assert!(key <= before, "{} sorts after {before:?}", row.label);
+            }
+            previous = Some(key);
+        } else {
+            previous = None;
+        }
+    }
+    let mut same: Vec<String> = attention
+        .sidebar
+        .iter()
+        .map(|row| row.label.clone())
+        .collect();
+    let mut sorted_manual = manual.clone();
+    same.sort();
+    sorted_manual.sort();
+    assert_eq!(same, sorted_manual, "the same rows, only reordered");
+
+    let back = session.shell_set_sidebar_sort(BridgeSidebarSort::Manual);
+    let labels: Vec<String> = back.sidebar.iter().map(|row| row.label.clone()).collect();
+    assert_eq!(labels, manual);
+}
+
+#[test]
+fn the_removed_screens_are_not_modes_and_focus_keeps_its_entry() {
+    let (_temp, session) = open_seeded(3);
+    for mode in [
+        BridgeAppMode::Day,
+        BridgeAppMode::Focus,
+        BridgeAppMode::Waiting,
+        BridgeAppMode::List,
+    ] {
+        assert_eq!(session.shell_show(mode).mode, mode);
+    }
 }

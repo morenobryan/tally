@@ -8,6 +8,7 @@
 //   day            the Day screen (Day row active)
 //   triage         Triage, full window
 //   collapsed      the Work folder collapsed
+//   attention      projects sorted by Needs attention
 //   startup-error  the startup error window content
 //   icons          Tabler icons at several sizes and tints
 
@@ -39,6 +40,7 @@ enum ShellGallery {
         case "day": backend.showMode(.day)
         case "triage": backend.showMode(.triage)
         case "collapsed": backend.toggleFolder("f-work")
+        case "attention": backend.setSidebarSort(.needsAttention)
         default: break
         }
         return AnyView(ShellView(model: model, content: placeholder, projectMenu: { _ in

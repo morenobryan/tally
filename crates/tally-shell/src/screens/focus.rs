@@ -8,7 +8,7 @@
 //! [`FocusAction`] and the window applies it with [`Shell::show_day`] (today,
 //! list filter unchanged) or [`Shell::show_list`]. Entering Focus goes through
 //! [`Shell::show_focus`] (the list's project filter wins over the last picker
-//! choice) or [`Shell::show_focus_for`] (Overview's ↵).
+//! choice) or [`Shell::show_focus_for`] (Focus's own picker).
 //!
 //! Wakes: [`Shell::check_wakes`] rebuilds Focus while it is showing when
 //! [`Shell::focus_needs_refresh`] holds (a block boundary or a new date); its
@@ -87,7 +87,7 @@ pub(crate) mod tests {
 
     #[allow(
         clippy::redundant_pub_crate,
-        reason = "shared with the overview tests; `unreachable_pub` rejects plain `pub` here"
+        reason = "shared with the focus tests; `unreachable_pub` rejects plain `pub` here"
     )]
     pub(crate) fn shell_with_projects(
         names: &[&str],
@@ -151,7 +151,7 @@ pub(crate) mod tests {
         assert_eq!(shell.focus.project, Some(ids[0]));
         assert_eq!(shell.focus.project_name.as_deref(), Some("Alpha"));
 
-        // Overview's ↵ names the project outright.
+        // A caller can name the project outright.
         shell.show_focus_for(Some(ids[1]));
         assert_eq!(shell.focus.project, Some(ids[1]));
     }

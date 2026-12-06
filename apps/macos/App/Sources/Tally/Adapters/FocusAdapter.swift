@@ -99,7 +99,7 @@ final class FocusAdapter: FocusBackend {
 
 extension TallyCore {
     /// Shows Focus for `project` (a ULID), or the prompt for nil
-    /// (`show_focus_for`). Overview's ↵. Re-reads every snapshot.
+    /// (`show_focus_for`). the picker's choice. Re-reads every snapshot.
     func openFocus(project: String?) {
         session.focusShowFor(project: project)
         refresh()
@@ -109,5 +109,26 @@ extension TallyCore {
     func openTodayFromFocus() {
         session.focusOpenDay()
         refresh()
+    }
+}
+
+// MARK: - Planning enums (shared by Day and Focus)
+
+extension CalendarBlockKind {
+    init(_ kind: PlanningBlockKind) {
+        switch kind {
+        case .deep: self = .deep
+        case .reactive: self = .reactive
+        case .admin: self = .admin
+        }
+    }
+}
+
+extension CalendarFlexibility {
+    init(_ flexibility: PlanningFlexibility) {
+        switch flexibility {
+        case .committed: self = .committed
+        case .flexible: self = .flexible
+        }
     }
 }

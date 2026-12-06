@@ -19,6 +19,7 @@ public final class MockShellBackend: ShellBackend {
         var dueToday: Bool
         var waiting: Bool
         var chaseDue: Bool
+        var overdue: Bool
     }
 
     public private(set) var snapshot = ShellSnapshot()
@@ -34,6 +35,7 @@ public final class MockShellBackend: ShellBackend {
     private var projects: [Project]
     private var tasks: [Task]
     private var collapsed: Set<String> = []
+    private var sidebarSort: SidebarSort = .manual
     private var mode: AppMode = .list
     private var filter: ViewFilter = .today
     private var notice: String?
@@ -58,20 +60,22 @@ public final class MockShellBackend: ShellBackend {
         ]
         var tasks: [Task] = []
         func add(_ count: Int, project: String?, inbox: Bool = false, dueToday: Bool = false,
-                 waiting: Bool = false, chaseDue: Bool = false) {
+                 waiting: Bool = false, chaseDue: Bool = false, overdue: Bool = false) {
             for _ in 0 ..< count {
                 tasks.append(Task(id: "t\(tasks.count + 1)", project: project, inbox: inbox,
-                                  dueToday: dueToday, waiting: waiting, chaseDue: chaseDue))
+                                  dueToday: dueToday, waiting: waiting, chaseDue: chaseDue, overdue: overdue))
             }
         }
         add(3, project: nil, inbox: true)
         add(4, project: "p-launch", dueToday: true)
-        add(5, project: "p-launch")
+        add(2, project: "p-launch")
+        add(3, project: "p-launch", overdue: true)
         add(2, project: "p-hiring", waiting: true, chaseDue: true)
         add(1, project: "p-hiring", waiting: true)
-        add(2, project: "p-hiring")
+        add(2, project: "p-hiring", overdue: true)
         add(6, project: "p-garden")
-        add(9, project: "p-reading")
+        add(8, project: "p-reading")
+        add(1, project: "p-reading", overdue: true)
         add(1, project: "p-taxes", dueToday: true)
         self.tasks = tasks
         self.mode = mode
@@ -98,6 +102,12 @@ public final class MockShellBackend: ShellBackend {
     public func toggleFolder(_ id: String) {
         log.append("toggleFolder(\(id))")
         toggle(id)
+        refresh()
+    }
+
+    public func setSidebarSort(_ sort: SidebarSort) {
+        log.append("setSidebarSort(\(sort))")
+        sidebarSort = sort
         refresh()
     }
 
@@ -226,15 +236,25 @@ public final class MockShellBackend: ShellBackend {
         let open = tasks.filter { !$0.inbox }
         func count(_ project: String) -> UInt32 { UInt32(open.filter { $0.project == project }.count) }
         var rows: [SidebarItem] = [
-            SidebarItem(kind: .inbox, label: L("Inbox"), count: UInt32(tasks.filter(\.inbox).count), icon: "tabler:inbox"),
             SidebarItem(kind: .today, label: L("Today"), count: UInt32(open.filter(\.dueToday).count), icon: "tabler:sun"),
+            SidebarItem(kind: .inbox, label: L("Inbox"), count: UInt32(tasks.filter(\.inbox).count), icon: "tabler:inbox"),
+            SidebarItem(kind: .all, label: L("All tasks"), count: UInt32(open.count), icon: "tabler:list-check"),
             SidebarItem(kind: .waiting, label: L("Waiting"), count: UInt32(open.filter(\.waiting).count),
                         due: UInt32(open.filter(\.chaseDue).count), icon: "tabler:hourglass"),
-            SidebarItem(kind: .all, label: L("All tasks"), count: UInt32(open.count), icon: "tabler:list-check"),
+            SidebarItem(kind: .heading, label: L("Projects")),
         ]
-        let sorted = projects.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        func overdue(_ project: String) -> UInt32 { UInt32(open.filter { $0.project == project && $0.overdue }.count) }
+        func waiting(_ project: String) -> UInt32 { UInt32(open.filter { $0.project == project && $0.waiting }.count) }
+        var sorted = projects.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        if sidebarSort == .needsAttention {
+            // `sorted` is stable and already in name order, so ties fall back to the name.
+            sorted = sorted.sorted { a, b in
+                (overdue(a.id), waiting(a.id)) > (overdue(b.id), waiting(b.id))
+            }
+        }
         func row(_ project: Project) -> SidebarItem {
             SidebarItem(kind: .project(project.id), label: project.name, count: count(project.id),
+                        overdue: overdue(project.id), waiting: waiting(project.id),
                         icon: project.icon, depth: 1, color: project.color)
         }
         for folder in folders {
@@ -246,10 +266,10 @@ public final class MockShellBackend: ShellBackend {
         }
         let unfiled = sorted.filter { $0.folder == nil }
         if !unfiled.isEmpty {
-            rows.append(SidebarItem(kind: .heading, label: L("Projects")))
+            if !folders.isEmpty { rows.append(SidebarItem(kind: .heading, label: L("Ungrouped"))) }
             rows += unfiled.map(row)
         }
-        snapshot = ShellSnapshot(sidebar: rows, viewFilter: filter, mode: mode, notice: notice,
+        snapshot = ShellSnapshot(sidebar: rows, sidebarSort: sidebarSort, viewFilter: filter, mode: mode, notice: notice,
                                  canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
                                  showSnoozed: showSnoozed)
     }

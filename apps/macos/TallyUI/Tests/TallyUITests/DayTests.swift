@@ -482,3 +482,148 @@ final class DayIntegrationShapeTests: XCTestCase {
         XCTAssertEqual(preview?.costLabel.isEmpty, false)
     }
 }
+
+// MARK: - Week strip
+
+@MainActor
+final class DayWeekStripTests: XCTestCase {
+    func testArrowsMoveDaysAndOptionArrowsMoveWeeks() {
+        for held in [false, true] {
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "left"), .prevDay)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "right"), .nextDay)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "alt-left"), .prevWeek)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "alt-right"), .nextWeek)
+        }
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [], isRepeat: false, heldFocused: false),
+                       .run(.prevDay))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: [], isRepeat: true, heldFocused: false),
+                       .swallow, "a held arrow must not open (and template) a run of days")
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [], isRepeat: true, heldFocused: true),
+                       .swallow)
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: .option, isRepeat: false, heldFocused: false),
+                       .run(.prevWeek))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: .option, isRepeat: false, heldFocused: true),
+                       .run(.nextWeek))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: .option, isRepeat: true, heldFocused: false),
+                       .swallow, "a held week jump fires once")
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: .command, isRepeat: false, heldFocused: false),
+                       .pass)
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [.option, .command], isRepeat: false, heldFocused: false),
+                       .pass)
+        XCTAssertEqual(DayKeyRouting.route(key: KeyEquivalent("a"), characters: "a", modifiers: .option, isRepeat: false, heldFocused: false),
+                       .pass, "other ⌥ chords still belong to the system")
+        XCTAssertEqual(DayKeyRouting.route(key: .return, characters: "\r", modifiers: [], isRepeat: false, heldFocused: false),
+                       .run(.acceptBlock), "↵ keeps accepting the block")
+        for key in [DayKey.prevDay, .nextDay, .prevWeek, .nextWeek] {
+            XCTAssertFalse(key.acceptsRepeat, "\(key)")
+        }
+    }
+
+    func testTheGalleryWeekHasSevenCellsWithTodayAndShownApart() {
+        let backend = DayGallery.fixture()
+        var week = backend.snapshot.week
+        XCTAssertEqual(week.days.map(\.weekdayLabel), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        XCTAssertEqual(week.days.map(\.dayLabel), ["30", "1 Dec", "2", "3", "4", "5", "6"],
+                       "the first of a month names its month")
+        XCTAssertEqual(week.days.filter(\.isToday).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.days.filter(\.isShown).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.totalsLabel, "15 h committed · 11 h flexible · 8 unscheduled")
+
+        backend.open(date: "2026-12-03")
+        week = backend.snapshot.week
+        XCTAssertEqual(week.days.filter(\.isToday).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.days.filter(\.isShown).map(\.date), ["2026-12-03"])
+    }
+
+    func testDayAndWeekKeysOpenTheNeighbourAtOnce() {
+        let backend = DayGallery.fixture()
+        let model = DayScreenModel(backend: backend)
+        XCTAssertNil(model.send(.nextDay))
+        XCTAssertEqual(model.snapshot.date, "2026-12-05")
+        XCTAssertFalse(model.snapshot.followsToday)
+        XCTAssertEqual(model.snapshot.week.days.filter(\.isShown).map(\.date), ["2026-12-05"])
+        // Sat → Sun, then Sun → Mon crosses into the next week.
+        model.send(.nextDay)
+        model.send(.nextDay)
+        XCTAssertEqual(model.snapshot.date, "2026-12-07")
+        XCTAssertEqual(model.snapshot.week.days.first?.date, "2026-12-07")
+        XCTAssertEqual(model.snapshot.week.days.first?.isShown, true)
+        model.send(.prevWeek)
+        XCTAssertEqual(model.snapshot.date, "2026-11-30")
+        model.send(.nextWeek)
+        XCTAssertEqual(model.snapshot.date, "2026-12-07")
+        // Back on today, the view follows the clock again.
+        model.send(.prevWeek)
+        model.send(.nextWeek)
+        model.send(.prevDay)
+        model.send(.prevDay)
+        model.send(.prevDay)
+        XCTAssertEqual(model.snapshot.date, "2026-12-04")
+        XCTAssertTrue(model.snapshot.followsToday)
+    }
+
+    func testHeaderDateDropsTheYearOnlyInTheCurrentYear() {
+        let backend = DayGallery.fixture()
+        XCTAssertEqual(backend.snapshot.dateLabel, "Friday, December 4")
+        backend.open(date: "2027-01-04")
+        XCTAssertEqual(backend.snapshot.dateLabel, "Monday, January 4, 2027")
+    }
+
+    func testDayHopsWaitWhileASwapPreviewIsOpen() {
+        let backend = DayGallery.fixture(scenario: "preview")
+        XCTAssertNotNil(backend.snapshot.heldPreview)
+        for key in [DayKey.nextDay, .prevDay, .nextWeek, .prevWeek] {
+            XCTAssertNil(backend.handle(key))
+            XCTAssertEqual(backend.snapshot.date, "2026-12-04", "\(key)")
+            XCTAssertNotNil(backend.snapshot.heldPreview, "\(key) kept the preview")
+        }
+        backend.handle(.escape)
+        backend.handle(.nextDay)
+        XCTAssertEqual(backend.snapshot.date, "2026-12-05")
+    }
+
+    func testClickingACellOpensThatDay() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        model.appNotice = "Undid: complete"
+        model.openDay("2026-12-02")
+        XCTAssertEqual(model.snapshot.date, "2026-12-02")
+        XCTAssertNil(model.appNotice)
+        XCTAssertEqual(model.snapshot.week.days.filter(\.isShown).map(\.date), ["2026-12-02"])
+    }
+
+    func testClickFailureSurfacesTheTemplateNotice() {
+        let backend = DayGallery.fixture()
+        backend.failTemplate = "disk full"
+        let model = DayScreenModel(backend: backend)
+        model.openDay("2026-12-08")
+        XCTAssertEqual(model.snapshot.notice, "Could not create 2026-12-08's template blocks. disk full")
+    }
+
+    func testTodayAndShownNeverShareACue() {
+        let plain = StripDay(date: "2026-12-01", weekdayLabel: "Tue", dayLabel: "1", committedMin: 0, capacityMin: 0, openCount: 0, isToday: false, isShown: false)
+        var today = plain
+        today.isToday = true
+        var shown = plain
+        shown.isShown = true
+        var both = today
+        both.isShown = true
+
+        XCTAssertEqual(StripCellLook(plain), StripCellLook(showsTodayCaption: false, fillsSelection: false, barFraction: 0))
+        XCTAssertTrue(StripCellLook(today).showsTodayCaption)
+        XCTAssertFalse(StripCellLook(today).fillsSelection, "today alone is not the selection")
+        XCTAssertTrue(StripCellLook(shown).fillsSelection)
+        XCTAssertFalse(StripCellLook(shown).showsTodayCaption, "the shown day alone is not today")
+        XCTAssertTrue(StripCellLook(both).showsTodayCaption && StripCellLook(both).fillsSelection)
+    }
+
+    func testTheCommittedBarIsTheRatioToCapacityAndEmptyWithoutBlocks() {
+        func look(_ committed: Int, _ capacity: Int) -> StripCellLook {
+            StripCellLook(StripDay(date: "d", weekdayLabel: "", dayLabel: "", committedMin: committed, capacityMin: capacity,
+                                   openCount: 0, isToday: false, isShown: false))
+        }
+        XCTAssertEqual(look(240, 420).barFraction, 240.0 / 420.0, accuracy: 0.0001)
+        XCTAssertEqual(look(0, 300).barFraction, 0)
+        XCTAssertEqual(look(300, 300).barFraction, 1)
+        XCTAssertEqual(look(0, 0).barFraction, 0, "no blocks: nothing to divide by")
+    }
+}

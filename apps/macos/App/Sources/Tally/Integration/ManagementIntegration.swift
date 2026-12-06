@@ -20,7 +20,7 @@
 // pass `onAction` only to react in the UI (for example scroll the list to
 // its selection after `.created(.project)`).
 //
-// Mode switches: `Shell::show_*` (Day, Calendar, Focus, Overview, Waiting)
+// Mode switches: `Shell::show_*` (Day, Focus, Waiting)
 // and `toggle_triage` already close the panel in Rust; the root should also
 // drop the overlay view when it leaves the list.
 

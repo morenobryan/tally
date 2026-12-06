@@ -9,8 +9,8 @@
 //!   They never navigate; the window applies the outcome (`shell_show(Day)`
 //!   without clearing the notice is `focus_open_day`, leaving is
 //!   `shell_show(List)`).
-//! - [`focus_show_for`](TallySession::focus_show_for) is Overview's ↵
-//!   (`Shell::show_focus_for`); `shell_show(Focus)` is ⌘4 (`show_focus`: the
+//! - [`focus_show_for`](TallySession::focus_show_for) is the Focus picker's choice
+//!   (`Shell::show_focus_for`); `shell_show(Focus)` is ⌘3 (`show_focus`: the
 //!   list's project filter wins over the last picker choice).
 //!
 //! Explanations arrive translated (`planning_explanation`).
@@ -20,7 +20,7 @@ use tally_shell::screens::focus::focus_explanation;
 use tally_viewmodel::view_model::{FocusAction, FocusBlock, FocusItem, FocusKey};
 
 use crate::common::{BridgeSpan, bridge_spans};
-use crate::screens::calendar::{PlanningBlockKind, PlanningFlexibility};
+use crate::common::{PlanningBlockKind, PlanningFlexibility};
 use crate::session::{SessionState, TallySession};
 
 /// One task in the next list or a section card.
@@ -289,7 +289,7 @@ impl TallySession {
     }
 
     /// Shows Focus for `project` (a ULID), or the prompt for `None` or an
-    /// unknown id (`Shell::show_focus_for`). Overview's ↵.
+    /// unknown id (`Shell::show_focus_for`): the picker's choice.
     pub fn focus_show_for(&self, project: Option<String>) {
         let _ = self.run(move |state| {
             let project = project.and_then(|id| id.parse::<ProjectId>().ok());

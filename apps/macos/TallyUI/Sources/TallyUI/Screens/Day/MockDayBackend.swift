@@ -36,8 +36,11 @@ public final class MockDayBackend: DayBackend {
         public var hardDeadline: Bool
         /// 1 (P1) through 4 (P4).
         public var priority: Int
+        /// ISO due date, for the week strip's open counts.
+        public var dueOn: String?
 
-        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false, hardDeadline: Bool = false, priority: Int = 4) {
+        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false, hardDeadline: Bool = false, priority: Int = 4, dueOn: String? = nil) {
+            self.dueOn = dueOn
             self.id = id
             self.title = title
             self.kind = kind
@@ -180,7 +183,7 @@ public final class MockDayBackend: DayBackend {
         snapshot.selectedBlock = selectedBlock
         snapshot.timeline = DayTimeline(blocks: rows, unplanned: unplanned)
         snapshot.date = day
-        snapshot.dateLabel = Self.longDate(day)
+        snapshot.dateLabel = Self.longDate(day, today: today)
 
         let previousHeld = snapshot.selectedHeld
         snapshot.held = held.map { item in
@@ -206,6 +209,7 @@ public final class MockDayBackend: DayBackend {
         snapshot.heldPreview = nil
         snapshot.wipStarted = tasks.filter(\.started).count
         snapshot.wipCap = wipCap
+        snapshot.week = week(around: day)
         snapshot.notice = nil
     }
 
@@ -227,6 +231,10 @@ public final class MockDayBackend: DayBackend {
             guard !snapshot.heldFocused, let id = snapshot.selectedTask else { return nil }
             return apply(L("Could not unplan the task."), "UnplanTask(\(id))") { self.setBlock(of: id, to: nil) }
         case .escape: return escape()
+        case .prevDay: stepDay(-1); return nil
+        case .nextDay: stepDay(1); return nil
+        case .prevWeek: stepDay(-7); return nil
+        case .nextWeek: stepDay(7); return nil
         case .holdSelected: toggleHeld(); return nil
         case .nextHeld: moveHeld(1); return nil
         case .prevHeld: moveHeld(-1); return nil
@@ -366,6 +374,66 @@ public final class MockDayBackend: DayBackend {
             return
         }
         snapshot.selectedHeld = rows[min(max(current + delta, 0), rows.count - 1)].id
+    }
+
+    /// `DayViewModel::step_day`: opens the date `days` away from the shown one.
+    private func stepDay(_ days: Int) {
+        // An open swap preview waits for esc or s; a hop would discard it.
+        guard snapshot.heldPreview == nil else { return }
+        if case .failure(let error) = open(date: Self.addDays(snapshot.date, days)) {
+            snapshot.notice = error.message
+        }
+    }
+
+    /// `WeekStrip::build`: the Monday-first week holding `shown`, its block
+    /// hours by flexibility, the open tasks due per date, and the global
+    /// count of tasks that sit in no block.
+    private func week(around shown: String) -> WeekStrip {
+        let monday = Self.addDays(shown, 1 - Self.weekdayNumber(shown))
+        let days = (0..<7).map { offset -> StripDay in
+            let date = Self.addDays(monday, offset)
+            let dayBlocks = blocksOn(date)
+            return StripDay(
+                date: date,
+                weekdayLabel: Self.weekdayNames[offset],
+                dayLabel: Self.dayLabel(date),
+                committedMin: dayBlocks.filter { $0.flexibility == .committed }.reduce(0) { $0 + $1.duration },
+                capacityMin: dayBlocks.reduce(0) { $0 + $1.duration },
+                openCount: tasks.filter { $0.dueOn == date }.count,
+                isToday: date == today,
+                isShown: date == shown
+            )
+        }
+        let committed = days.reduce(0) { $0 + $1.committedMin }
+        let capacity = days.reduce(0) { $0 + $1.capacityMin }
+        let unscheduled = tasks.filter { $0.blockId == nil }.count
+        return WeekStrip(days: days, totalsLabel: LF(
+            "{} committed · {} flexible · {} unscheduled",
+            Self.hours(committed), Self.hours(capacity - committed), String(unscheduled)
+        ))
+    }
+
+    /// The day of the month; the first of a month adds its month ("1 Dec").
+    static func dayLabel(_ iso: String) -> String {
+        let day = Int(iso.suffix(2)) ?? 0
+        guard day == 1, let date = parse(iso) else { return String(day) }
+        return "1 " + monthNames[calendar.component(.month, from: date) - 1]
+    }
+
+    static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    static let weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+    /// Monday 1 through Sunday 7.
+    static func weekdayNumber(_ iso: String) -> Int {
+        guard let date = parse(iso) else { return 1 }
+        return (calendar.component(.weekday, from: date) + 5) % 7 + 1
+    }
+
+    /// `hours_label`: whole hours, or one decimal ("5 h", "2.5 h").
+    static func hours(_ minutes: Int) -> String {
+        let tenths = (minutes * 10 + 30) / 60
+        return tenths % 10 == 0 ? "\(tenths / 10) h" : "\(tenths / 10).\(tenths % 10) h"
     }
 
     private func escape() -> DayAction? {
@@ -630,14 +698,16 @@ public final class MockDayBackend: DayBackend {
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
-    /// Stand-in for `tally_platform::locale::format_weekday_date`.
-    static func longDate(_ iso: String) -> String {
+    /// Stand-in for `tally_platform::locale::format_weekday_date`: the year
+    /// appears only outside `today`'s year ("Friday, December 4").
+    static func longDate(_ iso: String, today: String) -> String {
         guard let date = parse(iso) else { return iso }
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_US")
-        formatter.dateStyle = .full
+        let sameYear = iso.prefix(4) == today.prefix(4)
+        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEEMMMMd" : "EEEEMMMMdy")
         return formatter.string(from: date)
     }
 }

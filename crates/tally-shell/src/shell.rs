@@ -33,8 +33,8 @@ use crate::i18n::{localized_error, t, tf};
 use crate::startup::StartupTrace;
 use crate::theme::{ThemeMode, appearance_path, load_theme_mode, save_theme_mode};
 use crate::view_model::{
-    CalendarViewModel, DayViewModel, FocusViewModel, ManagementViewModel, OverviewViewModel,
-    TaskListViewModel, TriageViewModel, ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
+    DayViewModel, FocusViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
+    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
 };
 
 #[cfg(test)]
@@ -49,12 +49,8 @@ pub enum AppMode {
     List,
     /// The day plan.
     Day,
-    /// The read-only week calendar.
-    Calendar,
     /// One project's current focus.
     Focus,
-    /// The big-picture project overview.
-    Overview,
     /// Tasks delegated to people, grouped by person.
     Waiting,
     /// The one-task-at-a-time triage queue.
@@ -79,12 +75,8 @@ pub struct Shell {
     pub view_model: TaskListViewModel,
     /// The day plan.
     pub day: DayViewModel,
-    /// The week calendar.
-    pub calendar: CalendarViewModel,
     /// One project's focus.
     pub focus: FocusViewModel,
-    /// The project overview.
-    pub overview: OverviewViewModel,
     /// Waiting work grouped by person.
     pub waiting: WaitingViewModel,
     /// The triage queue.
@@ -125,9 +117,7 @@ impl Shell {
             controller,
             view_model: TaskListViewModel::showing(ViewFilter::All),
             day: DayViewModel::new(),
-            calendar: CalendarViewModel::new(last_date),
             focus: FocusViewModel::new(),
-            overview: OverviewViewModel::new(),
             waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
@@ -400,8 +390,8 @@ impl Shell {
 
     /// Returns the app-wide banner a named screen paints above its content.
     ///
-    /// Calendar, Focus, and Overview share the undo/redo notice with the list,
-    /// Day, and triage screens; it is app state, not per-screen state. The
+    /// Focus shares the undo/redo notice with the list, Day, and triage
+    /// screens; it is app state, not per-screen state. The
     /// Waiting screen also paints its own refusal from the waiting model.
     pub fn named_screen_notice(&self) -> Option<&str> {
         self.notice.as_deref().or_else(|| {
@@ -587,8 +577,8 @@ impl Shell {
         true
     }
 
-    /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
-    /// overview and Waiting.
+    /// Rebuilds the list, sidebar, triage queue, Day timeline, focus and
+    /// Waiting.
     ///
     /// Writes use [`refresh_after_write`](Self::refresh_after_write), which
     /// rebuilds only what is visible; this remains for callers that need
@@ -600,9 +590,7 @@ impl Shell {
         self.view_model.refresh(controller, controller.now());
         self.triage.refresh(controller);
         self.day.refresh(controller);
-        self.calendar.refresh(controller, controller.today());
         self.focus.refresh(controller, controller.today());
-        self.overview.refresh(controller, controller.today());
         self.waiting.refresh(controller, controller.today());
     }
 
@@ -624,9 +612,7 @@ impl Shell {
         match self.mode {
             AppMode::List => {}
             AppMode::Day => self.day.refresh(controller),
-            AppMode::Calendar => self.calendar.refresh(controller, today),
             AppMode::Focus => self.focus.refresh(controller, today),
-            AppMode::Overview => self.overview.refresh(controller, today),
             AppMode::Waiting => self.waiting.refresh(controller, today),
             AppMode::Triage => self.triage.refresh(controller),
         }
@@ -655,7 +641,7 @@ impl Shell {
 
     /// Opens the Day view at `date`.
     ///
-    /// Used by the calendar's Enter key. The view model materialises only that
+    /// Used by the Day week strip's cells and ↵. The view model materialises only that
     /// date's template and pins the view when `date` is not today.
     pub fn show_day_at(&mut self, date: LocalDate) {
         self.management.close();
@@ -673,26 +659,10 @@ impl Shell {
         self.mode = AppMode::Day;
     }
 
-    /// Shows the read-only week calendar, anchored to today's week.
-    pub fn show_calendar(&mut self) {
-        self.management.close();
-        self.view_model.close_delegate_picker();
-        let today = self.today();
-        self.calendar.follow_today(today);
-        self.refresh_calendar();
-        self.mode = AppMode::Calendar;
-    }
-
-    fn refresh_calendar(&mut self) {
-        if let Some(controller) = &self.controller {
-            self.calendar.refresh(controller, controller.today());
-        }
-    }
-
     /// Shows one project's focus view.
     ///
     /// A project selected in the list takes precedence. With no project filter,
-    /// the last picker selection is kept so `⌘4` and Escape do not throw it
+    /// the last picker selection is kept so `⌘3` and Escape do not throw it
     /// away; a brand-new Focus view still shows the prompt.
     pub fn show_focus(&mut self) {
         self.management.close();
@@ -718,20 +688,6 @@ impl Shell {
     fn refresh_focus(&mut self) {
         if let Some(controller) = &self.controller {
             self.focus.refresh(controller, controller.today());
-        }
-    }
-
-    /// Shows the big-picture overview, refreshing its counts first.
-    pub fn show_overview(&mut self) {
-        self.management.close();
-        self.view_model.close_delegate_picker();
-        self.refresh_overview();
-        self.mode = AppMode::Overview;
-    }
-
-    fn refresh_overview(&mut self) {
-        if let Some(controller) = &self.controller {
-            self.overview.refresh(controller, controller.today());
         }
     }
 
@@ -891,14 +847,8 @@ impl Shell {
                 self.day.refresh(controller);
                 self.day.notice = template_notice;
             }
-            if self.mode == AppMode::Calendar {
-                self.calendar.refresh(controller, today);
-            }
             if self.mode == AppMode::Focus {
                 self.focus.refresh(controller, today);
-            }
-            if self.mode == AppMode::Overview {
-                self.overview.refresh(controller, today);
             }
             // Hidden, Waiting catches up in `show_waiting`, as after a write.
             if self.mode == AppMode::Waiting {

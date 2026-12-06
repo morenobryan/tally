@@ -102,9 +102,7 @@ pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,
     };
-    let template = if lang == Lang::PtBr && singular && one == other && one == "{} open" {
-        "{} open (singular)"
-    } else if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
+    let template = if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
         "· {} snoozed (singular)"
     } else if singular {
         one
@@ -284,16 +282,39 @@ pub fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str 
     name(names, index)
 }
 
-/// "Dec 3" / "3 dez": the calendar column heading.
-pub fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
-    match lang {
-        Lang::En => format!(
-            "{} {}",
-            name(&EN_MONTHS_SHORT, month_index(date)),
-            date.day()
-        ),
-        Lang::PtBr => short_date(lang, date),
+/// "5 h" / "2.5 h" / "2,5 h": minutes as hours, one decimal at most.
+pub fn hours_label(lang: Lang, minutes: u32) -> String {
+    // Tenths of an hour, rounded half up.
+    let tenths = (minutes * 10 + 30) / 60;
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    let separator = match lang {
+        Lang::En => '.',
+        Lang::PtBr => ',',
+    };
+    if tenth == 0 {
+        format!("{whole} h")
+    } else {
+        format!("{whole}{separator}{tenth} h")
     }
+}
+
+/// "5 h committed · 2.5 h flexible · 7 unscheduled": the week strip's totals.
+/// `unscheduled` is the global count of active tasks without a block.
+pub fn week_totals_label(
+    lang: Lang,
+    committed_min: u32,
+    flexible_min: u32,
+    unscheduled: u32,
+) -> String {
+    tf_in(
+        lang,
+        "{} committed · {} flexible · {} unscheduled",
+        &[
+            &hours_label(lang, committed_min),
+            &hours_label(lang, flexible_min),
+            &unscheduled,
+        ],
+    )
 }
 
 /// The pt-BR table: (English, Portuguese) pairs.
@@ -363,7 +384,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Added to Inbox", "Adicionada à Entrada"),
     ("Admin", "Administrativo"),
     ("All", "Todas"),
-    ("All projects", "Todos os projetos"),
     ("All tasks", "Todas as tarefas"),
     ("Animals", "Animais"),
     (
@@ -393,7 +413,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Brand", "Marcas"),
     ("Buildings", "Edifícios"),
     ("CAPTURE", "CAPTURAR"),
-    ("Calendar", "Calendário"),
     ("Cancel", "Cancelar"),
     (
         "Cannot {} a task in the {} state. Choose another task or action.",
@@ -618,7 +637,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("File under", "Guardar em"),
     ("Flexible", "Flexível"),
     ("Focus", "Foco"),
-    ("Focus, Overview, Waiting", "Foco, Visão geral, Aguardando"),
+    ("Focus, Waiting", "Foco, Aguardando"),
     ("Folders", "Pastas"),
     ("Follow System", "Seguir o sistema"),
     ("Frees {} min", "Libera {} min"),
@@ -675,9 +694,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "No active project matches.",
         "Nenhum projeto ativo corresponde.",
     ),
-    ("No active projects.", "Nenhum projeto ativo."),
     ("No block left today.", "Nenhum bloco restante hoje."),
-    ("No blocks", "Sem blocos"),
     (
         "No blocks today. Press n to add the afternoon block.",
         "Nenhum bloco hoje. Pressione n para adicionar o bloco da tarde.",
@@ -727,11 +744,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Only unplanned, unfinished tasks can be held. Pick another task.",
         "Só tarefas não planejadas e não concluídas podem ser retidas. Escolha outra tarefa.",
     ),
-    ("Open", "Abertas"),
     ("Open details…", "Abrir detalhes…"),
     ("Organization", "Organização"),
-    ("Overdue", "Atrasadas"),
-    ("Overview", "Visão geral"),
     ("People", "Pessoas"),
     ("Person", "Pessoa"),
     ("Person name", "Nome da pessoa"),
@@ -826,16 +840,16 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Set the HOME environment variable and relaunch Tally.",
         "Defina a variável de ambiente HOME e abra o Tally de novo.",
     ),
-    ("Show Calendar", "Mostrar calendário"),
     ("Show Day", "Mostrar Dia"),
     ("Show Focus", "Mostrar Foco"),
     ("Show List", "Mostrar lista"),
-    ("Show Overview", "Mostrar visão geral"),
     ("Show Snoozed", "Mostrar adiadas"),
     ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
     ("Snoozed · ⌘Z", "Adiada · ⌘Z"),
+    ("Sort by name", "Ordenar por nome"),
+    ("Sort by needs attention", "Ordenar por atenção necessária"),
     ("Swap into {}", "Trocar com {}"),
     (
         "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
@@ -1012,7 +1026,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "This copy of Tally cannot encrypt its database.",
         "Esta cópia do Tally não consegue criptografar o banco de dados.",
     ),
-    ("This week", "Esta semana"),
     ("Today", "Hoje"),
     (
         "Too long: {} characters, limit {}. Shorten it and press return.",
@@ -1033,16 +1046,15 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Tente o backup de novo depois que qualquer leitor, como o servidor MCP, ou gravador terminar.",
     ),
     ("Undo", "Desfazer"),
+    ("Ungrouped", "Sem pasta"),
     (
         "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
         "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
     ),
-    ("Unscheduled", "Sem agenda"),
     (
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
     ),
-    ("WIP {} / {}", "WIP {} / {}"),
     ("Waiting", "Aguardando"),
     (
         "Waiting tasks keep their chase date. Change the chase date instead.",
@@ -1130,9 +1142,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("held lane", "faixa de urgentes"),
     ("hold task", "suspender tarefa"),
     ("j / k move", "j / k mover"),
-    ("j k day", "j k dia"),
     ("j k move", "j k mover"),
-    ("j k project", "j k projeto"),
     ("j k task", "j k tarefa"),
     ("j k waiting work", "j k tarefas aguardando"),
     ("list", "lista"),
@@ -1178,9 +1188,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("no swap fits — defer", "nenhuma troca cabe — adie"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
     ("none", "nenhuma"),
-    ("open (focus / overview)", "abrir (foco / visão geral)"),
-    ("open day", "abrir dia"),
-    ("overview", "visão geral"),
+    ("open day (focus)", "abrir dia (foco)"),
     ("p chase +2wd", "p cobrar em +2 dias úteis"),
     ("p project", "p projeto"),
     (
@@ -1199,11 +1207,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("proposed", "proposta"),
     ("push chase", "adiar cobrança"),
     ("r resume", "r retomar"),
-    ("read-only", "somente leitura"),
-    (
-        "read-only · move blocks in Day",
-        "somente leitura · mova blocos em Dia",
-    ),
     ("redid: {}", "refeito: {}"),
     ("redo", "refazer"),
     ("reflow day", "reorganizar dia"),
@@ -1245,7 +1248,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("swap", "trocar"),
     ("t due today", "t vence hoje"),
     ("t kind", "t tipo"),
-    ("t today", "t hoje"),
     ("tab list", "tab lista"),
     ("tab triage", "tab triagem"),
     ("task list", "lista de tarefas"),
@@ -1287,12 +1289,15 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("unplan task", "desplanejar tarefa"),
     ("waiting", "aguardando"),
     ("wake task", "reativar tarefa"),
-    ("week calendar", "calendário da semana"),
     ("x dismiss", "x dispensar"),
     ("x drop", "x descartar"),
     ("yesterday", "ontem"),
     ("{} block", "{} bloco"),
     ("{} blocks", "{} blocos"),
+    (
+        "{} committed · {} flexible · {} unscheduled",
+        "{} comprometidas · {} flexíveis · {} sem agenda",
+    ),
     ("{} day", "{} dia"),
     ("{} day active", "ativa há {} dia"),
     ("{} day project idle", "projeto parado há {} dia"),
@@ -1330,23 +1335,17 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "{} leaves your people list. Close this panel and press ⌘Z to undo.",
         "{} sai da sua lista de pessoas. Feche este painel e pressione ⌘Z para desfazer.",
     ),
-    (
-        "{} min committed · {} min flexible · {} block",
-        "{} min comprometidos · {} min flexíveis · {} bloco",
-    ),
-    (
-        "{} min committed · {} min flexible · {} blocks",
-        "{} min comprometidos · {} min flexíveis · {} blocos",
-    ),
+    ("{} min committed", "{} min comprometidos"),
     ("{} of {} in progress", "{} de {} em andamento"),
-    ("{} open", "{} abertas"),
-    ("{} open (singular)", "{} aberta"),
     ("{} open task", "{} tarefa aberta"),
     ("{} open tasks", "{} tarefas abertas"),
+    ("{} overdue", "{} atrasadas"),
     ("{} remaining", "{} para triar"),
     ("{} task", "{} tarefa"),
+    ("{} task due", "{} vence"),
     ("{} task remaining", "{} tarefa para triar"),
     ("{} tasks", "{} tarefas"),
+    ("{} tasks due", "{} vencem"),
     ("{} tasks remaining", "{} tarefas para triar"),
     ("{} waiting", "{} aguardando"),
     ("{} · by {}", "{} · prazo {}"),
@@ -1360,8 +1359,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("↵ complete", "↵ concluir"),
     ("↵ create · esc close", "↵ criar · esc fechar"),
     ("↵ day", "↵ dia"),
-    ("↵ focus", "↵ foco"),
-    ("↵ open day", "↵ abrir dia"),
     ("↵ rename · esc cancel", "↵ renomear · esc cancelar"),
     ("↵ select", "↵ selecionar"),
     ("⌘1 list", "⌘1 lista"),
@@ -1370,8 +1367,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        Lang, PT_BR, journal_notice_in, lang_for, long_date, month_day_short, short_date, t_in,
-        tn_in, weekday_short,
+        Lang, PT_BR, journal_notice_in, lang_for, long_date, short_date, t_in, tn_in, weekday_short,
     };
     use jiff::civil::date;
     use std::collections::BTreeSet;
@@ -1515,24 +1511,6 @@ mod tests {
     }
 
     #[test]
-    fn calendar_open_counts_follow_language_plural_rules() {
-        assert_eq!(t_in(Lang::PtBr, "{} open (singular)"), "{} aberta");
-        let open = |language, count| tn_in(language, count, "{} open", "{} open");
-        assert_eq!(
-            [open(Lang::En, 0), open(Lang::En, 1), open(Lang::En, 2)],
-            ["0 open", "1 open", "2 open"]
-        );
-        assert_eq!(
-            [
-                open(Lang::PtBr, 0),
-                open(Lang::PtBr, 1),
-                open(Lang::PtBr, 2)
-            ],
-            ["0 aberta", "1 aberta", "2 abertas"]
-        );
-    }
-
-    #[test]
     fn chase_label_relative_en() {
         use super::{chase_label, waited_label};
 
@@ -1578,6 +1556,34 @@ mod tests {
         assert_eq!(weekday_long(Lang::En, Weekday::Friday), "Friday");
         assert_eq!(weekday_long(Lang::PtBr, Weekday::Friday), "sexta-feira");
         assert_eq!(weekday_short(Lang::PtBr, Weekday::Friday), "sex");
+    }
+
+    #[test]
+    fn hours_read_as_whole_or_one_decimal_hours() {
+        use super::{hours_label, week_totals_label};
+
+        assert_eq!(hours_label(Lang::En, 300), "5 h");
+        assert_eq!(hours_label(Lang::En, 150), "2.5 h");
+        assert_eq!(hours_label(Lang::En, 0), "0 h");
+        assert_eq!(hours_label(Lang::En, 100), "1.7 h");
+        assert_eq!(
+            hours_label(Lang::En, 59),
+            "1 h",
+            "rounds to one decimal, then drops .0"
+        );
+        assert_eq!(hours_label(Lang::PtBr, 150), "2,5 h");
+        assert_eq!(
+            t_in(Lang::PtBr, "{} committed · {} flexible · {} unscheduled"),
+            "{} comprometidas · {} flexíveis · {} sem agenda"
+        );
+        assert_eq!(
+            week_totals_label(Lang::En, 300, 150, 7),
+            "5 h committed · 2.5 h flexible · 7 unscheduled"
+        );
+        assert_eq!(
+            week_totals_label(Lang::PtBr, 300, 150, 7),
+            "5 h comprometidas · 2,5 h flexíveis · 7 sem agenda"
+        );
     }
 
     #[test]
@@ -1648,8 +1654,6 @@ mod tests {
             "sábado, 5 de dezembro"
         );
         assert_eq!(short_date(Lang::PtBr, date(2027, 1, 1)), "1 jan");
-        assert_eq!(month_day_short(Lang::En, date(2026, 12, 3)), "Dec 3");
-        assert_eq!(month_day_short(Lang::PtBr, date(2026, 12, 3)), "3 dez");
         let monday = date(2026, 11, 30).weekday();
         let sunday = date(2026, 12, 6).weekday();
         assert_eq!(weekday_short(Lang::En, monday), "Mon");

@@ -88,8 +88,8 @@ TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=500 swift run --package-path app
 - `TALLY_DEV_HOTKEY=<spec|none>` picks a dev run's capture hotkey (default
   ⌃⌥⌘Space; `none` registers nothing). A dev run refuses ⌥Space so it never
   takes the real app's shortcut.
-- `TALLY_DEV_SCREEN=<mode>` opens on a screen (`list`, `day`, `calendar`,
-  `focus`, `overview`, `waiting`, `triage`); `TALLY_DEV_QUIT_AFTER=<seconds>`
+- `TALLY_DEV_SCREEN=<mode>` opens on a screen (`list`, `day`, `focus`,
+  `waiting`, `triage`); `TALLY_DEV_QUIT_AFTER=<seconds>`
   quits on a timer for scripted runs.
 
 Each screen also runs alone on a mock backend, with no Rust at all:
@@ -635,8 +635,12 @@ project with its open-task count. Selecting a row filters the list for real.
 small management panel: type a name and press `Enter`, or `Esc` to close.
 
 The **Waiting** row counts every delegated task, with a second badge for chases
-that are due today or earlier. Selecting it narrows the list to waiting work in
-chase order; `⌘6` opens the grouped Waiting screen instead.
+that are due today or earlier. Selecting it (or `⌘4`) opens the grouped Waiting
+screen. The fixed rows read Today, Inbox, All, Day, Focus, Waiting, each with its
+`⌘` digit at the right. Every project row carries an overdue count in red (only
+above zero, as text) next to its open count; its waiting count is in the tooltip.
+The **Projects** heading has a toggle that sorts each folder's projects by
+**Needs attention** (most overdue, then most waiting, then name) for the session.
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
@@ -667,10 +671,8 @@ chase order; `⌘6` opens the grouped Waiting screen instead.
 | `d` | delegate the selected task to a person |
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
-| `⌘3` | open the week calendar |
-| `⌘4` | open focus for the current project filter |
-| `⌘5` | open the big-picture overview |
-| `⌘6` | open the Waiting screen grouped by person |
+| `⌘3` | open focus for the current project filter |
+| `⌘4` | open the Waiting screen grouped by person |
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
@@ -780,7 +782,7 @@ for strikethrough.
 carries the same **Undo** and **Redo** items; each is greyed out when its side
 of the journal is empty. A successful command shows `undid: <label>` or
 `redid: <label>`, for example `undid: complete task`, as a banner above the
-content on every screen, including the calendar, focus, and overview. Held or
+content on every screen, including focus. Held or
 repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
@@ -826,7 +828,7 @@ blocks on the left, the work each block proposes or already holds, and a **Not
 planned** column with the candidates that did not fit. `⌘1`, `Esc`, or the list
 row returns to the task list.
 
-The Day view is date-parametric. Opening a date from the calendar sets the
+The Day view is date-parametric. Opening a date from the week strip sets the
 screen to that date and materialises that weekday's template once when the date
 has no blocks. Opening today follows the clock across midnight; opening another
 date pins the view there until the next open. Plans for a future date are real
@@ -978,30 +980,9 @@ wake ticks; an expired item is resolved by **defer**, so urgent work is not
 silently dropped. If no block still fits, the task stays open and unplanned. A
 held item whose task was finished elsewhere is removed on the next sweep.
 
-### Calendar
-
-`⌘3` opens a read-only week calendar. Weeks start on **Monday** and show seven
-columns with the date, today's highlight, each block as a compact bar with its
-start–end time, kind colour, and committed/flexible marker, plus the number of
-open tasks due that day. There is no drag-and-drop in v3: move blocks in the
-Day view or let re-flow move flexible blocks.
-
-| Key | Action |
-| --- | --- |
-| `h` / `←`, `l` / `→` | previous or next week |
-| `j` / `↓`, `k` / `↑` | select the next or previous day in the week |
-| `Enter` | open the selected date in the Day view |
-| `t` | return to today's week and select today |
-| `Esc` | return to the list |
-
-The calendar follows today's week when it opens. Moving to another week stops
-that follow until the calendar is opened again or `t` is pressed. Opening a
-date materialises only that date's template; it never duplicates a day, changes
-today's plan, or enables undo.
-
 ### Focus
 
-`⌘4` shows one project's focus. Focus starts from the list's current project
+`⌘3` shows one project's focus. Focus starts from the list's current project
 filter. With no filter it remembers the project last chosen in Focus, so leaving
 and reopening does not drop it; only a view with no remembered choice shows the
 choose-a-project prompt instead of guessing. The screen shows the block
@@ -1019,28 +1000,13 @@ never leak into the list or section groups.
 | typing, `Backspace` | filter the project picker; `j` and `k` are ordinary filter text |
 
 The picker lists every non-archived project by name. A Focus choice survives
-`Esc` and `⌘4` while the list has no project filter; selecting a sidebar project
+`Esc` and `⌘3` while the list has no project filter; selecting a sidebar project
 replaces it. Archiving or removing that project clears the choice on the next
 refresh and shows the prompt again. Focus refreshes at block start and end
 boundaries as well as on entry, date changes, expiries, capture, and undo/redo,
 so the current/next block does not go stale.
 
-### Overview
-
-`⌘5` shows the big picture. Every non-archived project is listed by name with
-its open (non-terminal), overdue, and waiting counts. Overdue means a deadline
-or due date before today. The header carries the same **WIP** meter as the list.
-The week summary counts Monday through Sunday: committed minutes, flexible
-minutes, and the number of blocks. A second count shows active tasks with no
-block, hiding future snoozes.
-
-| Key | Action |
-| --- | --- |
-| `j` / `↓`, `k` / `↑` | select a project row |
-| `Enter` | open Focus for the selected project |
-| `Esc` | return to the list |
-
-All three screens rebuild their rows on entry, after undo or redo, and on a wake
+The Day, Focus and Waiting screens rebuild their rows on entry, after undo or redo, and on a wake
 that changes the date or expiries. Focus also rebuilds at each block start and
 end, so its current/next block stays current without a per-frame scan. Rendering
 reads only the cached rows; it does not scan the controller per frame.
@@ -1109,8 +1075,7 @@ delegated.
 
 ### The Waiting screen
 
-`⌘6` opens the Waiting screen; the sidebar's **Waiting** row filters the list
-instead. Waiting tasks are grouped by person, and the groups are ordered by each
+`⌘4` (or the sidebar's **Waiting** row) opens the Waiting screen. Waiting tasks are grouped by person, and the groups are ordered by each
 person's earliest chase, so the most overdue relationship is first. Rows show
 the title, how many whole local days the task has been waiting, and its chase
 date. An overdue chase is highlighted; a chase due today is marked separately.
@@ -1164,9 +1129,9 @@ the row cache on refresh, not scanned from the controller every frame.
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   are available as described above; the held lane is not an undo stack, and
   there is still no skip command.
-- **The calendar is read-only.** It shows the week and opens a date, but v2c has
-  no drag-and-drop and no week planner. Blocks are created, retimed, or deleted
-  in the Day view, or moved by flexible re-flow.
+- **The week strip is read-only.** It shows the week and opens a date, but
+  there is no drag-and-drop and no week planner. Blocks are created, retimed, or
+  deleted in the Day view, or moved by flexible re-flow.
 - **Past dates cannot be planned or edited.** Opening a past date shows only
   blocks that already exist. Accepting, unplanning, creating, changing, or
   deleting there is refused with a notice and writes nothing; only today and

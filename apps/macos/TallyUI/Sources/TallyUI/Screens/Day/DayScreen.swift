@@ -89,6 +89,17 @@ public final class DayScreenModel: ObservableObject {
         }
     }
 
+    /// A click on a strip cell: opens that day, as ←/→ do. A failed template
+    /// write shows as the screen's notice.
+    public func openDay(_ date: String) {
+        appNotice = nil
+        infoNotice = nil
+        if case .failure(let error) = backend.open(date: date) {
+            backend.setNotice(error.message)
+        }
+        snapshot = backend.snapshot
+    }
+
     /// Re-reads the backend after the shell changed it (open, refresh, notice).
     public func reload() {
         snapshot = backend.snapshot
@@ -111,6 +122,7 @@ public struct DayScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             DayHeader(day: day)
+            WeekStripView(week: day.week, onOpen: model.openDay)
             HStack(spacing: 0) {
                 DayTimelineColumn(day: day)
                 // The held panel takes the right-hand column while it owns

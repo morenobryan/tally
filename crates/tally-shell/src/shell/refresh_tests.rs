@@ -12,18 +12,16 @@ use tally_viewmodel::drag::DropTarget;
 use crate::screens::list::DropOutcome;
 
 /// The screens a write can leave hidden.
-const NAMED_SCREENS: [AppMode; 6] = [
+const NAMED_SCREENS: [AppMode; 4] = [
     AppMode::Day,
-    AppMode::Calendar,
     AppMode::Focus,
-    AppMode::Overview,
     AppMode::Waiting,
     AppMode::Triage,
 ];
 
 /// A list-mode shell on 2026-11-25 where every screen has data to change:
 /// an active Alpha task due today and planned in today's block (Day,
-/// Calendar, Focus, Overview), an inbox task (triage) and an Alpha task waiting on Priya
+/// Focus), an inbox task (triage) and an Alpha task waiting on Priya
 /// (Waiting). Every screen's cache is built first, as if each had been
 /// visited.
 fn every_screen_app(dir: &tempfile::TempDir) -> (Shell, [TaskId; 3]) {
@@ -45,7 +43,7 @@ fn every_screen_app(dir: &tempfile::TempDir) -> (Shell, [TaskId; 3]) {
     planned.kind = Kind::Deep;
     planned.estimate_min = Some(30);
     planned.project_id = Some(project.id);
-    // Due today, so the calendar's open count moves with it.
+    // Due today, so the Day week strip's open count moves with it.
     planned.due_on = Some(day);
     planned.plan(Some(block.id), Some(0), ts(1));
     let inbox = Task::new("sort me", ts(2)).unwrap();
@@ -93,7 +91,6 @@ fn painted(app: &Shell, mode: AppMode) -> String {
             "{:?} {:?} {:?} {:?}",
             app.day.proposal, app.day.timeline, app.day.held, app.day.wip
         ),
-        AppMode::Calendar => format!("{:?}", app.calendar.days),
         AppMode::Focus => format!(
             "{:?} {:?} {:?} {:?} {:?}",
             app.focus.project_name,
@@ -101,10 +98,6 @@ fn painted(app: &Shell, mode: AppMode) -> String {
             app.focus.next,
             app.focus.sections,
             app.focus.wip
-        ),
-        AppMode::Overview => format!(
-            "{:?} {:?} {:?} {:?}",
-            app.overview.rows, app.overview.wip, app.overview.week, app.overview.unscheduled
         ),
         AppMode::Waiting => format!("{:?}", app.waiting.rows),
         AppMode::Triage => format!("{:?} {:?}", app.triage.current, app.triage.remaining),
@@ -116,9 +109,7 @@ fn show(app: &mut Shell, mode: AppMode) {
     match mode {
         AppMode::List => app.show_list(),
         AppMode::Day => app.show_day(),
-        AppMode::Calendar => app.show_calendar(),
         AppMode::Focus => app.show_focus(),
-        AppMode::Overview => app.show_overview(),
         AppMode::Waiting => app.show_waiting(),
         AppMode::Triage => {
             if app.mode != AppMode::Triage {
@@ -136,9 +127,7 @@ fn rebuilt(app: &mut Shell, mode: AppMode) -> String {
     match mode {
         AppMode::List => app.view_model.refresh(controller, controller.now()),
         AppMode::Day => app.day.refresh(controller),
-        AppMode::Calendar => app.calendar.refresh(controller, today),
         AppMode::Focus => app.focus.refresh(controller, today),
-        AppMode::Overview => app.overview.refresh(controller, today),
         AppMode::Waiting => app.waiting.refresh(controller, today),
         AppMode::Triage => app.triage.refresh(controller),
     }
@@ -304,12 +293,12 @@ fn a_capture_does_not_rebuild_hidden_screens() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = every_screen_app(&dir);
     let waiting = painted(&app, AppMode::Waiting);
-    let overview = painted(&app, AppMode::Overview);
+    let focus = painted(&app, AppMode::Focus);
 
     app.capture("ask Priya /to:Priya", None).unwrap();
 
     assert_eq!(painted(&app, AppMode::Waiting), waiting);
-    assert_eq!(painted(&app, AppMode::Overview), overview);
+    assert_eq!(painted(&app, AppMode::Focus), focus);
     assert_ne!(
         rebuilt(&mut app, AppMode::Waiting),
         waiting,
@@ -321,12 +310,12 @@ fn a_capture_does_not_rebuild_hidden_screens() {
 fn a_write_does_not_rebuild_hidden_screens() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, ids) = every_screen_app(&dir);
-    let overview = painted(&app, AppMode::Overview);
-    let calendar = painted(&app, AppMode::Calendar);
+    let focus = painted(&app, AppMode::Focus);
+    let day = painted(&app, AppMode::Day);
 
     complete_from_the_list(&mut app, ids);
 
     // The cost this saves at 50k: hidden caches wait for their `show_*`.
-    assert_eq!(painted(&app, AppMode::Overview), overview);
-    assert_eq!(painted(&app, AppMode::Calendar), calendar);
+    assert_eq!(painted(&app, AppMode::Focus), focus);
+    assert_eq!(painted(&app, AppMode::Day), day);
 }

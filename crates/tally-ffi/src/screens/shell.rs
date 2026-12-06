@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tally_shell::{AppMode, Shell, ThemeMode};
 
-use tally_viewmodel::view_model::SidebarKind;
+use tally_viewmodel::view_model::{SidebarKind, SidebarSort};
 
 use crate::common::{
     BridgeSidebarItem, bridge_sidebar, filter_sidebar_id, iso_date, parse_sidebar_id,
@@ -23,12 +23,8 @@ pub enum BridgeAppMode {
     List,
     /// The day plan.
     Day,
-    /// The week calendar.
-    Calendar,
     /// One project's focus.
     Focus,
-    /// The project overview.
-    Overview,
     /// Waiting work by person.
     Waiting,
     /// The triage queue.
@@ -40,11 +36,36 @@ impl From<AppMode> for BridgeAppMode {
         match mode {
             AppMode::List => Self::List,
             AppMode::Day => Self::Day,
-            AppMode::Calendar => Self::Calendar,
             AppMode::Focus => Self::Focus,
-            AppMode::Overview => Self::Overview,
             AppMode::Waiting => Self::Waiting,
             AppMode::Triage => Self::Triage,
+        }
+    }
+}
+
+/// How the sidebar orders projects inside each folder. Per session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeSidebarSort {
+    /// By name, the order the sidebar always had.
+    Manual,
+    /// Most overdue first, then most waiting, then name.
+    NeedsAttention,
+}
+
+impl From<SidebarSort> for BridgeSidebarSort {
+    fn from(sort: SidebarSort) -> Self {
+        match sort {
+            SidebarSort::Manual => Self::Manual,
+            SidebarSort::NeedsAttention => Self::NeedsAttention,
+        }
+    }
+}
+
+impl From<BridgeSidebarSort> for SidebarSort {
+    fn from(sort: BridgeSidebarSort) -> Self {
+        match sort {
+            BridgeSidebarSort::Manual => Self::Manual,
+            BridgeSidebarSort::NeedsAttention => Self::NeedsAttention,
         }
     }
 }
@@ -61,7 +82,7 @@ pub struct ShellSnapshot {
     /// The app-wide notice (undo/redo feedback, backup result). The list,
     /// Day and triage prefer it to their own notice.
     pub notice: Option<String>,
-    /// The banner Calendar, Focus, Overview and Waiting paint
+    /// The banner Focus and Waiting paint
     /// (`Shell::named_screen_notice`).
     pub named_screen_notice: Option<String>,
     /// Whether Undo has an entry. Enable the menu item only when this holds
@@ -78,6 +99,8 @@ pub struct ShellSnapshot {
     pub today: String,
     /// Sidebar rows, in order.
     pub sidebar: Vec<BridgeSidebarItem>,
+    /// How the sidebar orders projects inside each folder.
+    pub sidebar_sort: BridgeSidebarSort,
     /// The sidebar row matching the list's filter.
     pub active_sidebar_id: Option<String>,
     /// Whether the vault has been closed for quit; every command now refuses.
@@ -109,6 +132,7 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
         theme_mode: shell.theme_mode.as_str().to_owned(),
         today: iso_date(shell.today()),
         sidebar: bridge_sidebar(&shell.view_model.sidebar),
+        sidebar_sort: shell.view_model.sidebar_sort().into(),
         active_sidebar_id: Some(filter_sidebar_id(shell.view_model.view_filter)),
         closed: shell.controller.is_none(),
         management_open: shell.management.is_open(),
@@ -126,6 +150,7 @@ fn stopped_snapshot() -> ShellSnapshot {
         theme_mode: ThemeMode::System.as_str().to_owned(),
         today: String::new(),
         sidebar: Vec::new(),
+        sidebar_sort: BridgeSidebarSort::Manual,
         active_sidebar_id: None,
         closed: true,
         management_open: false,
@@ -134,8 +159,7 @@ fn stopped_snapshot() -> ShellSnapshot {
 
 /// Switches the window to `mode` with the app's notice rule.
 ///
-/// Day, Calendar, Focus, Overview and Waiting drop the app notice first (menu
-/// and ⌘2–⌘6);
+/// Day, Focus and Waiting drop the app notice first (menu and ⌘2–⌘4);
 /// the list (⌘1) keeps it; triage is entered as by its toggle, which drops
 /// the notice, and showing triage while in triage changes nothing.
 pub fn show(state: &mut SessionState, mode: BridgeAppMode) {
@@ -146,17 +170,9 @@ pub fn show(state: &mut SessionState, mode: BridgeAppMode) {
             shell.clear_notice();
             shell.show_day();
         }
-        BridgeAppMode::Calendar => {
-            shell.clear_notice();
-            shell.show_calendar();
-        }
         BridgeAppMode::Focus => {
             shell.clear_notice();
             shell.show_focus();
-        }
-        BridgeAppMode::Overview => {
-            shell.clear_notice();
-            shell.show_overview();
         }
         BridgeAppMode::Waiting => {
             shell.clear_notice();
@@ -229,6 +245,17 @@ impl TallySession {
     pub fn shell_choose_sidebar(&self, id: String) -> ShellSnapshot {
         self.run(move |state| {
             state.screens.list.choose_sidebar(&mut state.shell, &id);
+            shell_snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// Picks how the sidebar orders projects inside each folder. The choice
+    /// lasts for the session; the sidebar starts on manual (name) order.
+    pub fn shell_set_sidebar_sort(&self, sort: BridgeSidebarSort) -> ShellSnapshot {
+        self.run(move |state| {
+            state.shell.view_model.set_sidebar_sort(sort.into());
+            state.shell.refresh_rows();
             shell_snapshot(&state.shell)
         })
         .unwrap_or_else(stopped_snapshot)

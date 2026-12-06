@@ -174,6 +174,52 @@ public struct DayHeldPreview: Hashable, Sendable {
     }
 }
 
+/// One cell of the week strip (`StripDay`).
+public struct StripDay: Hashable, Sendable, Identifiable {
+    /// ISO `YYYY-MM-DD`.
+    public var date: String
+    /// Short weekday in the app language, sentence case ("Mon").
+    public var weekdayLabel: String
+    /// The day of the month ("25").
+    public var dayLabel: String
+    /// Minutes in the date's committed blocks.
+    public var committedMin: Int
+    /// Minutes in all of the date's blocks.
+    public var capacityMin: Int
+    /// Open tasks due on the date.
+    public var openCount: Int
+    /// The date is today.
+    public var isToday: Bool
+    /// Day is showing this date.
+    public var isShown: Bool
+
+    public var id: String { date }
+
+    public init(date: String, weekdayLabel: String, dayLabel: String, committedMin: Int, capacityMin: Int, openCount: Int, isToday: Bool, isShown: Bool) {
+        self.date = date
+        self.weekdayLabel = weekdayLabel
+        self.dayLabel = dayLabel
+        self.committedMin = committedMin
+        self.capacityMin = capacityMin
+        self.openCount = openCount
+        self.isToday = isToday
+        self.isShown = isShown
+    }
+}
+
+/// The week around the shown day (`WeekStrip`).
+public struct WeekStrip: Hashable, Sendable {
+    /// Monday through Sunday.
+    public var days: [StripDay]
+    /// "5 h committed · 2.5 h flexible · 7 unscheduled", built by Rust.
+    public var totalsLabel: String
+
+    public init(days: [StripDay] = [], totalsLabel: String = "") {
+        self.days = days
+        self.totalsLabel = totalsLabel
+    }
+}
+
 /// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
 public struct DaySnapshot: Hashable, Sendable {
     /// Open date, ISO `YYYY-MM-DD`.
@@ -198,8 +244,10 @@ public struct DaySnapshot: Hashable, Sendable {
     /// Started task count and cap, for the header meter.
     public var wipStarted: Int
     public var wipCap: Int
+    /// The week strip between the header and the blocks.
+    public var week: WeekStrip
 
-    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3) {
+    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip()) {
         self.date = date
         self.dateLabel = dateLabel
         self.followsToday = followsToday
@@ -214,6 +262,7 @@ public struct DaySnapshot: Hashable, Sendable {
         self.timeline = timeline
         self.wipStarted = wipStarted
         self.wipCap = wipCap
+        self.week = week
     }
 }
 
@@ -231,6 +280,10 @@ public enum DayKey: String, CaseIterable, Hashable, Sendable {
     case nextHeld, prevHeld
     case resolveSwap, resolveDefer, resolveDismiss
     case escape
+    /// ← and → load the neighbouring day at once; ⌥← and ⌥→ jump a week.
+    /// None auto-repeats: a hop can write a weekday template, so one press
+    /// is one open, like a click.
+    case prevDay, nextDay, prevWeek, nextWeek
 
     /// `DayKey::accepts_repeat`: only navigation may auto-repeat.
     public var acceptsRepeat: Bool {

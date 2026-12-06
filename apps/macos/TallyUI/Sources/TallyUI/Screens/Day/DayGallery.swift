@@ -23,6 +23,14 @@ enum DayGallery {
         return AnyView(DayScreen(model: model).padding(.top, PaperInk.titleStrip).background(PaperInk.background))
     }
 
+    /// Mon–Thu of the gallery week: (start, end, kind, flexibility) per block.
+    private static let earlierBlocks: [[(Int, Int, MockDayBackend.Kind, MockDayBackend.Flexibility)]] = [
+        [(540, 660, .deep, .committed), (780, 900, .deep, .committed), (900, 960, .admin, .flexible)],
+        [(540, 720, .deep, .committed), (780, 840, .reactive, .flexible)],
+        [(540, 660, .deep, .committed), (660, 720, .reactive, .flexible), (900, 1020, .admin, .flexible)],
+        [(600, 720, .deep, .committed), (780, 960, .deep, .flexible)],
+    ]
+
     /// A day with planned work, proposals, unplanned candidates and held items.
     @MainActor
     static func fixture(scenario: String = "full") -> MockDayBackend {
@@ -34,17 +42,17 @@ enum DayGallery {
                 T(id: "t1", title: "Draft the Q1 hiring plan", kind: .deep, estimate: 60, started: true, priority: 2),
                 T(id: "t2", title: "Review **Ana's** architecture doc", kind: .deep, estimate: 45, priority: 3),
                 T(id: "t3", title: "Reply to vendor contract thread", kind: .reactive, estimate: 15,
-                  explanation: "hard due today · project focus", hardDeadline: true, priority: 1),
+                  explanation: "hard due today · project focus", hardDeadline: true, priority: 1, dueOn: today),
                 T(id: "t4", title: "Triage support escalations", kind: .reactive, estimate: 30,
-                  explanation: "due today", priority: 2),
+                  explanation: "due today", priority: 2, dueOn: today),
                 T(id: "t5", title: "Expense report for November", kind: .admin, estimate: 30,
-                  explanation: "hard due in 3 days", hardDeadline: true),
+                  explanation: "hard due in 3 days", hardDeadline: true, dueOn: "2026-12-07"),
                 T(id: "t6", title: "Rewrite onboarding guide", kind: .deep, estimate: 120,
                   explanation: "project idle for 9 days · active for 12 days"),
                 T(id: "t7", title: "Book offsite venue", kind: .admin, estimate: 45,
-                  explanation: "due in 5 days"),
+                  explanation: "due in 5 days", dueOn: "2026-12-09"),
                 T(id: "t8", title: "Prepare board update slides", kind: .deep, estimate: 150,
-                  explanation: "hard due date passed", hardDeadline: true),
+                  explanation: "hard due date passed", hardDeadline: true, dueOn: "2026-12-02"),
                 T(id: "t9", title: "Production incident follow-up", kind: .reactive, estimate: 30),
                 T(id: "t10", title: "Sign the security questionnaire", kind: .admin, estimate: 20),
             ],
@@ -54,6 +62,15 @@ enum DayGallery {
             ],
             wipCap: 3
         )
+        // The days already behind this Friday keep the blocks they had: past
+        // dates never get a template, so the strip shows a believable week.
+        for (offset, shape) in earlierBlocks.enumerated() {
+            let date = MockDayBackend.addDays(today, offset - 4)
+            for (index, (start, end, kind, flexibility)) in shape.enumerated() {
+                backend.blocks.append(.init(id: "w\(offset)-\(index)", date: date, start: start, end: end,
+                                            kind: kind, flexibility: flexibility))
+            }
+        }
         backend.open(date: today)
         // Plan some work so blocks show planned rows next to proposals.
         let morning = backend.blocksOn(today)

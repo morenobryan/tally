@@ -14,10 +14,24 @@
 import AppKit
 import SwiftUI
 
+/// The ⌘ digits that open screens: ⌘1 List, ⌘2 Day, ⌘3 Focus, ⌘4 Waiting.
+/// Triage has no key (it is Tab on the list), and ⌘5 and up are unbound.
+public enum ShellShortcuts {
+    /// Each bound digit and the screen it opens, in digit order.
+    public static let screens: [(digit: Int, mode: AppMode)] = [
+        (1, .list), (2, .day), (3, .focus), (4, .waiting),
+    ]
+
+    /// The screen a ⌘ digit opens; nil for an unbound digit.
+    public static func mode(forDigit digit: Int) -> AppMode? {
+        screens.first { $0.digit == digit }?.mode
+    }
+}
+
 public struct ShellCommands: Commands {
     @FocusedValue(\.tallyShell) private var shell: ShellModel?
     @ObservedObject private var registry = ShellRegistry.shared
-    /// The Focus picker is filtering: its text owns ⌘Z (Calendar/Focus agent).
+    /// The Focus picker is filtering: its text owns ⌘Z.
     @FocusedValue(\.focusPickerFiltering) private var focusPickerFiltering: Bool?
 
     public init() {}
@@ -47,10 +61,8 @@ public struct ShellCommands: Commands {
             Divider()
             screen(L("Show List"), .list, key: "1")
             screen(L("Show Day"), .day, key: "2")
-            screen(L("Show Calendar"), .calendar, key: "3")
-            screen(L("Show Focus"), .focus, key: "4")
-            screen(L("Show Overview"), .overview, key: "5")
-            screen(L("Show Waiting"), .waiting, key: "6")
+            screen(L("Show Focus"), .focus, key: "3")
+            screen(L("Show Waiting"), .waiting, key: "4")
             screen(L("Show Triage"), .triage, key: nil)
             Button(L("Capture…")) { target?.backend.capture() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])

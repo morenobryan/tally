@@ -170,7 +170,7 @@ fn the_first_snapshot_shows_all_tasks_with_the_sidebar() {
         .collect();
     assert_eq!(
         ids.get(..4),
-        Some(&["inbox", "today", "waiting", "all"][..])
+        Some(&["today", "inbox", "all", "waiting"][..])
     );
     let projects = view
         .snap
@@ -329,7 +329,7 @@ fn sidebar_choices_filter_the_list_and_return_from_other_screens() {
     }
 
     // From another screen, a sidebar click returns to the list.
-    client.session.shell_show(BridgeAppMode::Calendar);
+    client.session.shell_show(BridgeAppMode::Waiting);
     let back = client.choose("all");
     assert_eq!(client.session.shell_snapshot().mode, BridgeAppMode::List);
     assert_eq!(back.rows, all.rows);

@@ -100,9 +100,7 @@ fn shows_follow_the_notice_rule() {
     assert_eq!(day.mode, BridgeAppMode::Day);
     assert_eq!(day.notice, None);
     for mode in [
-        BridgeAppMode::Calendar,
         BridgeAppMode::Focus,
-        BridgeAppMode::Overview,
         BridgeAppMode::Waiting,
         BridgeAppMode::List,
     ] {

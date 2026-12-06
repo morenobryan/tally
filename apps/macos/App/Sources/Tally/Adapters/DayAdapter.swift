@@ -89,7 +89,19 @@ final class DayAdapter: DayBackend {
             notice: day.notice,
             timeline: DayTimeline(blocks: day.blocks.map(block), unplanned: day.unplanned.map(item)),
             wipStarted: Int(day.wipStarted),
-            wipCap: Int(day.wipCap)
+            wipCap: Int(day.wipCap),
+            week: week(day.week)
+        )
+    }
+
+    private static func week(_ strip: DayWeekStrip) -> WeekStrip {
+        WeekStrip(
+            days: strip.days.map {
+                StripDay(date: $0.date, weekdayLabel: $0.weekdayLabel, dayLabel: $0.dayLabel,
+                         committedMin: Int($0.committedMin), capacityMin: Int($0.capacityMin),
+                         openCount: Int($0.openCount), isToday: $0.isToday, isShown: $0.isShown)
+            },
+            totalsLabel: strip.totalsLabel
         )
     }
 
@@ -154,6 +166,10 @@ extension TallyFFI.DayKey {
         case .resolveDefer: self = .resolveDefer
         case .resolveDismiss: self = .resolveDismiss
         case .escape: self = .escape
+        case .prevDay: self = .prevDay
+        case .nextDay: self = .nextDay
+        case .prevWeek: self = .prevWeek
+        case .nextWeek: self = .nextWeek
         }
     }
 }

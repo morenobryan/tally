@@ -22,12 +22,12 @@ use tally_shell::screens::day::{day_date_label, day_preview_text};
 use tally_viewmodel::explain::planning_explanation;
 use tally_viewmodel::view_model::{
     DayAction as ViewDayAction, DayBlockRow as ViewBlockRow, DayItemRow as ViewItemRow,
-    DayKey as ViewDayKey, HeldCost, HeldRow,
+    DayKey as ViewDayKey, HeldCost, HeldRow, WeekStrip as ViewWeekStrip,
 };
 
+use crate::common::PlanningBlockKind;
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
 use crate::error::BridgeError;
-use crate::screens::calendar::PlanningBlockKind;
 use crate::session::{STOPPED, TallySession};
 
 /// One task row inside a block or the unplanned column (`DayItemRow`).
@@ -152,6 +152,36 @@ pub struct DayPreview {
     pub rows: Vec<DayPreviewRow>,
 }
 
+/// One cell of the week strip (`StripDay`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayStripDay {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// Short weekday in the app language, sentence case ("Mon" / "seg").
+    pub weekday_label: String,
+    /// The day of the month ("25").
+    pub day_label: String,
+    /// Minutes in the date's committed blocks.
+    pub committed_min: u32,
+    /// Minutes in all of the date's blocks.
+    pub capacity_min: u32,
+    /// Open tasks due on the date.
+    pub open_count: u32,
+    /// The date is today.
+    pub is_today: bool,
+    /// Day is showing this date.
+    pub is_shown: bool,
+}
+
+/// The week around the shown day (`WeekStrip`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayWeekStrip {
+    /// Monday through Sunday.
+    pub days: Vec<DayStripDay>,
+    /// "5 h committed · 2.5 h flexible · 7 unscheduled", translated.
+    pub totals_label: String,
+}
+
 /// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DaySnapshot {
@@ -187,6 +217,8 @@ pub struct DaySnapshot {
     pub wip_started: u32,
     /// The WIP cap.
     pub wip_cap: u8,
+    /// The week strip between the header and the blocks.
+    pub week: DayWeekStrip,
 }
 
 /// A Day key (`DayKey`).
@@ -228,6 +260,14 @@ pub enum DayKey {
     ResolveDismiss,
     /// `esc`.
     Escape,
+    /// `←`: the day before.
+    PrevDay,
+    /// `→`: the day after.
+    NextDay,
+    /// `⌥←`: the same weekday a week earlier.
+    PrevWeek,
+    /// `⌥→`: the same weekday a week later.
+    NextWeek,
 }
 
 impl From<DayKey> for ViewDayKey {
@@ -251,6 +291,10 @@ impl From<DayKey> for ViewDayKey {
             DayKey::ResolveDefer => Self::ResolveDefer,
             DayKey::ResolveDismiss => Self::ResolveDismiss,
             DayKey::Escape => Self::Escape,
+            DayKey::PrevDay => Self::PrevDay,
+            DayKey::NextDay => Self::NextDay,
+            DayKey::PrevWeek => Self::PrevWeek,
+            DayKey::NextWeek => Self::NextWeek,
         }
     }
 }
@@ -346,6 +390,26 @@ fn held(row: &HeldRow) -> DayHeld {
     }
 }
 
+fn week(strip: &ViewWeekStrip) -> DayWeekStrip {
+    DayWeekStrip {
+        days: strip
+            .days
+            .iter()
+            .map(|day| DayStripDay {
+                date: iso_date(day.date),
+                weekday_label: day.weekday_label.clone(),
+                day_label: day.day_label.clone(),
+                committed_min: day.committed_min,
+                capacity_min: day.capacity_min,
+                open_count: day.open_count,
+                is_today: day.is_today,
+                is_shown: day.is_shown,
+            })
+            .collect(),
+        totals_label: strip.totals_label.clone(),
+    }
+}
+
 /// The Day screen as the shell holds it.
 fn snapshot(shell: &Shell) -> DaySnapshot {
     let day = &shell.day;
@@ -394,6 +458,7 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         unplanned: day.timeline.unplanned.iter().map(item).collect(),
         wip_started: day.wip.0,
         wip_cap: day.wip.1,
+        week: week(&day.week),
     }
 }
 
@@ -423,6 +488,10 @@ fn stopped_snapshot() -> DaySnapshot {
         unplanned: Vec::new(),
         wip_started: 0,
         wip_cap: 0,
+        week: DayWeekStrip {
+            days: Vec::new(),
+            totals_label: String::new(),
+        },
     }
 }
 

@@ -2,8 +2,8 @@
 // mode's screen from its Integration, and the details / management overlay
 // above everything.
 //
-// Dev hook: TALLY_DEV_SCREEN=<mode> (list, day, calendar, focus, overview,
-// waiting, triage) opens the window on that screen inside the real shell;
+// Dev hook: TALLY_DEV_SCREEN=<mode> (list, day, focus, waiting,
+// triage) opens the window on that screen inside the real shell;
 // add TALLY_DEV_SCREEN_ALONE=1 to show the screen alone, without the shell.
 
 import SwiftUI

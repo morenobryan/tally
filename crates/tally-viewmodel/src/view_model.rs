@@ -230,17 +230,28 @@ fn theme_icon(meta: &HashMap<ProjectId, ProjectMeta>, project: ProjectId) -> Opt
     meta.get(&project).and_then(|meta| meta.icon.clone())
 }
 
+/// What the sidebar counts for one project's open tasks.
+#[derive(Debug, Clone, Copy, Default)]
+struct ProjectHealth {
+    open: u32,
+    overdue: u32,
+    waiting: u32,
+}
+
 /// Builds one project row, nested under a folder or the unfiled heading.
 fn project_item(
     icon: Option<String>,
     project: &Project,
-    counts: &HashMap<ProjectId, u32>,
+    counts: &HashMap<ProjectId, ProjectHealth>,
 ) -> SidebarItem {
+    let health = counts.get(&project.id).copied().unwrap_or_default();
     SidebarItem {
         kind: SidebarKind::Project(project.id),
         label: project.name.clone(),
-        count: counts.get(&project.id).copied().unwrap_or(0),
+        count: health.open,
         due: 0,
+        overdue: health.overdue,
+        waiting: health.waiting,
         icon,
         depth: 1,
         collapsed: false,
@@ -261,6 +272,17 @@ pub struct HeadingRow {
     pub icon: Option<String>,
 }
 
+/// How the sidebar orders the projects inside each folder. Per session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SidebarSort {
+    /// By name, the order the sidebar always had.
+    #[default]
+    Manual,
+    /// Most overdue first, then most waiting, then name. Folders keep their
+    /// own order; only the projects inside each move.
+    NeedsAttention,
+}
+
 /// The label and open-task count shown for one sidebar row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidebarItem {
@@ -272,6 +294,11 @@ pub struct SidebarItem {
     pub count: u32,
     /// Chases due today or earlier; only the Waiting row uses it.
     pub due: u32,
+    /// Open tasks whose due date or deadline is before today; only project
+    /// rows carry it.
+    pub overdue: u32,
+    /// Open tasks waiting on someone else; only project rows carry it.
+    pub waiting: u32,
     /// Icon reference, or `None` for no glyph.
     pub icon: Option<String>,
     /// Indentation depth: 0 for fixed rows and folders, 1 for projects.
@@ -310,6 +337,8 @@ pub struct TaskListViewModel {
     pub delegate_picker: Option<Picker>,
     /// Folders whose projects are hidden in the sidebar.
     collapsed: Vec<FolderId>,
+    /// How projects are ordered inside each folder (per session).
+    sidebar_sort: SidebarSort,
     /// Rows playing their completion animation, oldest first. Each commits
     /// when its animation ends, or earlier when [`take_completing`] drains it.
     ///
@@ -347,6 +376,7 @@ impl TaskListViewModel {
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
             collapsed: Vec::new(),
+            sidebar_sort: SidebarSort::Manual,
             completing: Vec::new(),
             delegate_picker: None,
             error: None,
@@ -374,6 +404,17 @@ impl TaskListViewModel {
     #[must_use]
     pub const fn show_snoozed(&self) -> bool {
         self.show_snoozed
+    }
+
+    /// How the sidebar orders projects inside each folder.
+    #[must_use]
+    pub const fn sidebar_sort(&self) -> SidebarSort {
+        self.sidebar_sort
+    }
+
+    /// Picks the sidebar's project order. Call [`refresh`](Self::refresh) after.
+    pub const fn set_sidebar_sort(&mut self, sort: SidebarSort) {
+        self.sidebar_sort = sort;
     }
 
     /// Turns the snoozed rows on or off. Call [`refresh`](Self::refresh) after.
@@ -574,11 +615,17 @@ impl TaskListViewModel {
                 .filter(|task| task.state == State::Waiting && task.is_chase_due(today))
                 .count(),
         );
-        let mut project_counts: HashMap<ProjectId, u32> = HashMap::new();
+        let mut project_counts: HashMap<ProjectId, ProjectHealth> = HashMap::new();
         for task in &open {
             if let Some(project) = task.project_id {
-                let count = project_counts.entry(project).or_insert(0);
-                *count = count.saturating_add(1);
+                let health = project_counts.entry(project).or_default();
+                health.open = health.open.saturating_add(1);
+                if task.state == State::Waiting {
+                    health.waiting = health.waiting.saturating_add(1);
+                }
+                if is_past_due(task, today) {
+                    health.overdue = health.overdue.saturating_add(1);
+                }
             }
         }
 
@@ -600,6 +647,20 @@ impl TaskListViewModel {
             let folder = meta.get(&project.id).and_then(|meta| meta.folder);
             by_folder.entry(folder).or_default().push(project);
         }
+        if self.sidebar_sort == SidebarSort::NeedsAttention {
+            // The name order above is the tie-break: the sort is stable.
+            let health =
+                |project: &Project| project_counts.get(&project.id).copied().unwrap_or_default();
+            for group in by_folder.values_mut() {
+                group.sort_by_key(|project| {
+                    let health = health(project);
+                    (
+                        core::cmp::Reverse(health.overdue),
+                        core::cmp::Reverse(health.waiting),
+                    )
+                });
+            }
+        }
         let mut sidebar: Vec<SidebarItem> =
             Vec::with_capacity(4 + projects.len() + controller.folders().len() + 1);
         let fixed = |kind, label: &str, count, due, icon: Option<String>| SidebarItem {
@@ -607,18 +668,15 @@ impl TaskListViewModel {
             label: label.to_owned(),
             count,
             due,
+            overdue: 0,
+            waiting: 0,
             icon,
             depth: 0,
             collapsed: false,
             color: None,
         };
-        sidebar.push(fixed(
-            SidebarKind::Inbox,
-            t("Inbox"),
-            self.inbox_count,
-            0,
-            Some("tabler:inbox".to_owned()),
-        ));
+        // The Day and Focus rows sit between All and Waiting; the Swift
+        // sidebar adds them, so the fixed rows here keep their relative order.
         sidebar.push(fixed(
             SidebarKind::Today,
             t("Today"),
@@ -627,11 +685,11 @@ impl TaskListViewModel {
             Some("tabler:sun".to_owned()),
         ));
         sidebar.push(fixed(
-            SidebarKind::Waiting,
-            t("Waiting"),
-            waiting_count,
-            waiting_due,
-            Some("tabler:hourglass".to_owned()),
+            SidebarKind::Inbox,
+            t("Inbox"),
+            self.inbox_count,
+            0,
+            Some("tabler:inbox".to_owned()),
         ));
         sidebar.push(fixed(
             SidebarKind::All,
@@ -640,16 +698,31 @@ impl TaskListViewModel {
             0,
             Some("tabler:list-check".to_owned()),
         ));
+        sidebar.push(fixed(
+            SidebarKind::Waiting,
+            t("Waiting"),
+            waiting_count,
+            waiting_due,
+            Some("tabler:hourglass".to_owned()),
+        ));
+        // One heading above the tree, then folders with their projects.
+        sidebar.push(fixed(SidebarKind::Heading, t("Projects"), 0, 0, None));
         for folder in controller.folders() {
             let folder_projects = by_folder.remove(&Some(folder.id)).unwrap_or_default();
             let total = folder_projects.iter().fold(0_u32, |sum, project| {
-                sum.saturating_add(project_counts.get(&project.id).copied().unwrap_or(0))
+                sum.saturating_add(
+                    project_counts
+                        .get(&project.id)
+                        .map_or(0, |health| health.open),
+                )
             });
             sidebar.push(SidebarItem {
                 kind: SidebarKind::Folder(folder.id),
                 label: folder.name.clone(),
                 count: total,
                 due: 0,
+                overdue: 0,
+                waiting: 0,
                 icon: folder.icon.clone(),
                 depth: 0,
                 collapsed: self.collapsed.contains(&folder.id),
@@ -669,7 +742,11 @@ impl TaskListViewModel {
         if let Some(unfiled) = by_folder.remove(&None)
             && !unfiled.is_empty()
         {
-            sidebar.push(fixed(SidebarKind::Heading, t("Projects"), 0, 0, None));
+            // With folders above them, the loose projects get a label of
+            // their own; without folders there is nothing to separate from.
+            if !controller.folders().is_empty() {
+                sidebar.push(fixed(SidebarKind::Heading, t("Ungrouped"), 0, 0, None));
+            }
             for project in unfiled {
                 sidebar.push(project_item(
                     theme_icon(meta, project.id),
@@ -2657,9 +2734,9 @@ impl Default for TriageViewModel {
     }
 }
 
-/// One block bar in a calendar column, cached for rendering.
+/// One block bar in a week column, cached for rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CalendarBlock {
+pub struct WeekBar {
     /// First minute of the block.
     pub start_min: u16,
     /// One past the last minute of the block.
@@ -2670,13 +2747,13 @@ pub struct CalendarBlock {
     pub flexibility: Flexibility,
 }
 
-/// One day in the calendar week, with its cached counts and block bars.
+/// One day of a week read, with its cached counts and block bars.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CalendarDay {
+pub struct WeekColumn {
     /// The civil date this column shows.
     pub date: LocalDate,
     /// Blocks on the date, ordered by start and end.
-    pub blocks: Vec<CalendarBlock>,
+    pub blocks: Vec<WeekBar>,
     /// Blocks on the date.
     pub block_count: u32,
     /// Non-terminal tasks due on the date.
@@ -2685,241 +2762,187 @@ pub struct CalendarDay {
     pub is_today: bool,
 }
 
-/// The read-only calendar week and its selected day, without GUI types.
+#[cfg(test)]
+thread_local! {
+    /// (open-task queries, block passes) made by [`read_week`] on this thread.
+    static WEEK_READS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The open, unsnoozed tasks: the one task query a week read makes.
+fn week_open_tasks<S: TaskSink>(controller: &Controller<S>) -> Vec<&Task> {
+    #[cfg(test)]
+    WEEK_READS.with(|reads| reads.set((reads.get().0 + 1, reads.get().1)));
+    controller.tasks(&Query {
+        states: OPEN_STATES.to_vec(),
+        include_snoozed: false,
+        ..Query::new(controller.now())
+    })
+}
+
+/// Every block of the week in one ordered pass: the one block read.
+fn week_blocks<S: TaskSink>(
+    controller: &Controller<S>,
+    first: LocalDate,
+    last: LocalDate,
+) -> Vec<&Block> {
+    #[cfg(test)]
+    WEEK_READS.with(|reads| reads.set((reads.get().0, reads.get().1 + 1)));
+    controller.blocks_between(first, last)
+}
+
+/// What one read of a week yields.
+struct WeekRead {
+    /// Seven days from the Monday, with block bars and open counts.
+    days: Vec<WeekColumn>,
+    /// Active tasks in no block, hiding future snoozes (the global count).
+    unscheduled: u32,
+}
+
+/// Reads the seven days from `first` (a Monday).
 ///
-/// [`refresh`](Self::refresh) rebuilds the seven columns from controller
-/// queries once; rendering only reads the cached days. Weeks start on Monday
-/// and the selection is clamped inside the displayed week.
-#[derive(Debug)]
-pub struct CalendarViewModel {
-    /// Monday that starts the displayed week.
-    pub week_start: LocalDate,
-    /// Seven columns, Monday through Sunday, rebuilt by
-    /// [`refresh`](Self::refresh).
-    pub days: Vec<CalendarDay>,
-    /// Whether the displayed week should stay anchored to today's week.
-    ///
-    /// Starts true, is set again by [`follow_today`](Self::follow_today), and
-    /// is cleared by [`move_week`](Self::move_week).
-    pub following: bool,
-    selected: LocalDate,
-}
-
-impl Default for CalendarViewModel {
-    fn default() -> Self {
-        Self {
-            week_start: LocalDate::MIN,
-            days: Vec::new(),
-            following: true,
-            selected: LocalDate::MIN,
+/// Reads per call, in total: one task query ([`week_open_tasks`]; it serves
+/// the per-date due counts and the unscheduled count) and one pass over the
+/// stored blocks ([`week_blocks`]). Nothing is scanned or sorted per date.
+///
+/// The Day screen's week strip reads the week through
+/// this function, so the two never disagree.
+fn read_week<S: TaskSink>(
+    controller: &Controller<S>,
+    first: LocalDate,
+    today: LocalDate,
+) -> WeekRead {
+    let dates = week_days(first);
+    let open = week_open_tasks(controller);
+    let blocks = week_blocks(controller, first, first.saturating_add(6.days()));
+    let mut due = [0_usize; 7];
+    for task in &open {
+        let slot = task
+            .due_on
+            .and_then(|date| usize::try_from((date - first).get_days()).ok());
+        if let Some(count) = slot.and_then(|slot| due.get_mut(slot)) {
+            *count += 1;
         }
+    }
+    let unscheduled = open
+        .iter()
+        .filter(|task| task.state == State::Active && task.block_id.is_none())
+        .count();
+    let days = dates
+        .into_iter()
+        .zip(due)
+        .map(|(date, open_count)| {
+            let bars: Vec<WeekBar> = blocks
+                .iter()
+                .filter(|block| block.date == date)
+                .map(|block| WeekBar {
+                    start_min: block.start_min,
+                    end_min: block.end_min,
+                    kind: block.kind,
+                    flexibility: block.flexibility,
+                })
+                .collect();
+            WeekColumn {
+                date,
+                block_count: count(bars.len()),
+                blocks: bars,
+                open_count: count(open_count),
+                is_today: date == today,
+            }
+        })
+        .collect();
+    WeekRead {
+        days,
+        unscheduled: count(unscheduled),
     }
 }
 
-impl CalendarViewModel {
-    /// Builds a calendar positioned on `today`'s week.
-    #[must_use]
-    pub fn new(today: LocalDate) -> Self {
-        Self {
-            week_start: monday_of(today),
-            days: Vec::new(),
-            following: true,
-            selected: today,
-        }
-    }
+/// One cell of the Day screen's week strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StripDay {
+    /// The civil date.
+    pub date: LocalDate,
+    /// Short weekday in the app language, sentence case ("Mon" / "seg").
+    pub weekday_label: String,
+    /// The day of the month ("25"); the first of a month adds its month ("1 Dec").
+    pub day_label: String,
+    /// Minutes in the date's committed blocks.
+    pub committed_min: u32,
+    /// Minutes in all of the date's blocks.
+    pub capacity_min: u32,
+    /// Open tasks due on the date.
+    pub open_count: u32,
+    /// Whether the date is today.
+    pub is_today: bool,
+    /// Whether Day is showing this date. Independent of `is_today`.
+    pub is_shown: bool,
+}
 
-    /// Anchors the displayed week and selection to `today`'s week.
-    ///
-    /// Used whenever the calendar is opened or the person jumps back to today.
-    pub fn follow_today(&mut self, today: LocalDate) {
-        self.following = true;
-        self.week_start = monday_of(today);
-        self.selected = today;
-    }
+/// The week around the shown day, with its totals, cached by
+/// [`DayViewModel::refresh`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WeekStrip {
+    /// Monday through Sunday of the shown date's week.
+    pub days: Vec<StripDay>,
+    /// "5 h committed · 2.5 h flexible · 7 unscheduled": the shown week's
+    /// block hours, and the global count of active tasks without a block.
+    pub totals_label: String,
+}
 
-    /// Rebuilds the week's counts, keeping a selection inside the week.
+impl WeekStrip {
+    /// Builds the strip for the week holding `shown`.
     ///
-    /// A following calendar re-anchors to `today`'s Monday on every refresh, so
-    /// it moves across a week boundary at midnight. A calendar moved with
-    /// [`move_week`](Self::move_week) keeps the week the person chose.
-    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
-        let first = if self.following || self.week_start == LocalDate::MIN {
-            monday_of(today)
-        } else {
-            self.week_start
-        };
-        let last = first.saturating_add(6.days());
-        if self.selected < first || self.selected > last {
-            self.selected = if today >= first && today <= last {
-                today
-            } else {
-                first
-            };
-        }
-        self.week_start = first;
-        let open = controller.tasks(&Query {
-            states: OPEN_STATES.to_vec(),
-            include_snoozed: false,
-            ..Query::new(controller.now())
-        });
-        self.days = week_days(first)
+    /// Two reads in all, both inside [`read_week`]: one task query and one
+    /// pass over the blocks. The unscheduled count comes out of the same task
+    /// query (the global count the overview shows).
+    pub fn build<S: TaskSink>(
+        controller: &Controller<S>,
+        shown: LocalDate,
+        today: LocalDate,
+    ) -> Self {
+        let lang = crate::i18n::lang();
+        let week = read_week(controller, monday_of(shown), today);
+        let days: Vec<StripDay> = week
+            .days
             .into_iter()
-            .map(|date| {
-                let blocks = controller.blocks(date);
-                let bars = blocks
-                    .iter()
-                    .map(|block| CalendarBlock {
-                        start_min: block.start_min,
-                        end_min: block.end_min,
-                        kind: block.kind,
-                        flexibility: block.flexibility,
-                    })
-                    .collect();
-                CalendarDay {
-                    date,
-                    blocks: bars,
-                    block_count: count(blocks.len()),
-                    open_count: count(open.iter().filter(|task| task.due_on == Some(date)).count()),
-                    is_today: date == today,
+            .map(|column| {
+                let minutes = |keep: fn(Flexibility) -> bool| -> u32 {
+                    column
+                        .blocks
+                        .iter()
+                        .filter(|block| keep(block.flexibility))
+                        .map(|block| u32::from(block.end_min.saturating_sub(block.start_min)))
+                        .sum()
+                };
+                StripDay {
+                    date: column.date,
+                    weekday_label: crate::i18n::weekday_short(lang, column.date.weekday())
+                        .to_owned(),
+                    // The first of a month names its month ("1 Dec"), so a
+                    // week that crosses one reads "30 · 1 Dec".
+                    day_label: if column.date.day() == 1 {
+                        crate::i18n::short_date(lang, column.date)
+                    } else {
+                        column.date.day().to_string()
+                    },
+                    committed_min: minutes(|flexibility| flexibility == Flexibility::Committed),
+                    capacity_min: minutes(|_| true),
+                    open_count: column.open_count,
+                    is_today: column.is_today,
+                    is_shown: column.date == shown,
                 }
             })
             .collect();
-    }
-
-    /// Moves the displayed week by `delta` weeks, keeping the selected weekday.
-    ///
-    /// The new week's counts are filled by the next
-    /// [`refresh`](Self::refresh). Moving stops the calendar from following
-    /// today's week; opening the calendar again anchors it back.
-    pub fn move_week(&mut self, delta: i32) {
-        self.following = false;
-        if self.week_start == LocalDate::MIN {
-            return;
-        }
-        let shift = i64::from(delta).saturating_mul(7);
-        self.week_start = self.week_start.saturating_add(shift.days());
-        self.selected = self.selected.saturating_add(shift.days());
-    }
-
-    /// Moves the selected day by `delta`, clamped to the displayed week.
-    pub fn move_day(&mut self, delta: i32) {
-        if self.week_start == LocalDate::MIN {
-            return;
-        }
-        let last = self.week_start.saturating_add(6.days());
-        self.selected = self
-            .selected
-            .saturating_add(i64::from(delta).days())
-            .clamp(self.week_start, last);
-    }
-
-    /// Returns the day the calendar cursor is on.
-    #[must_use]
-    pub const fn selected_date(&self) -> LocalDate {
-        self.selected
-    }
-
-    /// Handles one calendar key against the cached week.
-    ///
-    /// Movement updates the cursor/week immediately. Enter and Escape only
-    /// report the screen change; the app opens the Day view or the list.
-    pub fn handle(&mut self, key: CalendarKey, today: LocalDate) -> CalendarAction {
-        match key {
-            CalendarKey::PrevWeek => {
-                self.move_week(-1);
-                CalendarAction::Changed
-            }
-            CalendarKey::NextWeek => {
-                self.move_week(1);
-                CalendarAction::Changed
-            }
-            CalendarKey::PrevDay => {
-                self.move_day(-1);
-                CalendarAction::SelectionChanged
-            }
-            CalendarKey::NextDay => {
-                self.move_day(1);
-                CalendarAction::SelectionChanged
-            }
-            CalendarKey::Today => {
-                self.follow_today(today);
-                CalendarAction::Changed
-            }
-            CalendarKey::Open => CalendarAction::OpenDay(self.selected),
-            CalendarKey::Escape => CalendarAction::Leave,
-        }
+        let committed: u32 = days.iter().map(|day| day.committed_min).sum();
+        let capacity: u32 = days.iter().map(|day| day.capacity_min).sum();
+        let totals_label = crate::i18n::week_totals_label(
+            lang,
+            committed,
+            capacity.saturating_sub(committed),
+            week.unscheduled,
+        );
+        Self { days, totals_label }
     }
 }
-
-/// One keystroke the calendar understands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CalendarKey {
-    /// Show the previous week.
-    PrevWeek,
-    /// Show the next week.
-    NextWeek,
-    /// Move the selected day one day earlier inside the week.
-    PrevDay,
-    /// Move the selected day one day later inside the week.
-    NextDay,
-    /// Re-anchor to today's week and select today.
-    Today,
-    /// Open the selected date in the Day view.
-    Open,
-    /// Return to the list.
-    Escape,
-}
-
-impl CalendarKey {
-    pub const fn accepts_repeat(self) -> bool {
-        matches!(
-            self,
-            Self::PrevWeek | Self::NextWeek | Self::PrevDay | Self::NextDay
-        )
-    }
-}
-
-/// What the app should do after the calendar handled a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CalendarAction {
-    /// The week changed; rebuild the cached grid.
-    Changed,
-    /// Only the selected day moved; the cached week is still current.
-    SelectionChanged,
-    /// Open the Day view at this date.
-    OpenDay(LocalDate),
-    /// Return to the list.
-    Leave,
-}
-
-/// Maps a keystroke to a calendar action.
-///
-/// Control and Alt chords belong to the system, not to the calendar.
-pub fn calendar_key_for(key: &str, control: bool, alt: bool) -> Option<CalendarKey> {
-    if control || alt {
-        return None;
-    }
-    match key {
-        "h" | "left" => Some(CalendarKey::PrevWeek),
-        "l" | "right" => Some(CalendarKey::NextWeek),
-        "j" | "down" => Some(CalendarKey::NextDay),
-        "k" | "up" => Some(CalendarKey::PrevDay),
-        "t" => Some(CalendarKey::Today),
-        "enter" => Some(CalendarKey::Open),
-        "escape" => Some(CalendarKey::Escape),
-        _ => None,
-    }
-}
-
-/// Legend shown at the bottom of the calendar screen.
-pub const CALENDAR_FOOTER_HINTS: [&str; 6] = [
-    "h l week",
-    "j k day",
-    "↵ open day",
-    "t today",
-    "esc list",
-    "read-only",
-];
 
 /// One task in the Focus view's next-priorities list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3430,201 +3453,6 @@ pub fn focus_key_for(picker_open: bool, key: &str, control: bool, alt: bool) -> 
 /// Legend shown at the bottom of the focus screen.
 pub const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "↵ day", "esc list"];
 
-/// One project row in the big-picture overview.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectRow {
-    /// Project identifier.
-    pub project: ProjectId,
-    /// Project name, copied once per refresh.
-    pub name: String,
-    /// Non-terminal tasks in the project.
-    pub open: u32,
-    /// Open tasks whose due date or deadline is before today.
-    pub overdue: u32,
-    /// Open tasks waiting on someone else.
-    pub waiting: u32,
-}
-
-/// The week's load, summed from the stored blocks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WeekSummary {
-    /// Minutes in committed blocks, Monday through Sunday.
-    pub committed_min: u32,
-    /// Minutes in flexible blocks, Monday through Sunday.
-    pub flexible_min: u32,
-    /// Number of blocks, Monday through Sunday.
-    pub block_count: u32,
-}
-
-/// Every active project and the week's load, without any GUI types.
-#[derive(Debug)]
-pub struct OverviewViewModel {
-    /// Active projects sorted by name.
-    pub rows: Vec<ProjectRow>,
-    /// Started task count and cap.
-    pub wip: (u32, u8),
-    /// This week's committed and flexible minutes.
-    pub week: WeekSummary,
-    /// Active tasks that have no block, hiding future snoozes.
-    pub unscheduled: u32,
-    /// Highlighted project; kept across refreshes when it still exists.
-    pub selected: Option<ProjectId>,
-}
-
-impl Default for OverviewViewModel {
-    fn default() -> Self {
-        Self {
-            rows: Vec::new(),
-            wip: (0, tally_core::WIP_CAP_DEFAULT),
-            week: WeekSummary::default(),
-            unscheduled: 0,
-            selected: None,
-        }
-    }
-}
-
-impl OverviewViewModel {
-    /// Builds an empty overview. Call [`refresh`](Self::refresh) to fill it.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Rebuilds project counts, the WIP meter, and this week's block totals.
-    pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, today: LocalDate) {
-        let previous = self.selected;
-        let open = controller.tasks(&Query {
-            states: OPEN_STATES.to_vec(),
-            include_snoozed: false,
-            ..Query::new(controller.now())
-        });
-        let mut projects = controller
-            .projects()
-            .into_iter()
-            .filter(|project| !project.is_archived())
-            .collect::<Vec<_>>();
-        projects.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        self.rows = projects
-            .into_iter()
-            .map(|project| {
-                let tasks = open
-                    .iter()
-                    .filter(|task| task.project_id == Some(project.id));
-                let mut row = ProjectRow {
-                    project: project.id,
-                    name: project.name.clone(),
-                    open: 0,
-                    overdue: 0,
-                    waiting: 0,
-                };
-                for task in tasks {
-                    row.open = row.open.saturating_add(1);
-                    if task.state == State::Waiting {
-                        row.waiting = row.waiting.saturating_add(1);
-                    }
-                    let overdue = task.deadline_on.is_some_and(|deadline| deadline < today)
-                        || task.due_on.is_some_and(|due| due < today);
-                    if overdue {
-                        row.overdue = row.overdue.saturating_add(1);
-                    }
-                }
-                row
-            })
-            .collect();
-        self.selected = previous
-            .filter(|project| self.rows.iter().any(|row| row.project == *project))
-            .or_else(|| self.rows.first().map(|row| row.project));
-
-        self.wip = {
-            let (started, cap) = controller.wip();
-            (started, cap.get())
-        };
-        self.unscheduled = count(controller.unscheduled_active().len());
-        let mut week = WeekSummary::default();
-        for date in week_days(monday_of(today)) {
-            for block in controller.blocks(date) {
-                week.block_count = week.block_count.saturating_add(1);
-                let minutes = u32::from(block.duration_min());
-                match block.flexibility {
-                    Flexibility::Committed => {
-                        week.committed_min = week.committed_min.saturating_add(minutes);
-                    }
-                    Flexibility::Flexible => {
-                        week.flexible_min = week.flexible_min.saturating_add(minutes);
-                    }
-                }
-            }
-        }
-        self.week = week;
-    }
-
-    /// Moves the highlighted row by `delta`, clamped to the table.
-    ///
-    /// Selection is stored by project id, so a refresh that keeps the project
-    /// keeps the highlight even when sort order changes.
-    pub fn move_selection(&mut self, delta: i32) {
-        let last = self.rows.len().saturating_sub(1);
-        let current = self.selected_index();
-        let next = current.saturating_add_signed(delta as isize).min(last);
-        self.selected = self.rows.get(next).map(|row| row.project);
-    }
-
-    /// Returns the selected row index, or zero when nothing is selected.
-    #[must_use]
-    pub fn selected_index(&self) -> usize {
-        self.selected
-            .and_then(|project| self.rows.iter().position(|row| row.project == project))
-            .unwrap_or(0)
-    }
-
-    /// Returns the highlighted project, if the table is not empty.
-    #[must_use]
-    pub const fn selected_project(&self) -> Option<ProjectId> {
-        self.selected
-    }
-}
-
-/// One keystroke the overview understands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverviewKey {
-    /// Select the next project row.
-    Next,
-    /// Select the previous project row.
-    Prev,
-    /// Open Focus for the selected project.
-    Open,
-    /// Return to the list.
-    Escape,
-}
-
-impl OverviewKey {
-    pub const fn accepts_repeat(self) -> bool {
-        matches!(self, Self::Next | Self::Prev)
-    }
-}
-
-/// Maps a keystroke to an overview action.
-pub fn overview_key_for(key: &str, control: bool, alt: bool) -> Option<OverviewKey> {
-    if control || alt {
-        return None;
-    }
-    match key {
-        "j" | "down" => Some(OverviewKey::Next),
-        "k" | "up" => Some(OverviewKey::Prev),
-        "enter" => Some(OverviewKey::Open),
-        "escape" => Some(OverviewKey::Escape),
-        _ => None,
-    }
-}
-
-/// Legend shown at the bottom of the overview screen.
-pub const OVERVIEW_FOOTER_HINTS: [&str; 4] = ["j k project", "↵ focus", "esc list", "read-only"];
-
 /// One waiting task as the Waiting screen shows it.
 ///
 /// Built once per refresh; rendering reads the cache rather than the
@@ -4024,9 +3852,30 @@ pub enum DayKey {
     ResolveDismiss,
     /// Return to the list, or close the held preview/panel first.
     Escape,
+    /// Open the day before the shown one (←). The week strip never takes
+    /// focus, so the day loads at once. A hop can write a weekday template,
+    /// so none of the four hop keys auto-repeats: one press, one open.
+    PrevDay,
+    /// Open the day after the shown one (→).
+    NextDay,
+    /// Open the same weekday one week earlier (⌥←).
+    PrevWeek,
+    /// Open the same weekday one week later (⌥→).
+    NextWeek,
 }
 
 impl DayKey {
+    /// Days the strip's keys move the shown date by; 0 for every other key.
+    const fn day_step(self) -> i64 {
+        match self {
+            Self::PrevDay => -1,
+            Self::NextDay => 1,
+            Self::PrevWeek => -7,
+            Self::NextWeek => 7,
+            _ => 0,
+        }
+    }
+
     pub const fn accepts_repeat(self) -> bool {
         matches!(
             self,
@@ -4071,6 +3920,15 @@ pub const HELD_FOOTER_HINTS: [&str; 5] =
 /// Normal mode splits navigation: `[`/`]` (and the arrows) move the block
 /// selection, while `j`/`k` move the task cursor inside the selected block.
 pub fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
+    // The week strip's keys work in both modes: they change the day, never
+    // the focus. `alt-left` / `alt-right` are the ⌥ chords.
+    match key {
+        "left" => return Some(DayKey::PrevDay),
+        "right" => return Some(DayKey::NextDay),
+        "alt-left" => return Some(DayKey::PrevWeek),
+        "alt-right" => return Some(DayKey::NextWeek),
+        _ => {}
+    }
     if held_focused {
         match key {
             "h" => Some(DayKey::HoldSelected),
@@ -4286,6 +4144,8 @@ pub struct DayViewModel {
     pub timeline: DayTimeline,
     /// Started task count and cap, for the footer meter.
     pub wip: (u32, u8),
+    /// The week around [`DayViewModel::date`], rebuilt by every refresh.
+    pub week: WeekStrip,
 }
 
 impl DayViewModel {
@@ -4311,6 +4171,7 @@ impl DayViewModel {
             notice: None,
             timeline: DayTimeline::default(),
             wip: (0, tally_core::WIP_CAP_DEFAULT),
+            week: WeekStrip::default(),
         }
     }
 
@@ -4440,7 +4301,22 @@ impl DayViewModel {
         self.held_preview_rows.clear();
         let (started, cap) = controller.wip();
         self.wip = (started, cap.get());
+        self.week = WeekStrip::build(controller, day, controller.today());
         self.notice = None;
+    }
+
+    /// Opens the date `days` away from the shown one, as the strip's keys do.
+    /// A failed template write becomes the notice, as it does on any open.
+    fn step_day<S: TaskSink>(&mut self, days: i64, controller: &mut Controller<S>) {
+        // An open swap preview describes this day's plan; a hop would discard
+        // it silently, so the hop waits for esc or s.
+        if self.held_preview.is_some() {
+            return;
+        }
+        let target = self.date.saturating_add(days.days());
+        if let Err(notice) = self.open(target, controller) {
+            self.notice = Some(notice);
+        }
     }
 
     /// Handles one day key.
@@ -4497,6 +4373,10 @@ impl DayViewModel {
                 }
             }
             DayKey::Escape => self.escape(),
+            DayKey::PrevDay | DayKey::NextDay | DayKey::PrevWeek | DayKey::NextWeek => {
+                self.step_day(key.day_step(), controller);
+                None
+            }
             DayKey::HoldSelected => {
                 self.toggle_held();
                 None
@@ -5159,6 +5039,13 @@ fn in_today(task: &Task, today: LocalDate) -> bool {
     is_started(task) || task.due_on.is_some_and(|due| due <= today)
 }
 
+/// Whether an open task is past its due date or its hard deadline: the
+/// sidebar's overdue count.
+fn is_past_due(task: &Task, today: LocalDate) -> bool {
+    task.deadline_on.is_some_and(|deadline| deadline < today)
+        || task.due_on.is_some_and(|due| due < today)
+}
+
 /// Converts a collection length to the `u32` the badges use.
 fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
@@ -5708,22 +5595,22 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Inbox",
                 "Today",
-                "Waiting",
+                "Inbox",
                 "All tasks",
+                "Waiting",
                 "Projects",
                 "Alpha",
                 "beta"
             ]
         );
-        assert_eq!(vm.sidebar[0].kind, SidebarKind::Inbox);
-        assert_eq!(vm.sidebar[0].count, 1);
-        assert_eq!(vm.sidebar[1].kind, SidebarKind::Today);
-        assert_eq!(vm.sidebar[2].kind, SidebarKind::Waiting);
-        assert_eq!(vm.sidebar[2].count, 1);
-        assert_eq!(vm.sidebar[3].kind, SidebarKind::All);
-        assert_eq!(vm.sidebar[3].count, 4, "every non-terminal task");
+        assert_eq!(vm.sidebar[0].kind, SidebarKind::Today);
+        assert_eq!(vm.sidebar[1].kind, SidebarKind::Inbox);
+        assert_eq!(vm.sidebar[1].count, 1);
+        assert_eq!(vm.sidebar[2].kind, SidebarKind::All);
+        assert_eq!(vm.sidebar[2].count, 4, "every non-terminal task");
+        assert_eq!(vm.sidebar[3].kind, SidebarKind::Waiting);
+        assert_eq!(vm.sidebar[3].count, 1);
         assert_eq!(vm.sidebar[4].kind, SidebarKind::Heading);
         assert_eq!(vm.sidebar[5].kind, SidebarKind::Project(alpha));
         assert_eq!(vm.sidebar[5].count, 1);
@@ -8767,98 +8654,201 @@ mod tests {
         assert_eq!(controller.get(task_id).unwrap().block_id, Some(planned));
     }
 
-    #[test]
-    fn calendar_counts_match_the_blocks_and_open_tasks_due_that_day() {
-        let today = date(2026, 11, 25);
-        let monday = date(2026, 11, 23);
-        let saturday = date(2026, 11, 28);
+    /// Wednesday 2026-11-25 is "today" in `day_controller`. Monday and Tuesday
+    /// hold 2 h and 3 h committed, Wednesday 2.5 h flexible; two active
+    /// tasks sit in no block.
+    fn strip_fixture() -> Controller<MemSink> {
         let blocks = vec![
-            day_block(monday, 540, 600, BlockKind::Deep),
-            day_block(today, 540, 600, BlockKind::Deep),
-            day_block(today, 660, 720, BlockKind::Admin),
-            day_block(saturday, 540, 600, BlockKind::Admin),
+            day_block(date(2026, 11, 23), 540, 660, BlockKind::Deep),
+            day_block(date(2026, 11, 24), 540, 720, BlockKind::Deep),
+            flexible_day_block(date(2026, 11, 25), 540, 690, BlockKind::Admin),
         ];
-        let mut due_monday = fixture_task(FIRST, "monday one");
-        due_monday.due_on = Some(monday);
-        let mut due_monday_later = fixture_task(SECOND, "monday two");
-        due_monday_later.due_on = Some(monday);
-        let mut due_today = fixture_task(THIRD, "today");
-        due_today.due_on = Some(today);
-        let mut due_today_done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "done today");
-        due_today_done.due_on = Some(today);
-        due_today_done.complete(ts(20)).unwrap();
-        let mut overdue = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "old");
-        overdue.due_on = Some(date(2026, 11, 20));
-        let controller = Controller::new(
-            ControllerSeed {
-                undo_entries: Vec::new(),
-                templates: Vec::new(),
-                tasks: vec![
-                    due_monday,
-                    due_monday_later,
-                    due_today,
-                    due_today_done,
-                    overdue,
-                ],
-                projects: Vec::new(),
-                sections: Vec::new(),
-                persons: Vec::new(),
-                blocks,
-                held: Vec::new(),
-                cap: WipCap::default(),
-                cap_persisted: false,
-            },
-            MemSink::default(),
-            Box::new(FixedClock::at(today)),
+        let mut due = active_day_task(FIRST, "due Wednesday", Kind::Deep, 30);
+        due.due_on = Some(date(2026, 11, 25));
+        let other = active_day_task(SECOND, "no date", Kind::Admin, 30);
+        day_controller(vec![due, other], blocks)
+    }
+
+    #[test]
+    fn week_strip_marks_today_and_shown_separately() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        day.open(date(2026, 11, 27), &mut controller).unwrap();
+
+        let strip = &day.week;
+        assert_eq!(strip.days.len(), 7);
+        assert_eq!(strip.days[0].date, date(2026, 11, 23));
+        assert_eq!(strip.days[6].date, date(2026, 11, 29));
+        let today: Vec<_> = strip.days.iter().filter(|d| d.is_today).collect();
+        let shown: Vec<_> = strip.days.iter().filter(|d| d.is_shown).collect();
+        assert_eq!(today.len(), 1);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(today[0].date, date(2026, 11, 25));
+        assert_eq!(shown[0].date, date(2026, 11, 27));
+        assert_eq!(
+            (today[0].weekday_label.as_str(), today[0].day_label.as_str()),
+            ("Wed", "25")
         );
-        let mut calendar = CalendarViewModel::new(today);
+        assert_eq!(
+            (
+                today[0].committed_min,
+                today[0].capacity_min,
+                today[0].open_count
+            ),
+            (0, 150, 1)
+        );
+        assert_eq!(
+            (strip.days[0].committed_min, strip.days[0].capacity_min),
+            (120, 120)
+        );
 
-        calendar.refresh(&controller, today);
-
-        assert_eq!(calendar.week_start, monday);
-        assert_eq!(calendar.days.len(), 7);
-        assert_eq!(calendar.days[0].date, monday);
-        assert_eq!(calendar.days[6].date, date(2026, 11, 29));
-        assert_eq!(calendar.selected_date(), today);
-        let counts: Vec<(u32, u32, bool)> = calendar
+        // Opening today makes the same cell both.
+        day.open(date(2026, 11, 25), &mut controller).unwrap();
+        let both = day
+            .week
             .days
             .iter()
-            .map(|day| (day.block_count, day.open_count, day.is_today))
-            .collect();
+            .filter(|d| d.is_today && d.is_shown)
+            .count();
+        assert_eq!(both, 1);
+    }
+
+    #[test]
+    fn next_day_crosses_week_boundary() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        day.open(date(2026, 11, 29), &mut controller).unwrap();
+        assert_eq!(day.week.days[0].date, date(2026, 11, 23));
+
+        assert_eq!(day.handle(DayKey::NextDay, &mut controller), None);
+        assert_eq!(day.date, date(2026, 11, 30));
+        assert!(!day.follows_today);
+        assert_eq!(day.week.days[0].date, date(2026, 11, 30), "the new week");
+        assert!(day.week.days[0].is_shown);
+
+        assert_eq!(day.handle(DayKey::PrevDay, &mut controller), None);
+        assert_eq!(day.date, date(2026, 11, 29));
+        assert_eq!(day.week.days[0].date, date(2026, 11, 23));
+        assert!(day.week.days[6].is_shown);
+    }
+
+    #[test]
+    fn next_week_keeps_weekday() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        day.open(date(2026, 11, 24), &mut controller).unwrap();
+
+        day.handle(DayKey::NextWeek, &mut controller);
+        assert_eq!(day.date, date(2026, 12, 1));
+        assert_eq!(day.date.weekday(), jiff::civil::Weekday::Tuesday);
+        assert_eq!(day.week.days[0].date, date(2026, 11, 30));
+        assert!(day.week.days[1].is_shown);
+
+        day.handle(DayKey::PrevWeek, &mut controller);
+        day.handle(DayKey::PrevWeek, &mut controller);
+        assert_eq!(day.date, date(2026, 11, 17));
+        assert!(day.week.days[1].is_shown);
+        assert!(!day.follows_today);
+    }
+
+    #[test]
+    fn totals_label_uses_hours() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        day.open(date(2026, 11, 25), &mut controller).unwrap();
+        // 120 + 180 committed minutes, 150 flexible, two unplaced active tasks.
         assert_eq!(
-            counts,
-            [
-                (1, 2, false),
-                (0, 0, false),
-                (2, 1, true),
-                (0, 0, false),
-                (0, 0, false),
-                (1, 0, false),
-                (0, 0, false),
-            ]
+            day.week.totals_label,
+            "5 h committed · 2.5 h flexible · 2 unscheduled"
         );
-
-        calendar.move_day(100);
-        assert_eq!(calendar.selected_date(), date(2026, 11, 29));
-        calendar.move_day(-100);
-        assert_eq!(calendar.selected_date(), monday);
-        calendar.move_week(1);
-        assert_eq!(calendar.week_start, date(2026, 11, 30));
-        assert_eq!(calendar.selected_date(), date(2026, 11, 30));
-        assert!(!calendar.following, "a moved week stops following today");
-
-        calendar.refresh(&controller, date(2026, 12, 9));
-        assert_eq!(
-            calendar.week_start,
-            date(2026, 11, 30),
-            "a moved week stays put across refreshes"
+        // The totals follow the shown week, not today's.
+        day.handle(DayKey::NextWeek, &mut controller);
+        assert!(
+            day.week
+                .totals_label
+                .starts_with("0 h committed · 0 h flexible"),
+            "{}",
+            day.week.totals_label
         );
-        assert!(!calendar.following);
+    }
 
-        calendar.follow_today(today);
-        assert!(calendar.following);
-        assert_eq!(calendar.week_start, monday);
-        assert_eq!(calendar.selected_date(), today);
+    fn week_reads() -> (u32, u32) {
+        WEEK_READS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn strip_is_one_query_per_refresh() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        WEEK_READS.with(|reads| reads.set((0, 0)));
+        day.open(date(2026, 11, 25), &mut controller).unwrap();
+        // One task query and one block pass, however many days the week has.
+        assert_eq!(week_reads(), (1, 1), "open refreshes once");
+        day.refresh(&controller);
+        assert_eq!(week_reads(), (2, 2));
+        // Moving a cursor never reads the week again.
+        day.handle(DayKey::NextBlock, &mut controller);
+        day.handle(DayKey::NextTask, &mut controller);
+        assert_eq!(week_reads(), (2, 2));
+        // A day hop is one open, hence one refresh; so is a write.
+        day.handle(DayKey::NextDay, &mut controller);
+        assert_eq!(week_reads(), (3, 3));
+        day.handle(DayKey::AcceptAll, &mut controller);
+        assert_eq!(week_reads(), (4, 4));
+    }
+
+    #[test]
+    fn day_hops_do_not_auto_repeat() {
+        for key in [
+            DayKey::PrevDay,
+            DayKey::NextDay,
+            DayKey::PrevWeek,
+            DayKey::NextWeek,
+        ] {
+            assert!(!key.accepts_repeat(), "{key:?}");
+        }
+        assert!(DayKey::NextBlock.accepts_repeat());
+    }
+
+    #[test]
+    fn day_hops_wait_while_a_swap_preview_is_open() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 540, 600, BlockKind::Deep);
+        let planned = planned_day_task(FIRST, "planned", Kind::Deep, 60, block.id);
+        let mut incoming = active_day_task(SECOND, "incoming", Kind::Deep, 30);
+        incoming.priority = Priority::P1;
+        let held = held_for(&incoming, ProposedAction::Swap, 10);
+        let mut controller =
+            day_controller_with_held(vec![planned, incoming], vec![block], vec![held]);
+        let mut view = DayViewModel::new();
+        view.refresh(&controller);
+        view.handle(DayKey::HoldSelected, &mut controller);
+        view.handle(DayKey::ResolveSwap, &mut controller);
+        assert!(view.held_preview.is_some());
+
+        for key in [
+            DayKey::NextDay,
+            DayKey::PrevDay,
+            DayKey::NextWeek,
+            DayKey::PrevWeek,
+        ] {
+            assert_eq!(view.handle(key, &mut controller), None);
+            assert_eq!(view.date, day, "{key:?} must not move the day");
+            assert!(view.held_preview.is_some(), "{key:?} kept the preview");
+        }
+        // Esc closes the preview, and then a hop works again.
+        view.handle(DayKey::Escape, &mut controller);
+        view.handle(DayKey::NextDay, &mut controller);
+        assert_eq!(view.date, date(2026, 11, 26));
+    }
+
+    #[test]
+    fn the_first_of_a_month_names_its_month() {
+        let mut controller = strip_fixture();
+        let mut day = DayViewModel::new();
+        day.open(date(2026, 12, 2), &mut controller).unwrap();
+        let labels: Vec<&str> = day.week.days.iter().map(|d| d.day_label.as_str()).collect();
+        assert_eq!(labels, ["30", "1 Dec", "2", "3", "4", "5", "6"]);
     }
 
     #[test]
@@ -10372,185 +10362,6 @@ mod tests {
         assert!(focus.needs_refresh(ts_within(day, 11, 0), date(2026, 11, 26)));
     }
 
-    fn overview_controller() -> Controller<MemSink> {
-        let day = date(2026, 11, 25);
-        let alpha = project_fixture("Alpha", 1);
-        let beta = project_fixture("Beta", 2);
-        let mut archived = project_fixture("Hidden", 3);
-        archived.archive(ts(4));
-
-        let mut alpha_overdue = fixture_task(FIRST, "alpha late");
-        alpha_overdue.project_id = Some(alpha.id);
-        alpha_overdue.state = State::Active;
-        alpha_overdue.due_on = Some(date(2026, 11, 20));
-        let mut alpha_deadline = fixture_task(SECOND, "alpha deadline");
-        alpha_deadline.project_id = Some(alpha.id);
-        alpha_deadline.state = State::Waiting;
-        alpha_deadline.deadline_on = Some(date(2026, 11, 24));
-        let mut alpha_open = fixture_task(THIRD, "alpha open");
-        alpha_open.project_id = Some(alpha.id);
-        alpha_open.state = State::Active;
-        alpha_open.estimate_min = Some(30);
-        let mut beta_waiting = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAY", "beta waiting");
-        beta_waiting.project_id = Some(beta.id);
-        beta_waiting.state = State::Waiting;
-        let mut hidden = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FAZ", "hidden");
-        hidden.project_id = Some(archived.id);
-        hidden.state = State::Active;
-        let mut done = fixture_task("01ARZ3NDEKTSV4RRFFQ69G5FA0", "done");
-        done.project_id = Some(alpha.id);
-        done.due_on = Some(day);
-        done.complete(ts(20)).unwrap();
-
-        let blocks = vec![
-            day_block(date(2026, 11, 23), 540, 600, BlockKind::Deep),
-            flexible_day_block(date(2026, 11, 23), 660, 690, BlockKind::Admin),
-            day_block(day, 780, 900, BlockKind::Deep),
-            day_block(date(2026, 11, 30), 540, 600, BlockKind::Deep),
-        ];
-        Controller::new(
-            ControllerSeed {
-                undo_entries: Vec::new(),
-                templates: Vec::new(),
-                tasks: vec![
-                    alpha_overdue,
-                    alpha_deadline,
-                    alpha_open,
-                    beta_waiting,
-                    hidden,
-                    done,
-                ],
-                projects: vec![alpha, beta, archived],
-                sections: Vec::new(),
-                persons: Vec::new(),
-                blocks,
-                held: Vec::new(),
-                cap: WipCap::default(),
-                cap_persisted: false,
-            },
-            MemSink::default(),
-            Box::new(FixedClock::at(day)),
-        )
-    }
-
-    #[test]
-    fn overview_counts_match_controller_data_and_hide_archived_projects() {
-        let day = date(2026, 11, 25);
-        let controller = overview_controller();
-        let mut overview = OverviewViewModel::new();
-        overview.refresh(&controller, day);
-
-        assert_eq!(
-            overview
-                .rows
-                .iter()
-                .map(|row| row.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Alpha", "Beta"],
-            "archived projects are hidden and names are sorted"
-        );
-        let alpha = &overview.rows[0];
-        assert_eq!((alpha.open, alpha.overdue, alpha.waiting), (3, 2, 1));
-        let beta = &overview.rows[1];
-        assert_eq!((beta.open, beta.overdue, beta.waiting), (1, 0, 1));
-        assert_eq!(overview.unscheduled, 3, "active tasks without a block");
-        assert_eq!(overview.wip, (0, tally_core::WIP_CAP_DEFAULT));
-    }
-
-    #[test]
-    fn overview_week_totals_equal_the_block_sums() {
-        let day = date(2026, 11, 25);
-        let controller = overview_controller();
-        let mut overview = OverviewViewModel::new();
-        overview.refresh(&controller, day);
-
-        assert_eq!(
-            overview.week,
-            WeekSummary {
-                committed_min: 180,
-                flexible_min: 30,
-                block_count: 3,
-            },
-            "Monday through Sunday only; next Monday's block is excluded"
-        );
-    }
-
-    #[test]
-    fn overview_selection_clamps_and_an_empty_table_selects_nothing() {
-        let day = date(2026, 11, 25);
-        let controller = overview_controller();
-        let mut overview = OverviewViewModel::new();
-        overview.refresh(&controller, day);
-
-        overview.move_selection(-5);
-        assert_eq!(overview.selected, Some(overview.rows[0].project));
-        overview.move_selection(100);
-        assert_eq!(overview.selected_project(), Some(overview.rows[1].project));
-        assert_eq!(overview.selected_index(), 1);
-
-        let empty = controller_with(Vec::new(), FixedClock::at(day));
-        overview.refresh(&empty, day);
-        assert_eq!(overview.rows, [] as [ProjectRow; 0]);
-        assert_eq!(overview.selected, None);
-        assert!(overview.selected_project().is_none());
-        overview.move_selection(1);
-        assert_eq!(overview.selected, None);
-    }
-
-    #[test]
-    fn overview_selection_is_by_project_id_and_survives_refresh() {
-        let day = date(2026, 11, 25);
-        let projects: Vec<Project> = (0..30)
-            .map(|index| project_fixture(&format!("Project{index:02}"), i64::from(index) + 1))
-            .collect();
-        let keep: Vec<Project> = projects.iter().take(5).cloned().collect();
-        let controller_with_projects = |projects: Vec<Project>| {
-            Controller::new(
-                ControllerSeed {
-                    undo_entries: Vec::new(),
-                    templates: Vec::new(),
-                    tasks: Vec::new(),
-                    projects,
-                    sections: Vec::new(),
-                    persons: Vec::new(),
-                    blocks: Vec::new(),
-                    held: Vec::new(),
-                    cap: WipCap::default(),
-                    cap_persisted: false,
-                },
-                MemSink::default(),
-                Box::new(FixedClock::at(day)),
-            )
-        };
-        let controller = controller_with_projects(projects);
-        let mut overview = OverviewViewModel::new();
-        overview.refresh(&controller, day);
-        assert_eq!(overview.rows.len(), 30);
-        let first = overview.selected_project().unwrap();
-        assert_eq!(first, overview.rows[0].project);
-
-        overview.move_selection(100);
-        let last = overview.selected_project().unwrap();
-        assert_eq!(last, overview.rows[29].project);
-        overview.refresh(&controller, day);
-        assert_eq!(
-            overview.selected_project(),
-            Some(last),
-            "a refresh keeps the selected project"
-        );
-
-        let smaller = controller_with_projects(keep);
-        overview.refresh(&smaller, day);
-        assert_eq!(overview.rows.len(), 5);
-        assert_eq!(
-            overview.selected_project(),
-            Some(overview.rows[0].project),
-            "a vanished selection falls back to the first row"
-        );
-        overview.move_selection(-100);
-        assert_eq!(overview.selected_index(), 0);
-    }
-
     #[test]
     fn past_dates_do_not_materialise_a_template_or_change_week_totals() {
         let today = date(2026, 11, 25);
@@ -10575,9 +10386,7 @@ mod tests {
             MemSink::default(),
             Box::new(FixedClock::at(today)),
         );
-        let mut overview = OverviewViewModel::new();
-        overview.refresh(&controller, today);
-        let before = overview.week;
+        let before = WeekStrip::build(&controller, monday, today);
 
         let mut day_view = DayViewModel::new();
         assert_eq!(day_view.open(monday, &mut controller), Ok(false));
@@ -10585,9 +10394,9 @@ mod tests {
         assert_eq!(controller.blocks(monday), Vec::<&Block>::new());
         assert_eq!(day_view.timeline.blocks, Vec::<DayBlockRow>::new());
 
-        overview.refresh(&controller, today);
-        assert_eq!(overview.week, before, "past-date opening adds no blocks");
-        assert_eq!(overview.week.block_count, 0);
+        let after = WeekStrip::build(&controller, monday, today);
+        assert_eq!(after, before, "past-date opening adds no blocks");
+        assert!(after.days.iter().all(|day| day.capacity_min == 0));
     }
 
     #[test]
@@ -10641,132 +10450,6 @@ mod tests {
                 "{key:?} must not write a journal entry"
             );
         }
-    }
-
-    #[test]
-    fn calendar_keys_move_weeks_and_days_open_and_return_to_today() {
-        let today = date(2027, 1, 1);
-        let mut calendar = CalendarViewModel::new(today);
-        assert_eq!(calendar.week_start, date(2026, 12, 28));
-        assert_eq!(calendar.selected_date(), today);
-
-        assert_eq!(
-            calendar.handle(CalendarKey::PrevWeek, today),
-            CalendarAction::Changed
-        );
-        assert_eq!(calendar.week_start, date(2026, 12, 21));
-        assert_eq!(calendar.selected_date(), date(2026, 12, 25));
-        assert_eq!(
-            calendar.handle(CalendarKey::NextWeek, today),
-            CalendarAction::Changed
-        );
-        assert_eq!(calendar.week_start, date(2026, 12, 28));
-
-        assert_eq!(
-            calendar.handle(CalendarKey::NextDay, today),
-            CalendarAction::SelectionChanged
-        );
-        assert_eq!(calendar.selected_date(), date(2027, 1, 2));
-        assert_eq!(
-            calendar.handle(CalendarKey::PrevDay, today),
-            CalendarAction::SelectionChanged
-        );
-        assert_eq!(calendar.selected_date(), today);
-        assert_eq!(
-            calendar.handle(CalendarKey::Open, today),
-            CalendarAction::OpenDay(today)
-        );
-
-        calendar.handle(CalendarKey::NextWeek, today);
-        assert_eq!(
-            calendar.handle(CalendarKey::Today, today),
-            CalendarAction::Changed
-        );
-        assert_eq!(calendar.week_start, date(2026, 12, 28));
-        assert_eq!(calendar.selected_date(), today);
-        assert_eq!(
-            calendar.handle(CalendarKey::Escape, today),
-            CalendarAction::Leave
-        );
-
-        assert_eq!(
-            calendar_key_for("h", false, false),
-            Some(CalendarKey::PrevWeek)
-        );
-        assert_eq!(
-            calendar_key_for("right", false, false),
-            Some(CalendarKey::NextWeek)
-        );
-        assert_eq!(
-            calendar_key_for("j", false, false),
-            Some(CalendarKey::NextDay)
-        );
-        assert_eq!(
-            calendar_key_for("up", false, false),
-            Some(CalendarKey::PrevDay)
-        );
-        assert_eq!(
-            calendar_key_for("t", false, false),
-            Some(CalendarKey::Today)
-        );
-        assert_eq!(
-            calendar_key_for("enter", false, false),
-            Some(CalendarKey::Open)
-        );
-        assert_eq!(
-            calendar_key_for("escape", false, false),
-            Some(CalendarKey::Escape)
-        );
-        assert_eq!(calendar_key_for("j", true, false), None);
-        assert_eq!(calendar_key_for("j", false, true), None);
-        assert_eq!(overview_key_for("j", false, false), Some(OverviewKey::Next));
-        assert_eq!(
-            overview_key_for("up", false, false),
-            Some(OverviewKey::Prev)
-        );
-        assert_eq!(
-            overview_key_for("enter", false, false),
-            Some(OverviewKey::Open)
-        );
-        assert_eq!(
-            overview_key_for("escape", false, false),
-            Some(OverviewKey::Escape)
-        );
-        assert_eq!(overview_key_for("j", true, false), None);
-        assert_eq!(overview_key_for("j", false, true), None);
-    }
-
-    #[test]
-    fn calendar_caches_block_bars_for_rendering() {
-        let day = date(2026, 11, 25);
-        let committed = day_block(day, 540, 660, BlockKind::Deep);
-        let flexible = flexible_day_block(day, 660, 720, BlockKind::Reactive);
-        let controller = Controller::new(
-            ControllerSeed {
-                undo_entries: Vec::new(),
-                templates: Vec::new(),
-                tasks: Vec::new(),
-                projects: Vec::new(),
-                sections: Vec::new(),
-                persons: Vec::new(),
-                blocks: vec![committed, flexible],
-                held: Vec::new(),
-                cap: WipCap::default(),
-                cap_persisted: false,
-            },
-            MemSink::default(),
-            Box::new(FixedClock::at(day)),
-        );
-        let mut calendar = CalendarViewModel::new(day);
-        calendar.refresh(&controller, day);
-        let bars = &calendar.days[2].blocks;
-        assert_eq!(bars.len(), 2);
-        assert_eq!(
-            (bars[0].start_min, bars[0].end_min, bars[0].kind),
-            (540, 660, BlockKind::Deep)
-        );
-        assert_eq!(bars[0].flexibility, Flexibility::Committed);
-        assert_eq!(bars[1].flexibility, Flexibility::Flexible);
     }
 
     /// Builds an instant at local noon on `date`.
@@ -11206,10 +10889,11 @@ mod folder_view_tests {
         assert_eq!(
             kinds(&vm),
             [
-                SidebarKind::Inbox,
                 SidebarKind::Today,
-                SidebarKind::Waiting,
+                SidebarKind::Inbox,
                 SidebarKind::All,
+                SidebarKind::Waiting,
+                SidebarKind::Heading,
                 SidebarKind::Folder(work),
                 SidebarKind::Project(website),
                 SidebarKind::Heading,
@@ -11217,7 +10901,7 @@ mod folder_view_tests {
             ]
         );
         let depths: Vec<u8> = vm.sidebar.iter().map(|item| item.depth).collect();
-        assert_eq!(depths, [0, 0, 0, 0, 0, 1, 0, 1]);
+        assert_eq!(depths, [0, 0, 0, 0, 0, 0, 1, 0, 1]);
     }
 
     #[test]
@@ -11296,6 +10980,227 @@ mod folder_view_tests {
             .find(|item| item.kind == SidebarKind::Project(website))
             .unwrap();
         assert_eq!(project.icon.as_deref(), Some("tabler:world"));
+    }
+}
+
+#[cfg(test)]
+mod sidebar_health_tests {
+    use super::*;
+    use tally_core::test_support::*;
+    use tally_core::{Controller, ControllerSeed, Project, Task};
+
+    /// Today is 2026-11-25. Each project spec is `(name, folder, overdue, waiting, calm)`:
+    /// that many overdue tasks, tasks waiting on someone, and tasks due today.
+    type Spec = (&'static str, Option<usize>, u32, u32, u32);
+
+    fn seed(folders: &[&str], specs: &[Spec]) -> Controller<MemSink> {
+        let mut tasks = Vec::new();
+        let mut projects = Vec::new();
+        for &(name, folder, overdue, waiting, calm) in specs {
+            let project = Project::new(name, ts(1)).unwrap();
+            let id = project.id;
+            let mut add = |due: Option<LocalDate>, state: State| {
+                let mut task = Task::new("task", ts(10)).unwrap();
+                task.project_id = Some(id);
+                task.due_on = due;
+                task.state = state;
+                tasks.push(task);
+            };
+            for _ in 0..overdue {
+                add(Some(date(2026, 11, 20)), State::Active);
+            }
+            for _ in 0..waiting {
+                add(None, State::Waiting);
+            }
+            for _ in 0..calm {
+                add(Some(date(2026, 11, 25)), State::Active);
+            }
+            projects.push((project, folder));
+        }
+        let mut seeded = Controller::new(
+            ControllerSeed {
+                tasks,
+                projects: projects
+                    .iter()
+                    .map(|(project, _)| project.clone())
+                    .collect(),
+                sections: Vec::new(),
+                persons: Vec::new(),
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: tally_core::WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        for name in folders {
+            seeded
+                .dispatch(Command::CreateFolder {
+                    name: (*name).into(),
+                })
+                .unwrap();
+        }
+        let folder_ids: Vec<_> = seeded.folders().iter().map(|folder| folder.id).collect();
+        for (project, folder) in &projects {
+            if let Some(folder) = folder {
+                seeded
+                    .dispatch(Command::SetProjectFolder {
+                        project: project.id,
+                        folder: Some(folder_ids[*folder]),
+                    })
+                    .unwrap();
+            }
+        }
+        seeded
+    }
+
+    fn labels(vm: &TaskListViewModel) -> Vec<&str> {
+        vm.sidebar.iter().map(|item| item.label.as_str()).collect()
+    }
+
+    fn project<'a>(vm: &'a TaskListViewModel, name: &str) -> &'a SidebarItem {
+        vm.sidebar
+            .iter()
+            .find(|item| matches!(item.kind, SidebarKind::Project(_)) && item.label == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn project_rows_carry_overdue_and_waiting() {
+        let controller = seed(
+            &[],
+            &[("Website", None, 3, 2, 1), ("Reading", None, 0, 0, 0)],
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, ts(100));
+
+        let website = project(&vm, "Website");
+        assert_eq!(
+            (website.count, website.overdue, website.waiting),
+            (6, 3, 2),
+            "open, overdue (before today) and waiting"
+        );
+        let reading = project(&vm, "Reading");
+        assert_eq!((reading.count, reading.overdue, reading.waiting), (0, 0, 0));
+        assert!(
+            vm.sidebar
+                .iter()
+                .filter(|item| !matches!(item.kind, SidebarKind::Project(_)))
+                .all(|item| item.overdue == 0 && item.waiting == 0),
+            "only project rows carry the health counts"
+        );
+    }
+
+    #[test]
+    fn needs_attention_sorts_within_folders() {
+        let controller = seed(
+            &["Work", "Play"],
+            &[
+                ("Alpha", Some(0), 0, 0, 1),
+                ("Bravo", Some(0), 2, 0, 0),
+                ("Charlie", Some(0), 2, 1, 0),
+                ("Delta", Some(0), 0, 3, 0),
+                ("Foxtrot", Some(1), 1, 0, 0),
+                ("Echo", Some(1), 1, 0, 0),
+                ("Golf", None, 0, 0, 0),
+                ("Hotel", None, 4, 0, 0),
+            ],
+        );
+        let mut vm = TaskListViewModel::on_all();
+        assert_eq!(vm.sidebar_sort(), SidebarSort::Manual, "starts on manual");
+        vm.refresh(&controller, ts(100));
+        let manual: Vec<&str> = labels(&vm)
+            .into_iter()
+            .skip_while(|label| *label != "Work")
+            .collect();
+        assert_eq!(
+            manual,
+            [
+                "Work",
+                "Alpha",
+                "Bravo",
+                "Charlie",
+                "Delta",
+                "Play",
+                "Echo",
+                "Foxtrot",
+                "Ungrouped",
+                "Golf",
+                "Hotel",
+            ],
+            "manual order is by name inside each folder"
+        );
+
+        vm.set_sidebar_sort(SidebarSort::NeedsAttention);
+        vm.refresh(&controller, ts(100));
+        let attention: Vec<&str> = labels(&vm)
+            .into_iter()
+            .skip_while(|label| *label != "Work")
+            .collect();
+        assert_eq!(
+            attention,
+            [
+                "Work",
+                "Charlie",
+                "Bravo",
+                "Delta",
+                "Alpha",
+                "Play",
+                "Echo",
+                "Foxtrot",
+                "Ungrouped",
+                "Hotel",
+                "Golf",
+            ],
+            "overdue desc, then waiting desc, then name; folders keep their order"
+        );
+    }
+
+    #[test]
+    fn one_projects_heading_sits_above_the_tree_and_ungrouped_follows_folders() {
+        let controller = seed(
+            &["Work"],
+            &[("Alpha", Some(0), 0, 0, 0), ("Golf", None, 0, 0, 0)],
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, ts(100));
+        let kinds: Vec<SidebarKind> = vm.sidebar.iter().map(|item| item.kind).collect();
+        assert_eq!(
+            &kinds[..4],
+            [
+                SidebarKind::Today,
+                SidebarKind::Inbox,
+                SidebarKind::All,
+                SidebarKind::Waiting
+            ],
+            "the fixed rows"
+        );
+        assert_eq!(vm.sidebar[4].kind, SidebarKind::Heading);
+        assert_eq!(vm.sidebar[4].label, "Projects");
+        assert!(matches!(vm.sidebar[5].kind, SidebarKind::Folder(_)));
+        let second = kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, kind)| **kind == SidebarKind::Heading)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        assert_eq!(second.len(), 2);
+        assert_eq!(vm.sidebar[second[1]].label, "Ungrouped");
+
+        // With no folders there is nothing to be ungrouped from.
+        let flat = seed(&[], &[("Golf", None, 0, 0, 0)]);
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&flat, ts(100));
+        assert_eq!(
+            vm.sidebar
+                .iter()
+                .filter(|item| item.kind == SidebarKind::Heading)
+                .count(),
+            1
+        );
     }
 }
 

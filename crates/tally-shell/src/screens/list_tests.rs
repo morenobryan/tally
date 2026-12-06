@@ -307,7 +307,7 @@ fn the_composer_files_into_the_viewed_project() {
 fn choosing_a_sidebar_row_from_another_screen_returns_to_the_list() {
     let (mut shell, _dir) = shell();
     capture(&mut shell, "one");
-    shell.show_calendar();
+    shell.show_waiting();
     assert!(shell.list_choose_sidebar(SidebarKind::All), "switched");
     assert_eq!(shell.mode, AppMode::List);
     assert_eq!(shell.view_model.view_filter, ViewFilter::All);

@@ -5,6 +5,11 @@ import XCTest
 final class FocusTests: XCTestCase {
     private typealias Key = CalendarChrome.KeyInput
 
+    func testChromeFormatting() {
+        XCTAssertEqual(CalendarChrome.minutes(540), "09:00")
+        XCTAssertEqual(CalendarChrome.minutes(605), "10:05")
+    }
+
     private func world() -> MockFocusBackend {
         MockFocusBackend(
             projects: [

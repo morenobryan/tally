@@ -340,10 +340,10 @@ the cache-first structure.
       at the boundary only.
 - [ ] With `TALLY_TRACE=1`, the startup line still prints the normal phases; the
       v2c screens add no startup work beyond the existing view-model setup.
-- [ ] Rendering reads the caches only: `CalendarViewModel`, `FocusViewModel`,
-      and `OverviewViewModel` rebuild rows on refresh, and the screen functions
-      take `&` models rather than querying the controller per frame. Confirm by
-      inspection during this pass.
+- [ ] Rendering reads the caches only: `DayViewModel` (with its week strip),
+      `FocusViewModel`, and `WaitingViewModel` rebuild rows on refresh, and the
+      screen functions take `&` models rather than querying the controller per
+      frame. Confirm by inspection during this pass.
 
 ## 7. v2b checks that still apply
 

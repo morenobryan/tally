@@ -1218,6 +1218,20 @@ impl<S: TaskSink> Controller<S> {
         blocks
     }
 
+    /// Returns the blocks on `first` through `last` inclusive, ordered by
+    /// date, start, end, then id: one pass over the stored blocks, for a
+    /// screen that shows several days at once.
+    #[must_use]
+    pub fn blocks_between(&self, first: LocalDate, last: LocalDate) -> Vec<&Block> {
+        let mut blocks: Vec<&Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date >= first && block.date <= last)
+            .collect();
+        blocks.sort_by_key(|block| (block.date, block.start_min, block.end_min, block.id));
+        blocks
+    }
+
     /// Returns the held lane, oldest arrival first.
     ///
     /// Rows for tasks that are finished, dropped, or gone are not shown; they
@@ -6684,6 +6698,25 @@ mod tests {
         assert_eq!(c.get(second.id).unwrap().block_id, None);
         assert_eq!(c.sink().inner().events().len(), 0);
         assert_eq!(c.proposal(day), proposal);
+    }
+
+    #[test]
+    fn blocks_between_is_one_ordered_range() {
+        let day = date(2026, 11, 25);
+        let next = date(2026, 11, 26);
+        let late = block_on(day, 780, 840, BlockKind::Deep);
+        let early = block_on(day, 540, 600, BlockKind::Deep);
+        let tomorrow = block_on(next, 540, 600, BlockKind::Admin);
+        let outside = block_on(date(2026, 11, 30), 540, 600, BlockKind::Deep);
+        let c = controller_with_blocks(
+            Vec::new(),
+            vec![outside, tomorrow.clone(), late.clone(), early.clone()],
+        );
+
+        let ids: Vec<_> = c.blocks_between(day, next).iter().map(|b| b.id).collect();
+        assert_eq!(ids, [early.id, late.id, tomorrow.id]);
+        assert_eq!(c.blocks_between(day, day).len(), 2);
+        assert_eq!(c.blocks_between(next, day).len(), 0);
     }
 
     #[test]
