@@ -80,7 +80,8 @@ enum ManagementIntegration {
         case let .archive(project): backend.requestArchive(project: project)
         case let .icon(target): backend.openIconPicker(target: target)
         case let .folder(folder, action):
-            backend.openFolders()
+            // New project lands on the Projects tab (the action opens it).
+            if action != .newProject { backend.openFolders() }
             action.apply(to: backend, folder: folder)
         }
     }
@@ -143,7 +144,10 @@ private struct ManagementOverlayHost: View {
             adapter.onDataChanged = { [weak core] in core?.refresh() }
             ManagementIntegration.open(adapter, entry)
             prepare?(adapter)
-            return ManagementModel(backend: adapter, catalog: TablerManagementIconCatalog())
+            let model = ManagementModel(backend: adapter, catalog: TablerManagementIconCatalog())
+            // "New project in folder…": what the panel creates is filed there.
+            if case let .folder(folder, .newProject) = entry { model.newProjectFolder = folder }
+            return model
         }())
     }
 

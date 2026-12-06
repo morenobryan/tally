@@ -39,25 +39,40 @@ public enum PaperInk {
     /// A modal's backdrop. It always darkens the page: ink at 40% in light, a
     /// near-black at 50% in dark (where `text` is the light ink).
     public static let scrim = Color.dynamic(light: (0x1D1B18, 0.4), dark: (0x0B0A09, 0.5))
-    public static let muted = Color(light: 0x67635C, dark: 0xA39B8F)
+    /// Text, 4.5:1 or more on every surface: light 4.72 on `selected`, 5.20 on `panel`,
+    /// 6.10 on `hover`; dark 5.14 on `selected`.
+    public static let muted = Color(light: 0x5F5B54, dark: 0xA39B8F)
+    /// For indicators on non-selected surfaces only (hairlines, dividers): never text,
+    /// and never on a selected row (2.8:1 there); the P4 ring uses `priority(4)`.
     public static let faint = Color(light: 0x877F72, dark: 0x786F63)
     public static let selected = Color(light: 0xE0D7C2, dark: 0x2E2B24)
     public static let selectedText = Color(light: 0x26311F, dark: 0xF4EFE6)
     public static let hover = Color(light: 0xF7F3EA, dark: 0x221F1B)
     public static let pressed = Color(light: 0xE7DFCF, dark: 0x2A2620)
-    public static let accent = Color(light: 0x6F8F72, dark: 0x9CBB9C)
-    public static let danger = Color(light: 0xA9483A, dark: 0xE2907E)
+    /// Indicators (rings, bars, borders), 3:1 or more: light 3.47 on `selected`, 3.83 on
+    /// `panel`, 4.22 on `background`; dark 6.73 on `selected`.
+    public static let accent = Color(light: 0x567859, dark: 0x9CBB9C)
+    /// Link text in notes and titles: a deeper sage in light so it reads 4.5:1 on `surface`
+    /// (6.27) and on `selected` (4.57); dark reuses the accent (7.18 on surface).
+    public static let link = Color(light: 0x456549, dark: 0x9CBB9C)
+    /// `link` for the AppKit renderers (List rows, the row menu), resolved in sRGB.
+    public static var linkNS: NSColor { NSColor(link).usingColorSpace(.sRGB) ?? .linkColor }
+    /// Text: light 4.76 on `selected`, 5.25 on `panel`, 5.52 on `dangerBackground`;
+    /// dark 5.73 on `selected`, 6.75 on `panel`.
+    public static let danger = Color(light: 0x9A3D30, dark: 0xE2907E)
     public static let dangerBackground = Color(light: 0xF4E4DF, dark: 0x382320)
 
     /// Priority colours differ in lightness as well as hue (P1 darkest, P2
     /// lightest; adjacent levels at least 1.3:1) and keep 3:1 or more against
-    /// `background`, `panel` and `selected` in both appearances.
+    /// `background`, `panel` and `selected` in both appearances. P4 is the neutral
+    /// ring, `priority(4)`, not `PaperInk.faint` (light 3.94 / 4.45 / 3.24 on
+    /// `background` / `surface` / `selected`, dark 4.11 / 3.42 / 3.21).
     public static func priority(_ level: Int) -> Color {
         switch level {
         case 1: Color(light: 0x903E32, dark: 0xDB735D)
         case 2: Color(light: 0x9A6A22, dark: 0xDEB97D)
         case 3: Color(light: 0x3F6079, dark: 0x81A8C8)
-        default: Color(light: 0x9A948B, dark: 0x6E675C)
+        default: Color(light: 0x7A7468, dark: 0x80776B)
         }
     }
 

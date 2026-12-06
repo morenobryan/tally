@@ -423,7 +423,7 @@ impl Shell {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("undid: {}", &outcome.label));
+                self.notice = Some(crate::i18n::journal_notice("Undid: {}", &outcome.label));
                 self.refresh_after_write();
                 true
             }
@@ -444,7 +444,7 @@ impl Shell {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("redid: {}", &outcome.label));
+                self.notice = Some(crate::i18n::journal_notice("Redid: {}", &outcome.label));
                 self.refresh_after_write();
                 true
             }
@@ -564,7 +564,7 @@ impl Shell {
     /// An auto-repeated or held key press is ignored, like undo and redo, so
     /// one physical press writes at most one backup. `directory` overrides the
     /// default `Application Support/Tally/Backups` folder. The notice is
-    /// `backed up to <path>` or `could not back up: <reason>`. Returns whether
+    /// `Backed up to <path>` or `could not back up: <reason>`. Returns whether
     /// the notice changed.
     pub fn back_up_vault(&mut self, directory: Option<&Path>, repeat: bool) -> bool {
         if repeat {

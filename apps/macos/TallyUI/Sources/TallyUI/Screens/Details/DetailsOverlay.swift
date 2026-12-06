@@ -112,6 +112,7 @@ public struct DetailsOverlay: View {
                 settleFocus(pass: pass, tries: tries - 1)
                 return
             }
+            DetailsSelection.apply(to: text)
             Self.caretToEnd(text)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 guard pass == focusPass, windowRef.window?.firstResponder === text else { return }
@@ -196,6 +197,10 @@ public struct DetailsOverlay: View {
 }
 
 enum DetailsMetrics {
+    /// A long title wraps to two lines, idle or edited, instead of truncating.
+    static let titleLineLimit = 2
+    /// The scroll anchor of the inline error under the fields.
+    static let errorAnchor = "details-error"
     static let popoverWidth: CGFloat = 250
     /// Nine lines of 13.5 pt notes.
     static let notesHeight: CGFloat = 9 * 19
@@ -233,6 +238,8 @@ private struct DetailsCard: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 4))
+                                .padding(.bottom, 8)
+                                .id(DetailsMetrics.errorAnchor)
                         }
                     }
                     .padding(.horizontal, compact ? 18 : 28)
@@ -243,6 +250,17 @@ private struct DetailsCard: View {
                 // Keep the keyboard's row in view when the body scrolls.
                 .onChange(of: editor.focus) { _, field in
                     withAnimation(.easeOut(duration: 0.12)) { scroller.scrollTo(field) }
+                }
+                // An error sits at the end of the body: bring it into view when it
+                // appears (or when the modal opens with one), so a refusal is never
+                // below the fold.
+                .onChange(of: editor.error) { _, error in
+                    guard error != nil else { return }
+                    withAnimation(.easeOut(duration: 0.12)) { scroller.scrollTo(DetailsMetrics.errorAnchor, anchor: .bottom) }
+                }
+                .onAppear {
+                    guard editor.error != nil else { return }
+                    DispatchQueue.main.async { scroller.scrollTo(DetailsMetrics.errorAnchor, anchor: .bottom) }
                 }
             }
             footer
@@ -283,10 +301,19 @@ private struct DetailsCard: View {
 
     private var document: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(editor.breadcrumb)
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                Text(editor.breadcrumb)
+                    .font(TallyType.meta)
+                    .foregroundStyle(PaperInk.muted)
+                    .lineLimit(1)
+                Text(editor.statusTag)
+                    .font(TallyType.caption)
+                    .foregroundStyle(PaperInk.muted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1)
+                    .overlay(Capsule().strokeBorder(PaperInk.border, lineWidth: 1))
+                    .accessibilityLabel(LF("Status: {}", editor.statusTag))
+            }
             titleField
             Rectangle().fill(PaperInk.border).frame(height: 1)
             notesField
@@ -304,7 +331,9 @@ private struct DetailsCard: View {
         // focusing it never waits for a new view to be inserted.
         ZStack(alignment: .leading) {
             TextField("", text: binding(.title),
-                      prompt: Text(L("Task title")).foregroundStyle(PaperInk.muted))
+                      prompt: Text(L("Task title")).foregroundStyle(PaperInk.muted),
+                      axis: .vertical)
+                .lineLimit(1...DetailsMetrics.titleLineLimit)
                 .textFieldStyle(.plain)
                 .font(TallyType.serif(26))
                 .focused(focused, equals: .title)
@@ -319,7 +348,7 @@ private struct DetailsCard: View {
                         Text(DetailsInline.attributed(spans, look: DetailsTextLook(family: PaperInk.serif, size: 26)))
                     }
                 }
-                .lineLimit(1)
+                .lineLimit(DetailsMetrics.titleLineLimit)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PaperInk.surface)
@@ -327,7 +356,7 @@ private struct DetailsCard: View {
                 .onTapGesture { editor.focusField(.title, clearError: true) }
             }
         }
-        .frame(height: 34)
+        .frame(minHeight: 34)
         .padding(.bottom, 2)
         .overlay(alignment: .bottom) {
             Rectangle().fill(active ? PaperInk.accent : .clear).frame(height: 1)
@@ -387,11 +416,11 @@ private struct DetailsCard: View {
 
     private var properties: some View {
         VStack(alignment: .leading, spacing: 14) {
-            group(L("Dates")) {
+            group(L("When")) {
                 pair(dateRow(.due), dateRow(.deadline))
             }
             rule
-            group(L("Organization")) {
+            group(L("Where")) {
                 pair(
                     pickerRow(.project, kind: .project, icon: "tabler:folder", label: L("Project"),
                               value: editor.projectLabel, placeholder: L("No project")),
@@ -400,7 +429,7 @@ private struct DetailsCard: View {
                 )
             }
             rule
-            group(L("Assignment")) {
+            group(L("Who")) {
                 pair(personRow, priorityRow)
             }
         }
@@ -450,7 +479,7 @@ private struct DetailsCard: View {
                     .onTapGesture { editor.openCalendar(field, toggle: true) }
             }
         }
-        .modifier(OptionalHelp(text: field == .due ? editor.task.dueRelative : editor.task.deadlineRelative))
+        .modifier(OptionalHelp(text: editor.dateHelp(field)))
         .contentShape(Rectangle())
         .onTapGesture {} // a click on the row keeps its calendar open
         .id(field)
@@ -547,5 +576,20 @@ private struct OptionalHelp: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if let text { content.help(text) } else { content }
+    }
+}
+
+/// The selection colour in the Details text fields: the accent at 28 %, not
+/// the system blue, so a select-all reads as part of the paper.
+enum DetailsSelection {
+    /// 25-30 %: dark text and the accent wash keep 4.5:1 in both appearances
+    /// (`SelectionContrastTests`).
+    static let alpha: Double = 0.28
+
+    static var background: NSColor { NSColor(PaperInk.accent).withAlphaComponent(alpha) }
+
+    @MainActor
+    static func apply(to text: NSTextView) {
+        text.selectedTextAttributes = [.backgroundColor: background]
     }
 }

@@ -633,6 +633,12 @@ The sidebar lists **Inbox**, **Today**, **Waiting**, **All**, then every active
 project with its open-task count. Selecting a row filters the list for real.
 **+** creates a project; **People** opens the people list. Both open the same
 small management panel: type a name and press `Enter`, or `Esc` to close.
+The panel has one segmented control, Folders, Projects and People, and
+`⌃Tab` / `⌃⇧Tab` cycle those three. Sections is a sub-state of Projects: use
+**Sections ›** on the Projects view (or **+ Section** on a project row), and
+**‹ Projects** to come back. Each project row shows its colour, its folder as a
+labelled control (**Life ▾**) and **+ Section**. Deleting a folder, person or
+section asks first, and only the Delete button confirms; `Enter` cancels.
 
 The **Waiting** row counts every delegated task, with a second badge for chases
 that are due today or earlier. Selecting it (or `⌘4`) opens the grouped Waiting
@@ -669,6 +675,8 @@ The **Projects** heading has a toggle that sorts each folder's projects by
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
 | `x` | drop the selected task |
 | `d` | delegate the selected task to a person |
+| `+` / `−` | raise / lower the WIP cap |
+| `?` | the keyboard reference, on every screen, with the current screen's keys first |
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
 | `⌘3` | open focus for the current project filter |
@@ -686,7 +694,8 @@ against the in-memory index. Every view shows open tasks (inbox, active,
 waiting); **Inbox** narrows to untriaged tasks, **Today** to tasks due today or
 earlier (undated tasks are excluded), **Waiting** to delegated work ordered by
 chase (due first, then the oldest chase, then title), **All** to every open task,
-and a project row to that project. Future snoozes are hidden everywhere, and
+and a project row to that project. Future snoozes are hidden everywhere (the
+header says "· N snoozed"; click it, or press `⇧⌘S`, to list them), and
 with an empty search each sidebar badge counts exactly the rows its filter
 shows. An open list refreshes at expiry and at local midnight without clearing
 its search or moving a still-visible selection. Completed tasks stay in the
@@ -696,8 +705,8 @@ the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
-The default cap is **8**; the **-** and **+** buttons move it one step between
-**1 and 32**, and the value is persisted as a setting across restarts. Pressing
+The default cap is **8**; the `-` and `+` keys (or the right-click menu) move it
+one step between **1 and 32**, on the list and on Day, and the value is persisted as a setting across restarts. Pressing
 `Space` at the cap is refused with a notice and changes nothing. Completing or
 dropping a started task lowers the count immediately. A started task cannot be
 snoozed: `s` reports that it must be completed or dropped first, so `x` is its
@@ -1023,9 +1032,9 @@ what remains. Decisions are durable before the next task appears.
 | `1` … `4` | set priority P1 … P4 |
 | `t` | set the due date to today |
 | `p` | open the project picker |
-| `s` | open the section picker for the task's project |
+| `g` | open the section picker for the task's project |
 | `d` | delegate to a person (`↑`/`↓`, type to filter, `Enter`) |
-| `n` | snooze until tomorrow at 09:00 local time |
+| `s` | snooze until tomorrow at 09:00 local time |
 | `x` | drop the task |
 | `Esc` | close an open picker, or leave triage when none is open |
 | `↑` / `↓` | move the picker highlight |
@@ -1035,7 +1044,7 @@ The project picker lists active projects. The section picker lists the current
 task's project's sections and asks you to pick a project first when the task has
 none. The person picker lists every person by name. While a picker is open,
 printable characters edit its filter first —
-including `p`, `s`, `d`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts
+including `p`, `g`, `d`, `s`, `t`, `x`, and `1`–`4`, which are triage shortcuts
 only when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓`
 move the highlight, and `Esc` closes the picker. Accepting keeps every other
 field as-is, including P4, and does not count against WIP. Dropping, accepting,

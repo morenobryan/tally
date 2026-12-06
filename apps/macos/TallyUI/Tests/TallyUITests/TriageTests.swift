@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import TallyUI
 
@@ -24,7 +25,7 @@ final class TriageTests: XCTestCase {
     func testShortcutsRouteWithThePickerClosed() {
         let expected: [(String, TriageKey)] = [
             ("enter", .accept), ("escape", .escape), ("1", .priority(1)), ("4", .priority(4)),
-            ("t", .dueToday), ("n", .snooze), ("x", .drop), ("p", .project), ("s", .section), ("d", .delegate),
+            ("t", .dueToday), ("s", .snooze), ("x", .drop), ("p", .project), ("g", .section), ("d", .delegate),
         ]
         for (k, command) in expected {
             XCTAssertEqual(routeTriageKey(k, keyChar: k, pickerOpen: false), .command(command), k)
@@ -33,8 +34,21 @@ final class TriageTests: XCTestCase {
         XCTAssertEqual(routeTriageKey("q", keyChar: "q", pickerOpen: false), .idle)
     }
 
+    func test_triage_s_snoozes_g_section_n_unbound() {
+        XCTAssertEqual(routeTriageKey("s", keyChar: "s", pickerOpen: false), .command(.snooze))
+        XCTAssertEqual(routeTriageKey("g", keyChar: "g", pickerOpen: false), .command(.section))
+        XCTAssertEqual(routeTriageKey("n", keyChar: "n", pickerOpen: false), .idle)
+        // Through the screen: `s` snoozes (and advances), `n` does nothing.
+        let model = TriageScreenModel(backend: backend())
+        model.enter()
+        XCTAssertFalse(model.press(key("n", "n")))
+        XCTAssertEqual(model.snapshot.current?.id, "A")
+        XCTAssertTrue(model.press(key("s", "s")))
+        XCTAssertEqual(model.snapshot.current?.id, "B")
+    }
+
     func testPickerOwnsPrintableKeysIncludingShortcutLetters() {
-        for k in ["p", "s", "n", "d", "x", "1"] {
+        for k in ["p", "s", "g", "d", "x", "1"] {
             XCTAssertEqual(routeTriageKey(k, keyChar: k, pickerOpen: true), .text(k))
         }
         XCTAssertEqual(routeTriageKey("backspace", keyChar: nil, pickerOpen: true), .backspace)
@@ -247,7 +261,7 @@ final class TriageTests: XCTestCase {
     func testScreenModelShowsRefusalsAndClearsThemOnTheNextKey() {
         let model = TriageScreenModel(backend: backend())
         model.enter()
-        _ = model.press(key("s", "s"))
+        _ = model.press(key("g", "g"))
         XCTAssertEqual(model.notice, "Pick a project first, then press return.")
         _ = model.press(key("2", "2"))
         XCTAssertNil(model.notice)
@@ -258,18 +272,18 @@ final class TriageTests: XCTestCase {
         let mock = backend()
         let model = TriageScreenModel(backend: mock)
         model.enter()
-        _ = model.press(key("n", "n"))
+        _ = model.press(key("s", "s"))
         XCTAssertEqual(model.snapshot.current?.id, "B")
         XCTAssertNil(model.notice)
         mock.refuseWritesWith = "disk full"
-        _ = model.press(key("n", "n"))
+        _ = model.press(key("s", "s"))
         XCTAssertEqual(model.notice, "disk full")
     }
 
     func test_triageSnooze_postsInfoNotice() {
         let model = TriageScreenModel(backend: backend())
         model.enter()
-        _ = model.press(key("n", "n"))
+        _ = model.press(key("s", "s"))
         XCTAssertEqual(model.displayedNotice(), Notice("Snoozed · ⌘Z", style: .info))
         _ = model.press(key("1", "1"))
         XCTAssertNil(model.displayedNotice(), "the next command drops the confirmation")
@@ -292,7 +306,7 @@ final class TriageTests: XCTestCase {
 
     func testIdenticalUndoTextShowsAgainAfterTheFirstTimedOutAndWasCleared() {
         let model = TriageScreenModel(backend: backend())
-        let text = "undid: accept task"
+        let text = "Undid: accept task"
         XCTAssertEqual(model.displayedNotice(appNotice: text)?.style, .info)
         model.dismissNotice(appNotice: text)
         XCTAssertNil(model.displayedNotice(appNotice: text), "dismissed while it stays posted")
@@ -346,5 +360,46 @@ final class TriageTests: XCTestCase {
         XCTAssertEqual(TriageWaitingDay(2026, 11, 27).defaultChaseDate, TriageWaitingDay(2026, 12, 1))
         XCTAssertEqual(TriageWaitingDay(2026, 11, 28).defaultChaseDate, TriageWaitingDay(2026, 12, 1))
         XCTAssertEqual(TriageWaitingDay(2026, 12, 31).defaultChaseDate, TriageWaitingDay(2027, 1, 4))
+    }
+
+    // MARK: Picker overlay (T11)
+
+    func test_pickerFooter_isArrowsEnterEsc() {
+        XCTAssertEqual(FooterHints.triage(hasTask: true, pickerOpen: true).map(\.text), ["↑↓", "↵ select", "esc cancel"])
+        XCTAssertFalse(FooterHints.triage(hasTask: true, pickerOpen: true).contains { $0.text == "? keys" })
+    }
+
+    func test_pickerDoesNotMoveTheCard() throws {
+        let task = TriageTaskModel(id: "A", title: "first", priority: 2)
+        func cardFrame(picker: TriagePickerModel?) -> CGRect {
+            var frame = CGRect.zero
+            let stage = TriageStage(task: task, picker: picker, onCardFrame: { frame = $0 })
+                .frame(width: 900, height: 600)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: stage)
+            window.contentView = host
+            window.isReleasedWhenClosed = false
+            window.orderFrontRegardless()
+            defer { window.close() }
+            host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded()
+            return frame
+        }
+        let closed = cardFrame(picker: nil)
+        XCTAssertGreaterThan(closed.width, 0)
+        let open = cardFrame(picker: TriagePickerModel(kind: .project, matches: [.init(id: "w", name: "Work"), .init(id: "h", name: "Home")]))
+        XCTAssertEqual(open, closed, "the picker floats over the card")
+        let person = cardFrame(picker: TriagePickerModel(kind: .person, matches: [.init(id: "p", name: "Priya")], defaultChaseOn: "Mon 8 Dec"))
+        XCTAssertEqual(person, closed)
+    }
+
+    func test_personPicker_chaseDateHasItsOwnRow() {
+        let person = TriagePickerModel(kind: .person, defaultChaseOn: "Mon 8 Dec")
+        XCTAssertEqual(TriagePickerPanel.chaseLabel(person), "Chase Mon 8 Dec")
+        XCTAssertEqual(TriagePickerPanel.title(person), "Person", "the chase date is no longer in the title")
+        XCTAssertNil(TriagePickerPanel.chaseLabel(TriagePickerModel(kind: .project)))
+        XCTAssertEqual(TriagePickerPanel.placeholder(TriagePickerModel(kind: .project)), "Filter projects…")
     }
 }

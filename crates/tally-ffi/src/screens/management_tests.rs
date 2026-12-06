@@ -248,7 +248,7 @@ fn a_section_target_creates_a_section() {
 #[test]
 fn openers_clear_the_app_notice() {
     let (_dir, session) = open();
-    session.run(|state| state.shell.notice = Some("undid: x".into()));
+    session.run(|state| state.shell.notice = Some("Undid: x".into()));
     session.management_open_people();
     let notice = session.run(|state| state.shell.notice.clone()).unwrap();
     assert_eq!(notice, None);

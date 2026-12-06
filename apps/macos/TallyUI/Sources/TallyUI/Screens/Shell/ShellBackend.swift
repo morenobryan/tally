@@ -223,12 +223,12 @@ public protocol ShellBackend: AnyObject {
     /// Tab: List ⇄ Triage (`toggle_triage`).
     func toggleTriage()
     /// ⌘Z (`undo_shortcut`): ignored when `isRepeat` or an app text editor is
-    /// open; posts "undid: …" or "could not undo: …".
+    /// open; posts "Undid: …" or "could not undo: …".
     func undo(isRepeat: Bool)
     /// ⇧⌘Z (`redo_shortcut`), the mirror of `undo`.
     func redo(isRepeat: Bool)
     /// Tally → Back Up Vault (`back_up_vault_with_repeat`): ignored when
-    /// `isRepeat`; posts "backed up to {}" or "Could not back up: {}. Check the folder and try again.".
+    /// `isRepeat`; posts "Backed up to {}" or "Could not back up: {}. Check the folder and try again.".
     func backUp(isRepeat: Bool)
     /// Appearance menu (`set_theme_mode`): applies and remembers the choice.
     func setAppearance(_ mode: ThemeMode)

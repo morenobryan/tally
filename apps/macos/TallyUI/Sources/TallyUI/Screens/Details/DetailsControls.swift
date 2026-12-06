@@ -107,7 +107,7 @@ struct DetailsCalendarView: View {
                 // Single-letter weekday initials.
                 ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, initial in
                     Text(initial)
-                        .font(TallyType.sans(10))
+                        .font(TallyType.caption)
                         .foregroundStyle(PaperInk.muted)
                         .frame(maxWidth: .infinity)
                 }

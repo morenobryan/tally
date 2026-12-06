@@ -245,7 +245,7 @@ final class CaptureControllerTests: XCTestCase {
         panel.draft = ""
         XCTAssertTrue(panel.press(CaptureKey(name: .character("z"), command: true)))
         XCTAssertTrue(backend.captured.isEmpty)
-        XCTAssertEqual(backend.lastNotice, "undid: capture task")
+        XCTAssertEqual(backend.lastNotice, "Undid: capture task")
         XCTAssertTrue(controller.isVisible, "undo leaves the overlay open")
 
         XCTAssertTrue(panel.press(CaptureKey(name: .character("Z"), command: true, shift: true)))

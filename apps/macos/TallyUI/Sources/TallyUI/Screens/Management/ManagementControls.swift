@@ -134,11 +134,16 @@ struct ManagementIconRowAction: View {
     }
 }
 
-/// `icon_button`: a 24 pt bordered square showing the stored icon, or ◇.
+/// `icon_button`: a 24 pt bordered square showing the stored icon, or, with
+/// none, an empty dashed square (it reads as a slot to fill, not a glyph).
 struct ManagementEntityIconButton: View {
     let stored: String?
     let action: () -> Void
     @State private var hovering = false
+
+    /// The no-icon square's dash pattern, and the glyph it no longer draws.
+    static let placeholderDash: [CGFloat] = [3, 2.5]
+    static let placeholderGlyph: String? = nil
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5)
@@ -147,7 +152,9 @@ struct ManagementEntityIconButton: View {
                 if let stored {
                     TallyIcon(stored, size: 14, color: PaperInk.muted)
                 } else {
-                    Text(verbatim: "◇").font(TallyType.sans(12)).foregroundStyle(PaperInk.muted)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(PaperInk.muted, style: StrokeStyle(lineWidth: 1, dash: Self.placeholderDash))
+                        .frame(width: 12, height: 12)
                 }
             }
             .frame(width: 24, height: 24)
@@ -194,5 +201,79 @@ struct ManagementHoverRow<Content: View>: View {
             .padding(.vertical, 5)
             .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 5))
             .onHover { hovering = $0 }
+    }
+}
+
+/// The strip that switches between Folders, Projects and People: one track,
+/// the active segment raised on it.
+struct ManagementSegmentedControl: View {
+    let segments: [(mode: ManagementMode, title: String)]
+    let active: ManagementMode
+    let choose: (ManagementMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(segments, id: \.mode) { segment in
+                Segment(title: segment.title, active: segment.mode == active) { choose(segment.mode) }
+            }
+        }
+        .padding(2)
+        .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PaperInk.border, lineWidth: 1))
+        .fixedSize()
+    }
+
+    private struct Segment: View {
+        let title: String
+        let active: Bool
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+            Button(action: action) {
+                Text(title)
+                    .font(TallyType.sans(12, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active || hovering ? PaperInk.text : PaperInk.muted)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .background(active ? PaperInk.surface : (hovering ? PaperInk.hover : .clear), in: shape)
+                    .overlay(shape.strokeBorder(active ? PaperInk.border : .clear, lineWidth: 1))
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityAddTraits(active ? .isSelected : [])
+        }
+    }
+}
+
+/// A text control in a row: 11 pt muted, the whole label clickable. With
+/// `bordered` it reads as a dropdown ("Life ▾").
+struct ManagementTextAction: View {
+    let title: String
+    let help: String
+    var bordered = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        Button(action: action) {
+            Text(title)
+                .font(TallyType.sans(11))
+                .foregroundStyle(hovering ? PaperInk.text : PaperInk.muted)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(hovering ? PaperInk.hover : .clear, in: shape)
+                .overlay(shape.strokeBorder(bordered ? PaperInk.border : .clear, lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(bordered ? "\(help), \(title)" : title)
     }
 }

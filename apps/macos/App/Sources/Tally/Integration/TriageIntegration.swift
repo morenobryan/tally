@@ -47,6 +47,11 @@ private struct TriageHost: View {
                     // `apply_triage` and `snooze_from_triage` drop the app
                     // notice in Rust; the next core refresh shows that.
                     onClearAppNotice: {},
+                    // ↵ on an empty queue: the List, on its Today filter.
+                    onGoToToday: {
+                        core.chooseSidebar(.today)
+                        left = true
+                    },
                     onExit: { left = true }
                 )
                 .id(entry)

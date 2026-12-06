@@ -1,6 +1,6 @@
-// The keyboard reference shown by "?" and ⌘/, ported from
-// the original Rust shortcuts sheet. Display only: dispatch lives in the
-// screens. Keep `ShortcutReference.groups` identical to `shortcuts()`.
+// The keyboard reference shown by "?" (on every screen) and ⌘/. Display only:
+// dispatch lives in the screens. The group for the screen you are on comes
+// first (`groups(for:)`).
 
 import SwiftUI
 
@@ -18,7 +18,21 @@ public struct ShortcutRow: Hashable, Sendable {
 }
 
 public enum ShortcutReference {
-    /// The reference, translated (`shortcuts()`).
+    /// The reference with the current screen's group first; the rest keep
+    /// their order.
+    public static func groups(for mode: AppMode) -> [ShortcutGroup] {
+        let scope: String = switch mode {
+        case .list: L("List")
+        case .day: L("Day")
+        case .triage: L("Triage")
+        case .focus, .waiting: L("Focus, Waiting")
+        }
+        let all = groups
+        guard let current = all.first(where: { $0.scope == scope }) else { return all }
+        return [current] + all.filter { $0.scope != scope }
+    }
+
+    /// The whole reference, translated, in default order.
     public static var groups: [ShortcutGroup] {
         func row(_ keys: String, _ action: String) -> ShortcutRow { ShortcutRow(keys: keys, action: action) }
         return [
@@ -43,6 +57,7 @@ public enum ShortcutReference {
                 row("x", L("drop")),
                 row("d", L("delegate")),
                 row("1–4", L("priority")),
+                row("+ / −", L("raise / lower WIP cap")),
                 row("n", L("new task")),
                 row("tab", L("triage")),
                 row("⌘K", L("search")),
@@ -52,6 +67,7 @@ public enum ShortcutReference {
                 row("a", L("accept all")),
                 row("↵", L("accept block")),
                 row("[ ]", L("previous / next block")),
+                row("+ / −", L("raise / lower WIP cap")),
                 row("← →", L("previous / next day")),
                 row("⌥← ⌥→", L("previous / next week")),
                 row("j / k", L("move task")),
@@ -66,22 +82,27 @@ public enum ShortcutReference {
             ShortcutGroup(scope: L("Triage"), rows: [
                 row("↵", L("accept")),
                 row("x", L("drop")),
-                row("n", L("snooze")),
+                row("s", L("snooze")),
                 row("t", L("due today")),
                 row("1–4", L("priority")),
                 row("p", L("project")),
-                row("s", L("section")),
+                row("g", L("section")),
                 row("d", L("delegate")),
                 row("↑ / ↓", L("move")),
-                row("esc", L("back")),
+                row("esc", L("list")),
                 row("tab", L("list")),
             ]),
             ShortcutGroup(scope: L("Focus, Waiting"), rows: [
                 row("p", L("project picker (focus)")),
                 row("↵", L("open day (focus)")),
-                row("r", L("resume (waiting)")),
+                row("r", L("take back (waiting)")),
                 row("p", L("chase +2 working days")),
+                row("↵", L("open details (waiting)")),
                 row("esc", L("list")),
+            ]),
+            ShortcutGroup(scope: L("Management"), rows: [
+                row("⌃Tab / ⌃⇧Tab", L("next / previous tab (Folders, Projects, People)")),
+                row("esc", L("close")),
             ]),
         ]
     }
@@ -90,6 +111,8 @@ public enum ShortcutReference {
 /// The sheet over the window (`sheet`). Clicking anywhere closes it, "?" or
 /// esc closes it, and every other key is swallowed while it is open.
 struct ShortcutSheet: View {
+    /// The screen underneath: its group is listed first.
+    let mode: AppMode
     let close: () -> Void
     @FocusState private var focused: Bool
 
@@ -124,7 +147,7 @@ struct ShortcutSheet: View {
             }
             ScrollView(.vertical) {
                 FlowLayout(spacing: 24) {
-                    ForEach(Array(ShortcutReference.groups.enumerated()), id: \.offset) { _, group in
+                    ForEach(Array(ShortcutReference.groups(for: mode).enumerated()), id: \.offset) { _, group in
                         GroupColumn(group: group)
                     }
                 }

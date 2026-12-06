@@ -36,6 +36,12 @@ public struct FocusItem: Hashable, Sendable {
 
 /// The block containing now, or the next block today (`FocusBlock`).
 public struct FocusBlock: Hashable, Sendable {
+    /// "09:00 – 11:00 · Deep · Committed": where the day is now, for the
+    /// priorities card's header.
+    var summary: String {
+        "\(CalendarChrome.minutes(startMin)) – \(CalendarChrome.minutes(endMin)) · \(CalendarChrome.kindLabel(kind)) · \(CalendarChrome.flexLabel(flexibility))"
+    }
+
     public var id: String
     public var startMin: Int
     public var endMin: Int
@@ -114,6 +120,17 @@ public struct FocusSnapshot: Hashable, Sendable {
         self.sections = sections
         self.wipStarted = wipStarted
         self.wipCap = wipCap
+    }
+
+    /// The sections column: the planned work minus the tasks the next-priorities
+    /// card already shows, so no task is listed twice. Sections left empty go.
+    public var remainingSections: [FocusSection] {
+        let shown = Set(next.map(\.taskId))
+        return sections.compactMap { section in
+            var kept = section
+            kept.tasks = section.tasks.filter { !shown.contains($0.taskId) }
+            return kept.tasks.isEmpty ? nil : kept
+        }
     }
 
     /// The picker owns the keyboard; undo and redo must be ignored
@@ -233,6 +250,19 @@ public final class FocusModel {
     public func show(project: String?) {
         backend.show(project: project)
         snapshot = backend.snapshot
+    }
+
+    /// The screen was entered (the shell already pointed Focus at a project,
+    /// or at none): re-read, and with no project open the picker, which is
+    /// the empty state. Escape closes it to the prompt and it stays closed.
+    public func enter() {
+        reload()
+        openPickerIfPrompt()
+    }
+
+    private func openPickerIfPrompt() {
+        guard snapshot.project == nil, snapshot.picker == nil else { return }
+        send(.openPicker)
     }
 
     public func refresh() {

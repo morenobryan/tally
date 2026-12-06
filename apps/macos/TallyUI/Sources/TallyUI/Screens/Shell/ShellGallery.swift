@@ -72,7 +72,7 @@ private struct PlaceholderScreen: View {
             Text(verbatim: "Placeholder for the \(mode.rawValue) screen. ? opens the keyboard reference (List), tab toggles Triage.")
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
-            if let notice = shell.snapshot.notice, !ShellView.showsBanner(mode) {
+            if let notice = shell.snapshot.notice {
                 Text(verbatim: notice).font(TallyType.meta).foregroundStyle(PaperInk.danger)
             }
             Spacer()

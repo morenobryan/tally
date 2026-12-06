@@ -96,6 +96,34 @@ final class FocusTests: XCTestCase {
         XCTAssertNil(backend.snapshot.currentBlock)
     }
 
+    func test_sectionsColumnNeverRepeatsATaskTheNextCardShows() {
+        let backend = world()
+        backend.show(project: "A")
+        let snapshot = backend.snapshot
+        XCTAssertEqual(snapshot.next.map(\.taskId), ["a1", "a2", "a3"])
+        XCTAssertEqual(snapshot.sections.flatMap { $0.tasks.map(\.taskId) }.sorted(), ["a1", "a2", "a3"])
+        // Everything planned is already in the priorities card: no section card repeats it.
+        XCTAssertTrue(snapshot.remainingSections.isEmpty)
+
+        // With work beyond the top three, only that work is left, under its section.
+        func item(_ id: String) -> FocusItem { snapshot.next.first { $0.taskId == id } ?? snapshot.next[0] }
+        var extra = item("a1"); extra.taskId = "x9"
+        var partial = snapshot
+        partial.sections = [
+            FocusSection(section: "S1", name: "First", tasks: [item("a2"), extra]),
+            FocusSection(section: "S2", name: "Second", tasks: [item("a1")]),
+        ]
+        XCTAssertEqual(partial.remainingSections.map(\.name), ["First"])
+        XCTAssertEqual(partial.remainingSections.flatMap { $0.tasks.map(\.taskId) }, ["x9"])
+        let listed = partial.next.map(\.taskId) + partial.remainingSections.flatMap { $0.tasks.map(\.taskId) }
+        XCTAssertEqual(listed.count, Set(listed).count, "no task appears twice")
+    }
+
+    func test_blockSummaryMergesNowAndNextIntoTheHeader() {
+        let block = FocusBlock(id: "B", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed)
+        XCTAssertEqual(block.summary, "09:00 – 11:00 · Deep · Committed")
+    }
+
     func testWithoutAProjectPromptsAndClears() {
         let backend = world()
         backend.show(project: nil)

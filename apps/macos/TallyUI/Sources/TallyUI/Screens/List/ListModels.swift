@@ -261,7 +261,8 @@ public enum TaskList {
         public var todayLabel: String
         /// View ▸ Show Snoozed is on.
         public var showSnoozed: Bool
-        /// Snoozed rows in the list; counted only while `showSnoozed`.
+        /// Snoozed tasks this view would list with the toggle on, counted whether
+        /// or not `showSnoozed` is on.
         public var snoozedCount: UInt32
 
         public init(
@@ -343,7 +344,5 @@ public enum TaskList {
     }
 
     /// The colours offered for a project (`PROJECT_COLOURS`).
-    public static let projectColours = [
-        "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
-    ]
+    public static let projectColours = ManagementPalette.projectColours
 }

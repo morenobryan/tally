@@ -241,7 +241,8 @@ pub struct ListSnapshot {
     pub error: Option<String>,
     /// View ▸ Show Snoozed is on.
     pub show_snoozed: bool,
-    /// Snoozed rows in the list; counted only while the toggle is on.
+    /// Snoozed tasks the current view would list with the toggle on, counted
+    /// whether or not it is on, so the header can say they exist.
     pub snoozed_count: u32,
     /// The viewed project, in a project view.
     pub project_header: Option<ListProjectHeader>,

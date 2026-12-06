@@ -177,10 +177,10 @@ public func routeTriageKey(_ key: String, keyChar: String?, pickerOpen: Bool) ->
     case "3": return .command(.priority(3))
     case "4": return .command(.priority(4))
     case "t": return .command(.dueToday)
-    case "n": return .command(.snooze)
+    case "s": return .command(.snooze)
     case "x": return .command(.drop)
     case "p": return .command(.project)
-    case "s": return .command(.section)
+    case "g": return .command(.section)
     case "d": return .command(.delegate)
     default: return .idle
     }

@@ -325,7 +325,7 @@ pub struct TaskListViewModel {
     pub view_filter: ViewFilter,
     /// Whether tasks snoozed into the future are listed (per session).
     show_snoozed: bool,
-    /// Snoozed rows in the current list; counted only while they are shown.
+    /// Snoozed tasks this view would list with the toggle on, counted whether or not it is on.
     pub snoozed_count: u32,
     /// Tasks waiting in the triage queue.
     pub inbox_count: u32,
@@ -444,11 +444,17 @@ impl TaskListViewModel {
         }
         // Inbox and Waiting never list snoozed work: waiting tasks cannot be
         // snoozed (R18), and the inbox is the triage queue.
-        let show_snoozed = self.show_snoozed
-            && matches!(
-                self.view_filter,
-                ViewFilter::All | ViewFilter::Today | ViewFilter::Project(_)
-            );
+        let lists_snoozed = matches!(
+            self.view_filter,
+            ViewFilter::All | ViewFilter::Today | ViewFilter::Project(_)
+        );
+        let show_snoozed = self.show_snoozed && lists_snoozed;
+        // With the toggle off the snoozed rows stay hidden but are still
+        // counted, so the header can say they exist.
+        let hidden_query = (lists_snoozed && !show_snoozed).then(|| Query {
+            include_snoozed: true,
+            ..query.clone()
+        });
         query.include_snoozed = show_snoozed;
         let (mut tasks, mut next_wake) = controller.tasks_with_next_wake(&query);
         if show_snoozed {
@@ -508,12 +514,19 @@ impl TaskListViewModel {
                 })
                 .collect(),
         );
-        self.snoozed_count = count(
-            self.display_rows
+        self.snoozed_count = count(match hidden_query {
+            Some(all) => controller
+                .tasks(&all)
+                .into_iter()
+                .filter(|task| is_snoozed(task, now))
+                .filter(|task| self.view_filter != ViewFilter::Today || in_today(task, today))
+                .count(),
+            None => self
+                .display_rows
                 .iter()
                 .filter(|row| !row.snoozed_label.is_empty())
                 .count(),
-        );
+        });
         self.headings = self.section_headings(controller);
         self.selected = self.selection_after_refresh(previous, previous_index);
         if self.delegate_picker.is_some() && self.selected.is_none_or(|id| !self.rows.contains(&id))
@@ -929,7 +942,7 @@ impl TaskListViewModel {
     pub fn open_delegate_picker<S: TaskSink>(&mut self, controller: &Controller<S>) {
         self.error = None;
         let Some(id) = self.selected else {
-            self.error = Some(t("select a task first").to_owned());
+            self.error = Some(t("Select a task first.").to_owned());
             return;
         };
         let Some(task) = controller.get(id) else {
@@ -1121,6 +1134,8 @@ impl TaskListViewModel {
         delta: i8,
         controller: &mut Controller<S>,
     ) -> bool {
+        // A clamped no-op must not leave an older refusal on show.
+        self.error = None;
         let (_, cap) = self.wip;
         let step = delta.unsigned_abs();
         let target = if delta < 0 {
@@ -1918,7 +1933,7 @@ impl ManagementViewModel {
                         name: self.input.clone(),
                     },
                 ),
-                None => return Err(t("choose a project for the section").to_owned()),
+                None => return Err(t("Choose a project for the section.").to_owned()),
             },
             ManagementMode::Projects => match self.target {
                 Some(project) => (
@@ -1945,10 +1960,10 @@ impl ManagementViewModel {
                     Change::FolderCreated(id) => ManagementCreated::Folder(id),
                     _ => {
                         let message = match entity {
-                            "person" => t("unexpected change while creating a person"),
-                            "folder" => t("unexpected change while creating a folder"),
-                            "section" => t("unexpected change while creating a section"),
-                            _ => t("unexpected change while creating a project"),
+                            "person" => t("Unexpected change while creating a person."),
+                            "folder" => t("Unexpected change while creating a folder."),
+                            "section" => t("Unexpected change while creating a section."),
+                            _ => t("Unexpected change while creating a project."),
                         }
                         .to_owned();
                         self.error = Some(message.clone());
@@ -1984,7 +1999,7 @@ impl ManagementViewModel {
     /// controller refuses the write.
     pub fn archive<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Result<(), String> {
         let Some(confirm) = self.confirm else {
-            return Err(t("no project is waiting to be archived").to_owned());
+            return Err(t("No project is waiting to be archived.").to_owned());
         };
         match controller.dispatch(Command::ArchiveProject(confirm.project)) {
             Ok(_) => {
@@ -2082,6 +2097,9 @@ impl ManagementViewModel {
                         .archive(controller)
                         .ok()
                         .map(|()| ManagementAction::Archived(confirm.project));
+                }
+                if let Some(id) = self.folder_confirm.take() {
+                    return self.delete_entity(controller, Command::DeleteFolder(id));
                 }
                 if let Some(id) = self.person_confirm.take() {
                     return self.delete_entity(controller, Command::DeletePerson(id));
@@ -2252,10 +2270,10 @@ pub fn route_triage_key<'a>(
         "3" => TriageInput::Command(TriageKey::Priority(Priority::P3)),
         "4" => TriageInput::Command(TriageKey::Priority(Priority::P4)),
         "t" => TriageInput::Command(TriageKey::DueToday),
-        "n" => TriageInput::Command(TriageKey::Snooze),
+        "s" => TriageInput::Command(TriageKey::Snooze),
         "x" => TriageInput::Command(TriageKey::Drop),
         "p" => TriageInput::Command(TriageKey::Project),
-        "s" => TriageInput::Command(TriageKey::Section),
+        "g" => TriageInput::Command(TriageKey::Section),
         "d" => TriageInput::Command(TriageKey::Delegate),
         _ => TriageInput::Idle,
     }
@@ -3810,8 +3828,13 @@ pub fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey
 }
 
 /// Legend shown at the bottom of the Waiting screen.
-pub const WAITING_FOOTER_HINTS: [&str; 4] =
-    ["j k waiting work", "r resume", "p chase +2wd", "esc list"];
+pub const WAITING_FOOTER_HINTS: [&str; 5] = [
+    "j / k move",
+    "r take back",
+    "p chase in 2 working days",
+    "↵ details",
+    "esc list",
+];
 
 /// One keystroke the day view understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4146,6 +4169,10 @@ pub struct DayViewModel {
     pub wip: (u32, u8),
     /// The week around [`DayViewModel::date`], rebuilt by every refresh.
     pub week: WeekStrip,
+    /// The current local minute while the open date is today, so the screen can
+    /// tag the block that is running and dim the ones already over. `None` on
+    /// every other date.
+    pub now_min: Option<u16>,
 }
 
 impl DayViewModel {
@@ -4172,6 +4199,7 @@ impl DayViewModel {
             timeline: DayTimeline::default(),
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             week: WeekStrip::default(),
+            now_min: None,
         }
     }
 
@@ -4207,12 +4235,38 @@ impl DayViewModel {
             controller.materialise_day(date).map(|_| true)
         };
         self.refresh(controller);
+        if date == today {
+            self.select_current_block(controller);
+        }
         outcome.map_err(|error| {
             tf(
                 "Could not create {}'s template blocks. {}",
                 &[&date, &localized_error(&error)],
             )
         })
+    }
+
+    /// Puts the cursor on the block that is running now, or the next one to
+    /// start when the clock is between blocks. After the last block it leaves
+    /// the cursor where the refresh put it.
+    fn select_current_block<S: TaskSink>(&mut self, controller: &Controller<S>) {
+        let now_min = controller.local_minute_of_day();
+        let current = self
+            .timeline
+            .blocks
+            .iter()
+            .find(|row| row.start_min <= now_min && now_min < row.end_min)
+            .or_else(|| {
+                self.timeline
+                    .blocks
+                    .iter()
+                    .find(|row| row.start_min > now_min)
+            })
+            .map(|row| row.id);
+        let Some(id) = current else { return };
+        self.selected_task =
+            task_selection_after_refresh(None, None, None, Some(id), &self.timeline.blocks);
+        self.selected_block = Some(id);
     }
 
     /// Rebuilds the proposal and cached timeline for the open date.
@@ -4302,6 +4356,7 @@ impl DayViewModel {
         let (started, cap) = controller.wip();
         self.wip = (started, cap.get());
         self.week = WeekStrip::build(controller, day, controller.today());
+        self.now_min = (day == controller.today()).then(|| controller.local_minute_of_day());
         self.notice = None;
     }
 
@@ -4345,7 +4400,7 @@ impl DayViewModel {
                     | DayKey::ResolveDismiss
             )
         {
-            self.notice = Some(t("past dates are read-only; nothing was changed").to_owned());
+            self.notice = Some(t("Past days are read-only. Nothing was changed.").to_owned());
             return None;
         }
         match key {
@@ -4567,7 +4622,7 @@ impl DayViewModel {
             return None;
         }
         let Some(preview) = controller.hold_preview(id) else {
-            self.notice = Some(t("no swap fits today; defer instead").to_owned());
+            self.notice = Some(t("No swap fits today. Defer instead.").to_owned());
             return None;
         };
         self.held_preview_rows = preview
@@ -4622,7 +4677,7 @@ impl DayViewModel {
                     notice = Some(
                         match message {
                             "no compatible block today or tomorrow; left unplanned" => {
-                                t("no compatible block today or tomorrow; left unplanned")
+                                t("No compatible block today or tomorrow. Left unplanned.")
                             }
                             _ => message,
                         }
@@ -4669,7 +4724,7 @@ impl DayViewModel {
         const NEW_BLOCK_MINUTES: u16 = 60;
         let blocks: Vec<Block> = controller.blocks(self.date).into_iter().cloned().collect();
         let Some((start_min, end_min)) = find_slot(&blocks, NEW_BLOCK_MINUTES, self.date) else {
-            self.notice = Some(t("no free 60-minute slot left today").to_owned());
+            self.notice = Some(t("No free 60-minute slot left today.").to_owned());
             return None;
         };
         let created = controller.dispatch(Command::CreateBlock {
@@ -5553,6 +5608,19 @@ mod tests {
         vm.refresh(&controller, ts(100));
 
         assert_eq!(vm.wip, (3, 8));
+    }
+
+    #[test]
+    fn a_clamped_cap_change_clears_a_stale_error() {
+        let mut controller = controller();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, controller.now());
+        vm.error = Some("Could not change the WIP cap. old".to_owned());
+        controller.dispatch(Command::SetWipCap(32)).unwrap();
+        vm.refresh(&controller, controller.now());
+        vm.error = Some("stale".to_owned());
+        assert!(!vm.adjust_wip_cap(1, &mut controller), "clamped");
+        assert_eq!(vm.error(), None);
     }
 
     #[test]
@@ -6753,7 +6821,7 @@ mod tests {
         vm.refresh(&controller, now);
         let awake_order = vm.rows.clone();
         assert_eq!(awake_order.len(), 2);
-        assert_eq!(vm.snoozed_count, 0);
+        assert_eq!(vm.snoozed_count, 1);
 
         vm.set_show_snoozed(true);
         vm.refresh(&controller, now);
@@ -6772,7 +6840,32 @@ mod tests {
         vm.set_show_snoozed(false);
         vm.refresh(&controller, now);
         assert_eq!(vm.rows, awake_order);
-        assert_eq!(vm.snoozed_count, 0);
+        assert_eq!(vm.snoozed_count, 1);
+    }
+
+    #[test]
+    fn snoozed_count_computed_when_toggle_off() {
+        let controller = snoozed_controller();
+        let now = controller.now();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, now);
+        assert_eq!(vm.rows.len(), 2, "the snoozed row stays hidden");
+        assert_eq!(
+            vm.snoozed_count, 1,
+            "but it is counted, so the header can say so"
+        );
+
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, now);
+        assert_eq!(
+            vm.snoozed_count, 1,
+            "showing them does not change the count"
+        );
+
+        // Inbox and Waiting never list snoozed work, so they never count it.
+        let mut inbox = TaskListViewModel::showing(ViewFilter::Inbox);
+        inbox.refresh(&controller, now);
+        assert_eq!(inbox.snoozed_count, 0);
     }
 
     #[test]
@@ -7630,9 +7723,9 @@ mod tests {
         );
         for (key, expected) in [
             ("p", TriageKey::Project),
-            ("s", TriageKey::Section),
+            ("g", TriageKey::Section),
             ("t", TriageKey::DueToday),
-            ("n", TriageKey::Snooze),
+            ("s", TriageKey::Snooze),
             ("x", TriageKey::Drop),
         ] {
             assert_eq!(
@@ -7643,6 +7736,24 @@ mod tests {
         assert_eq!(
             route_triage_key("d", Some("d"), true),
             TriageInput::Text("d")
+        );
+    }
+
+    #[test]
+    fn triage_s_snoozes_g_section_n_unbound() {
+        assert_eq!(
+            route_triage_key("s", Some("s"), false),
+            TriageInput::Command(TriageKey::Snooze)
+        );
+        assert_eq!(
+            route_triage_key("g", Some("g"), false),
+            TriageInput::Command(TriageKey::Section)
+        );
+        assert_eq!(route_triage_key("n", Some("n"), false), TriageInput::Idle);
+        // An open picker still owns every printable letter.
+        assert_eq!(
+            route_triage_key("g", Some("g"), true),
+            TriageInput::Text("g")
         );
     }
 
@@ -7941,6 +8052,38 @@ mod tests {
             Some(ManagementAction::Changed)
         );
         assert_eq!(management.folder_confirm, None);
+    }
+
+    #[test]
+    fn confirm_key_deletes_a_folder_and_enter_only_cancels() {
+        let mut controller = management_controller();
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Life".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        let mut management = ManagementViewModel::new();
+
+        management.folder_confirm = Some(folder);
+        assert_eq!(
+            management.handle_key(ManagementKey::Enter, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(controller.folders().len(), 1, "enter cancels");
+
+        management.folder_confirm = Some(folder);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            Some(ManagementAction::Changed)
+        );
+        assert_eq!(controller.folders(), []);
+        assert_eq!(management.folder_confirm, None);
+        assert_eq!(
+            management.handle_key(ManagementKey::Confirm, &mut controller),
+            None,
+            "Confirm with nothing pending does nothing"
+        );
     }
 
     fn people_and_sections_controller() -> (Controller<MemSink>, PersonId, SectionId) {
@@ -8898,6 +9041,63 @@ mod tests {
     }
 
     #[test]
+    fn day_current_block_selected_on_open() {
+        let day = date(2026, 11, 25);
+        let tomorrow = date(2026, 11, 26);
+        let morning = day_block(day, 540, 660, BlockKind::Deep);
+        let gap_next = day_block(day, 780, 900, BlockKind::Deep);
+        let afternoon = day_block(day, 900, 1020, BlockKind::Admin);
+        let (morning_id, gap_next_id, afternoon_id) = (morning.id, gap_next.id, afternoon.id);
+        let blocks = vec![morning, gap_next, afternoon];
+        let at = |hour, minute| {
+            let sink = MemSink::seeded(Vec::new(), blocks.clone());
+            let mut clock = FixedClock::at(day);
+            clock.now = ts_within(day, hour, minute);
+            Controller::new(
+                ControllerSeed {
+                    undo_entries: Vec::new(),
+                    templates: Vec::new(),
+                    tasks: Vec::new(),
+                    projects: Vec::new(),
+                    sections: Vec::new(),
+                    persons: Vec::new(),
+                    blocks: blocks.clone(),
+                    held: Vec::new(),
+                    cap: WipCap::default(),
+                    cap_persisted: false,
+                },
+                sink,
+                Box::new(clock),
+            )
+        };
+
+        // 15:30 is inside the last block, not the first.
+        let mut controller = at(15, 30);
+        let mut day_view = DayViewModel::new();
+        assert_eq!(day_view.open(day, &mut controller), Ok(false));
+        assert_eq!(day_view.selected_block, Some(afternoon_id));
+        assert_eq!(day_view.now_min, Some(15 * 60 + 30));
+
+        // 12:30 is between blocks: the next one to start.
+        let mut controller = at(12, 30);
+        let mut day_view = DayViewModel::new();
+        day_view.open(day, &mut controller).unwrap();
+        assert_eq!(day_view.selected_block, Some(gap_next_id));
+
+        // 09:00 is the first block.
+        let mut controller = at(9, 0);
+        let mut day_view = DayViewModel::new();
+        day_view.open(day, &mut controller).unwrap();
+        assert_eq!(day_view.selected_block, Some(morning_id));
+
+        // Another day has no "now" and keeps the default selection.
+        let mut controller = at(15, 30);
+        let mut day_view = DayViewModel::new();
+        day_view.open(tomorrow, &mut controller).unwrap();
+        assert_eq!(day_view.now_min, None);
+    }
+
+    #[test]
     fn day_view_refreshes_after_accept_and_preserves_selection() {
         let day = date(2026, 11, 25);
         let first = day_block(day, 540, 600, BlockKind::Deep);
@@ -9041,7 +9241,7 @@ mod tests {
         assert_eq!(controller.blocks(day).len(), 1);
         let notice = day_view.notice.as_deref().unwrap();
         assert!(
-            notice.contains("no free 60-minute slot"),
+            notice.contains("No free 60-minute slot"),
             "unexpected: {notice}"
         );
     }
@@ -9568,7 +9768,7 @@ mod tests {
         assert_eq!(day_view.selected_held, Some(held_id));
         assert_eq!(day_view.held_count, 1);
         let notice = day_view.notice.as_deref().unwrap();
-        assert!(notice.contains("no swap fits"), "unexpected: {notice}");
+        assert!(notice.contains("No swap fits"), "unexpected: {notice}");
     }
 
     #[test]
@@ -9647,7 +9847,7 @@ mod tests {
 
         assert_eq!(day_view.held, Vec::new());
         let notice = day_view.notice.as_deref().unwrap();
-        assert!(notice.contains("left unplanned"), "unexpected: {notice}");
+        assert!(notice.contains("Left unplanned"), "unexpected: {notice}");
     }
 
     #[test]
@@ -10427,7 +10627,7 @@ mod tests {
             assert_eq!(day_view.handle(key, &mut controller), None, "{key:?}");
             assert_eq!(
                 day_view.notice.as_deref(),
-                Some("past dates are read-only; nothing was changed"),
+                Some("Past days are read-only. Nothing was changed."),
                 "{key:?}"
             );
             assert_eq!(

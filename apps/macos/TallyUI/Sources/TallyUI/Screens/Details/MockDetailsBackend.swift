@@ -68,7 +68,7 @@ public final class MockDetailsBackend: DetailsBackend {
         [
             DetailsTask(
                 id: "draft",
-                title: "Draft the **Q1 roadmap** for `sync`",
+                title: "Draft the Q1 roadmap for the sync engine",
                 notes: """
                 ## Open questions
                 Collect them from the *design review*; keep it to **one page**.
@@ -94,6 +94,11 @@ public final class MockDetailsBackend: DetailsBackend {
                 sectionID: "planning",
                 priority: 2,
                 state: .inbox
+            ),
+            DetailsTask(
+                id: "long",
+                title: "Draft the quarterly roadmap for the sync engine, including the migration plan for existing vaults and the rollout schedule for each platform",
+                projectID: "work", sectionID: "planning", priority: 3, state: .active
             ),
             DetailsTask(id: "blank", title: "Call the plumber", priority: 4, state: .active),
             DetailsTask(
@@ -259,7 +264,7 @@ public final class MockDetailsBackend: DetailsBackend {
         case .success(let value): deadlineOn = value
         }
         if let dueOn, let deadlineOn, dueOn > deadlineOn {
-            return .failure(BackendError(message: L("the due date is after the hard due date")))
+            return .failure(BackendError(message: L("The due date is after the hard due date.")))
         }
         task.title = text.title
         task.notes = text.notes

@@ -320,4 +320,12 @@ public enum ManagementPalette {
     public static let projectColours = [
         "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
     ]
+
+    /// The palette's colour names, in the order of `projectColours`.
+    @MainActor
+    public static func name(forHex hex: String) -> String {
+        let names = [L("Sage"), L("Rust"), L("Ochre"), L("Slate blue"), L("Plum"), L("Graphite"), L("Brick")]
+        guard let index = projectColours.firstIndex(of: hex.uppercased()) else { return hex }
+        return names[index]
+    }
 }

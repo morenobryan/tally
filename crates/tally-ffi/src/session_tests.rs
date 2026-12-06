@@ -131,7 +131,7 @@ fn capture_undo_and_redo_round_trip_with_notices() {
     assert!(session.shell_undo(false));
     assert_eq!(open_count(&session), 0);
     let snapshot = session.shell_snapshot();
-    assert!(snapshot.notice.unwrap().starts_with("undid: "));
+    assert!(snapshot.notice.unwrap().starts_with("Undid: "));
     assert!(snapshot.can_redo);
 
     assert!(session.shell_redo(false));
@@ -141,7 +141,7 @@ fn capture_undo_and_redo_round_trip_with_notices() {
             .shell_snapshot()
             .notice
             .unwrap()
-            .starts_with("redid: ")
+            .starts_with("Redid: ")
     );
 
     let Err(BridgeError::Refused { message }) = session.shell_capture("   ".to_owned()) else {
@@ -179,7 +179,7 @@ fn backups_of_a_dev_vault_land_beside_it() {
     );
     assert!(session.shell_back_up_vault(false));
     let notice = session.shell_snapshot().notice.unwrap();
-    assert!(notice.starts_with("backed up to "), "{notice}");
+    assert!(notice.starts_with("Backed up to "), "{notice}");
     let backups = std::fs::read_dir(temp.path().join("Backups"))
         .unwrap()
         .count();

@@ -29,6 +29,9 @@ public final class TriageScreenModel {
     /// Called before a command so the Shell can drop its app-wide notice
     /// (`clear_app_notice`).
     @ObservationIgnored public var onClearAppNotice: () -> Void = {}
+    /// Called when ↵ is pressed on an empty queue: the shell opens the List's
+    /// Today filter.
+    @ObservationIgnored public var onGoToToday: () -> Void = {}
 
     public init(backend: TriageBackend) {
         self.backend = backend
@@ -91,6 +94,14 @@ public final class TriageScreenModel {
     public func apply(_ key: TriageKey) {
         onClearAppNotice()
         infoNotice = nil
+        // Nothing to keep: ↵ is the way on, to what is due today.
+        if key == .accept, snapshot.current == nil, !snapshot.pickerOpen {
+            backend.leave()
+            snapshot = backend.snapshot()
+            notice = nil
+            onGoToToday()
+            return
+        }
         let before = snapshot
         let (action, next) = backend.handle(key)
         snapshot = next
@@ -160,16 +171,19 @@ public struct TriageScreen: View {
     ///     screen's own (`app.notice.or(self.notice)`).
     ///   - revision: bump it after the backend changed outside the screen
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
+    ///   - onGoToToday: ↵ on an empty queue: open the List's Today filter.
     ///   - onExit: return to the list (the Shell switches mode).
     public init(
         backend: TriageBackend,
         appNotice: String? = nil,
         revision: Int = 0,
         onClearAppNotice: @escaping () -> Void = {},
+        onGoToToday: @escaping () -> Void = {},
         onExit: @escaping () -> Void = {}
     ) {
         let model = TriageScreenModel(backend: backend)
         model.onExit = onExit
+        model.onGoToToday = onGoToToday
         model.onClearAppNotice = onClearAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
@@ -188,20 +202,10 @@ public struct TriageScreen: View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
             TriageHeader(remaining: snapshot.remaining, wip: snapshot.wip)
-            Group {
-                if let task = snapshot.current {
-                    TriageCard(task: task)
-                } else {
-                    TriageEmptyState()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .noticeOverlay(model.displayedNotice(appNotice: appNotice),
-                           onDismiss: { model.dismissNotice(appNotice: appNotice) })
-            if let picker = snapshot.picker {
-                TriagePickerPanel(picker: picker)
-            }
-            TriageFooter()
+            TriageStage(task: snapshot.current, picker: snapshot.picker)
+                .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+                               onDismiss: { model.dismissNotice(appNotice: appNotice) })
+            KeyFooter(hints: FooterHints.triage(hasTask: snapshot.current != nil, pickerOpen: snapshot.pickerOpen))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
@@ -230,17 +234,49 @@ struct TriageHeader: View {
     var wip: TaskList.Wip?
 
     var body: some View {
-        ScreenHeader(title: L("Triage"), meta: summary, wip: wip)
+        ScreenHeader(title: L("Triage"), meta: Self.summary(remaining: remaining), wip: wip)
     }
 
     /// As the Rust `header`: English says "{} remaining"; pt-BR uses the
-    /// plural rules ("{} task remaining" / "{} tasks remaining").
-    private var summary: String {
-        if remaining == 0 { return L("Inbox empty") }
+    /// plural rules ("{} task remaining" / "{} tasks remaining"). An empty
+    /// queue says nothing here: the empty state below says it once.
+    static func summary(remaining: UInt32) -> String {
+        if remaining == 0 { return "" }
         if Localization.isPortuguese {
             return LN(Int(remaining), "{} task remaining", "{} tasks remaining")
         }
         return LF("{} remaining", String(remaining))
+    }
+}
+
+/// The card area. An open picker floats over its bottom edge, so the card
+/// stays exactly where it was.
+struct TriageStage: View {
+    let task: TriageTaskModel?
+    let picker: TriagePickerModel?
+    var onCardFrame: (CGRect) -> Void = { _ in }
+
+    var body: some View {
+        Group {
+            if let task {
+                TriageCard(task: task)
+                    .background(GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { onCardFrame(proxy.frame(in: .global)) }
+                            .onChange(of: proxy.frame(in: .global)) { _, frame in onCardFrame(frame) }
+                    })
+            } else {
+                TriageEmptyState()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let picker {
+                TriagePickerPanel(picker: picker)
+                    .padding(.horizontal, PaperInk.gutter)
+                    .padding(.bottom, 16)
+            }
+        }
     }
 }
 
@@ -308,6 +344,7 @@ struct TriageCard: View {
 
 struct TriagePickerPanel: View {
     let picker: TriagePickerModel
+    static let width: CGFloat = 520
 
     /// Up to eight rows, windowed so the highlight stays in view
     /// (`picker_panel`'s `window_start`).
@@ -316,141 +353,95 @@ struct TriagePickerPanel: View {
         return start..<min(start + 8, count)
     }
 
+    static func title(_ picker: TriagePickerModel) -> String {
+        switch picker.kind {
+        case .person: L("Person")
+        case .project: L("Project")
+        case .section: L("Section")
+        }
+    }
+
+    static func placeholder(_ picker: TriagePickerModel) -> String {
+        switch picker.kind {
+        case .person: L("Filter people…")
+        case .project: L("Filter projects…")
+        case .section: L("Filter sections…")
+        }
+    }
+
+    /// The person picker's chase date, on a row of its own.
+    static func chaseLabel(_ picker: TriagePickerModel) -> String? {
+        guard picker.kind == .person, let date = picker.defaultChaseOn else { return nil }
+        return LF("Chase {}", date)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.muted)
-                .padding(.horizontal, PaperInk.gutter)
-                .padding(.vertical, 4)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                CalendarChrome.Label(Self.title(picker))
+                Text(picker.query.isEmpty ? Self.placeholder(picker) : picker.query + "▌")
+                    .font(TallyType.sans(13))
+                    .foregroundStyle(picker.query.isEmpty ? PaperInk.muted : PaperInk.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(PaperInk.accent, lineWidth: 1))
+            }
+            if let chase = Self.chaseLabel(picker) {
+                Text(verbatim: chase)
+                    .font(TallyType.sans(12))
+                    .foregroundStyle(PaperInk.muted)
+            }
             if picker.matches.isEmpty {
                 Text(L("No matches."))
                     .font(TallyType.sans(12))
                     .foregroundStyle(PaperInk.muted)
-                    .padding(.horizontal, PaperInk.gutter)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
             } else {
-                ForEach(Self.visibleRange(selected: picker.selected, count: picker.matches.count), id: \.self) { index in
-                    let selected = index == picker.selected
-                    Text(verbatim: picker.matches[index].name)
-                        .font(TallyType.sans(12.5))
-                        .foregroundStyle(PaperInk.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(selected ? PaperInk.selected : Color.clear)
-                        )
-                        .padding(.horizontal, 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Self.visibleRange(selected: picker.selected, count: picker.matches.count), id: \.self) { index in
+                        Text(verbatim: picker.matches[index].name)
+                            .font(TallyType.sans(12.5))
+                            .foregroundStyle(PaperInk.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(index == picker.selected ? PaperInk.selected : Color.clear)
+                            )
+                            // The fill alone is 1.1:1 on the dark panel: an accent outline carries the cue.
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .strokeBorder(index == picker.selected ? PaperInk.accent : Color.clear, lineWidth: 1)
+                            )
+                    }
                 }
             }
         }
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PaperInk.panel)
-        .overlay(alignment: .top) {
-            Rectangle().fill(PaperInk.border).frame(height: 1)
-        }
-    }
-
-    private var title: String {
-        switch picker.kind {
-        case .person: LF("Person: {} · chase {}", picker.query, picker.defaultChaseOn ?? "")
-        case .project: LF("Project: {}", picker.query)
-        case .section: LF("Section: {}", picker.query)
-        }
+        .padding(14)
+        .frame(maxWidth: Self.width, alignment: .leading)
+        .background(PaperInk.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PaperInk.border, lineWidth: 1))
+        .shadow(color: ManagementStyle.floating, radius: 7, x: 0, y: 5)
     }
 }
 
 struct TriageEmptyState: View {
+    static var title: String { L("Inbox empty") }
+
     var body: some View {
         VStack(spacing: 8) {
-            Text(L("Inbox empty"))
+            Text(Self.title)
                 .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
-            Text(L("Nothing left to triage. Press tab to return to the list."))
+            Text(L("Nothing left to triage. Press return to see what's due today."))
                 .font(TallyType.sans(12))
                 .foregroundStyle(PaperInk.muted)
         }
         .padding(.bottom, 48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct TriageFooter: View {
-    private var hints: [String] {
-        [
-            L("↵ accept"), L("x drop"), L("n snooze"), L("t due today"), L("1–4 priority"),
-            L("p project"), L("s section"), L("d delegate"), L("↑↓ move"), L("esc back"), L("tab list"),
-        ]
-    }
-
-    var body: some View {
-        TriageWaitingFooter(hints: hints)
-    }
-}
-
-/// The hint strip at the bottom of the Triage and Waiting screens: 11pt muted
-/// text, 18pt apart, wrapping, above a top border.
-struct TriageWaitingFooter: View {
-    let hints: [String]
-
-    var body: some View {
-        TriageWaitingFlowLayout(spacing: 18, lineSpacing: 6) {
-            ForEach(hints, id: \.self) { hint in
-                Text(verbatim: hint)
-            }
-        }
-        .font(TallyType.sans(11))
-        .foregroundStyle(PaperInk.muted)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.vertical, 10)
-        .overlay(alignment: .top) {
-            Rectangle().fill(PaperInk.border).frame(height: 1)
-        }
-    }
-}
-
-/// A wrapping row (a flex wrap), with items vertically centred per line.
-struct TriageWaitingFlowLayout: Layout {
-    var spacing: CGFloat
-    var lineSpacing: CGFloat
-
-    private func lines(_ subviews: Subviews, width: CGFloat) -> [[(Int, CGSize)]] {
-        var lines: [[(Int, CGSize)]] = [[]]
-        var x: CGFloat = 0
-        for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
-                lines.append([])
-                x = 0
-            }
-            lines[lines.count - 1].append((index, size))
-            x += size.width + spacing
-        }
-        return lines
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        let rows = lines(subviews, width: width)
-        let height = rows.reduce(0) { $0 + ($1.map(\.1.height).max() ?? 0) } + lineSpacing * CGFloat(max(rows.count - 1, 0))
-        let used = rows.map { row in row.reduce(0) { $0 + $1.1.width } + spacing * CGFloat(max(row.count - 1, 0)) }.max() ?? 0
-        return CGSize(width: proposal.width ?? used, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in lines(subviews, width: bounds.width) {
-            let height = row.map(\.1.height).max() ?? 0
-            var x = bounds.minX
-            for (index, size) in row {
-                subviews[index].place(at: CGPoint(x: x, y: y + (height - size.height) / 2), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += height + lineSpacing
-        }
     }
 }

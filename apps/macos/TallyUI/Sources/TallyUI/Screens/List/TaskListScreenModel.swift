@@ -48,7 +48,8 @@ public final class TaskListScreenModel {
     public private(set) var inboxCount: UInt32 = 0
     /// View ▸ Show Snoozed is on (per session; starts off).
     public private(set) var showSnoozed = false
-    /// Snoozed rows in the list; counted only while `showSnoozed`.
+    /// Snoozed tasks this view would list with the toggle on; counted whether
+    /// or not it is on, so the header can say they exist.
     public private(set) var snoozedCount: UInt32 = 0
 
     // MARK: View state
@@ -62,6 +63,9 @@ public final class TaskListScreenModel {
     public var composerText = ""
     /// This view's notice (`TaskListView::notice`).
     public private(set) var listNotice: String?
+    /// A neutral message this screen posts itself (space at the WIP cap); the
+    /// next key clears it.
+    public private(set) var listInfo: String?
     /// The app-wide notice (undo feedback, drop results). The Shell may set
     /// it; the list shows it in preference to its own.
     public var appNotice: String?
@@ -86,19 +90,41 @@ public final class TaskListScreenModel {
     /// confirmations are `.info`, every refusal `.error`.
     public var displayedNotice: Notice? {
         if let appNotice { return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice)) }
-        return listNotice.map { Notice($0, style: .error) }
+        if let listNotice { return Notice(listNotice, style: .error) }
+        return listInfo.map { Notice($0, style: .info) }
     }
 
     /// An info notice timed out.
-    public func dismissNotice() { clearAppNotice() }
+    public func dismissNotice() {
+        clearAppNotice()
+        listInfo = nil
+    }
     public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
     /// The header count counts visual slots, headings included.
     /// Snoozed rows are not open work, so they are not in the open count; while
     /// they are shown the line adds "· N snoozed".
     public var summary: String {
-        let open = TaskList.summary(count: slots.count - Int(snoozedCount))
-        guard showSnoozed else { return open }
-        return open + " " + LN(Int(snoozedCount), "· {} snoozed", "· {} snoozed")
+        guard let snoozed = snoozedSummary else { return openSummary }
+        return openSummary + " " + snoozed
+    }
+    /// The open count alone: snoozed rows are listed only while the toggle is on.
+    var openSummary: String {
+        TaskList.summary(count: slots.count - (showSnoozed ? Int(snoozedCount) : 0))
+    }
+    /// "· 3 snoozed" when any are snoozed, whether or not they are listed.
+    var snoozedSummary: String? {
+        snoozedCount == 0 ? nil : LN(Int(snoozedCount), "· {} snoozed", "· {} snoozed")
+    }
+    /// The header's "· N snoozed": a click is Show Snoozed, like ⇧⌘S.
+    var metaLink: MetaLink? {
+        snoozedSummary.map { text in
+            MetaLink(text: text, active: showSnoozed, action: { [weak self] in self?.toggleShowSnoozed() })
+        }
+    }
+    /// The selected row, for the footer's hints.
+    var selectedRow: TaskList.Row? {
+        guard let selected else { return nil }
+        return rows.first { $0.id == selected }
     }
     public var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     /// Whether a list text editor owns the keyboard, so the Shell must not
@@ -158,7 +184,9 @@ public final class TaskListScreenModel {
     /// consumed.
     @discardableResult
     public func handleListKey(_ event: ListKeyEvent) -> Bool {
-        perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
+        // The search field and the composer own their typing (`?`, `+`, `-`, `n`).
+        if focus == .search || focus == .composer, !event.command { return false }
+        return perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
     }
 
     /// A key the search field passed on (↑/↓, ⌘K).
@@ -179,6 +207,8 @@ public final class TaskListScreenModel {
         case .focusComposer:
             clearAppNotice()
             focusComposer()
+        case let .adjustWip(delta):
+            adjustCap(delta)
         case .toggleShortcuts:
             onIntent(.toggleShortcuts)
         case .toggleTriage:
@@ -196,7 +226,15 @@ public final class TaskListScreenModel {
     /// `TaskListView::apply`: sends one interpreted key and applies the answer.
     public func apply(_ key: TaskList.ViewKey) {
         clearAppNotice()
+        listInfo = nil
         let searchFocused = focus == .search
+        // At the cap the answer is known: say so plainly instead of asking the
+        // store and showing its refusal (L17).
+        if key == .start, startWouldHitTheCap {
+            setNotice(nil)
+            listInfo = L("At the limit: finish or drop one first.")
+            return
+        }
         if key == .enter, !searchFocused, !reduceMotion {
             if let selected { complete(selected) }
             return
@@ -238,6 +276,12 @@ public final class TaskListScreenModel {
         }
         reload()
         setNotice(lastError)
+    }
+
+    /// Space on an unstarted, awake row while the started count is at the cap.
+    private var startWouldHitTheCap: Bool {
+        guard let row = selectedRow, !row.started, row.snoozedLabel.isEmpty else { return false }
+        return wip.cap > 0 && wip.started >= UInt32(wip.cap)
     }
 
     // MARK: Show Snoozed

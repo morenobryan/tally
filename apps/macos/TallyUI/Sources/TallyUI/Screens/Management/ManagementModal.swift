@@ -9,7 +9,7 @@ public struct ManagementModal: View {
     @ObservedObject var model: ManagementModel
     @FocusState private var focus: Focus?
 
-    enum Focus: Hashable { case input, surface }
+    enum Focus: Hashable { case input, surface, search }
 
     public init(model: ManagementModel) {
         self.model = model
@@ -36,6 +36,8 @@ public struct ManagementModal: View {
             // auto-repeat, as the Rust `is_held` check did.
             .onKeyPress(phases: .down) { press in
                 guard let key = ManagementKeyInput(press) else { return .ignored }
+                // The icon picker's search field edits its own text.
+                if snap.iconPicker != nil, !model.pickerFieldHandles(key) { return .ignored }
                 return model.handle(key) ? .handled : .ignored
             }
             .onAppear { focusForState(snap) }
@@ -46,7 +48,7 @@ public struct ManagementModal: View {
     @ViewBuilder
     private func surface(_ snap: ManagementSnapshot) -> some View {
         if snap.iconPicker != nil {
-            ManagementIconPickerView(model: model)
+            ManagementIconPickerView(model: model, focus: $focus)
         } else if let confirm = snap.confirm {
             ManagementArchiveConfirmView(model: model, confirm: confirm, error: snap.error)
         } else {
@@ -91,7 +93,7 @@ public struct ManagementModal: View {
             && snap.personConfirm == nil && snap.sectionConfirm == nil
         // Defer one turn: the field must be in the hierarchy before it can focus.
         DispatchQueue.main.async {
-            focus = wantsInput ? .input : .surface
+            focus = snap.iconPicker != nil ? .search : (wantsInput ? .input : .surface)
             if wantsInput { DispatchQueue.main.async(execute: Self.caretToEnd) }
         }
     }
@@ -111,12 +113,24 @@ public struct ManagementModal: View {
 
     // MARK: Tabs
 
+    /// Folders, Projects and People as one segmented control. Sections is a
+    /// sub-state of Projects, so Projects stays lit while it shows.
     private func tabs(_ mode: ManagementMode) -> some View {
-        HStack(spacing: 14) {
-            ManagementTabButton(title: L("Folders"), active: mode == .folders) { model.openTab(.folders) }
-            ManagementTabButton(title: L("Projects"), active: mode == .projects || mode == .sections) { model.openTab(.projects) }
-            ManagementTabButton(title: L("Sections"), active: mode == .sections) { model.openTab(.sections) }
-            ManagementTabButton(title: L("People"), active: mode == .people) { model.openTab(.people) }
+        ManagementSegmentedControl(
+            segments: ManagementModel.segments.map { segment in
+                (segment, Self.segmentTitle(segment))
+            },
+            active: ManagementModel.segment(for: mode)
+        ) { model.openTab($0) }
+        .help(L("⌃Tab and ⌃⇧Tab switch tabs"))
+    }
+
+    static func segmentTitle(_ mode: ManagementMode) -> String {
+        switch mode {
+        case .folders: L("Folders")
+        case .projects, .sections: L("Projects")
+        case .people: L("People")
+        case .closed: ""
         }
     }
 
@@ -164,15 +178,12 @@ public struct ManagementModal: View {
 
     private func foldersBody(_ snap: ManagementSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ManagementTitle(snap.renamingFolder != nil ? L("Rename folder") : L("Folders"))
+            ManagementTitle(ManagementModel.heading(for: snap))
             input(placeholder: L("New folder name"))
             errorBanner(snap)
             boundedList(maxHeight: 280, count: max(snap.folders.count, 1), rowHeight: 36) {
                 if snap.folders.isEmpty {
-                    Text(L("No folders yet. Type a name above."))
-                        .font(TallyType.sans(12))
-                        .foregroundStyle(PaperInk.muted)
-                        .padding(8)
+                    emptyState(.folders)
                 } else {
                     ForEach(Array(snap.folders.enumerated()), id: \.element.id) { index, folder in
                         folderRow(folder, position: index)
@@ -180,7 +191,7 @@ public struct ManagementModal: View {
                 }
             }
             if snap.folderConfirm != nil {
-                folderDeleteConfirm(snap.folderConfirm!)
+                folderDeleteConfirm()
             }
             actions(snap)
         }
@@ -189,7 +200,7 @@ public struct ManagementModal: View {
     private func folderRow(_ folder: ManagedFolder, position: Int) -> some View {
         ManagementHoverRow(selected: model.flashedRow == folder.id) {
             ManagementEntityIconButton(stored: folder.icon) {
-                model.perform { $0.openIconPicker(target: .folder(folder.id)) }
+                model.openIconPicker(target: .folder(folder.id))
             }
             Text(folder.name)
                 .font(TallyType.sans(12.5))
@@ -208,30 +219,28 @@ public struct ManagementModal: View {
         }
     }
 
-    private func folderDeleteConfirm(_ folder: String) -> some View {
-        DestructiveConfirm(
-            title: L("Delete this folder?"),
-            consequence: L("Its projects move to unfiled."),
-            confirmLabel: L("Delete"),
-            error: nil,
-            onCancel: { model.perform { $0.cancelFolderDelete() } },
-            onConfirm: { model.perform { $0.deleteFolder(folder) } }
-        )
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 6))
+    private func folderDeleteConfirm() -> some View {
+        deleteConfirm(title: L("Delete this folder?"), consequence: L("Its projects move to No folder."))
     }
 
     // MARK: Projects
 
     private func projectsBody(_ snap: ManagementSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ManagementTitle(snap.renamingProject != nil ? L("Rename project") : L("Projects"))
-            input(placeholder: snap.renamingProject != nil ? L("Project name") : L("New project name"))
+            HStack(alignment: .firstTextBaseline) {
+                ManagementTitle(ManagementModel.heading(for: snap))
+                Spacer()
+                ManagementTextAction(title: L("Sections ›"), help: L("Manage sections")) { model.showSections() }
+            }
+            input(placeholder: snap.renamingProject != nil ? L("Project name") : model.newProjectPlaceholder)
             errorBanner(snap)
-            boundedList(maxHeight: 240, count: snap.projects.count, rowHeight: 34) {
-                ForEach(snap.projects) { project in
-                    projectRow(project, selected: snap.folderPicker == project.id || model.flashedRow == project.id)
+            boundedList(maxHeight: 240, count: max(snap.projects.count, 1), rowHeight: 34) {
+                if snap.projects.isEmpty {
+                    emptyState(.projects)
+                } else {
+                    ForEach(snap.projects) { project in
+                        projectRow(project, selected: snap.folderPicker == project.id || model.flashedRow == project.id)
+                    }
                 }
             }
             if let project = snap.folderPicker {
@@ -244,8 +253,12 @@ public struct ManagementModal: View {
     private func projectRow(_ project: ManagedProject, selected: Bool) -> some View {
         ManagementHoverRow(selected: selected) {
             ManagementEntityIconButton(stored: project.icon) {
-                model.perform { $0.openIconPicker(target: .project(project.id)) }
+                model.openIconPicker(target: .project(project.id))
             }
+            Circle()
+                .fill(Color(hexString: project.color) ?? PaperInk.priority(4))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
             Text(project.name)
                 .font(TallyType.sans(12.5))
                 .lineLimit(1)
@@ -253,15 +266,10 @@ public struct ManagementModal: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { model.perform { $0.openProjectRename(project: project.id) } }
-            ManagementIconRowAction(icon: "tabler:folder", help: L("File under")) {
+            ManagementTextAction(title: ManagementModel.folderControlLabel(for: project), help: ManagementModel.moveToFolderLabel, bordered: true) {
                 model.perform { $0.openFolderPicker(project: project.id) }
             }
-            Text(project.folderName ?? L("No folder"))
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .lineLimit(1)
-                .fixedSize()
-            ManagementIconRowAction(icon: "tabler:plus", help: L("Add section…")) {
+            ManagementTextAction(title: ManagementModel.addSectionLabel, help: L("Add section…")) {
                 model.perform { $0.openSection(project: project.id) }
             }
         }
@@ -269,7 +277,7 @@ public struct ManagementModal: View {
 
     private func folderChooser(project: String, folders: [ManagedFolder]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(L("File under").uppercased())
+            Text(ManagementModel.moveToFolderLabel.uppercased())
                 .font(TallyType.label)
                 .foregroundStyle(PaperInk.muted)
             ChooserRow(name: L("No folder")) { model.perform { $0.fileProject(project, folder: nil) } }
@@ -287,19 +295,25 @@ public struct ManagementModal: View {
     private func sectionsBody(_ snap: ManagementSnapshot) -> some View {
         let renaming = snap.renamingSection != nil
         return VStack(alignment: .leading, spacing: 14) {
-            ManagementTitle(renaming ? L("Rename section") : L("Sections"))
+            HStack(alignment: .firstTextBaseline) {
+                ManagementTitle(renaming ? L("Rename section") : L("Sections"))
+                Spacer()
+                ManagementTextAction(title: L("‹ Projects"), help: L("Back to projects")) { model.showProjects() }
+            }
             if renaming { input(placeholder: L("Section name")) }
             errorBanner(snap)
             let rows = snap.sectionGroups.reduce(0) { $0 + 1 + $1.sections.count }
-            boundedList(maxHeight: 320, count: rows, rowHeight: 32, spacing: 12) {
+            let noSections = snap.sectionGroups.allSatisfy { $0.sections.isEmpty }
+            boundedList(maxHeight: 320, count: rows + (noSections ? 2 : 0), rowHeight: 32, spacing: 12) {
+                if noSections { emptyState(.sections) }
                 ForEach(snap.sectionGroups) { group in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(group.projectName.uppercased())
-                                .font(TallyType.sans(10, weight: .semibold))
+                            Text(group.projectName)
+                                .font(TallyType.sans(12, weight: .semibold))
                                 .foregroundStyle(PaperInk.muted)
                             Spacer()
-                            ManagementIconRowAction(icon: "tabler:plus", help: L("Add section…")) {
+                            ManagementTextAction(title: ManagementModel.addSectionLabel, help: L("Add section…")) {
                                 model.perform { $0.openSection(project: group.project) }
                             }
                         }
@@ -319,7 +333,7 @@ public struct ManagementModal: View {
     private func sectionRow(_ section: ManagedSection, selected: Bool) -> some View {
         ManagementHoverRow(selected: selected) {
             ManagementEntityIconButton(stored: section.icon) {
-                model.perform { $0.openIconPicker(target: .section(section.id)) }
+                model.openIconPicker(target: .section(section.id))
             }
             Text(section.name)
                 .font(TallyType.sans(12.5))
@@ -364,12 +378,16 @@ public struct ManagementModal: View {
 
     private func peopleBody(_ snap: ManagementSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ManagementTitle(snap.renamingPerson != nil ? L("Rename person") : L("People"))
+            ManagementTitle(ManagementModel.heading(for: snap))
             input(placeholder: snap.renamingPerson != nil ? L("Person name") : L("New person name"))
             errorBanner(snap)
-            boundedList(maxHeight: 240, count: snap.people.count, rowHeight: 36) {
-                ForEach(snap.people) { person in
-                    personRow(person, selected: model.flashedRow == person.id || snap.renamingPerson == person.id)
+            boundedList(maxHeight: 240, count: max(snap.people.count, 1), rowHeight: 36) {
+                if snap.people.isEmpty {
+                    emptyState(.people)
+                } else {
+                    ForEach(snap.people) { person in
+                        personRow(person, selected: model.flashedRow == person.id || snap.renamingPerson == person.id)
+                    }
                 }
             }
             if let id = snap.personConfirm, let person = snap.people.first(where: { $0.id == id }) {
@@ -401,6 +419,16 @@ public struct ManagementModal: View {
         }
     }
 
+    /// An empty list teaches how to fill it, in the list's own place.
+    private func emptyState(_ mode: ManagementMode) -> some View {
+        Text(ManagementModel.emptyCopy(for: mode))
+            .font(TallyType.sans(12))
+            .foregroundStyle(PaperInk.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+    }
+
     // MARK: Layout
 
     /// A list that grows with its rows up to `maxHeight`, then scrolls
@@ -421,29 +449,6 @@ public struct ManagementModal: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// One tab: 11 pt, underlined in text colour when active.
-private struct ManagementTabButton: View {
-    let title: String
-    let active: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(TallyType.sans(11))
-                .foregroundStyle(active || hovering ? PaperInk.text : PaperInk.muted)
-                .padding(.bottom, 4)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(active ? PaperInk.text : PaperInk.border).frame(height: 1)
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
     }
 }
 

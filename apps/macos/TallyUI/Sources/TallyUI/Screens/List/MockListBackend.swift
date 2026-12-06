@@ -76,6 +76,8 @@ public final class MockListBackend: ListBackend {
     private var headings: [TaskList.HeadingRow] = []
     private var viewFilter: TaskList.ViewFilter = .all
     private var showSnoozed = false
+    /// Snoozed tasks this view would list with the toggle on.
+    private var snoozedTotal = 0
     private var picker: (query: String, selected: Int)?
     private var completing: [String] = []
     private var error: String?
@@ -159,7 +161,7 @@ public final class MockListBackend: ListBackend {
             projectHeader: header,
             todayLabel: "Thursday, 4 December",
             showSnoozed: showSnoozed,
-            snoozedCount: showSnoozed ? UInt32(rows.filter { !$0.snoozedLabel.isEmpty }.count) : 0
+            snoozedCount: UInt32(snoozedTotal)
         )
     }
 
@@ -478,7 +480,7 @@ public final class MockListBackend: ListBackend {
     private func openDelegatePicker() {
         error = nil
         guard let id = selected else {
-            error = L("select a task first")
+            error = L("Select a task first.")
             return
         }
         guard let task = tasks[id] else {
@@ -525,10 +527,9 @@ public final class MockListBackend: ListBackend {
         let previous = selected
         let previousIndex = previous.flatMap { rowIndex[$0] }
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
-        var visible = tasks.values.filter { task in
-            // Inbox and Waiting never list snoozed work.
-            let listsSnoozed = showSnoozed && ![.inbox, .waiting].contains(viewFilter)
-            guard !task.snoozed || listsSnoozed else { return false }
+        // Inbox and Waiting never list snoozed work.
+        let listsSnoozed = showSnoozed && ![.inbox, .waiting].contains(viewFilter)
+        let inView = tasks.values.filter { task in
             switch viewFilter {
             case .inbox: guard task.state == .inbox else { return false }
             case .waiting: guard task.state == .waiting else { return false }
@@ -543,6 +544,9 @@ public final class MockListBackend: ListBackend {
             }
             return text.isEmpty || task.title.lowercased().contains(text)
         }
+        var visible = inView.filter { !$0.snoozed || listsSnoozed }
+        // Counted whether or not they are listed, so the header can say they exist.
+        snoozedTotal = [.inbox, .waiting].contains(viewFilter) ? 0 : inView.filter(\.snoozed).count
         // The index orders by priority, then due date, then creation.
         visible.sort { a, b in
             if a.priority != b.priority { return a.priority < b.priority }

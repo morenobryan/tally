@@ -216,7 +216,7 @@ public final class MockFocusBackend: FocusBackend {
     }
 
     private func item(_ task: Task, explanation: String = "", hardDeadline: Bool = false) -> FocusItem {
-        FocusItem(taskId: task.id, title: task.title, explanation: explanation, hardDeadline: hardDeadline, priority: task.priority, started: task.started, dueLabel: task.dueLabel)
+        FocusItem(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), explanation: explanation, hardDeadline: hardDeadline, priority: task.priority, started: task.started, dueLabel: task.dueLabel)
     }
 
     private func nextItems(_ project: String) -> [FocusItem] {

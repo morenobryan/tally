@@ -6,6 +6,15 @@ import SwiftUI
 
 struct ManagementIconPickerView: View {
     @ObservedObject var model: ManagementModel
+    /// The modal's focus, so the search field takes it on open.
+    var focus: FocusState<ManagementModal.Focus?>.Binding
+
+    /// Filter chips are 11 pt, the type floor.
+    static let chipFontSize: CGFloat = 11
+
+    /// The footer: the shared picker vocabulary (`↵`, `esc cancel`), plus the
+    /// "No icon" cell that `←` reaches from the first result.
+    static var footerText: String { L("type to filter · arrows move · ← no icon · ↵ assign · esc cancel") }
 
     var body: some View {
         let picker = model.snapshot.iconPicker
@@ -15,18 +24,16 @@ struct ManagementIconPickerView: View {
             HStack(alignment: .firstTextBaseline) {
                 ManagementTitle(L("Choose an icon"))
                 Spacer()
-                Text(LF("{} icons", String(model.catalog.count)))
+                Text(model.iconCountLabel)
                     .font(TallyType.meta)
                     .foregroundStyle(PaperInk.muted)
             }
-            HStack(spacing: 8) {
-                searchBox(query: picker?.query ?? "")
-                Button(L("No icon")) { model.assignIcon(nil) }.buttonStyle(ManagementQuietButtonStyle())
-            }
+            searchField(query: picker?.query ?? "")
             chips(active: picker?.category)
+            if model.showsSuggested { suggestedRow() }
             grid(results: results, selected: selected)
             HStack {
-                Text(L("type to filter · arrows move · ↵ assign · esc close"))
+                Text(Self.footerText)
                     .font(TallyType.sans(11))
                     .foregroundStyle(PaperInk.muted)
                 Spacer()
@@ -36,54 +43,91 @@ struct ManagementIconPickerView: View {
         .managementCard(width: 620, gap: 12)
     }
 
-    /// Not a text field: typing anywhere in the picker filters (the modal's key
-    /// handler appends), and arrows move the grid rather than a caret.
-    private func searchBox(query: String) -> some View {
-        Text(query.isEmpty ? L("Search icons…") : query + "▌")
-            .font(TallyType.sans(13))
-            .foregroundStyle(query.isEmpty ? PaperInk.muted : PaperInk.text)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(PaperInk.accent, lineWidth: 1))
+    /// A real text field, focused on open. Text and backspace edit it; arrows
+    /// move the grid rather than a caret, return assigns and escape closes.
+    private func searchField(query: String) -> some View {
+        TextField(
+            "",
+            text: Binding(get: { model.snapshot.iconPicker?.query ?? "" }, set: { model.setIconQuery($0) }),
+            prompt: Text(L("Search icons…")).foregroundStyle(PaperInk.muted)
+        )
+        .textFieldStyle(.plain)
+        .font(TallyType.sans(13))
+        .foregroundStyle(PaperInk.text)
+        .tint(PaperInk.accent)
+        .focused(focus, equals: .search)
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            guard let key = ManagementKeyInput(press), model.pickerFieldHandles(key) else { return .ignored }
+            return model.handle(key) ? .handled : .ignored
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(PaperInk.accent, lineWidth: 1))
     }
 
     private func chips(active: String?) -> some View {
         ManagementFlowLayout(spacing: 4) {
             IconChip(title: L("All"), active: active == nil) {
-                model.perform { $0.setIconCategory(nil) }
+                model.setIconCategory(nil)
             }
             ForEach(model.iconChips, id: \.self) { category in
                 IconChip(title: managementIconCategoryCaption(category), active: active == category) {
-                    model.perform { $0.setIconCategory(category) }
+                    model.setIconCategory(category)
                 }
             }
         }
     }
 
+    /// The current icon and the six starters, before anything is typed.
+    private func suggestedRow() -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Text(L("Current").uppercased()).font(TallyType.label).foregroundStyle(PaperInk.muted)
+                if let current = model.currentIcon {
+                    IconCell(slug: current, name: current, selected: false, current: true) { model.assignIcon(current) }
+                } else {
+                    Text(L("No icon")).font(TallyType.sans(11)).foregroundStyle(PaperInk.muted)
+                }
+            }
+            Rectangle().fill(PaperInk.border).frame(width: 1, height: 20)
+            HStack(spacing: 2) {
+                Text(L("Suggested").uppercased()).font(TallyType.label).foregroundStyle(PaperInk.muted)
+                    .padding(.trailing, 4)
+                ForEach(ManagementModel.suggestedIcons, id: \.self) { slug in
+                    IconCell(slug: slug, name: slug.replacingOccurrences(of: "tabler:", with: ""), selected: false,
+                             current: slug == model.currentIcon) { model.assignIcon(slug) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     private func grid(results: [ManagementIconEntry], selected: Int?) -> some View {
         let columns = Array(repeating: GridItem(.fixed(34), spacing: 2), count: ManagementModel.iconColumns)
+        let current = model.currentIcon
         return ScrollViewReader { proxy in
             ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+                    NoIconCell(selected: model.noIconSelected, current: current == nil) { model.assignIcon(nil) }
+                    ForEach(results.indices, id: \.self) { index in
+                        let icon = results[index]
+                        IconCell(slug: icon.slug, name: icon.name, selected: index == selected, current: icon.slug == current) {
+                            model.assignIcon(icon.slug)
+                        }
+                        .id(index)
+                    }
+                }
                 if results.isEmpty {
                     Text(L("No icons match."))
                         .font(TallyType.sans(12))
                         .foregroundStyle(PaperInk.muted)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
-                        ForEach(results.indices, id: \.self) { index in
-                            let icon = results[index]
-                            IconCell(icon: icon, selected: index == selected) { model.assignIcon(icon.slug) }
-                        }
-                    }
                 }
             }
             .frame(maxHeight: 380)
-            .fixedSize(horizontal: false, vertical: results.count <= ManagementModel.iconColumns * 10)
+            .fixedSize(horizontal: false, vertical: results.count < ManagementModel.iconColumns * 10)
             .onChange(of: selected) { _, index in
                 if let index { proxy.scrollTo(index) }
             }
@@ -91,25 +135,65 @@ struct ManagementIconPickerView: View {
     }
 }
 
-private struct IconCell: View {
-    let icon: ManagementIconEntry
+/// The grid's first cell: clears the icon.
+private struct NoIconCell: View {
     let selected: Bool
+    let current: Bool
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5)
         Button(action: action) {
-            TallyIcon(icon.slug, size: 18, color: PaperInk.text)
+            Text(verbatim: "∅")
+                .font(TallyType.sans(15))
+                .foregroundStyle(PaperInk.muted)
                 .frame(width: 34, height: 34)
                 .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: shape)
-                .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border, lineWidth: 1))
+                .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border,
+                                            style: StrokeStyle(lineWidth: 1, dash: selected ? [] : [3, 2])))
+                .overlay(alignment: .topTrailing) { if current { CurrentDot() } }
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(icon.name)
-        .accessibilityLabel(icon.name)
+        .help(L("No icon"))
+        .accessibilityLabel(L("No icon"))
+        .accessibilityValue(current ? L("Current") : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The accent dot that marks the icon the target has now.
+private struct CurrentDot: View {
+    var body: some View {
+        Circle().fill(PaperInk.accent).frame(width: 7, height: 7).padding(3).accessibilityHidden(true)
+    }
+}
+
+private struct IconCell: View {
+    let slug: String
+    let name: String
+    let selected: Bool
+    var current = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        Button(action: action) {
+            TallyIcon(slug, size: 18, color: PaperInk.text)
+                .frame(width: 34, height: 34)
+                .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: shape)
+                .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border, lineWidth: 1))
+                .overlay(alignment: .topTrailing) { if current { CurrentDot() } }
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(current ? "\(name) · \(L("Current"))" : name)
+        .accessibilityLabel(name)
+        .accessibilityValue(current ? L("Current") : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -123,7 +207,7 @@ private struct IconChip: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(TallyType.sans(10))
+                .font(TallyType.sans(ManagementIconPickerView.chipFontSize))
                 .foregroundStyle(active ? PaperInk.text : PaperInk.muted)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
@@ -239,8 +323,8 @@ public struct ManagementProjectColourRow: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .help(hex)
-            .accessibilityLabel(hex)
+            .help(ManagementPalette.name(forHex: hex))
+            .accessibilityLabel(ManagementPalette.name(forHex: hex))
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
@@ -252,7 +336,7 @@ public struct ManagementProjectColourRow: View {
         var body: some View {
             Button(action: action) {
                 Text(L("none"))
-                    .font(TallyType.sans(9.5))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)

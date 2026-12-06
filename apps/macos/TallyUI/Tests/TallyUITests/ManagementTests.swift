@@ -157,6 +157,77 @@ final class ManagementTests: XCTestCase {
         XCTAssertTrue(model.snapshot.folders.contains { $0.id == "f-life" })
     }
 
+    func test_folderDelete_confirmsThroughTheConfirmKeyOnly() {
+        let (model, backend) = makeModel()
+        backend.openFolders()
+        backend.requestFolderDelete("f-life")
+        model.refresh()
+        XCTAssertNotNil(model.snapshot.folderConfirm)
+        _ = backend.handleKey(.enter)
+        XCTAssertTrue(backend.folders.contains { $0.id == "f-life" }, "enter cancels")
+        backend.requestFolderDelete("f-life")
+        model.refresh()
+        model.confirmDelete()
+        XCTAssertFalse(model.snapshot.folders.contains { $0.id == "f-life" })
+        XCTAssertNil(model.snapshot.folderConfirm)
+        XCTAssertEqual(model.notice, Notice("Deleted Life", style: .info))
+        XCTAssertEqual(backend.commands.last, "DeleteFolder(f-life)")
+    }
+
+    // MARK: Segmented control, Sections sub-state, folder control (M3, M4)
+
+    func test_segmentsAreFoldersProjectsPeople() {
+        XCTAssertEqual(ManagementModel.segments, [.folders, .projects, .people])
+        XCTAssertEqual(ManagementModel.tabOrder, [.folders, .projects, .people])
+    }
+
+    func test_sectionsIsASubStateOfProjects() {
+        XCTAssertEqual(ManagementModel.segment(for: .sections), .projects)
+        XCTAssertEqual(ManagementModel.segment(for: .projects), .projects)
+        XCTAssertEqual(ManagementModel.segment(for: .people), .people)
+        let (model, _) = makeModel()
+        model.openTab(.projects)
+        model.showSections()
+        XCTAssertEqual(model.snapshot.mode, .sections)
+        model.showProjects()
+        XCTAssertEqual(model.snapshot.mode, .projects)
+    }
+
+    func test_ctrlTab_cyclesFoldersProjectsPeople_andSectionsCountsAsProjects() {
+        let (model, _) = makeModel()
+        model.openTab(.folders)
+        model.handle(.nextTab); XCTAssertEqual(model.snapshot.mode, .projects)
+        model.handle(.nextTab); XCTAssertEqual(model.snapshot.mode, .people)
+        model.handle(.nextTab); XCTAssertEqual(model.snapshot.mode, .folders)
+        model.handle(.previousTab); XCTAssertEqual(model.snapshot.mode, .people)
+        model.openTab(.sections)
+        model.handle(.nextTab); XCTAssertEqual(model.snapshot.mode, .people)
+        model.openTab(.sections)
+        model.handle(.previousTab); XCTAssertEqual(model.snapshot.mode, .folders)
+    }
+
+    func test_folderControl_isLabelledWithTheFolderAndAChevron() {
+        XCTAssertEqual(ManagementModel.folderControlLabel(for: ManagedProject(id: "p", name: "Home", folderName: "Life")), "Life ▾")
+        XCTAssertEqual(ManagementModel.folderControlLabel(for: ManagedProject(id: "p", name: "Garden")), "No folder ▾")
+    }
+
+    func test_heading_addsTheCountInsteadOfRepeatingTheSegment() {
+        let (model, _) = makeModel()
+        model.openTab(.projects)
+        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Projects · 4")
+        model.openTab(.folders)
+        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Folders · 2")
+        model.openTab(.people)
+        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "People · 2")
+        model.openTab(.folders)
+        model.perform { $0.startRename(folder: "f-life") }
+        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Rename folder")
+    }
+
+    func test_addSectionIsSpelledOut() {
+        XCTAssertEqual(ManagementModel.addSectionLabel, "Add section…")
+    }
+
     func test_archiveConfirm_showsOpenCount() throws {
         let backend = MockManagementBackend.sample()
         backend.openTaskCounts = ["p-home": 3]
@@ -271,8 +342,10 @@ final class ManagementTests: XCTestCase {
         XCTAssertEqual(model.snapshot.iconPicker?.selected, 1 + ManagementModel.iconColumns)
         model.handle(.up)
         model.handle(.left)
+        XCTAssertEqual(model.snapshot.iconPicker?.selected, 0)
+        model.handle(.right)
         model.handle(.left)
-        XCTAssertEqual(model.snapshot.iconPicker?.selected, 0, "clamped at the first cell")
+        XCTAssertEqual(model.snapshot.iconPicker?.selected, 0, "the first result")
         let first = model.iconResults[0].slug
         model.handle(.enter)
         XCTAssertNil(model.snapshot.iconPicker)

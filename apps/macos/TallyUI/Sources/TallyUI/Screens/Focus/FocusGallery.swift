@@ -25,6 +25,7 @@ private struct FocusGalleryHost: View {
             .padding(.top, PaperInk.titleStrip)
             .background(PaperInk.background)
             .overlay(alignment: .bottomTrailing) {
+                if ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS_DEBUG"] == "1" {
                 VStack(alignment: .trailing, spacing: 0) {
                     CalendarChromeIntentBadge(text: lastIntent)
                     Button {
@@ -38,6 +39,7 @@ private struct FocusGalleryHost: View {
                     .padding(.horizontal, 10)
                 }
                 .padding(.bottom, 44)
+                }
             }
             .onAppear {
                 model.onIntent = { intent in
@@ -48,6 +50,7 @@ private struct FocusGalleryHost: View {
                 }
                 let prompt = ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "prompt"
                 model.show(project: prompt ? nil : "P1")
+                model.enter()
             }
     }
 }

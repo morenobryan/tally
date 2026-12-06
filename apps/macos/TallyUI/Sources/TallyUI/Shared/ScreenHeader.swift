@@ -4,11 +4,21 @@
 
 import SwiftUI
 
+/// A clickable piece of the meta line: the List's "· 3 snoozed", which
+/// toggles Show Snoozed. `active` marks the toggle as on.
+struct MetaLink {
+    let text: String
+    let active: Bool
+    let action: () -> Void
+}
+
 struct ScreenHeader<Title: View, Accessory: View>: View {
     /// The title as text, when it is a plain title (the project title is a view).
     var titleText: String?
     let side: String?
     let meta: String?
+    /// A clickable tail on the meta line (see `metaLink(_:)`).
+    var metaLink: MetaLink?
     let wip: TaskList.Wip?
     let onAdjustWip: ((Int8) -> Void)?
     let titleView: Title
@@ -32,7 +42,20 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
 
     /// The texts the header draws, in reading order: title, side, meta, WIP.
     var texts: [String] {
-        [titleText, side, meta, wip.map(WipStatus.text)].compactMap { $0 }.filter { !$0.isEmpty }
+        [titleText, side, meta, metaLink?.text, wip.map(WipStatus.text)].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    /// Whether a hairline stands between the count and the WIP status, so the
+    /// two never read as one run-on line.
+    var hasMetaWipSeparator: Bool {
+        wip != nil && ((meta?.isEmpty == false) || metaLink != nil)
+    }
+
+    /// The same header with a clickable tail on its meta line.
+    func metaLink(_ link: MetaLink?) -> Self {
+        var copy = self
+        copy.metaLink = link
+        return copy
     }
 
     var body: some View {
@@ -49,13 +72,22 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 18) {
                 accessory
-                if let meta, !meta.isEmpty {
-                    Text(meta)
-                        .font(TallyType.meta)
-                        .foregroundStyle(PaperInk.muted)
-                        .fixedSize()
+                if (meta?.isEmpty == false) || metaLink != nil {
+                    HStack(spacing: 6) {
+                        if let meta, !meta.isEmpty {
+                            Text(meta)
+                                .font(TallyType.meta)
+                                .foregroundStyle(PaperInk.muted)
+                                .fixedSize()
+                        }
+                        if let metaLink { MetaLinkButton(link: metaLink) }
+                    }
                 }
                 if let wip {
+                    if hasMetaWipSeparator {
+                        Rectangle().fill(PaperInk.border).frame(width: 1, height: 14)
+                            .accessibilityHidden(true)
+                    }
                     WipStatus(wip: wip, adjust: onAdjustWip)
                 }
             }
@@ -148,5 +180,33 @@ struct WipStatus: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status)
         }
+    }
+}
+
+/// The meta line's clickable tail: muted text that darkens on hover, with an
+/// underline while the toggle it flips is on.
+private struct MetaLinkButton: View {
+    let link: MetaLink
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: link.action) {
+            // The leading "· " is drawn apart, so the gap after the count and the
+            // gap before the number are the same width.
+            HStack(spacing: 6) {
+                if link.text.hasPrefix("· ") { Text(verbatim: "·") }
+                Text(link.text.hasPrefix("· ") ? String(link.text.dropFirst(2)) : link.text)
+                    .underline(link.active)
+            }
+            .font(TallyType.meta)
+            .foregroundStyle(hovered || link.active ? PaperInk.text : PaperInk.muted)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(L("Show or hide snoozed tasks (⇧⌘S)"))
+        .accessibilityLabel(link.text)
+        .accessibilityValue(link.active ? L("shown") : L("hidden"))
+        .accessibilityHint(L("Shows or hides snoozed tasks"))
     }
 }

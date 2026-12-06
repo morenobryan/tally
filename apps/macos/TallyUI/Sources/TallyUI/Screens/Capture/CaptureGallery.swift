@@ -6,6 +6,8 @@
 //       ⌥Space is refused here: the real Tally may own it and Carbon would
 //       silently keep delivering presses to it
 //   TALLY_CAPTURE_DRIVE=…                      see CaptureDriver.swift
+//   TALLY_GALLERY_CAPTURE=idle|text|notice|info   no stand-in window: the real
+//       CaptureView alone, in that state (for screenshots)
 
 import SwiftUI
 
@@ -14,6 +16,10 @@ enum CaptureGallery {
 
     @MainActor
     static func make() -> AnyView {
+        if let name = ProcessInfo.processInfo.environment["TALLY_GALLERY_CAPTURE"],
+           let frame = CaptureGalleryFrame.state(for: name) {
+            return AnyView(CaptureFrameView(frame: frame))
+        }
         let (controller, backend) = installed ?? {
             let backend = MockCaptureBackend(captured: ["Renew passport", "Email the landlord about the boiler"])
             let env = ProcessInfo.processInfo.environment
@@ -85,5 +91,58 @@ private struct CaptureGalleryView: View {
         status = "\(hotkey) · undo \(backend.canUndo ? "yes" : "no") · redo \(backend.canRedo ? "yes" : "no")"
         if !refuse || backend.refuseNext != nil { return }
         refuse = false
+    }
+}
+
+/// One state of the real capture view, for the gallery and the critique:
+/// what is typed and which message shows.
+struct CaptureGalleryFrame: Equatable {
+    var text: String
+    var notice: String?
+    var info: String?
+
+    /// `idle` (empty), `text` (a line typed), `notice` (a refusal) or `info`
+    /// ("Added to Inbox"); nil for any other name.
+    @MainActor
+    static func state(for name: String) -> CaptureGalleryFrame? {
+        switch name {
+        case "idle": CaptureGalleryFrame(text: "", notice: nil, info: nil)
+        case "text": CaptureGalleryFrame(text: "Call the dentist about Friday ~fri !p2", notice: nil, info: nil)
+        case "notice": CaptureGalleryFrame(text: "", notice: L("Add a title, then try again."), info: nil)
+        case "info": CaptureGalleryFrame(text: "", notice: nil, info: L("Added to Inbox"))
+        default: nil
+        }
+    }
+
+    @MainActor
+    func apply(to model: CaptureModel) {
+        model.notice = notice
+        model.info = info
+        model.field?.stringValue = text
+    }
+}
+
+/// The real `CaptureView`, centred on the paper (the overlay panel is a
+/// separate window, so the gallery draws its content on its own).
+private struct CaptureFrameView: View {
+    let frame: CaptureGalleryFrame
+    @StateObject private var model = CaptureModel()
+
+    var body: some View {
+        ZStack {
+            PaperInk.background.ignoresSafeArea()
+            CaptureView(model: model)
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        }
+        .onAppear {
+            // The field exists once the hosting view has built it. Settle the
+            // text, then drop the field's focus: a focused field selects its
+            // whole text in the system blue and offers completions, which the
+            // real panel's own field editor does not.
+            DispatchQueue.main.async { frame.apply(to: model) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                model.field?.window?.makeFirstResponder(nil)
+            }
+        }
     }
 }

@@ -13,11 +13,11 @@ struct CaptureView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(L("CAPTURE"))
-                    .font(TallyType.sans(10))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
                 Spacer()
                 Text(L("↵ add · esc cancel"))
-                    .font(TallyType.sans(10))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
             }
             CaptureField(model: model)
@@ -63,6 +63,9 @@ struct CaptureView: View {
 struct CaptureField: NSViewRepresentable {
     let model: CaptureModel
 
+    /// The placeholder teaches the grammar: priority, due date, project.
+    static var placeholderText: String { L("What needs doing? Try !p1 ~fri @project") }
+
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     func makeNSView(context: Context) -> NSTextField {
@@ -79,7 +82,7 @@ struct CaptureField: NSViewRepresentable {
         field.font = font
         field.textColor = NSColor(PaperInk.text)
         field.placeholderAttributedString = NSAttributedString(
-            string: L("What needs doing?"),
+            string: Self.placeholderText,
             attributes: [.foregroundColor: NSColor(PaperInk.muted), .font: font]
         )
         field.delegate = context.coordinator

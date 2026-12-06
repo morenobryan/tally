@@ -141,7 +141,7 @@ final class DayMockTests: XCTestCase {
         ])
         backend.open(date: today)
         XCTAssertNil(backend.handle(.newBlock))
-        XCTAssertEqual(backend.snapshot.notice, "no free 60-minute slot left today")
+        XCTAssertEqual(backend.snapshot.notice, "No free 60-minute slot left today.")
     }
 
     func testKindCyclesAndFlexibilityToggles() {
@@ -205,7 +205,7 @@ final class DayMockTests: XCTestCase {
         backend.open(date: "2026-12-01")
         for key in [DayKey.acceptAll, .newBlock, .deleteBlock, .cycleKind, .resolveDismiss] {
             XCTAssertNil(backend.handle(key))
-            XCTAssertEqual(backend.snapshot.notice, "past dates are read-only; nothing was changed")
+            XCTAssertEqual(backend.snapshot.notice, "Past days are read-only. Nothing was changed.")
         }
         XCTAssertNil(backend.handle(.nextBlock))
         XCTAssertNil(backend.snapshot.notice)
@@ -315,7 +315,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.holdSelected)
         backend.handle(.nextHeld)
         XCTAssertNil(backend.handle(.resolveSwap))
-        XCTAssertEqual(backend.snapshot.notice, "no swap fits today; defer instead")
+        XCTAssertEqual(backend.snapshot.notice, "No swap fits today. Defer instead.")
     }
 
     func testDeferWithNoFitLeavesTheTaskUnplannedWithANotice() {
@@ -323,7 +323,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.holdSelected)
         backend.handle(.nextHeld)
         XCTAssertEqual(backend.handle(.resolveDefer), .changed)
-        XCTAssertEqual(backend.snapshot.notice, "no compatible block today or tomorrow; left unplanned")
+        XCTAssertEqual(backend.snapshot.notice, "No compatible block today or tomorrow. Left unplanned.")
         XCTAssertEqual(backend.snapshot.held.map(\.id), ["H1", "H3"])
         XCTAssertTrue(backend.snapshot.timeline.unplanned.contains { $0.taskId == "big" })
     }
@@ -423,28 +423,28 @@ final class DayScreenModelTests: XCTestCase {
 
     func test_undoFeedback_isInfoNotError() {
         let model = DayScreenModel(backend: DayGallery.fixture())
-        model.appNotice = "undid: accept plan"
-        XCTAssertEqual(model.notice, Notice("undid: accept plan", style: .info))
-        model.appNotice = "redid: accept plan"
+        model.appNotice = "Undid: accept plan"
+        XCTAssertEqual(model.notice, Notice("Undid: accept plan", style: .info))
+        model.appNotice = "Redid: accept plan"
         XCTAssertEqual(model.notice?.style, .info)
         model.appNotice = "Could not back up: disk full. Check the folder and try again."
         XCTAssertEqual(model.notice?.style, .error)
-        XCTAssertEqual(NoticeStyle.forAppNotice("backed up to ~/Backups/x"), .info)
+        XCTAssertEqual(NoticeStyle.forAppNotice("Backed up to ~/Backups/x"), .info)
     }
 
     func testViewRefusalsAreErrorsAndATimedOutInfoNoticeHides() {
         let backend = DayGallery.fixture()
         let model = DayScreenModel(backend: backend)
-        backend.setNotice("no swap fits today; defer instead")
+        backend.setNotice("No swap fits today. Defer instead.")
         model.reload()
-        XCTAssertEqual(model.notice, Notice("no swap fits today; defer instead", style: .error))
+        XCTAssertEqual(model.notice, Notice("No swap fits today. Defer instead.", style: .error))
         backend.setNotice(nil)
         model.reload()
-        model.appNotice = "undid: accept plan"
+        model.appNotice = "Undid: accept plan"
         model.dismissNotice()
         XCTAssertNil(model.notice)
         model.appNotice = nil
-        model.appNotice = "undid: accept plan"
+        model.appNotice = "Undid: accept plan"
         XCTAssertNotNil(model.notice, "a later identical notice shows again")
     }
 
@@ -452,7 +452,7 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertTrue(DayGallery.fixture(scenario: "held").snapshot.heldFocused)
         XCTAssertNotNil(DayGallery.fixture(scenario: "preview").snapshot.heldPreview)
         XCTAssertTrue(DayGallery.fixture(scenario: "empty").snapshot.timeline.blocks.isEmpty)
-        XCTAssertEqual(DayGallery.fixture(scenario: "past").snapshot.notice, "past dates are read-only; nothing was changed")
+        XCTAssertEqual(DayGallery.fixture(scenario: "past").snapshot.notice, "Past days are read-only. Nothing was changed.")
         XCTAssertFalse(DayGallery.fixture(scenario: "pinned").snapshot.followsToday)
     }
 }

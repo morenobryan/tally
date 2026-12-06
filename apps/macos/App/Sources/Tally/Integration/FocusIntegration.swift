@@ -37,7 +37,8 @@ private struct FocusIntegrationView: View {
             .onAppear {
                 // ⌘3 and the sidebar row already entered Focus; the dev hook did not.
                 if core.mode != .focus { core.show(.focus) }
-                model.reload()
+                // With no project the picker opens: it is the empty state.
+                model.enter()
             }
             // Block boundaries (the 1 s wake), undo, capture.
             .onChange(of: core.revision) { model.reload() }

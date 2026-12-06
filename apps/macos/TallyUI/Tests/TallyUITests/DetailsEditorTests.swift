@@ -548,13 +548,13 @@ final class DetailsEditorTests: XCTestCase {
         task.projectID = "work"
         task.sectionID = "planning"
         let (_, editor) = make(task)
-        XCTAssertEqual(editor.breadcrumb, "Work / Planning · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Work / Planning")
         editor.openSectionPicker()
         editor.choosePicker(0)
-        XCTAssertEqual(editor.breadcrumb, "Work · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Work")
         editor.openProjectPicker()
         editor.choosePicker(0)
-        XCTAssertEqual(editor.breadcrumb, "Task details · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Task details")
     }
 
     func testKeyMappingFromEvents() throws {

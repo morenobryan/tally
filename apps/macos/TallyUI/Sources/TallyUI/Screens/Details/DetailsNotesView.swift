@@ -54,20 +54,23 @@ struct DetailsNotesView: View {
     }
 }
 
+/// The notes' type: headings are capped at 16 pt so a note heading never
+/// rivals the 26 pt title; deeper levels keep the body size.
+enum DetailsNoteType {
+    static let headingSizes: [CGFloat] = [16, 15, 14]
+    static let body: CGFloat = TallyType.bodySize
+}
+
 private struct DetailsNoteBlockView: View {
     let block: DetailsNoteBlock
     let color: Color
-
-    /// Heading sizes for levels 1 to 3; deeper levels keep the body size.
-    private static let headingSizes: [CGFloat] = [20, 18, 16.5]
-    private static let body: CGFloat = 13.5
 
     var body: some View {
         switch block {
         case .paragraph(let spans):
             inline(spans)
         case .heading(let level, let spans):
-            let size = level <= 3 ? Self.headingSizes[level - 1] : Self.body
+            let size = level <= 3 ? DetailsNoteType.headingSizes[level - 1] : DetailsNoteType.body
             Text(DetailsInline.attributed(spans.map { var span = $0; span.bold = true; return span },
                                           look: DetailsTextLook(size: size, color: color)))
                 .fixedSize(horizontal: false, vertical: true)
@@ -92,10 +95,7 @@ private struct DetailsNoteBlockView: View {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(marker(start: start, index: index, checked: item.checked))
-                            .font(.custom(PaperInk.sans, size: Self.body))
-                            .foregroundStyle(PaperInk.muted)
-                            .frame(minWidth: 16, alignment: .leading)
+                        markerView(start: start, index: index, checked: item.checked)
                         DetailsNotesView(blocks: item.blocks, color: color)
                     }
                     .padding(.leading, 6)
@@ -116,17 +116,27 @@ private struct DetailsNoteBlockView: View {
     }
 
     private func inline(_ spans: [InlineSpanModel]) -> some View {
-        Text(DetailsInline.attributed(spans, look: DetailsTextLook(size: Self.body, color: color)))
+        Text(DetailsInline.attributed(spans, look: DetailsTextLook(size: DetailsNoteType.body, color: color)))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func marker(start: Int?, index: Int, checked: Bool?) -> String {
-        switch (checked, start) {
-        case (true?, _): "\u{2611}"
-        case (false?, _): "\u{2610}"
-        case (nil, let start?): "\(start + index)."
-        case (nil, nil): "\u{2022}"
+    /// A task-list item draws the same ring the rows do (filled once checked);
+    /// other items keep their number or bullet.
+    @ViewBuilder
+    private func markerView(start: Int?, index: Int, checked: Bool?) -> some View {
+        if let checked {
+            TaskRing(priority: 4, started: false, filled: checked)
+                .scaleEffect(DetailsNoteMarker.ringScale)
+                .frame(width: DetailsNoteMarker.ringBox, height: DetailsNoteMarker.ringBox)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                .accessibilityHidden(false)
+                .accessibilityLabel(checked ? L("checked") : L("unchecked"))
+        } else {
+            Text(start.map { "\($0 + index)." } ?? "\u{2022}")
+                .font(.custom(PaperInk.sans, size: DetailsNoteType.body))
+                .foregroundStyle(PaperInk.muted)
+                .frame(minWidth: 16, alignment: .leading)
         }
     }
 
@@ -134,7 +144,7 @@ private struct DetailsNoteBlockView: View {
         HStack(spacing: 0) {
             ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
                 Text(DetailsInline.attributed(cell.map { var span = $0; span.bold = span.bold || header; return span },
-                                              look: DetailsTextLook(size: Self.body, color: color)))
+                                              look: DetailsTextLook(size: DetailsNoteType.body, color: color)))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -148,4 +158,15 @@ private struct DetailsNoteBlockView: View {
             if header { Rectangle().fill(PaperInk.border).frame(height: 1) }
         }
     }
+}
+
+/// What a note's list marker is: a task-list item is the task ring, open or
+/// filled, the same shape the rows use; other items are a number or a bullet.
+enum DetailsNoteMarker {
+    enum Kind: Equatable { case ring(filled: Bool) }
+
+    static func kind(checked: Bool) -> Kind { .ring(filled: checked) }
+    /// The 24 pt ring drawn at this scale inside `ringBox`, to sit in a line of 13 pt text.
+    static let ringScale: CGFloat = 0.7
+    static let ringBox: CGFloat = 18
 }

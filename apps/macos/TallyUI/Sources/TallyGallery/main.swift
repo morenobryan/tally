@@ -31,7 +31,13 @@ struct TallyGalleryApp: App {
         Window("Tally Gallery", id: "gallery") {
             Self.content
                 .frame(minWidth: 760, minHeight: 560)
-                .onAppear { NSApplication.shared.activate(ignoringOtherApps: true) }
+                .onAppear {
+                    // TALLY_GALLERY_QUIET=1 (screenshots) never takes focus, so
+                    // nothing the person types elsewhere lands in the frame.
+                    if ProcessInfo.processInfo.environment["TALLY_GALLERY_QUIET"] != "1" {
+                        NSApplication.shared.activate(ignoringOtherApps: true)
+                    }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 720)

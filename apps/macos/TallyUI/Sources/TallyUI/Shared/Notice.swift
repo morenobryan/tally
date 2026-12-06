@@ -13,7 +13,7 @@ public enum NoticeStyle: Equatable, Sendable {
     /// are confirmations; anything else the shell says is a refusal.
     @MainActor
     public static func forAppNotice(_ text: String) -> NoticeStyle {
-        let confirmations = [L("undid: {}"), L("redid: {}"), L("backed up to {}"), L("Changes discarded")]
+        let confirmations = [L("Undid: {}"), L("Redid: {}"), L("Backed up to {}"), L("Changes discarded")]
         let isConfirmation = confirmations.contains { template in
             text.hasPrefix(template.replacingOccurrences(of: "{}", with: ""))
         }

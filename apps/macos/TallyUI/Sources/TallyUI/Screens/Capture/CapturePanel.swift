@@ -67,7 +67,7 @@ enum CaptureMetrics {
     // The original Rust app's CAPTURE_WIDTH / CAPTURE_HEIGHT.
     static let width: CGFloat = 560
     static let height: CGFloat = 124
-    static let cornerRadius: CGFloat = 12
+    static let cornerRadius: CGFloat = TallyRadius.panel
     /// The original Rust app's default text size, which the field inherits.
     static let fieldSize: CGFloat = 16
     static let fieldHeight: CGFloat = 22

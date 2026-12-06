@@ -27,9 +27,9 @@ final class NoticeTests: XCTestCase {
     }
 
     func testOnlyShellConfirmationsAreInfo() {
-        XCTAssertEqual(NoticeStyle.forAppNotice("undid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("redid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("backed up to ~/x"), .info)
+        XCTAssertEqual(NoticeStyle.forAppNotice("Undid: complete task"), .info)
+        XCTAssertEqual(NoticeStyle.forAppNotice("Redid: complete task"), .info)
+        XCTAssertEqual(NoticeStyle.forAppNotice("Backed up to ~/x"), .info)
         XCTAssertEqual(NoticeStyle.forAppNotice("That project is archived. Restore it first."), .error)
         XCTAssertEqual(NoticeStyle.forAppNotice("Could not back up: disk full. Check the folder and try again."), .error)
     }

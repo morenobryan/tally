@@ -39,7 +39,7 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
     /// Undone captures waiting for redo, most recent last.
     @Published public private(set) var redoStack: [String] = []
     /// The app-level notice the last undo or redo would show in the list
-    /// (`undid: …`), like `TallyApp.notice`. The overlay never shows it.
+    /// (`Undid: …`), like `TallyApp.notice`. The overlay never shows it.
     @Published public private(set) var lastNotice: String?
     /// When set, the next `capture` fails with this reason (then clears).
     public var refuseNext: String?
@@ -81,7 +81,7 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
         shortcutCalls.append(("undo", isRepeat))
         guard !isRepeat, let last = captured.popLast() else { return false }
         redoStack.append(last)
-        lastNotice = LF("undid: {}", "capture task")
+        lastNotice = LF("Undid: {}", "capture task")
         return true
     }
 
@@ -89,7 +89,7 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
         shortcutCalls.append(("redo", isRepeat))
         guard !isRepeat, let next = redoStack.popLast() else { return false }
         captured.append(next)
-        lastNotice = LF("redid: {}", "capture task")
+        lastNotice = LF("Redid: {}", "capture task")
         return true
     }
 }

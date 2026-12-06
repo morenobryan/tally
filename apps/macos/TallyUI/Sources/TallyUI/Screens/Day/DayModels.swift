@@ -246,8 +246,11 @@ public struct DaySnapshot: Hashable, Sendable {
     public var wipCap: Int
     /// The week strip between the header and the blocks.
     public var week: WeekStrip
+    /// The current local minute while the shown day is today; nil on any
+    /// other day. Drives the "Now" tag and the dimmed past blocks.
+    public var nowMinute: Int?
 
-    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip()) {
+    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip(), nowMinute: Int? = nil) {
         self.date = date
         self.dateLabel = dateLabel
         self.followsToday = followsToday
@@ -263,7 +266,28 @@ public struct DaySnapshot: Hashable, Sendable {
         self.wipStarted = wipStarted
         self.wipCap = wipCap
         self.week = week
+        self.nowMinute = nowMinute
     }
+}
+
+/// Where a block sits against the clock: today's running block is tagged and
+/// the ones already over are dimmed. Other days have no clock.
+public enum DayBlockTiming: Equatable, Sendable {
+    case past, current, upcoming
+
+    public static func status(of block: DayBlockRow, nowMinute: Int?) -> DayBlockTiming {
+        guard let now = nowMinute else { return .upcoming }
+        if now >= block.endMin { return .past }
+        return now >= block.startMin ? .current : .upcoming
+    }
+}
+
+/// The right-hand column's two lanes, drawn as a visible tab pair: the work no
+/// block could take, and the held interruptions.
+public enum DaySideTab: Equatable, Sendable, CaseIterable {
+    case notPlanned, held
+
+    public static func active(in day: DaySnapshot) -> DaySideTab { day.heldFocused ? .held : .notPlanned }
 }
 
 /// One keystroke the Day view understands (`DayKey`).

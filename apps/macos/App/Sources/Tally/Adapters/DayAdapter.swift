@@ -54,6 +54,13 @@ final class DayAdapter: DayBackend {
     }
 
     @discardableResult
+    func adjustWipCap(_ delta: Int8) -> TallyUI.DayAction? {
+        let outcome = session.dayAdjustWipCap(delta: delta)
+        apply(outcome.snapshot)
+        return outcome.action.map(TallyUI.DayAction.init)
+    }
+
+    @discardableResult
     func resolveHeld(_ action: TallyUI.DayHeldResolution) -> TallyUI.DayAction? {
         let resolution: TallyFFI.DayHeldResolution = switch action {
         case .swap: .swap
@@ -90,7 +97,8 @@ final class DayAdapter: DayBackend {
             timeline: DayTimeline(blocks: day.blocks.map(block), unplanned: day.unplanned.map(item)),
             wipStarted: Int(day.wipStarted),
             wipCap: Int(day.wipCap),
-            week: week(day.week)
+            week: week(day.week),
+            nowMinute: day.nowMin.map(Int.init)
         )
     }
 

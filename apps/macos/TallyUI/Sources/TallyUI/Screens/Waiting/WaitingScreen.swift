@@ -21,6 +21,8 @@ public final class WaitingScreenModel {
     public private(set) var keyCount = 0
     /// Called when the screen should return to the list (Escape).
     @ObservationIgnored public var onLeave: () -> Void = {}
+    /// Called with the selected task's id when Return asks for its details.
+    @ObservationIgnored public var onOpenDetails: (String) -> Void = { _ in }
 
     public init(backend: WaitingBackend) {
         self.backend = backend
@@ -65,6 +67,10 @@ public final class WaitingScreenModel {
     /// Handles one key press; returns whether the screen consumed it.
     func press(_ keystroke: TriageWaitingKeystroke) -> Bool {
         if keystroke.command { return false }
+        if keystroke.key == "enter", !keystroke.control, !keystroke.alt {
+            if !keystroke.isRepeat, let selected = snapshot.selected { onOpenDetails(selected) }
+            return true
+        }
         guard let key = waitingKey(for: keystroke.key, control: keystroke.control, alt: keystroke.alt) else {
             return false
         }
@@ -103,9 +109,12 @@ public struct WaitingScreen: View {
     ///   - revision: bump it after the backend changed outside the screen
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
     ///   - onLeave: return to the list (the Shell switches mode).
-    public init(backend: WaitingBackend, appNotice: String? = nil, revision: Int = 0, onLeave: @escaping () -> Void = {}) {
+    ///   - onOpenDetails: Return on the selected row opens that task's details.
+    public init(backend: WaitingBackend, appNotice: String? = nil, revision: Int = 0, onLeave: @escaping () -> Void = {},
+                onOpenDetails: @escaping (String) -> Void = { _ in }) {
         let model = WaitingScreenModel(backend: backend)
         model.onLeave = onLeave
+        model.onOpenDetails = onOpenDetails
         _model = State(initialValue: model)
         self.appNotice = appNotice
         self.revision = revision
@@ -123,20 +132,26 @@ public struct WaitingScreen: View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
             WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount, wip: snapshot.wip)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    WaitingList(snapshot: snapshot)
-                        .padding(.horizontal, PaperInk.gutter)
+            Group {
+                if snapshot.rows.isEmpty {
+                    WaitingEmptyState()
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            WaitingList(snapshot: snapshot)
+                                .padding(.horizontal, PaperInk.gutter)
+                        }
+                        .onChange(of: model.keyCount) {
+                            // `scroll_to_item(selected_display_index)` after every key,
+                            // including a push that moves the selected row.
+                            if let selected = model.snapshot.selected { proxy.scrollTo(selected) }
+                        }
+                    }
                 }
-                .onChange(of: model.keyCount) {
-                    // `scroll_to_item(selected_display_index)` after every key,
-                    // including a push that moves the selected row.
-                    if let selected = model.snapshot.selected { proxy.scrollTo(selected) }
-                }
-                .noticeOverlay(model.displayedNotice(appNotice: appNotice),
-                               onDismiss: { model.dismissNotice(appNotice: appNotice) })
             }
-            TriageWaitingFooter(hints: [L("j k waiting work"), L("r resume"), L("p chase +2wd"), L("esc list")])
+            .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+                           onDismiss: { model.dismissNotice(appNotice: appNotice) })
+            KeyFooter(hints: FooterHints.waiting(hasRows: !snapshot.rows.isEmpty))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
@@ -174,13 +189,12 @@ struct WaitingHeader: View {
 struct WaitingList: View {
     let snapshot: WaitingSnapshot
 
+    /// The empty state teaches how work gets here.
+    static var emptyText: String { L("Delegate from Triage with d, or from a task's Person field.") }
+
     var body: some View {
         if snapshot.rows.isEmpty {
-            Text(L("No waiting work."))
-                .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 24)
+            WaitingEmptyState()
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(snapshot.groups, id: \.person) { group in
@@ -192,6 +206,19 @@ struct WaitingList: View {
                 }
             }
         }
+    }
+}
+
+/// Centred in the screen: one line that teaches how work gets here.
+struct WaitingEmptyState: View {
+    var body: some View {
+        Text(WaitingList.emptyText)
+            .font(TallyType.serif(20))
+            .foregroundStyle(PaperInk.muted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 440)
+            .padding(.bottom, 48)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

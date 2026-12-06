@@ -1,7 +1,9 @@
 // Gallery entry for the Day screen, running on `MockDayBackend`.
 //
 //   TALLY_GALLERY=day swift run TallyGallery
-//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned   (default: full)
+//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned|admin   (default: full)
+//       admin: the afternoon admin block selected with its work accepted
+//   TALLY_DAY_NOW=810   the gallery's clock, in minutes from midnight (default 600)
 
 import SwiftUI
 
@@ -37,7 +39,7 @@ enum DayGallery {
         typealias T = MockDayBackend.Task
         let backend = MockDayBackend(
             today: today,
-            nowMin: 10 * 60,
+            nowMin: Int(ProcessInfo.processInfo.environment["TALLY_DAY_NOW"] ?? "") ?? 10 * 60,
             tasks: [
                 T(id: "t1", title: "Draft the Q1 hiring plan", kind: .deep, estimate: 60, started: true, priority: 2),
                 T(id: "t2", title: "Review **Ana's** architecture doc", kind: .deep, estimate: 45, priority: 3),
@@ -80,6 +82,8 @@ enum DayGallery {
         }
         backend.refresh()
 
+        backend.unscheduledOverride = backend.tasks.filter { $0.blockId == nil }.count
+        backend.refresh()
         switch scenario {
         case "held":
             backend.handle(.holdSelected)
@@ -96,6 +100,14 @@ enum DayGallery {
             backend.handle(.acceptAll)
         case "pinned":
             backend.open(date: MockDayBackend.addDays(today, 3))
+        case "admin":
+            // Accept the plan so the admin block holds work, then walk to it
+            // and onto its first task: the admin stripe on a selected card.
+            backend.handle(.acceptAll)
+            for _ in 0..<backend.snapshot.timeline.blocks.count where backend.snapshot.timeline.blocks
+                .first(where: { $0.id == backend.snapshot.selectedBlock })?.kind != .admin {
+                backend.handle(.nextBlock)
+            }
         default:
             break
         }

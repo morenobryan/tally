@@ -130,7 +130,7 @@ public final class MockShellBackend: ShellBackend {
         guard !isRepeat, !textEditorOpen, let entry = undoStack.popLast() else { return }
         entry.revert()
         redoStack.append(entry)
-        notice = LF("undid: {}", entry.label)
+        notice = LF("Undid: {}", entry.label)
         refresh()
     }
 
@@ -138,7 +138,7 @@ public final class MockShellBackend: ShellBackend {
         guard !isRepeat, !textEditorOpen, let entry = redoStack.popLast() else { return }
         entry.apply()
         undoStack.append(entry)
-        notice = LF("redid: {}", entry.label)
+        notice = LF("Redid: {}", entry.label)
         refresh()
     }
 
@@ -149,7 +149,7 @@ public final class MockShellBackend: ShellBackend {
         } else {
             backups += 1
             let name = backups == 1 ? "tally-20261204-091500.db" : "tally-20261204-091500-\(backups - 1).db"
-            notice = LF("backed up to {}", "~/Library/Application Support/Tally/Backups/" + name)
+            notice = LF("Backed up to {}", "~/Library/Application Support/Tally/Backups/" + name)
         }
         refresh()
     }

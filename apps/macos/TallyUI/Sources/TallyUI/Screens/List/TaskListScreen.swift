@@ -33,7 +33,7 @@ public struct TaskListScreen: View {
             }
             rowsArea
             ComposerRow(model: model, focus: $focus)
-            ListFooter()
+            KeyFooter(hints: FooterHints.list(selected: model.selectedRow))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)

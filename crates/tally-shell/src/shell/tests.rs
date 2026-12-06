@@ -335,7 +335,7 @@ fn a_midnight_wake_materialises_the_new_day_once() {
     };
     let controller = app.controller.as_mut().unwrap();
     assert_eq!(app.day.open(day1, controller), Ok(false));
-    app.notice = Some("undid: accept task".to_owned());
+    app.notice = Some("Undid: accept task".to_owned());
 
     {
         clock.advance(ts_within(day2, 0, 1), day2);
@@ -933,11 +933,11 @@ fn midnight_screen_app(
 fn named_screens_receive_the_app_undo_notice() {
     let day = date(2026, 11, 25);
     let (mut app, _dir) = wake_app(MovableClock::at(day), day, AppMode::Focus);
-    app.notice = Some("undid: accept plan".to_owned());
+    app.notice = Some("Undid: accept plan".to_owned());
 
     assert_eq!(
         app.named_screen_notice(),
-        Some("undid: accept plan"),
+        Some("Undid: accept plan"),
         "focus shares the app-wide banner"
     );
 }
@@ -1167,7 +1167,7 @@ fn undo_and_redo_name_the_entry_and_refresh_rows_and_triage() {
     assert_eq!(app.triage.current, None);
 
     assert!(app.undo());
-    assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+    assert_eq!(app.notice.as_deref(), Some("Undid: accept task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Inbox
@@ -1187,7 +1187,7 @@ fn undo_and_redo_name_the_entry_and_refresh_rows_and_triage() {
 
     // Redo from the visible triage screen rebuilds it at once.
     assert!(app.redo());
-    assert_eq!(app.notice.as_deref(), Some("redid: accept task"));
+    assert_eq!(app.notice.as_deref(), Some("Redid: accept task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Active
@@ -1340,7 +1340,7 @@ fn undo_shortcuts_are_ignored_while_an_app_level_editor_owns_the_keyboard() {
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|notice| notice.starts_with("undid: ")),
+            .is_some_and(|notice| notice.starts_with("Undid: ")),
         "{:?}",
         app.notice
     );
@@ -1393,7 +1393,7 @@ fn undo_during_a_completion_animation_commits_it_and_then_reverses_it() {
     assert_eq!(app.view_model.completing(), [id]);
 
     assert!(app.undo());
-    assert_eq!(app.notice.as_deref(), Some("undid: complete task"));
+    assert_eq!(app.notice.as_deref(), Some("Undid: complete task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Active
@@ -1545,7 +1545,7 @@ fn capture_from_the_composer_files_into_the_viewed_project_and_clears_the_notice
     app.view_model.view_filter = ViewFilter::Project(work);
     app.refresh_rows();
     assert_eq!(app.composer_project(), Some(work));
-    app.notice = Some("undid: accept task".to_owned());
+    app.notice = Some("Undid: accept task".to_owned());
 
     app.capture_from_composer("draft roadmap").unwrap();
 
@@ -1575,7 +1575,7 @@ fn back_up_vault_posts_the_path_then_a_single_failure_prefix_and_ignores_repeats
 
     assert!(app.back_up_vault(Some(&backups), false));
     let notice = app.notice.clone().unwrap();
-    let path = PathBuf::from(notice.strip_prefix("backed up to ").unwrap());
+    let path = PathBuf::from(notice.strip_prefix("Backed up to ").unwrap());
     assert!(path.is_file(), "{notice}");
     assert_eq!(path.parent(), Some(backups.as_path()));
 

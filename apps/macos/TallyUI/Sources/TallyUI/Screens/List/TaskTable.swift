@@ -24,6 +24,18 @@
 import AppKit
 import SwiftUI
 
+/// A long list cues its length: the overlay scroller flashes once when the
+/// rows outgrow the window, then hides again until the list is scrolled.
+enum ScrollerCue {
+    /// Only when the list has just become scrollable (first load, or a filter
+    /// that made it longer than the window), never on every edit, and never
+    /// with Reduce Motion on.
+    static func shouldFlash(contentHeight: CGFloat, viewportHeight: CGFloat,
+                            wasScrollable: Bool = false, reduceMotion: Bool = false) -> Bool {
+        contentHeight > viewportHeight && !wasScrollable && !reduceMotion
+    }
+}
+
 struct TaskTable: NSViewRepresentable {
     let model: TaskListScreenModel
 
@@ -81,6 +93,7 @@ struct TaskTable: NSViewRepresentable {
 
         private var rows: [TaskList.Row] = []
         private var slots: [TaskList.Slot] = []
+        private var wasScrollable = false
         private var rowsRevision: UInt64?
         private var selected: String?
         private var selectedSlot: Int?
@@ -102,6 +115,7 @@ struct TaskTable: NSViewRepresentable {
                 selectedSlot = slotIndex(of: newSelected, near: selectedSlot)
                 table.reloadData()
                 reveal()
+                flashScrollerIfLong()
                 return
             }
 
@@ -123,6 +137,19 @@ struct TaskTable: NSViewRepresentable {
                 table.reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: 0))
                 reveal()
             }
+        }
+
+        /// Flashes the overlay scroller when the list is longer than the window.
+        private func flashScrollerIfLong() {
+            guard let scroll = table?.enclosingScrollView else { return }
+            let content = CGFloat(slots.count) * PaperInk.rowHeight
+            let scrollable = content > scroll.contentSize.height
+            if ScrollerCue.shouldFlash(contentHeight: content, viewportHeight: scroll.contentSize.height,
+                                       wasScrollable: wasScrollable,
+                                       reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+                scroll.flashScrollers()
+            }
+            wasScrollable = scrollable
         }
 
         /// `reveal_selection` with `ScrollStrategy::Center`: when the selected
@@ -228,7 +255,7 @@ struct TaskTable: NSViewRepresentable {
             let header = NSMenuItem()
             header.attributedTitle = InlineMarkdown.nsAttributedString(
                 row.titleSpans, size: 11,
-                color: NSColor(PaperInk.muted), codeBackground: NSColor(PaperInk.hover), link: NSColor(PaperInk.accent)
+                color: NSColor(PaperInk.muted), codeBackground: NSColor(PaperInk.hover), link: PaperInk.linkNS
             )
             header.isEnabled = false
             menu.addItem(header)

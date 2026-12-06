@@ -3,9 +3,10 @@
 // SwiftUI `TaskRing`. Both read one `TaskRingLook`, so they cannot drift.
 //
 // The ring carries the priority: P1 to P3 in their colour, P4 neutral (accent
-// when the row is selected, because `faint` is under 3:1 on the selected
-// pill). Started adds a half-fill in the same colour; snoozed dims the ring
-// and dashes it. A started P4 uses accent.
+// when the row is selected: P4 clears 3:1 on the pill too, but the accent
+// keeps a selected row's state visible, as the accent bar does). Started
+// adds a half-fill in the same colour; snoozed dims the ring and dashes it.
+// A started P4 uses accent.
 
 import QuartzCore
 import SwiftUI
@@ -38,10 +39,11 @@ struct TaskRingLook: Equatable {
     init(priority: Int, started: Bool, snoozed: Bool, selected: Bool, highlighted: Bool = false) {
         let level = min(max(priority, 1), 4)
         let accent = PaperInk.accent
-        tint = level < 4 ? PaperInk.priority(level) : selected ? accent : PaperInk.faint
+        tint = level < 4 || !selected ? PaperInk.priority(level) : accent
         stroke = highlighted ? accent : started && level == 4 ? accent : tint
         fill = highlighted ? accent : nil
-        lineWidth = started && !highlighted ? 1.5 : 1
+        // P1 strokes at 2 pt so the darkest ring also reads by weight.
+        lineWidth = level == 1 ? 2 : started && !highlighted ? 1.5 : 1
         let dimmed = snoozed && !highlighted
         opacity = dimmed ? Self.snoozedOpacity : 1
         dash = dimmed ? Self.snoozedDash : nil
@@ -69,10 +71,16 @@ struct TaskRing: View {
     let started: Bool
     var snoozed = false
     var selected = false
+    /// Drawn as the accent-filled ring (the checked note checkbox).
+    var filled = false
 
     var body: some View {
-        let look = TaskRingLook(priority: priority, started: started, snoozed: snoozed, selected: selected)
+        let look = TaskRingLook(priority: priority, started: started, snoozed: snoozed, selected: selected,
+                                highlighted: filled)
         ZStack {
+            if let fill = look.fill {
+                Path(TaskRingLook.circlePath).fill(fill)
+            }
             if let half = look.halfFill {
                 Path(TaskRingLook.halfPath).fill(half)
             }

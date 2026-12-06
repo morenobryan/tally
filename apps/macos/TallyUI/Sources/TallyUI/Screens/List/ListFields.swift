@@ -75,7 +75,7 @@ struct SearchBar: View {
         let focused = model.focus == .search
         HStack(spacing: 10) {
             Text("⌘K")
-                .font(TallyType.sans(10, weight: .semibold))
+                .font(TallyType.label)
                 .foregroundStyle(PaperInk.muted)
             BareTextField(placeholder: L("Search tasks…"), text: $model.searchText, size: 13)
                 .focused(focus, equals: .search)

@@ -81,7 +81,7 @@ pub(crate) fn sweep_stale_backup_temps(directory: &Path) {
 /// The one notice both backup outcomes post.
 pub fn backup_notice(result: Result<PathBuf, String>) -> String {
     match result {
-        Ok(path) => tf("backed up to {}", &[&path.display()]),
+        Ok(path) => tf("Backed up to {}", &[&path.display()]),
         Err(error) => tf(
             "Could not back up: {}. Check the folder and try again.",
             &[&error],

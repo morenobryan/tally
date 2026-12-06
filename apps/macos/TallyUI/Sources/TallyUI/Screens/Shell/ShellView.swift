@@ -81,7 +81,7 @@ public struct ShellView: View {
         }
         .overlay {
             if model.shortcutsOpen {
-                ShortcutSheet { model.shortcutsOpen = false }
+                ShortcutSheet(mode: snapshot.mode) { model.shortcutsOpen = false }
             }
         }
         // The whole window notices a dragged task, so the sidebar can show its
@@ -117,28 +117,16 @@ public struct ShellView: View {
     }
 
     private func main(_ snapshot: ShellSnapshot) -> some View {
+        // Every screen draws the app notice itself, above its own footer.
         VStack(spacing: 0) {
             content(snapshot.mode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .noticeOverlay(
-                    snapshot.notice.flatMap { Self.showsBanner(snapshot.mode) ? Notice($0, style: NoticeStyle.forAppNotice($0)) : nil },
-                    onDismiss: { model.backend.clearNotice() }
-                )
         }
         .padding(.top, PaperInk.titleStrip)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // `dim_drag_surface`: veil the content, leaving the sidebar targets visible.
         .overlay {
             if dragging { Color.black.opacity(Double(0x77) / 255).allowsHitTesting(false) }
-        }
-    }
-
-    /// Focus shows the app notice as a banner (`render_named_screen`); List,
-    /// Day, Triage and Waiting render their own.
-    static func showsBanner(_ mode: AppMode) -> Bool {
-        switch mode {
-        case .focus: true
-        case .list, .day, .triage, .waiting: false
         }
     }
 
@@ -160,26 +148,9 @@ public struct ShellView: View {
 
     /// Keys that reach the shell (screens handle theirs first).
     private func keyDown(_ press: KeyPress) -> KeyPress.Result {
-        // A plain key dismisses undo/redo feedback. Menu shortcuts are handled
-        // before the view sees them, so their notice survives (`clear_app_notice`).
-        if press.modifiers.isDisjoint(with: [.command, .control]) {
-            model.backend.clearNotice()
-        }
-        // While the reference is open, "?" or esc closes it and every other
-        // key is swallowed (the sheet handles keys itself when it has focus).
-        if model.shortcutsOpen {
-            if press.key == .escape || press.characters == "?" { model.shortcutsOpen = false }
-            return .handled
-        }
-        if press.key == .tab, press.modifiers.isEmpty {
-            model.backend.toggleTriage()
-            return .handled
-        }
-        if press.characters == "?", model.snapshot.mode == .list {
-            model.shortcutsOpen = true
-            return .handled
-        }
-        return .ignored
+        // AppKit: an active field editor means a text field has the keyboard.
+        let editing = NSApp.keyWindow?.firstResponder is NSTextView
+        return model.keyDown(ListKeyEvent(press), textEditing: editing) ? .handled : .ignored
     }
 }
 

@@ -261,7 +261,7 @@ fn undo_commits_an_animating_completion_first_then_reverses_it() {
     assert!(client.session.shell_undo(false));
     let view = client.snapshot();
     assert_eq!(view.rows, all, "the completion was committed, then undone");
-    assert!(view.snap.notice.as_deref().unwrap().starts_with("undid: "));
+    assert!(view.snap.notice.as_deref().unwrap().starts_with("Undid: "));
     // Finishing the animation afterwards is a no-op.
     assert_eq!(
         client.session.list_finish_completion(all[0].id.clone()),
@@ -418,7 +418,13 @@ fn show_snoozed_lists_snoozed_rows_last_and_s_wakes_one() {
     assert_eq!(all.snap.snoozed_count, 0);
     let napping = all.rows[1].id.clone();
     assert_eq!(client.session.list_snooze(napping.clone()), None);
-    let awake = client.snapshot().rows.len();
+    let hidden = client.snapshot();
+    assert!(!hidden.snap.show_snoozed);
+    assert_eq!(
+        hidden.snap.snoozed_count, 1,
+        "counted while the toggle is off"
+    );
+    let awake = hidden.rows.len();
 
     client.session.list_set_show_snoozed(true);
     let view = client.snapshot();

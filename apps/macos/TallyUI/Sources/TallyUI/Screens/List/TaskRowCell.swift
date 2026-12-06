@@ -80,7 +80,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         metaField.alignment = .right
         dueField.font = Self.metaFont
         dueField.alignment = .right
-        checkMark.font = .systemFont(ofSize: 10, weight: .bold)
+        checkMark.font = .systemFont(ofSize: 11, weight: .bold)
         checkMark.alignment = .center
         checkMark.stringValue = "✓"
         for view in [titleField, dueField, metaField, checkMark] { addSubview(view) }
@@ -195,7 +195,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 size: Self.titleSize,
                 color: titleColor.usingColorSpace(.sRGB) ?? titleColor,
                 codeBackground: NSColor(PaperInk.hover).usingColorSpace(.sRGB) ?? .clear,
-                link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
+                link: PaperInk.linkNS
             )
         }
         metaField.stringValue = metaText(model.row)
@@ -479,7 +479,7 @@ enum DragPreview {
                 spans, size: 13,
                 color: NSColor(PaperInk.text).usingColorSpace(.sRGB) ?? .labelColor,
                 codeBackground: NSColor(PaperInk.hover).usingColorSpace(.sRGB) ?? .clear,
-                link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
+                link: PaperInk.linkNS
             )
             fill = NSColor(PaperInk.surface).usingColorSpace(.sRGB) ?? .white
             stroke = NSColor(PaperInk.border).usingColorSpace(.sRGB) ?? .gray
@@ -499,7 +499,7 @@ enum DragPreview {
     }
 }
 
-/// A section heading row: 14pt icon, uppercase 10pt semibold name, hairline.
+/// A section heading row: 14pt icon, uppercase 11pt semibold name, hairline.
 /// Clicking it opens the icon picker for the section.
 final class HeadingRowCell: NSView {
     var onClick: ((String) -> Void)?
@@ -514,11 +514,11 @@ final class HeadingRowCell: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        let base = NSFont(name: PaperInk.sans, size: 10) ?? .systemFont(ofSize: 10)
+        let base = NSFont(name: PaperInk.sans, size: 11) ?? .systemFont(ofSize: 11)
         let semibold = base.fontDescriptor.addingAttributes([
             .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold],
         ])
-        field.font = NSFont(descriptor: semibold, size: 10) ?? base
+        field.font = NSFont(descriptor: semibold, size: 11) ?? base
         layer?.addSublayer(wash)
         addSubview(icon)
         addSubview(field)

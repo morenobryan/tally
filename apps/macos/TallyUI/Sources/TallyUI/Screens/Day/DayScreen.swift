@@ -49,6 +49,15 @@ public final class DayScreenModel: ObservableObject {
         return action
     }
 
+    /// `+` and `−`: moves the WIP cap through the backend, as the List does.
+    public func adjustWipCap(_ delta: Int8) {
+        appNotice = nil
+        infoNotice = nil
+        let action = backend.adjustWipCap(delta)
+        snapshot = backend.snapshot
+        if action == .changed { onChanged() }
+    }
+
     /// How many proposed tasks `key` would plan, counted before it runs.
     private func acceptedCount(for key: DayKey) -> Int {
         let blocks = snapshot.timeline.blocks
@@ -77,6 +86,13 @@ public final class DayScreenModel: ObservableObject {
         dismissedAppNotice = appNotice
     }
 
+    /// A click on a tab of the right-hand column. The lanes swap through the
+    /// same key as `h`, so a click on the tab already shown does nothing.
+    public func showSideTab(_ tab: DaySideTab) {
+        guard DaySideTab.active(in: snapshot) != tab else { return }
+        send(.holdSelected)
+    }
+
     /// Routes one key press; returns whether the screen consumed it.
     public func press(key: KeyEquivalent, characters: String, modifiers: EventModifiers, isRepeat: Bool) -> Bool {
         switch DayKeyRouting.route(key: key, characters: characters, modifiers: modifiers,
@@ -85,6 +101,9 @@ public final class DayScreenModel: ObservableObject {
         case .swallow: return true
         case .run(let dayKey):
             send(dayKey)
+            return true
+        case .adjustWip(let delta):
+            adjustWipCap(delta)
             return true
         }
     }
@@ -126,16 +145,17 @@ public struct DayScreen: View {
             HStack(spacing: 0) {
                 DayTimelineColumn(day: day)
                 // The held panel takes the right-hand column while it owns
-                // the keys, as in the original Rust view.
+                // the keys, as in the original Rust view. Both lanes name
+                // themselves in a tab pair, so the swap is never silent.
                 if day.heldFocused {
-                    DayHeldColumn(day: day)
+                    DayHeldColumn(day: day, onTab: model.showSideTab)
                 } else {
-                    DayUnplannedColumn(day: day)
+                    DayUnplannedColumn(day: day, onTab: model.showSideTab)
                 }
             }
             .frame(maxHeight: .infinity)
             .noticeOverlay(model.notice, onDismiss: model.dismissNotice)
-            DayFooter(heldFocused: day.heldFocused)
+            KeyFooter(hints: FooterHints.day(day))
         }
         .background(PaperInk.background)
         .foregroundStyle(PaperInk.text)
@@ -211,7 +231,8 @@ struct DayTimelineColumn: View {
                         let cursor = day.heldFocused ? nil : day.selectedTask
                         ForEach(day.timeline.blocks) { block in
                             let selected = day.selectedBlock == block.id
-                            DayBlockCard(block: block, selected: selected, selectedTask: selected ? cursor : nil)
+                            DayBlockCard(block: block, selected: selected, selectedTask: selected ? cursor : nil,
+                                         timing: DayBlockTiming.status(of: block, nowMinute: day.nowMinute))
                                 .id(block.id)
                         }
                     }
@@ -225,6 +246,11 @@ struct DayTimelineColumn: View {
                 guard let id else { return }
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
             }
+            // Opened on the running block: bring it into view, not only moves of the cursor.
+            .onAppear {
+                guard let id = day.selectedBlock else { return }
+                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -234,14 +260,16 @@ struct DayBlockCard: View {
     let block: DayBlockRow
     let selected: Bool
     let selectedTask: DayTaskID?
+    var timing: DayBlockTiming = .upcoming
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let past = timing == .past
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(block.label)
                     .font(TallyType.cardTitle)
-                    .foregroundStyle(PaperInk.text)
+                    .foregroundStyle(past ? PaperInk.muted : PaperInk.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
@@ -250,20 +278,40 @@ struct DayBlockCard: View {
                     .foregroundStyle(PaperInk.muted)
                     .fixedSize()
             }
+            // On its own line, so the heading keeps all its width.
+            if timing == .current { DayNowTag() }
             if block.items.isEmpty {
                 Text(L("Nothing planned or proposed."))
                     .font(TallyType.sans(12))
                     .foregroundStyle(PaperInk.muted)
             } else {
                 ForEach(block.items) { item in
-                    DayItemRowView(item: item, kind: block.kind, selected: !item.proposed && selectedTask == item.taskId)
+                    DayItemRowView(item: item, kind: block.kind, selected: !item.proposed && selectedTask == item.taskId,
+                                   past: past)
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(selected ? PaperInk.selected : PaperInk.surface))
-        .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border, lineWidth: 1))
+        // A block that is over recedes: no raised surface and a faint rule, while
+        // its text stays muted (4.5:1), so the chrome is what fades, not legibility.
+        .background(shape.fill(selected ? PaperInk.selected : (past ? Color.clear : PaperInk.surface)))
+        .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border.opacity(past ? 0.5 : 1),
+                                    style: StrokeStyle(lineWidth: 1, dash: past && !selected ? [4, 3] : [])))
+    }
+}
+
+/// "Now" on the block that is running: a word in a capsule (the link colour,
+/// 4.5:1 on the card), so it never relies on colour alone.
+struct DayNowTag: View {
+    var body: some View {
+        Text(L("Now"))
+            .font(TallyType.sans(11, weight: .semibold))
+            .foregroundStyle(PaperInk.link)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 1)
+            .overlay(Capsule().strokeBorder(PaperInk.link, lineWidth: 1))
+            .fixedSize()
     }
 }
 
@@ -271,6 +319,8 @@ struct DayItemRowView: View {
     let item: DayItemRow
     let kind: CalendarBlockKind
     let selected: Bool
+    /// The block is already over: titles go muted and the marks fade.
+    var past = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -281,8 +331,10 @@ struct DayItemRowView: View {
                 Capsule()
                     .fill(CalendarChrome.kindColor(kind))
                     .frame(width: 2, height: 14)
+                    .opacity(past ? 0.55 : 1)
                 TaskRing(priority: item.priority, started: item.started, selected: selected)
-                dayTitle(item.titleSpans, color: dayTitleColor(proposed: item.proposed))
+                    .opacity(past ? 0.55 : 1)
+                dayTitle(item.titleSpans, color: dayTitleColor(proposed: item.proposed || past))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: "\(item.minutes) min")
                     .font(TallyType.sans(11))
@@ -314,33 +366,59 @@ extension View {
 
 // MARK: - Side columns
 
-struct DaySideColumnHeader: View {
-    let title: String
-    let count: Int
+/// The right-hand column's two lanes as a visible tab pair with their counts:
+/// "Not planned 3 | Held 2". The shown lane is raised; a click (or `h`) swaps.
+struct DaySideTabs: View {
+    let day: DaySnapshot
+    let onTab: (DaySideTab) -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased())
-                .font(TallyType.label)
-                .foregroundStyle(PaperInk.muted)
-            Spacer(minLength: 0)
-            Text(String(count))
-                .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.muted)
+        HStack(spacing: 2) {
+            tab(.notPlanned, title: L("Not planned"), count: day.timeline.unplanned.count)
+            tab(.held, title: L("Held"), count: day.held.count)
         }
+        .padding(2)
+        .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PaperInk.border, lineWidth: 1))
         .padding(.horizontal, 18)
-        .padding(.top, 18)
-        .padding(.bottom, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func tab(_ tab: DaySideTab, title: String, count: Int) -> some View {
+        let active = DaySideTab.active(in: day) == tab
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return Button { onTab(tab) } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Text(String(count)).monospacedDigit()
+            }
+            .font(TallyType.sans(12, weight: active ? .semibold : .regular))
+            .foregroundStyle(active ? PaperInk.text : PaperInk.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            .background(active ? PaperInk.surface : .clear, in: shape)
+            .overlay(shape.strokeBorder(active ? PaperInk.border : .clear, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .help(Text(verbatim: "\(title) · h"))
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
 struct DayUnplannedColumn: View {
     let day: DaySnapshot
+    var onTab: (DaySideTab) -> Void = { _ in }
 
     var body: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                DaySideColumnHeader(title: L("Not planned"), count: day.timeline.unplanned.count)
+                DaySideTabs(day: day, onTab: onTab)
                 if day.timeline.unplanned.isEmpty {
                     Text(L("Every candidate fits today."))
                         .font(TallyType.sans(12))
@@ -405,11 +483,12 @@ struct DayUnplannedRow: View {
 
 struct DayHeldColumn: View {
     let day: DaySnapshot
+    var onTab: (DaySideTab) -> Void = { _ in }
 
     var body: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                DaySideColumnHeader(title: L("Held"), count: day.held.count)
+                DaySideTabs(day: day, onTab: onTab)
                 if day.held.isEmpty {
                     Text(L("Nothing held. Urgent arrivals wait here."))
                         .font(TallyType.sans(12))
@@ -443,7 +522,7 @@ struct DayHeldCard: View {
                 dayTitle(row.titleSpans)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(row.actionLabel)
-                    .font(TallyType.sans(10.5))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
                     .fixedSize()
             }
@@ -488,7 +567,7 @@ struct DayHeldPreviewBox: View {
                 .draggable(dayDragPayload(row.taskId, title: row.title))
             }
             Text(L("s confirm swap · esc cancel"))
-                .font(TallyType.sans(10.5))
+                .font(TallyType.caption)
                 .foregroundStyle(PaperInk.muted)
         }
         .padding(14)
@@ -498,89 +577,5 @@ struct DayHeldPreviewBox: View {
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 14)
-    }
-}
-
-// MARK: - Footer
-
-enum DayHints {
-    /// `DAY_FOOTER_HINTS`, translated like `planning_hint`.
-    static var day: [String] {
-        [L("a accept all"), L("↵ accept block"), L("[ ] block"), L("j k task"), L("u unplan"), L("t kind"),
-         L("c commit"), L("n new block"), L("d delete"), L("h held"), L("⌘1 list"), L("esc list")]
-    }
-
-    /// `HELD_FOOTER_HINTS`.
-    static var held: [String] {
-        [L("j k move"), L("s swap"), L("f defer"), L("x dismiss"), L("esc close")]
-    }
-}
-
-struct DayFooter: View {
-    let heldFocused: Bool
-
-    var body: some View {
-        DayFlowLayout(spacing: 14, lineSpacing: 6) {
-            ForEach(heldFocused ? DayHints.held : DayHints.day, id: \.self) { hint in
-                Text(hint)
-            }
-        }
-        .font(TallyType.sans(10.5))
-        .foregroundStyle(PaperInk.muted)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.vertical, 10)
-        .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
-    }
-}
-
-/// A left-aligned wrapping row (a flex wrap).
-struct DayFlowLayout: Layout {
-    var spacing: CGFloat
-    var lineSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        let rows = arrange(width: width, subviews: subviews)
-        let height = rows.reduce(0) { $0 + $1.height } + lineSpacing * CGFloat(max(rows.count - 1, 0))
-        let used = rows.map(\.width).max() ?? 0
-        return CGSize(width: proposal.width ?? used, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(width: bounds.width, subviews: subviews) {
-            var x = bounds.minX
-            for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
-                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: .unspecified)
-                x += size.width + spacing
-            }
-            y += row.height + lineSpacing
-        }
-    }
-
-    private struct Row {
-        var indices: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
-        var rows: [Row] = []
-        var current = Row()
-        for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
-            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            if needed > width && !current.indices.isEmpty {
-                rows.append(current)
-                current = Row()
-            }
-            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            current.height = max(current.height, size.height)
-            current.indices.append(index)
-        }
-        if !current.indices.isEmpty { rows.append(current) }
-        return rows
     }
 }

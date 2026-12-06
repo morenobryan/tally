@@ -442,7 +442,7 @@ private struct SidebarRow: View {
             HStack(spacing: 6) {
                 if item.due > 0 {
                     Text(LF("{} due", String(item.due)))
-                        .font(TallyType.sans(11))
+                        .font(TallyType.sans(TallyType.captionSize, weight: .medium))
                         .foregroundStyle(PaperInk.danger)
                 }
                 // Overdue is text as well as colour: only above zero, never
@@ -511,7 +511,7 @@ private struct SidebarAction: View {
             HStack(spacing: 4) {
                 if let icon { TallyIcon(icon, size: 12, color: colour) }
                 Text(label)
-                    .font(TallyType.sans(10.5))
+                    .font(TallyType.caption)
                     .foregroundStyle(colour)
                     .lineLimit(1)
                     .fixedSize()

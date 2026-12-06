@@ -219,6 +219,9 @@ pub struct DaySnapshot {
     pub wip_cap: u8,
     /// The week strip between the header and the blocks.
     pub week: DayWeekStrip,
+    /// The current local minute while the open date is today, else `None`:
+    /// the screen tags the running block and dims the ones already over.
+    pub now_min: Option<u16>,
 }
 
 /// A Day key (`DayKey`).
@@ -459,6 +462,7 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         wip_started: day.wip.0,
         wip_cap: day.wip.1,
         week: week(&day.week),
+        now_min: day.now_min,
     }
 }
 
@@ -492,6 +496,7 @@ fn stopped_snapshot() -> DaySnapshot {
             days: Vec::new(),
             totals_label: String::new(),
         },
+        now_min: None,
     }
 }
 
@@ -560,6 +565,19 @@ impl TallySession {
                 .shell
                 .resolve_day_held(resolution.into())
                 .map(bridge_action);
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// The WIP meter's `+` (1) and `−` (-1) on the Day screen. `Changed`
+    /// when the cap moved; a refusal is the snapshot's `notice`.
+    pub fn day_adjust_wip_cap(&self, delta: i8) -> DayOutcome {
+        self.run(move |state| {
+            let action = state.shell.day_adjust_wip_cap(delta).map(bridge_action);
             DayOutcome {
                 action,
                 snapshot: snapshot(&state.shell),

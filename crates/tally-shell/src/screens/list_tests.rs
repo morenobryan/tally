@@ -72,7 +72,7 @@ fn visible(shell: &Shell, id: TaskId) -> bool {
 fn snooze_hides_the_task_and_uses_the_exact_waiting_wording() {
     let (mut shell, _dir) = shell();
     let id = capture(&mut shell, "write report");
-    shell.notice = Some("undid: capture".to_owned());
+    shell.notice = Some("Undid: capture".to_owned());
     assert_eq!(shell.list_snooze(id), None);
     assert_eq!(shell.notice, None, "snoozing clears the app notice");
     assert!(!visible(&shell, id), "the list was rebuilt");
@@ -231,7 +231,7 @@ fn drops_file_tasks_and_name_the_previous_project_on_inbox() {
         DropOutcome::Moved { notice: None }
     );
 
-    shell.notice = Some("undid: capture".to_owned());
+    shell.notice = Some("Undid: capture".to_owned());
     let notice = "Removed from Work; still open under All".to_owned();
     assert_eq!(
         shell.list_drop_task(id, DropTarget::Inbox),

@@ -65,7 +65,7 @@ fn opening_returns_the_task_and_clears_the_app_notice() {
     let (_temp, session) = open_seeded(30);
     let task = first_task(&session);
     session
-        .run(|state| state.shell.notice = Some("undid: x".into()))
+        .run(|state| state.shell.notice = Some("Undid: x".into()))
         .unwrap();
     let opened = session.details_open(task.id.clone()).unwrap();
     assert_eq!(opened, task);
@@ -243,7 +243,7 @@ fn refusals_come_back_on_the_modal() {
     assert_eq!(
         session.details_save(draft),
         DetailsSaveOutcome::Refused {
-            message: "the due date is after the hard due date".into()
+            message: "The due date is after the hard due date.".into()
         }
     );
 

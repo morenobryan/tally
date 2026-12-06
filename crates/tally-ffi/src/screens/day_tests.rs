@@ -72,6 +72,31 @@ fn opening_today_follows_it_and_switches_the_shell_to_day() {
 }
 
 #[test]
+fn only_today_carries_the_clock_minute() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let now = session.day_snapshot().now_min;
+    assert!(now.is_some_and(|minute| minute < 24 * 60), "{now:?}");
+    session
+        .day_open(iso_date(today.saturating_add(1.day())))
+        .unwrap();
+    assert_eq!(session.day_snapshot().now_min, None);
+}
+
+#[test]
+fn the_day_screen_moves_the_wip_cap() {
+    let (_temp, session) = open_seeded(40);
+    session.day_open(iso_date(today(&session))).unwrap();
+    let cap = session.day_snapshot().wip_cap;
+    let raised = session.day_adjust_wip_cap(1);
+    assert_eq!(raised.action, Some(DayAction::Changed));
+    assert_eq!(raised.snapshot.wip_cap, cap + 1);
+    let lowered = session.day_adjust_wip_cap(-1);
+    assert_eq!(lowered.snapshot.wip_cap, cap);
+}
+
+#[test]
 fn weekdays_materialise_and_weekends_and_past_dates_do_not() {
     let (_temp, session) = open_seeded(40);
     let today = today(&session);
@@ -120,7 +145,7 @@ fn past_dates_are_read_only_but_navigable() {
         assert_eq!(outcome.action, None);
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("past dates are read-only; nothing was changed")
+            Some("Past days are read-only. Nothing was changed.")
         );
     }
     let outcome = session.day_handle(DayKey::NextBlock);
@@ -267,7 +292,7 @@ fn the_held_lane_previews_swaps_defers_and_dismisses() {
     } else {
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("no swap fits today; defer instead")
+            Some("No swap fits today. Defer instead.")
         );
         assert_eq!(
             session.day_handle(DayKey::ResolveDismiss).action,

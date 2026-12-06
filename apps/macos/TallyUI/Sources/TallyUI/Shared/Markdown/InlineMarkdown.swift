@@ -35,7 +35,7 @@ public struct InlineTextLook: Equatable, Sendable {
         weight: Font.Weight = .regular,
         color: Color = PaperInk.text,
         codeBackground: Color = PaperInk.hover,
-        link: Color = PaperInk.accent
+        link: Color = PaperInk.link
     ) {
         self.size = size
         self.family = family

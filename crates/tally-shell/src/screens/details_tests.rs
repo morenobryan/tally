@@ -89,7 +89,7 @@ fn person_choice_stops_before_delegating_when_the_draft_is_invalid() {
 #[test]
 fn opening_clears_the_app_notice_and_a_missing_task_opens_nothing() {
     let (mut shell, _dir, id, _) = shell_with(Task::new("draft", ts(1)).unwrap(), false);
-    shell.notice = Some("undid: something".into());
+    shell.notice = Some("Undid: something".into());
     assert_eq!(shell.open_details(id).unwrap().title, "draft");
     assert!(shell.notice.is_none());
     assert!(shell.open_details(TaskId::new()).is_none());
@@ -163,7 +163,7 @@ fn refusals_come_back_localized_and_change_nothing() {
     draft.deadline = numeric_date(date(2026, 12, 1));
     assert_eq!(
         shell.save_details(&draft),
-        DetailsSave::Refused("the due date is after the hard due date".into())
+        DetailsSave::Refused("The due date is after the hard due date.".into())
     );
     let task = shell.details_task(id).unwrap();
     assert_eq!(task.title, "draft");

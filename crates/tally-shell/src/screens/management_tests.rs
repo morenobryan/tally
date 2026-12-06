@@ -405,7 +405,7 @@ fn assigning_an_icon_remembers_it_closes_the_picker_and_sets_it() {
 fn creating_a_project_by_key_filters_the_list_to_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = shell(&dir);
-    app.notice = Some("undid: something".into());
+    app.notice = Some("Undid: something".into());
     app.management.open_projects();
     app.management.set_input("Garden");
 

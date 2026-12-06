@@ -669,15 +669,26 @@ public final class DetailsEditor {
     var sectionLabel: String? { sectionID.flatMap(backend.sectionName) }
     var assigneeLabel: String? { task.assigneeID.flatMap(backend.personName) }
 
-    /// Where the task lives, above the title: `Work / Planning · Inbox`.
+    /// Where the task lives, above the title: `Work / Planning`. The status
+    /// is its own tag (`statusTag`), not part of the place.
     var breadcrumb: String {
-        let place: String
         switch (projectLabel, sectionLabel) {
-        case let (project?, section?): place = "\(project) / \(section)"
-        case let (project?, nil): place = project
-        default: place = L("Task details")
+        case let (project?, section?): "\(project) / \(section)"
+        case let (project?, nil): project
+        default: L("Task details")
         }
-        return "\(place) · \(task.state.label)"
+    }
+
+    /// The task's status, drawn as a tag beside the breadcrumb.
+    var statusTag: String { task.state.label }
+
+    /// The tooltip of a date row: what the field means, then the relative date.
+    /// Due is the planned day; hard due is the date it must be finished by.
+    func dateHelp(_ field: DetailsField) -> String? {
+        let relative = field == .due ? task.dueRelative : task.deadlineRelative
+        let meaning = field == .due ? L("Due is when you plan to work on it.") : L("Hard due is the date it must be finished by.")
+        guard field == .due || field == .deadline else { return nil }
+        return relative.map { "\(meaning) · \($0)" } ?? meaning
     }
 
     /// The picker header around its filter: (`Project: `, ``) etc. The

@@ -135,7 +135,8 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         press(ListKeyEvent(.down))
         press(ListKeyEvent(.space, characters: " "))
-        XCTAssertEqual(model.notice, "Could not start the task. You already have 1 started and the cap is 1. Finish or drop one first.")
+        // The cap is known up front (L17): a plain info notice, nothing sent to the store.
+        XCTAssertEqual(model.displayedNotice, Notice("At the limit: finish or drop one first.", style: .info))
         // A held space does nothing.
         press(ListKeyEvent(.space, characters: " ", isRepeat: true))
         XCTAssertEqual(backend.log, [])
@@ -156,7 +157,8 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         XCTAssertEqual(titles, ["a", "b"])
         XCTAssertFalse(model.showSnoozed)
-        XCTAssertEqual(model.summary, "2 open tasks")
+        XCTAssertEqual(model.summary, "2 open tasks · 1 snoozed", "hidden snoozed tasks are still counted")
+        XCTAssertEqual(model.openSummary, "2 open tasks")
 
         model.toggleShowSnoozed()
         XCTAssertTrue(model.showSnoozed)
@@ -168,7 +170,7 @@ final class ListScreenModelTests: XCTestCase {
 
         model.toggleShowSnoozed()
         XCTAssertEqual(titles, ["a", "b"])
-        XCTAssertEqual(model.summary, "2 open tasks")
+        XCTAssertEqual(model.summary, "2 open tasks · 1 snoozed")
         XCTAssertNil(model.selected.flatMap { $0 == napping ? $0 : nil })
     }
 
@@ -229,7 +231,7 @@ final class ListScreenModelTests: XCTestCase {
     func testPlainKeysClearTheAppNotice() {
         backend.addTask("a")
         makeModel()
-        model.appNotice = "undid: complete task"
+        model.appNotice = "Undid: complete task"
         press(ListKeyEvent(.down))
         XCTAssertNil(model.appNotice)
         XCTAssertTrue(intents.contains(.clearAppNotice))
@@ -394,7 +396,7 @@ final class ListScreenModelTests: XCTestCase {
         backend.persons = [TaskList.Person(id: "p", name: "P")]
         model.chooseFilter(.inbox)
         press(.char("d"))
-        XCTAssertEqual(model.notice, "select a task first")
+        XCTAssertEqual(model.notice, "Select a task first.")
     }
 
     func testEscapeCancelsThePickerAndTheShellCanCloseIt() {

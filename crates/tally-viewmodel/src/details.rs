@@ -59,7 +59,7 @@ impl DetailsDraft {
             .zip(deadline_on)
             .is_some_and(|(due, deadline)| due > deadline)
         {
-            return Err(t("the due date is after the hard due date").to_owned());
+            return Err(t("The due date is after the hard due date.").to_owned());
         }
         Ok(Command::EditTask {
             id: self.id,
@@ -325,7 +325,7 @@ mod tests {
         };
         assert_eq!(
             after.command(TODAY).unwrap_err(),
-            "the due date is after the hard due date"
+            "The due date is after the hard due date."
         );
 
         let equal = DetailsDraft {

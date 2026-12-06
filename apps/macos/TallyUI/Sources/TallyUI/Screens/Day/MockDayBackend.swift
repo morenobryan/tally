@@ -91,6 +91,9 @@ public final class MockDayBackend: DayBackend {
 
     public var today: String
     /// The clock's minute of day, for the held lane's "blocks still ahead".
+    /// Gallery only: pins the week totals' "unscheduled" count, so frames of
+    /// different scenarios (some accept the plan first) read the same.
+    public var unscheduledOverride: Int?
     public var nowMin: Int
     public var tasks: [Task]
     public var blocks: [Block]
@@ -135,10 +138,24 @@ public final class MockDayBackend: DayBackend {
             outcome = materialise(date)
         }
         refresh()
+        if date == today { selectCurrentBlock() }
         if case .failure(let error) = outcome {
             return .failure(BackendError(message: LF("Could not create {}'s template blocks. {}", date, error.message)))
         }
         return outcome
+    }
+
+    /// Opening today puts the cursor on the block that is running, or the next
+    /// one to start between blocks (`DayViewModel::select_current_block`).
+    private func selectCurrentBlock() {
+        let rows = snapshot.timeline.blocks
+        guard let current = rows.first(where: { $0.startMin <= nowMin && nowMin < $0.endMin })
+            ?? rows.first(where: { $0.startMin > nowMin }) else { return }
+        snapshot.selectedTask = Self.taskSelectionAfterRefresh(
+            previousBlock: nil, previousTask: nil, previousTaskIndex: nil,
+            selectedBlock: current.id, rows: rows
+        )
+        snapshot.selectedBlock = current.id
     }
 
     public func refresh() {
@@ -161,10 +178,10 @@ public final class MockDayBackend: DayBackend {
         for block in dayBlocks {
             let proposed = proposal.blocks[block.id] ?? []
             var items = tasks.filter { $0.blockId == block.id }.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: "", proposed: false, priority: task.priority, started: task.started)
+                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: "", proposed: false, priority: task.priority, started: task.started)
             }
             items += proposed.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, priority: task.priority, started: task.started)
+                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, priority: task.priority, started: task.started)
             }
             rows.append(DayBlockRow(
                 id: block.id, startMin: block.start, endMin: block.end, label: label(block),
@@ -173,7 +190,7 @@ public final class MockDayBackend: DayBackend {
             ))
         }
         let unplanned = proposal.unplanned.map {
-            DayItemRow(taskId: $0.id, title: $0.title, minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, priority: $0.priority, started: $0.started)
+            DayItemRow(taskId: $0.id, title: $0.title, titleSpans: MockInlineParser.parse($0.title), minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, priority: $0.priority, started: $0.started)
         }
         let selectedBlock = Self.selectionAfterRefresh(previous: previous, previousIndex: previousIndex, rows: rows)
         snapshot.selectedTask = Self.taskSelectionAfterRefresh(
@@ -195,7 +212,7 @@ public final class MockDayBackend: DayBackend {
             case let preview?: cost = .displaces(preview.freedMin)
             }
             return DayHeldRow(
-                id: item.id, taskId: item.taskId, title: title, proposedAction: item.action, cost: cost,
+                id: item.id, taskId: item.taskId, title: title, titleSpans: MockInlineParser.parse(title), proposedAction: item.action, cost: cost,
                 actionLabel: item.action == .swap ? L("swap") : L("defer"),
                 detailLabel: Self.costLabel(cost)
             )
@@ -210,7 +227,17 @@ public final class MockDayBackend: DayBackend {
         snapshot.wipStarted = tasks.filter(\.started).count
         snapshot.wipCap = wipCap
         snapshot.week = week(around: day)
+        snapshot.nowMinute = day == today ? nowMin : nil
         snapshot.notice = nil
+    }
+
+    @discardableResult
+    public func adjustWipCap(_ delta: Int8) -> DayAction? {
+        let target = min(max(wipCap + Int(delta), 1), 32)
+        guard target != wipCap else { return nil }
+        wipCap = target
+        snapshot.wipCap = target
+        return .changed
     }
 
     @discardableResult
@@ -219,7 +246,7 @@ public final class MockDayBackend: DayBackend {
         let writes: Set<DayKey> = [.acceptAll, .acceptBlock, .newBlock, .unplanTask, .cycleKind, .toggleFlexibility,
                                    .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss]
         if snapshot.date < today && writes.contains(key) {
-            snapshot.notice = L("past dates are read-only; nothing was changed")
+            snapshot.notice = L("Past days are read-only. Nothing was changed.")
             return nil
         }
         switch key {
@@ -284,7 +311,7 @@ public final class MockDayBackend: DayBackend {
                     break
                 case .swap:
                     guard let preview = self.swapPreview(item) else {
-                        throw BackendError(message: L("no block today can take this task"))
+                        throw BackendError(message: L("No block today can take this task."))
                     }
                     for row in preview.rows { self.setBlock(of: row.taskId, to: row.nextFit) }
                     self.setBlock(of: item.taskId, to: preview.blockId)
@@ -292,7 +319,7 @@ public final class MockDayBackend: DayBackend {
                     if let target = self.deferTarget(for: item.taskId) {
                         self.setBlock(of: item.taskId, to: target)
                     } else {
-                        notice = L("no compatible block today or tomorrow; left unplanned")
+                        notice = L("No compatible block today or tomorrow. Left unplanned.")
                     }
                 }
                 self.held.removeAll { $0.id == id }
@@ -406,7 +433,7 @@ public final class MockDayBackend: DayBackend {
         }
         let committed = days.reduce(0) { $0 + $1.committedMin }
         let capacity = days.reduce(0) { $0 + $1.capacityMin }
-        let unscheduled = tasks.filter { $0.blockId == nil }.count
+        let unscheduled = unscheduledOverride ?? tasks.filter { $0.blockId == nil }.count
         return WeekStrip(days: days, totalsLabel: LF(
             "{} committed · {} flexible · {} unscheduled",
             Self.hours(committed), Self.hours(capacity - committed), String(unscheduled)
@@ -460,7 +487,7 @@ public final class MockDayBackend: DayBackend {
             return nil
         }
         guard let item = held.first(where: { $0.id == id }), let preview = swapPreview(item) else {
-            snapshot.notice = L("no swap fits today; defer instead")
+            snapshot.notice = L("No swap fits today. Defer instead.")
             return nil
         }
         snapshot.heldPreview = preview
@@ -480,7 +507,7 @@ public final class MockDayBackend: DayBackend {
 
     private func createDefaultBlock() -> DayAction? {
         guard let (start, end) = findSlot(on: snapshot.date, duration: 60) else {
-            snapshot.notice = L("no free 60-minute slot left today")
+            snapshot.notice = L("No free 60-minute slot left today.")
             return nil
         }
         let id = makeId("b")
@@ -641,7 +668,7 @@ public final class MockDayBackend: DayBackend {
             let rows = displaced.map { moved -> DayHeldPreviewRow in
                 let next = ahead.first { $0.id != block.id && fits(moved, $0) && room[$0.id]! >= moved.minutes }
                 if let next { room[next.id]! -= moved.minutes }
-                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, minutes: moved.minutes, nextFit: next?.id,
+                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, titleSpans: MockInlineParser.parse(moved.title), minutes: moved.minutes, nextFit: next?.id,
                                          nextLabel: next.map(label) ?? L("no fit"))
             }
             return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: freed, targetLabel: label(block),

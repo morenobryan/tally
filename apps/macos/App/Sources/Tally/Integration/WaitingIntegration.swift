@@ -38,7 +38,8 @@ private struct WaitingHost: View {
                     backend: adapter,
                     appNotice: core.shell.notice,
                     revision: revision,
-                    onLeave: { left = true }
+                    onLeave: { left = true },
+                    onOpenDetails: { core.openDetails(taskID: $0) }
                 )
             }
         }

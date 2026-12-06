@@ -10,6 +10,9 @@ public enum DayKeyRoute: Equatable, Sendable {
     /// A Day key whose auto-repeat is ignored: swallow it.
     case swallow
     case run(DayKey)
+    /// + or −: raise or lower the WIP cap (not a `DayKey`: the cap is a
+    /// setting, not a plan edit).
+    case adjustWip(Int8)
 }
 
 public enum DayKeyRouting {
@@ -66,6 +69,9 @@ public enum DayKeyRouting {
         heldFocused: Bool
     ) -> DayKeyRoute {
         if modifiers.contains(.command) || modifiers.contains(.control) { return .pass }
+        if !modifiers.contains(.option), let delta = WipKeys.delta(characters) {
+            return isRepeat ? .swallow : .adjustWip(delta)
+        }
         guard var name = keyName(key: key, characters: characters) else { return .pass }
         if modifiers.contains(.option) {
             guard name == "left" || name == "right" else { return .pass }

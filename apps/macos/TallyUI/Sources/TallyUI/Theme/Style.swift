@@ -18,13 +18,34 @@ public enum TallyType {
     public static let titleWeight: Font.Weight = .medium
     /// `screen_title`: the 38pt serif screen title.
     public static let screenTitle = serif(38, weight: titleWeight)
+    /// The four UI steps. Nothing actionable or meaningful goes below
+    /// `floor`; the serif display sizes (screen title, wordmark, Details
+    /// title) are separate and unchanged. `TypeScaleTests` scans the sources
+    /// for any other size under the floor.
+    public static let titleSize: CGFloat = 25
+    public static let bodySize: CGFloat = 13
+    public static let metaSize: CGFloat = 12
+    public static let captionSize: CGFloat = 11
+    public static let floor: CGFloat = 11
+    public static let scale: [CGFloat] = [titleSize, bodySize, metaSize, captionSize]
+
     /// The 25pt serif title of cards and panels (Day, Focus, Triage, Waiting,
     /// Management).
-    public static let cardTitle = serif(25, weight: titleWeight)
-    /// `label`: uppercase 10pt semibold.
-    public static let label = sans(10, weight: .semibold)
+    public static let cardTitle = serif(titleSize, weight: titleWeight)
+    /// `body`: 13pt.
+    public static let body = sans(bodySize)
+    /// `label`: uppercase 11pt semibold (the caption step).
+    public static let label = sans(captionSize, weight: .semibold)
     /// `meta`: 12pt body-scale secondary text.
-    public static let meta = sans(12)
+    public static let meta = sans(metaSize)
+    /// `caption`: 11pt, the floor.
+    public static let caption = sans(captionSize)
+}
+
+/// Corner radii, so a panel's rounding is a decision made once.
+public enum TallyRadius {
+    /// Floating panels and cards: Capture, Details.
+    public static let panel: CGFloat = 12
 }
 
 public extension Color {

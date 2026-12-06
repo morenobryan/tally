@@ -265,6 +265,10 @@ public final class MockManagementBackend: ManagementBackend {
             return submit() ? created.map(ManagementAction.created) : nil
         case .confirm:
             if let project = confirm { return archive() ? .archived(project) : nil }
+            if let folder = folderConfirm {
+                deleteFolder(folder)
+                return .changed
+            }
             if let person = personConfirm {
                 personConfirm = nil
                 return deletePerson(person) ? .changed : nil

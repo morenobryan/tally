@@ -12,23 +12,25 @@ struct ListHeader: View {
 
     var body: some View {
         if let project = model.projectHeader {
-            ScreenHeader(side: project.folder, meta: model.summary, wip: model.wip,
+            ScreenHeader(side: project.folder, meta: model.openSummary, wip: model.wip,
                          onAdjustWip: { model.adjustCap($0) }) {
                 ProjectTitle(project: project, model: model)
             }
+            .metaLink(model.metaLink)
         } else {
             ScreenHeader(
                 title: model.title,
                 side: model.viewFilter == .today ? model.todayLabel : nil,
-                meta: model.summary,
+                meta: model.openSummary,
                 wip: model.wip,
                 onAdjustWip: { model.adjustCap($0) }
             )
+            .metaLink(model.metaLink)
         }
     }
 }
 
-/// A project view's title: the name and the two header actions. Right-click opens the project menu.
+/// A project view's title: the name and its one header action. Right-click opens the project menu.
 private struct ProjectTitle: View {
     let project: TaskList.ProjectHeader
     let model: TaskListScreenModel
@@ -44,11 +46,14 @@ private struct ProjectTitle: View {
             HeaderAction(icon: "tabler:plus", label: L("Add section…")) {
                 model.send(.openSectionEditor(projectID: project.id))
             }
-            HeaderAction(icon: "tabler:archive", label: L("Archive…")) {
-                model.send(.requestArchive(projectID: project.id))
-            }
         }
     }
+}
+
+/// What the project header offers. Archive is not here: it is a rare,
+/// consequential action and lives in the project's context menu.
+enum ProjectHeaderActions {
+    static var labels: [String] { [L("Add section…")] }
 }
 
 /// `header_action`: a quiet 24pt icon button.
@@ -149,34 +154,6 @@ struct EmptyListState: View {
     }
 }
 
-/// `footer`: the key hints.
-struct ListFooter: View {
-    var body: some View {
-        // A flow layout would wrap like the original flex wrap; the hints are
-        // short enough that clipping the tail on a narrow window reads fine.
-        HStack(spacing: 18) {
-            ForEach(Self.hints, id: \.self) { hint in
-                Text(hint).lineLimit(1).fixedSize()
-            }
-            Spacer(minLength: 0)
-        }
-        .font(TallyType.sans(11))
-        .foregroundStyle(PaperInk.muted)
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .clipped()
-        .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
-    }
-
-    static var hints: [String] {
-        [
-            L("↵ complete"), L("space start"), L("j / k move"), L("s snooze"),
-            L("x drop"), L("tab triage"),
-        ]
-    }
-}
-
 /// The project's right-click menu (`project_menu`), for `.contextMenu`. The
 /// Shell attaches it to sidebar project rows:
 ///
@@ -198,7 +175,7 @@ public struct ProjectContextMenu: View {
             ForEach(TaskList.projectColours, id: \.self) { hex in
                 Toggle(isOn: Binding(get: { project.color == hex }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
                     Label {
-                        Text(hex)
+                        Text(ManagementPalette.name(forHex: hex))
                     } icon: {
                         Image(nsImage: TaskTable.Coordinator.dot(Color(hexString: hex) ?? PaperInk.accent))
                     }

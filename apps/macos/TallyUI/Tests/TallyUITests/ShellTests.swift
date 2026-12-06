@@ -152,15 +152,19 @@ final class ShellTests: XCTestCase {
 
     func testShowListKeepsTheNoticeAndOtherScreensClearIt() {
         let backend = MockShellBackend()
-        backend.post("undid: assign project")
+        backend.post("Undid: assign project")
         backend.showMode(.list)
-        XCTAssertEqual(backend.snapshot.notice, "undid: assign project")
+        XCTAssertEqual(backend.snapshot.notice, "Undid: assign project")
         backend.showMode(.focus)
         XCTAssertNil(backend.snapshot.notice)
     }
 
-    func testOnlyNamedScreensShowTheBanner() {
-        XCTAssertEqual(AppMode.allCases.filter(ShellView.showsBanner), [.focus])
+    func testEveryScreenDrawsTheAppNoticeAboveItsOwnFooter() {
+        // The shell no longer floats a banner over the whole content, where it
+        // could sit on Focus's footer: Focus draws its own, above the footer.
+        XCTAssertEqual(FocusScreen.banner("Undid: assign project"), Notice("Undid: assign project", style: .info))
+        XCTAssertEqual(FocusScreen.banner("store is read-only")?.style, .error)
+        XCTAssertNil(FocusScreen.banner(nil))
     }
 
     // MARK: Drops (drag.rs)
@@ -186,11 +190,11 @@ final class ShellTests: XCTestCase {
         backend.undo(isRepeat: true)
         XCTAssertTrue(backend.snapshot.canUndo, "a repeated press is ignored")
         backend.undo(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "undid: assign project")
+        XCTAssertEqual(backend.snapshot.notice, "Undid: assign project")
         XCTAssertEqual(backend.snapshot.sidebar.first { $0.kind == .project("p-taxes") }!.count, before)
         XCTAssertTrue(backend.snapshot.canRedo)
         backend.redo(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "redid: assign project")
+        XCTAssertEqual(backend.snapshot.notice, "Redid: assign project")
     }
 
     func testDropWhereTheTaskAlreadyIsDoesNothing() {
@@ -206,7 +210,7 @@ final class ShellTests: XCTestCase {
         backend.backUp(isRepeat: true)
         XCTAssertNil(backend.snapshot.notice)
         backend.backUp(isRepeat: false)
-        XCTAssertTrue(backend.snapshot.notice?.hasPrefix("backed up to ") ?? false)
+        XCTAssertTrue(backend.snapshot.notice?.hasPrefix("Backed up to ") ?? false)
         backend.backupFailure = "disk full"
         backend.backUp(isRepeat: false)
         XCTAssertEqual(backend.snapshot.notice, "Could not back up: disk full. Check the folder and try again.")
@@ -264,8 +268,8 @@ final class ShellTests: XCTestCase {
 
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
-        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus, Waiting"])
-        XCTAssertEqual(groups.map(\.rows.count), [10, 12, 13, 11, 5])
+        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus, Waiting", "Management"])
+        XCTAssertEqual(groups.map(\.rows.count), [10, 13, 14, 11, 6, 2])
         XCTAssertEqual(groups[0].rows.map(\.keys),
                        ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "?"])
         XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])

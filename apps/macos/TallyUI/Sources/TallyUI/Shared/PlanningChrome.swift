@@ -26,7 +26,7 @@ enum CalendarChrome {
         switch kind {
         case .deep: PaperInk.accent
         case .reactive: PaperInk.priority(2)
-        case .admin: PaperInk.faint
+        case .admin: PaperInk.priority(4)
         }
     }
 
@@ -82,26 +82,6 @@ enum CalendarChrome {
             .padding(.horizontal, PaperInk.gutter)
             .padding(.top, 4)
             .padding(.bottom, bottom)
-        }
-    }
-
-    /// The hint legend along the bottom edge.
-    struct Footer: View {
-        let hints: [String]
-
-        var body: some View {
-            HStack(spacing: 18) {
-                ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
-                    Text(hint).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(TallyType.sans(11))
-            .foregroundStyle(PaperInk.muted)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
         }
     }
 
