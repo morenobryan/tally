@@ -47,6 +47,9 @@ private struct TriageHost: View {
                     // `apply_triage` and `snooze_from_triage` drop the app
                     // notice in Rust; the next core refresh shows that.
                     onClearAppNotice: {},
+                    // A timed-out info notice drops the shell's, so the same
+                    // text can show again.
+                    onDismissAppNotice: { core.clearNotice() },
                     // ↵ on an empty queue: the List, on its Today filter.
                     onGoToToday: {
                         core.chooseSidebar(.today)

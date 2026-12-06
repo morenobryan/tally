@@ -119,6 +119,16 @@ public final class ManagementModel: ObservableObject {
         }
     }
 
+    /// Whether the name field hands `key` to the modal instead of its field
+    /// editor. AppKit binds ⌃Tab to `insertTabIgnoringFieldEditor:`, which
+    /// would type a tab, so the tab chords must be taken before it.
+    public func nameFieldHandles(_ key: ManagementKeyInput) -> Bool {
+        switch key {
+        case .nextTab, .previousTab: true
+        default: false
+        }
+    }
+
     /// The starter icons offered before anything is typed.
     static let suggestedIcons = [
         "tabler:briefcase", "tabler:home", "tabler:check", "tabler:folder", "tabler:star", "tabler:calendar",

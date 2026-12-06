@@ -20,6 +20,18 @@ final class WaitingTests: XCTestCase {
         TriageWaitingKeystroke(key: k, keyChar: k, control: control, isRepeat: isRepeat)
     }
 
+    func testTwoIdenticalUndoNoticesThreeSecondsApartBothShow() {
+        let model = WaitingScreenModel(backend: backend())
+        let text = "Undid: delegate"
+        var shell: String? = text
+        model.onDismissAppNotice = { shell = nil; model.appNoticeChanged(nil) }
+        XCTAssertNotNil(model.displayedNotice(appNotice: shell))
+        model.dismissNotice(appNotice: shell)
+        XCTAssertNil(shell, "the shell notice is cleared when the timer fires")
+        shell = text
+        XCTAssertNotNil(model.displayedNotice(appNotice: shell), "the second identical undo shows")
+    }
+
     func testRowsCarryPriorityStartedAndProjectName() {
         let b = MockWaitingBackend(tasks: [
             .init(id: "S0", title: "sam", person: "Sam", delegatedOn: day.adding(days: -3), chaseOn: day, priority: 1, projectName: "Launch"),

@@ -314,6 +314,18 @@ final class TriageTests: XCTestCase {
         XCTAssertEqual(model.displayedNotice(appNotice: text), Notice(text, style: .info))
     }
 
+    func testTwoIdenticalUndoNoticesThreeSecondsApartBothShow() {
+        let model = TriageScreenModel(backend: backend())
+        let text = "Undid: accept task"
+        var shell: String? = text
+        model.onDismissAppNotice = { shell = nil; model.appNoticeChanged(nil) }
+        XCTAssertNotNil(model.displayedNotice(appNotice: shell))
+        model.dismissNotice(appNotice: shell)
+        XCTAssertNil(shell, "the shell notice is cleared when the timer fires")
+        shell = text
+        XCTAssertNotNil(model.displayedNotice(appNotice: shell), "the second identical undo shows")
+    }
+
     func testTriageRefusalStaysAnErrorAndWinsOverNothingElse() {
         let mock = backend()
         mock.refuseWritesWith = "disk full"

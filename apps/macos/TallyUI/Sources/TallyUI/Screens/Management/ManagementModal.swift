@@ -146,6 +146,11 @@ public struct ManagementModal: View {
         .font(TallyType.sans(13))
         .foregroundStyle(PaperInk.text)
         .focused($focus, equals: .input)
+        // ⌃Tab would otherwise reach the field editor, which types a tab.
+        .onKeyPress(phases: .down) { press in
+            guard let key = ManagementKeyInput(press), model.nameFieldHandles(key) else { return .ignored }
+            return model.handle(key) ? .handled : .ignored
+        }
         .tint(PaperInk.accent)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

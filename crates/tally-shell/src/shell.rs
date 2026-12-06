@@ -607,7 +607,13 @@ impl Shell {
         let Some(controller) = &self.controller else {
             return;
         };
-        self.view_model.refresh(controller, controller.now());
+        // Undo or redo of an archive can leave the list on an archived project.
+        if !self
+            .view_model
+            .clear_filter_if_project_unavailable(controller)
+        {
+            self.view_model.refresh(controller, controller.now());
+        }
         let today = controller.today();
         match self.mode {
             AppMode::List => {}

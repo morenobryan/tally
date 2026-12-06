@@ -19,6 +19,9 @@ public final class DayScreenModel: ObservableObject {
     @Published public private(set) var infoNotice: String?
     /// The shell notice the user already dismissed (info notices time out).
     @Published private var dismissedAppNotice: String?
+    /// Called when an info notice timed out: the shell drops its notice so an
+    /// identical later one is a new message.
+    public var onDismissAppNotice: () -> Void = {}
     /// Called for `DayAction.leave` (the shell shows the list).
     public var onLeave: () -> Void
     /// Called for `DayAction.changed`: the vault changed, so the app
@@ -84,6 +87,7 @@ public final class DayScreenModel: ObservableObject {
     public func dismissNotice() {
         infoNotice = nil
         dismissedAppNotice = appNotice
+        if appNotice != nil { onDismissAppNotice() }
     }
 
     /// A click on a tab of the right-hand column. The lanes swap through the

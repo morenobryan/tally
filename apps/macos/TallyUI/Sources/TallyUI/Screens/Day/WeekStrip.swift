@@ -39,29 +39,40 @@ struct WeekStripView: View {
     let week: WeekStrip
     let onOpen: (String) -> Void
 
+    static func hoursLabelForTesting(_ minutes: Int, locale: Locale) -> String {
+        StripCell.hoursLabel(minutes, locale: locale)
+    }
+
     var body: some View {
         // Cells and totals share a row when there is room; below that the
-        // totals drop under the cells at the trailing end. Cells never shrink
-        // below `StripCell.minWidth`, so no text needs a scale factor.
+        // totals drop under the cells at the trailing end; below that the
+        // cells lose their "N due" line and shrink; at the narrowest the
+        // totals go too. Each variant keeps every cell at its own minimum
+        // width, so no text needs a scale factor and the strip never scrolls.
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 24) {
-                cells
+                cells(compact: false)
                 totals.frame(minWidth: 150)
             }
             VStack(alignment: .trailing, spacing: 6) {
-                cells
+                cells(compact: false)
                 totals
             }
+            VStack(alignment: .trailing, spacing: 4) {
+                cells(compact: true)
+                totals
+            }
+            cells(compact: true)
         }
         .padding(.horizontal, PaperInk.gutter)
         .padding(.bottom, 12)
         .accessibilityElement(children: .contain)
     }
 
-    private var cells: some View {
-        HStack(spacing: 6) {
+    private func cells(compact: Bool) -> some View {
+        HStack(spacing: compact ? 3 : 6) {
             ForEach(week.days) { day in
-                StripCell(day: day, onOpen: onOpen)
+                StripCell(day: day, compact: compact, onOpen: onOpen)
             }
         }
         .frame(maxWidth: 7 * StripCell.maxWidth + 6 * 6)
@@ -78,12 +89,16 @@ struct WeekStripView: View {
     }
 }
 
-private struct StripCell: View {
+struct StripCell: View {
     /// Wide enough for "12 tasks due" and "1 Dec" at 11 pt.
     static let minWidth: CGFloat = 66
     static let maxWidth: CGFloat = 96
+    /// The narrow layout: no "N due" line, so only the date and "Today" set
+    /// the width ("Today" at 11 pt semibold, "1 Dec" at 16 pt).
+    static let compactMinWidth: CGFloat = 46
 
     let day: StripDay
+    var compact = false
     let onOpen: (String) -> Void
 
     var body: some View {
@@ -106,16 +121,19 @@ private struct StripCell: View {
                 .accessibilityHidden(!look.showsTodayCaption)
             StripBar(fraction: look.barFraction)
                 .padding(.top, 3)
-            Text(day.openCount > 0 ? Self.dueText(day.openCount) : " ")
-                .font(TallyType.sans(11))
-                .foregroundStyle(look.fillsSelection ? PaperInk.text : PaperInk.muted)
-                .lineLimit(1)
-                .padding(.top, 2)
-                .opacity(day.openCount > 0 ? 1 : 0)
+            // Compact cells drop the line (the tooltip and VoiceOver keep it).
+            if !compact {
+                Text(day.openCount > 0 ? Self.dueText(day.openCount) : " ")
+                    .font(TallyType.sans(11))
+                    .foregroundStyle(look.fillsSelection ? PaperInk.text : PaperInk.muted)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+                    .opacity(day.openCount > 0 ? 1 : 0)
+            }
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, compact ? 2 : 4)
         .padding(.vertical, 7)
-        .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth)
+        .frame(minWidth: compact ? Self.compactMinWidth : Self.minWidth, maxWidth: Self.maxWidth)
         .background(shape.fill(look.fillsSelection ? PaperInk.selected : Color.clear))
         .overlay(shape.strokeBorder(look.fillsSelection ? PaperInk.accent : Color.clear, lineWidth: 1))
         .contentShape(shape)
@@ -127,16 +145,24 @@ private struct StripCell: View {
         .help(accessibilityText)
     }
 
+    /// Minutes as hours, one decimal at most ("4 h", "2.5 h"), like the totals
+    /// the core builds, so the tooltip and the totals agree.
+    static func hoursLabel(_ minutes: Int, locale: Locale = .autoupdatingCurrent) -> String {
+        let tenths = (minutes * 10 + 30) / 60
+        let separator = locale.decimalSeparator ?? "."
+        return tenths % 10 == 0 ? "\(tenths / 10) h" : "\(tenths / 10)\(separator)\(tenths % 10) h"
+    }
+
     private static func dueText(_ count: Int) -> String {
         LN(count, "{} task due", "{} tasks due")
     }
 
-    /// "Fri 4, Today, 2 tasks due, 240 min committed" spoken and shown as a tooltip.
+    /// "Fri 4, Today, 2 tasks due, 4 h committed" spoken and shown as a tooltip.
     private var accessibilityText: String {
         var parts = ["\(day.weekdayLabel) \(day.dayLabel)"]
         if day.isToday { parts.append(L("Today")) }
         if day.openCount > 0 { parts.append(Self.dueText(day.openCount)) }
-        if day.capacityMin > 0 { parts.append(LF("{} min committed", String(day.committedMin))) }
+        if day.capacityMin > 0 { parts.append(LF("{} committed", Self.hoursLabel(day.committedMin))) }
         return parts.joined(separator: ", ")
     }
 }

@@ -1125,6 +1125,25 @@ impl TaskListViewModel {
         true
     }
 
+    /// Leaves a project view whose project is archived or gone, as undo and
+    /// redo of an archive can leave it. Returns whether the filter changed.
+    pub fn clear_filter_if_project_unavailable<S: TaskSink>(
+        &mut self,
+        controller: &Controller<S>,
+    ) -> bool {
+        let ViewFilter::Project(project) = self.view_filter else {
+            return false;
+        };
+        let available = controller
+            .projects()
+            .into_iter()
+            .any(|candidate| candidate.id == project && !candidate.is_archived());
+        if available {
+            return false;
+        }
+        self.clear_filter_if_project(project, controller)
+    }
+
     /// Moves the WIP cap by `delta` steps, clamped to the supported range.
     ///
     /// Returns whether the cap changed. A refused write leaves the meter and

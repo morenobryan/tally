@@ -4,13 +4,13 @@ Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
 slices; this repository contains **v5 backups and release polish** — one-action
 encrypted vault backups with documented restore — on top of **v4 diagnostics**,
 a Model Context Protocol (MCP) server for local AI clients, **v3
-delegation and chase**, the v2c calendar, focus, and overview, the v2a day
+delegation and chase**, the v2c focus and day week strip, the v2a day
 planner, and v2b undo: capture a task from anywhere with a global hotkey, drain
 the inbox one task at a time, organise work into projects and sections, keep a
 visible WIP limit, delegate work to people and chase it, plan today into time
 blocks with accept-or-refuse proposals, handle urgent interruptions in a held
-lane, browse the week read-only, focus one project, see every project at a
-glance, and back up the vault without quitting — while still completing,
+lane, see the week at the top of Day, focus one project, see each project's
+overdue count in the sidebar, and back up the vault without quitting — while still completing,
 snoozing and searching the fast list from v0. There are no accounts, no sync,
 and no network calls. The app is native SwiftUI over a Rust core (see
 [Architecture](#architecture)). Vaults created by v0 or v1 are
@@ -621,7 +621,9 @@ section's owning project.
 
 Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
 or failed save leaves the exact draft in the field; Tally closes the panel
-only after a successful save or when you cancel.
+only after a successful save or when you cancel. After a save the panel shows
+"Added to Inbox" for about 0.6 s with an empty field and then closes; text you
+type during that moment keeps the panel open as a new draft.
 
 Capture still files when the task-list window is closed. Use **Tally →
 Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
@@ -686,7 +688,7 @@ The **Projects** heading has a toggle that sorts each folder's projects by
 | `⇧⌘Z` | redo the most recently undone change |
 | `⇧⌘B` | back up the vault (also **Tally → Back Up Vault**) |
 | `⌘K` | focus the search field |
-| `⌘↵` / `Esc` | save / discard in the task details modal (right-click → **Open details…**) |
+| `⌘↵` / `Esc` | save and close the task details modal (right-click → **Open details…**) |
 | `Esc` | clear the search and return focus to the list |
 
 Search is a case-insensitive substring match over titles and notes, evaluated
@@ -740,8 +742,10 @@ selects it; dragging never fires a click.
 ### Task details
 
 Right-click a task and choose **Open details…** (the first menu item) to edit it
-in an in-window modal, 560 px wide over a dimmed backdrop. Clicking the backdrop
-closes the modal without saving, as do **Cancel** and **Esc**.
+in an in-window modal, 560 px wide over a dimmed backdrop. The modal saves when
+it closes: **Esc**, a click on the backdrop and **⌘↵** all save the draft, and
+there are no Save or Cancel buttons. A draft that has not changed closes
+without writing anything.
 
 | Field | Behavior |
 | --- | --- |
@@ -749,16 +753,20 @@ closes the modal without saving, as do **Cancel** and **Esc**.
 | Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. |
 | Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Dates display in the macOS regional format. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
-| Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
+| Person | Inbox and active tasks open a picker; choosing someone saves the draft and delegates with the default chase date as one undo step. Waiting tasks show the assignee read-only. |
 | Priority | **P1**–**P4** chips. |
 
-**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** saves; **Esc**
-or **Cancel** discards the draft. In a picker, type to filter, use **↑** / **↓**
-and **Enter** to choose, and **Backspace** to edit the filter; **Esc** closes
-only the picker, and a second **Esc** closes the modal. Undo and redo are
+**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** and **Esc**
+both save and close. If the draft is invalid (a bad date, or a due date after
+the deadline), the first **Esc** or **⌘↵** keeps the modal open and shows the
+error inline; a second **Esc** discards the draft and shows a "Changes
+discarded" notice. In a picker, type to filter, use **↑** / **↓** and **Enter**
+to choose, and **Backspace** to edit the filter; **Esc** closes only the
+picker, and the next **Esc** saves and closes the modal. Undo and redo are
 disabled while the modal is open.
 
-Save is one undoable edit. Saving without changes writes nothing. As with a
+Closing the modal is one undoable edit, so one **⌘Z** restores the task as it
+was. Closing without changes writes nothing. As with a
 priority change, setting P1 or a deadline within a day can place the task in the
 held lane, still as a single undo step.
 
@@ -789,9 +797,11 @@ for strikethrough.
 
 **⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
 carries the same **Undo** and **Redo** items; each is greyed out when its side
-of the journal is empty. A successful command shows `undid: <label>` or
-`redid: <label>`, for example `undid: complete task`, as a banner above the
-content on every screen, including focus. Held or
+of the journal is empty. A successful command shows a neutral notice, `Undid: <label>` or
+`Redid: <label>`, for example `Undid: complete task`, floating over the content
+on every screen, including focus. It fades after about three seconds and never
+moves the layout; refusals use the danger style instead and stay until the next
+key. Held or
 repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
@@ -800,8 +810,12 @@ flexibility, and delete; per-task unplan; held resolution; delegation, resume,
 and chase pushes; and the WIP cap. A legacy journal entry written before schema
 v5 that restores a waiting task without delegation fields is normalized to
 active, exactly like the migration, so it undoes and redoes without a corrupt
-row. Creating projects, sections, or people and archiving a project are not
-undoable and write no journal entry. Automatic held expiry and the rollover's
+row. Archiving a project is undoable (**⌘Z** restores it; if the list is filtered on
+a project that a redo archives again, the list returns to **All**). So are
+renaming and deleting a person (deleting is refused while the person still has
+waiting tasks) and renaming, moving and deleting a section (deleting moves its
+tasks to **No section**). Creating projects, sections, or people writes no
+journal entry. Automatic held expiry and the rollover's
 unplanning also write no journal entry, so **⌘Z** skips them and undoes the
 previous undoable command instead. Automatic template materialisation at
 startup, when the Day view opens, and after a midnight rollover writes no
@@ -816,8 +830,8 @@ restored held row whose expiry has passed is resolved, rather than left stale.
 The journal is strictly LIFO and keeps the newest **50** entries across
 restarts. Undoing takes the newest entry and moves it to the redo side; redo
 takes the most recently undone entry first. Any successful command clears the
-redo side, including a project, section, or person creation or an archive that
-writes no journal entry of its own. Undo and redo are atomic: if any row cannot
+redo side, including a project, section, or person creation, which writes no journal
+entry of its own. Undo and redo are atomic: if any row cannot
 be restored, nothing changes and the notice reports the error. Every successful
 undo or redo refreshes the list, sidebar, triage queue, and Day timeline, and a
 local-date change dismisses any undo/redo notice left from the previous day. If
@@ -836,6 +850,16 @@ notice appears on whichever Tally screen is behind the overlay.
 blocks on the left, the work each block proposes or already holds, and a **Not
 planned** column with the candidates that did not fit. `⌘1`, `Esc`, or the list
 row returns to the task list.
+
+Under the title sits the **week strip**: seven cells, Monday to Sunday, each
+with the weekday, the day number, a thin bar of committed time and the number of
+tasks due. The day Day is showing has the selection fill, and today carries the
+word **Today** under its date. `←` / `→` load the previous or next day at once,
+`⌥←` / `⌥→` page by a week, and clicking a cell opens it. The week's totals sit
+at the right in hours. In a narrow window the totals drop below the cells, then
+the cells drop their due counts; the strip never scrolls sideways. In the
+sidebar, a project row with overdue work shows that count in red beside its open
+count.
 
 The Day view is date-parametric. Opening a date from the week strip sets the
 screen to that date and materialises that weekday's template once when the date
@@ -1254,7 +1278,7 @@ restore rehearsal, and the final release gate, then
 [`docs/qa/v4-checklist.md`](docs/qa/v4-checklist.md) for the read-only MCP
 server, then
 [`docs/qa/v3-checklist.md`](docs/qa/v3-checklist.md) for delegation, chase, and
-the Waiting screen. It keeps the v2c calendar, focus, and overview pass in
+the Waiting screen. It keeps the v2c week-strip, focus, and sidebar-health pass in
 [`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md), sends the v2b undo and
 migration checks to [`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md),
 reuses [`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the
@@ -1278,10 +1302,10 @@ Deliberately **not** in Tally:
 - Any notification to a delegate — no email, push, OS reminder, or network
   message. Chase dates exist only inside Tally.
 - Recurring tasks, automatic re-creation, or a recurrence rule.
-- Planner undo of entity creation or archive. Creating projects, sections, or
-  people and archiving a project write no undo entry; task, plan, held, and
-  delegation commands do.
-- Drag-and-drop on the calendar or week planning beyond opening a date; past
+- Undo of entity creation. Creating projects, sections, or people writes no
+  undo entry; task, plan, held, delegation, archive, person and section
+  rename/delete commands do.
+- Drag-and-drop on the week strip or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
 - Drag reordering or drag scheduling. Drag *filing* (dropping a task on a

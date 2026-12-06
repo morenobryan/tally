@@ -39,7 +39,8 @@ private struct WaitingHost: View {
                     appNotice: core.shell.notice,
                     revision: revision,
                     onLeave: { left = true },
-                    onOpenDetails: { core.openDetails(taskID: $0) }
+                    onOpenDetails: { core.openDetails(taskID: $0) },
+                    onDismissAppNotice: { core.clearNotice() }
                 )
             }
         }

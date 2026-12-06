@@ -231,6 +231,12 @@ public final class CaptureController {
             // `prepare(previous, replace_invoker || !window.is_window_active())`:
             // keep the draft; refresh where focus returns.
             if front != nil || local || !panel.isKey { previous = front }
+            // A press during the "Added to Inbox" beat reopens the panel: end
+            // the beat so its pending timer cannot close it again.
+            if confirming === panel {
+                confirming = nil
+                panel.info = nil
+            }
             panel.present(for: request)
             return
         }
@@ -276,9 +282,14 @@ public final class CaptureController {
             canUndo: backend.canUndo, canRedo: backend.canRedo
         )
         if confirming === surface {
-            // Only esc acts during the confirmation beat.
-            if case .cancel = action { finish(surface) }
-            return true
+            if surface.draft.isEmpty {
+                // Only esc acts during the confirmation beat, so ↵ cannot file
+                // anything twice.
+                if case .cancel = action { finish(surface) }
+                return true
+            }
+            // The user typed during the beat: it is over, the text is theirs.
+            endConfirmation(surface)
         }
         switch action {
         case .submit:
@@ -305,16 +316,28 @@ public final class CaptureController {
         switch submitCapture(text: surface.draft, isComposing: surface.isComposing, backend: backend) {
         case .ignored: break
         case .filed:
-            surface.notice = nil
+            // Clear the field first so nothing filed lingers; text typed during
+            // the beat is then new and must survive the timer.
+            surface.reset()
             surface.info = L("Added to Inbox")
             confirming = surface
             afterConfirmation { [weak self] in
-                // A panel closed meanwhile (esc) is already gone.
+                // A panel closed meanwhile (esc) or reopened is already gone.
                 guard let self, self.confirming === surface else { return }
-                self.finish(surface)
+                if surface.draft.isEmpty {
+                    self.finish(surface)
+                } else {
+                    self.endConfirmation(surface)
+                }
             }
         case .refused(let message): surface.notice = message
         }
+    }
+
+    /// Ends the confirmation beat but keeps the panel open.
+    private func endConfirmation(_ surface: CaptureSurface) {
+        if confirming === surface { confirming = nil }
+        surface.info = nil
     }
 
     // MARK: Closing

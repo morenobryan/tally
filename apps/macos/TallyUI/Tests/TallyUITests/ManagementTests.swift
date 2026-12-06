@@ -206,6 +206,17 @@ final class ManagementTests: XCTestCase {
         model.handle(.previousTab); XCTAssertEqual(model.snapshot.mode, .folders)
     }
 
+    func test_nameField_handsTabChordsToTheModalButKeepsTypingNative() {
+        let (model, _) = makeModel()
+        XCTAssertTrue(model.nameFieldHandles(.nextTab))
+        XCTAssertTrue(model.nameFieldHandles(.previousTab))
+        XCTAssertFalse(model.nameFieldHandles(.text("a")))
+        XCTAssertFalse(model.nameFieldHandles(.backspace))
+        XCTAssertFalse(model.nameFieldHandles(.left))
+        XCTAssertFalse(model.nameFieldHandles(.enter), "return and esc still reach the surface handler")
+        XCTAssertFalse(model.nameFieldHandles(.escape))
+    }
+
     func test_folderControl_isLabelledWithTheFolderAndAChevron() {
         XCTAssertEqual(ManagementModel.folderControlLabel(for: ManagedProject(id: "p", name: "Home", folderName: "Life")), "Life ▾")
         XCTAssertEqual(ManagementModel.folderControlLabel(for: ManagedProject(id: "p", name: "Garden")), "No folder ▾")

@@ -441,6 +441,7 @@ final class ListScreenModelTests: XCTestCase {
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-planning")), .unchanged)
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("That project is archived. Restore it first."))
+        XCTAssertEqual(model.displayedNotice?.style, .error, "a refused drop stays an error")
         XCTAssertEqual(model.appNotice, "That project is archived. Restore it first.")
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-sync")), .moved(notice: nil))
@@ -450,6 +451,7 @@ final class ListScreenModelTests: XCTestCase {
 
         XCTAssertEqual(model.drop(taskID: task, on: .inbox), .moved(notice: "Removed from Sync; still open under All"))
         XCTAssertEqual(model.notice, "Removed from Sync; still open under All")
+        XCTAssertEqual(model.displayedNotice?.style, .info, "a successful drop is a confirmation, not an error")
         XCTAssertEqual(model.drop(taskID: task, on: .inbox), .unchanged)
         XCTAssertEqual(model.drop(taskID: "missing", on: .inbox), .unchanged)
     }

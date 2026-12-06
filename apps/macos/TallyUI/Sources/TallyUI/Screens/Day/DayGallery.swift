@@ -22,7 +22,12 @@ enum DayGallery {
             backend.setNotice("esc → the shell would show the list")
             model?.reload()
         }
-        return AnyView(DayScreen(model: model).padding(.top, PaperInk.titleStrip).background(PaperInk.background))
+        let screen = DayScreen(model: model).padding(.top, PaperInk.titleStrip).background(PaperInk.background)
+        // TALLY_DAY_WIDTH=380 shows Day in a narrow content column.
+        if let width = ProcessInfo.processInfo.environment["TALLY_DAY_WIDTH"].flatMap(Double.init) {
+            return AnyView(screen.frame(width: width))
+        }
+        return AnyView(screen)
     }
 
     /// Mon–Thu of the gallery week: (start, end, kind, flexibility) per block.

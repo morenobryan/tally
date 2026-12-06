@@ -218,6 +218,63 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertTrue(controller.isVisible, "the stale timer must not close the reopened panel")
     }
 
+    func testFilingClearsTheFieldAtOnceSoTheBeatShowsAnEmptyField() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "buy milk"
+        panel.press(CaptureKey(name: .returnKey))
+        XCTAssertEqual(panel.draft, "")
+        XCTAssertEqual(panel.info, "Added to Inbox")
+    }
+
+    func testTypingDuringTheBeatKeepsThePanelOpenWithTheText() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "one"
+        panel.press(CaptureKey(name: .returnKey))
+        panel.draft = "two"  // typed straight into the field during the beat
+        finishes.forEach { $0() }
+        XCTAssertTrue(controller.isVisible, "the timer must not close a panel holding new text")
+        XCTAssertEqual(panel.draft, "two")
+        XCTAssertNil(panel.info, "the confirmation ends once the user types")
+        // ↵ now files the new text.
+        panel.press(CaptureKey(name: .returnKey))
+        XCTAssertEqual(backend.captured, ["one", "two"])
+    }
+
+    func testReturnAfterTypingDuringTheBeatFilesTheNewText() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "one"
+        panel.press(CaptureKey(name: .returnKey))
+        panel.draft = "two"
+        panel.press(CaptureKey(name: .returnKey))
+        XCTAssertEqual(backend.captured, ["one", "two"])
+    }
+
+    func testHotkeyDuringTheBeatReopensAndTheTimerDoesNotCloseIt() {
+        var finishes: [@MainActor () -> Void] = []
+        controller = CaptureController(backend: backend, environment: environment, schedule: { $0() },
+                                       afterConfirmation: { finishes.append($0) })
+        controller.requestFromHotkey()
+        let panel = visible!
+        panel.draft = "one"
+        panel.press(CaptureKey(name: .returnKey))
+        controller.requestFromHotkey()
+        XCTAssertNil(panel.info, "a reopened panel drops the confirmation")
+        finishes.forEach { $0() }
+        XCTAssertTrue(controller.isVisible, "the pending timer must not close the reopened panel")
+    }
+
     func testRepeatedReturnDoesNotFile() {
         controller.requestFromHotkey()
         visible!.draft = "x"

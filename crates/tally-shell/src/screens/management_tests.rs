@@ -451,6 +451,29 @@ fn archiving_the_filtered_project_clears_the_filter() {
 }
 
 #[test]
+fn redoing_an_archive_clears_a_filter_pointing_at_that_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let work = project(&mut app, "Work");
+    app.refresh_rows();
+    app.management.request_archive(work);
+    assert_eq!(
+        app.handle_management_key(ManagementKey::Confirm),
+        Some(ManagementAction::Archived(work))
+    );
+    assert!(app.undo(), "the archive is undoable");
+    // The project is back; the person filters on it, then redoes the archive.
+    app.view_model.view_filter = ViewFilter::Project(work);
+    app.refresh_rows();
+    assert!(app.redo());
+    assert_eq!(
+        app.view_model.view_filter,
+        ViewFilter::All,
+        "the list must not stay on an archived project"
+    );
+}
+
+#[test]
 fn entering_day_or_triage_closes_the_panel_and_a_pending_rename() {
     for enter in [Shell::show_day, Shell::toggle_triage] {
         let dir = tempfile::tempdir().unwrap();

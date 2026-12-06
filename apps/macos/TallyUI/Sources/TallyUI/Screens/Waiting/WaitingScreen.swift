@@ -23,6 +23,9 @@ public final class WaitingScreenModel {
     @ObservationIgnored public var onLeave: () -> Void = {}
     /// Called with the selected task's id when Return asks for its details.
     @ObservationIgnored public var onOpenDetails: (String) -> Void = { _ in }
+    /// Called when an info notice timed out: the shell drops its notice so an
+    /// identical later one is a new message.
+    @ObservationIgnored public var onDismissAppNotice: () -> Void = {}
 
     public init(backend: WaitingBackend) {
         self.backend = backend
@@ -57,6 +60,7 @@ public final class WaitingScreenModel {
     /// posts a different one or clears it.
     func dismissNotice(appNotice: String?) {
         dismissedAppNotice = appNotice
+        if appNotice != nil { onDismissAppNotice() }
     }
 
     /// Once the shell's notice is gone, a later identical text is a new message.
@@ -111,10 +115,12 @@ public struct WaitingScreen: View {
     ///   - onLeave: return to the list (the Shell switches mode).
     ///   - onOpenDetails: Return on the selected row opens that task's details.
     public init(backend: WaitingBackend, appNotice: String? = nil, revision: Int = 0, onLeave: @escaping () -> Void = {},
-                onOpenDetails: @escaping (String) -> Void = { _ in }) {
+                onOpenDetails: @escaping (String) -> Void = { _ in },
+                onDismissAppNotice: @escaping () -> Void = {}) {
         let model = WaitingScreenModel(backend: backend)
         model.onLeave = onLeave
         model.onOpenDetails = onOpenDetails
+        model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
         self.revision = revision

@@ -29,6 +29,9 @@ public final class TriageScreenModel {
     /// Called before a command so the Shell can drop its app-wide notice
     /// (`clear_app_notice`).
     @ObservationIgnored public var onClearAppNotice: () -> Void = {}
+    /// Called when an info notice timed out: the shell drops its notice so an
+    /// identical later one is a new message.
+    @ObservationIgnored public var onDismissAppNotice: () -> Void = {}
     /// Called when ↵ is pressed on an empty queue: the shell opens the List's
     /// Today filter.
     @ObservationIgnored public var onGoToToday: () -> Void = {}
@@ -64,6 +67,7 @@ public final class TriageScreenModel {
     public func dismissNotice(appNotice: String?) {
         infoNotice = nil
         dismissedAppNotice = appNotice
+        if appNotice != nil { onDismissAppNotice() }
     }
 
     /// The view saw a new shell notice. Once it is gone, a later identical
@@ -132,7 +136,7 @@ public final class TriageScreenModel {
         }
     }
 
-    /// `TaskListView::snooze`, reached from the `n` key.
+    /// `TaskListView::snooze`, reached from the `s` key.
     private func snooze(_ id: String) {
         onClearAppNotice()
         do {
@@ -178,6 +182,7 @@ public struct TriageScreen: View {
         appNotice: String? = nil,
         revision: Int = 0,
         onClearAppNotice: @escaping () -> Void = {},
+        onDismissAppNotice: @escaping () -> Void = {},
         onGoToToday: @escaping () -> Void = {},
         onExit: @escaping () -> Void = {}
     ) {
@@ -185,6 +190,7 @@ public struct TriageScreen: View {
         model.onExit = onExit
         model.onGoToToday = onGoToToday
         model.onClearAppNotice = onClearAppNotice
+        model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
         self.revision = revision

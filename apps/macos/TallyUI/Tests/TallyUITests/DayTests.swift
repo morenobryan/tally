@@ -448,6 +448,18 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertNotNil(model.notice, "a later identical notice shows again")
     }
 
+    func testTwoIdenticalUndoNoticesThreeSecondsApartBothShow() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        // The shell drops its notice when told one timed out.
+        model.onDismissAppNotice = { model.appNotice = nil }
+        model.appNotice = "Undid: accept plan"
+        XCTAssertNotNil(model.notice)
+        model.dismissNotice()  // the 3 s timer
+        XCTAssertNil(model.notice)
+        model.appNotice = "Undid: accept plan"
+        XCTAssertNotNil(model.notice, "the second identical undo shows")
+    }
+
     func testGalleryScenariosBuild() {
         XCTAssertTrue(DayGallery.fixture(scenario: "held").snapshot.heldFocused)
         XCTAssertNotNil(DayGallery.fixture(scenario: "preview").snapshot.heldPreview)
@@ -517,6 +529,13 @@ final class DayWeekStripTests: XCTestCase {
         for key in [DayKey.prevDay, .nextDay, .prevWeek, .nextWeek] {
             XCTAssertFalse(key.acceptsRepeat, "\(key)")
         }
+    }
+
+    func testTheStripTooltipReadsInHoursLikeTheTotals() {
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(240, locale: en), "4 h")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(150, locale: en), "2.5 h")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(150, locale: Locale(identifier: "pt_BR")), "2,5 h")
     }
 
     func testTheGalleryWeekHasSevenCellsWithTodayAndShownApart() {

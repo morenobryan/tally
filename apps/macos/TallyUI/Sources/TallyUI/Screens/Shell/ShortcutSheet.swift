@@ -80,7 +80,7 @@ public enum ShortcutReference {
                 row("esc", L("list")),
             ]),
             ShortcutGroup(scope: L("Triage"), rows: [
-                row("↵", L("accept")),
+                row("↵", L("keep")),
                 row("x", L("drop")),
                 row("s", L("snooze")),
                 row("t", L("due today")),
@@ -95,6 +95,7 @@ public enum ShortcutReference {
             ShortcutGroup(scope: L("Focus, Waiting"), rows: [
                 row("p", L("project picker (focus)")),
                 row("↵", L("open day (focus)")),
+                row("j / k", L("move (waiting)")),
                 row("r", L("take back (waiting)")),
                 row("p", L("chase +2 working days")),
                 row("↵", L("open details (waiting)")),

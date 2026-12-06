@@ -13,9 +13,11 @@
 > `tally-app` now live in `tally-shell`, `tally-ffi`, or the Swift test target,
 > or were retired with the GPUI views.
 
-This is the acceptance pass for **v2c calendar, focus, and overview**: the
-Monday-first week grid, date-parametric Day navigation, per-project Focus, the
-big-picture overview, and the keyboard paths into and out of all three screens.
+This is the acceptance pass for **v2c**: date-parametric Day navigation with its
+week strip, per-project Focus, sidebar project health, and the keyboard paths
+into and out of them. The standalone Calendar and Overview screens it first
+covered were replaced by the Day week strip and the sidebar health counts; the
+items below describe those replacements.
 It is a document, not a test suite: every item is done once, by a person, on a
 real Mac, against a release build. In-process tests cover the view models, the
 controller queries, and the civil-date helpers; this pass is about the seams a
@@ -62,60 +64,37 @@ Record the machine and build first:
       below assume a Monday-first local civil calendar in a zone with a DST
       transition; use the equivalent local dates for the machine's zone.
 
-## 1. Calendar: week grid, boundaries, and navigation
+## 1. Day week strip (replaces the Calendar screen)
 
-Start from a fresh disposable vault with at least three synthetic projects, some
-tasks due on different days, and a few accepted blocks.
+The Calendar screen is gone: Day carries a strip of seven day cells between its
+title row and its blocks. Start from a fresh disposable vault with at least
+three synthetic projects, some tasks due on different days, and a few accepted
+blocks.
 
-### 1.1 Monday-first grid and week boundaries
-
-- [ ] `⌘3` opens the calendar on the current week. The first column is
-      **Mon** and the seventh is **Sun**; the header shows the Monday-to-Sunday
-      date range.
-- [ ] Today's column is highlighted and labelled **today**. Selecting another
-      column highlights it without losing today's separate marker.
-- [ ] Month boundary: for the week containing **Tue 1 Dec 2026**, the grid reads
-      Mon **30 Nov** through Sun **6 Dec 2026**. The first column is still
-      Monday and no day is duplicated or skipped.
-- [ ] Year boundary: for the week containing **Fri 1 Jan 2027**, the grid reads
-      Mon **28 Dec 2026** through Sun **3 Jan 2027**.
-- [ ] DST spring-forward: for the week containing the local spring transition
-      (for example **Sun 8 Mar 2026** in US zones), all seven civil dates are
-      present. Block times are local wall-clock times and no day disappears.
-- [ ] DST fall-back: for the week containing the local autumn transition (for
-      example **Sun 1 Nov 2026** in US zones), all seven dates are present once.
-      Blocks on the transition day keep their stored local times.
-- [ ] `h` / `←` and `l` / `→` move one week at a time across a month and across
-      a year, keeping the selected weekday. The highlight stays on a real column
-      and the header range moves with it.
-- [ ] `j` / `↓` and `k` / `↑` move the selected day within the week and stop
-      at Monday and Sunday rather than wrapping into another week. Moving the
-      cursor only repaints the highlight; it does not rebuild the week's counts.
-- [ ] Ctrl/Alt chords do not change the week or day selection.
-- [ ] `t` returns to today's week and selects today from any other month or
-      year.
-
-### 1.2 Opening a date and reading the grid
-
-- [ ] `Enter` on the selected column opens the Day view at that exact date. The
-      Day header/date matches the column, including across a month or year
-      boundary.
-- [ ] After `Esc` back to the list, `⌘3` reopens on today's week rather than the
-      week just browsed; after browsing away and pressing `t`, the same reset
-      happens.
-- [ ] A day with accepted blocks shows one bar per block with start–end time,
-      kind colour/letter, and committed/flexible marker. The footer shows
-      `N open · M block(s)`.
-- [ ] `N open` matches the number of open tasks due that date in the list
-      filter for that date; changing a task's due date or completing it updates
-      the count on the next refresh (reopen the calendar or wait for a wake).
-- [ ] A day with no blocks reads **No blocks**. Opening that date later
-      materialises only that date's weekday template, never a neighbouring
-      date's.
-- [ ] The calendar is read-only: dragging a bar does nothing and there is no
-      drop target. Blocks can be moved only in Day or by flexible re-flow.
-- [ ] The calendar does not enable **Undo** merely by opening it or changing
-      weeks, and it does not clear a persisted **Redo** side.
+- [ ] The strip shows **Mon** to **Sun** for the week of the day Day is
+      showing. Each cell has the short weekday, the day number, a thin
+      committed-time bar and "N tasks due" when any are due.
+- [ ] Today carries the word **Today** under its date; the day Day is showing
+      has the selection fill. When they are the same day both cues show; when
+      they differ neither cue appears on the other cell. Today never relies on
+      colour alone.
+- [ ] `←` / `→` load the previous or next day at once (no `Enter` needed) and
+      the strip follows; `⌥←` / `⌥→` page by a week. Crossing a month or year
+      boundary keeps the Day header and the selected cell in step.
+- [ ] Clicking a cell opens that date. The strip never takes keyboard focus.
+- [ ] The totals read in hours ("5 h committed · 2.5 h flexible · 7
+      unscheduled") and a cell's tooltip uses hours too ("4 h committed").
+      The totals' committed hours equal the sum of that week's committed
+      blocks.
+- [ ] In a narrow window the strip never scrolls sideways: the totals drop
+      under the cells, then the "N due" lines go, then the totals go, and the
+      seven cells stay visible.
+- [ ] A day with no blocks shows an empty bar and opens with no blocks;
+      opening it never materialises a neighbouring date's template.
+- [ ] The strip is read-only: dragging does nothing. Blocks move only in Day
+      or by flexible re-flow.
+- [ ] Opening the strip or changing days does not enable **Undo** and does not
+      clear a persisted **Redo** side.
 
 ## 2. Past dates, future materialisation, and rollover
 
@@ -135,7 +114,7 @@ proposes for a Deep block.
 - [ ] Open a past date that already has stored blocks. The blocks are visible
       and selectable, but every mutating key above is still refused with the
       same notice and writes nothing; navigation and the held panel still open.
-- [ ] Opening a past date does not change the overview's week totals (committed
+- [ ] Opening a past date does not change the week strip's totals (committed
       minutes, flexible minutes, block count). (Automated:
       `past_dates_do_not_materialise_a_template_or_change_week_totals`.)
 - [ ] A refusal on a past date leaves **Redo** exactly as it was; it does not
@@ -161,10 +140,10 @@ proposes for a Deep block.
 
 ### 2.3 Rollover interaction
 
-- [ ] From **Focus** or **Calendar** with only yesterday's blocks present, cross
+- [ ] From **Focus** or **Day** with only yesterday's blocks present, cross
       local midnight. Today's four weekday template blocks exist even though
       the Day screen was not open; Focus shows a current/next block, and the
-      calendar and overview counts include today. (Automated:
+      week strip and sidebar counts include today. (Automated:
       `a_midnight_wake_materialises_today_from_calendar_and_focus`.)
 - [ ] Accept a task into tomorrow's block. Cross local midnight naturally (or
       use the fixed-clock automated fixture and mark the manual item blocked).
@@ -246,49 +225,32 @@ enough names to fill the capped picker (more than about eight active projects).
 - [ ] Control/Alt chords do not open the picker or move its highlight; plain
       `j`/`k` outside the picker do nothing on the Focus screen.
 
-## 4. Overview
+## 4. Sidebar project health (replaces the Overview screen)
 
+The Overview screen is gone: project trouble now shows where you navigate.
 Start with three active projects (one with no tasks), one archived project with
 tasks, and accepted blocks across the week.
 
-- [ ] `⌘5` lists every **non-archived** project by name and never lists the
+- [ ] The sidebar lists every **non-archived** project and never lists the
       archived one, even though its tasks still exist under **All**.
-      (Automated:
-      `overview_counts_match_controller_data_and_hide_archived_projects`.)
-- [ ] Each row's **open** count equals the rows that project shows in the list
-      (open states, future snoozes hidden). **Overdue** counts deadline or due
-      date before today. **Waiting** counts waiting tasks for that project.
-- [ ] The header **WIP** meter matches the list header. Starting, completing, or
-      dropping a started task and refreshing updates it.
-- [ ] The week summary counts Monday through Sunday: committed minutes and
-      flexible minutes equal the sum of the displayed week's block durations by
-      flexibility, and the block count equals the number of blocks.
-      (Automated: `overview_week_totals_equal_the_block_sums`.)
-- [ ] Creating or deleting a block in Day, or accepting a plan that adds work,
-      changes the totals after the next refresh; it does not change the open
-      counts for a different project.
-- [ ] The unscheduled count equals active tasks with no block, excluding future
-      snoozes; planning one removes it, unplanning it restores it.
-- [ ] `j`/`↓` and `k`/`↑` move the row selection and clamp at the ends; with
-      many projects the selected row scrolls into view. A refresh keeps the
-      same project selected by id, even if its row index moves or it
-      disappears (then the first row is selected).
-      (Automated: `overview_selection_is_by_project_id_and_survives_refresh`.)
-- [ ] Ctrl/Alt chords do not move the selection or open a project.
-- [ ] `Enter` on a row opens Focus for exactly that project; `Esc` returns to
-      the list. `⌘1` also returns to the list.
-- [ ] Archiving a project and reopening Overview removes its row; undo/redo and
-      a wake that changes the date refresh the counts without reopening.
+- [ ] Each project row shows its open count, and an overdue count in the
+      danger colour only when it is above 0. The waiting count is in the row's
+      tooltip and VoiceOver label, not a third number.
+- [ ] The sidebar's header toggle switches between manual order and **Needs
+      attention** (overdue descending, then waiting, then name). The choice
+      lasts for the session and starts on manual.
+- [ ] Archiving a project removes its row; `⌘Z` brings it back, and a list
+      filtered on it returns to **All** when the archive is redone.
+- [ ] Counts match the rows each project shows in the list.
 
 ## 5. Key scoping, undo, and text fields
 
-- [ ] `⌘1` list, `⌘2` day, `⌘3` calendar, `⌘4` focus, `⌘5` overview, and `Tab`
-      triage route to the right screen from each other screen. `Esc` leaves
-      calendar, focus, and overview for the list; Day and triage keep their
-      existing Escape order.
-- [ ] `⌘Z` and `⇧⌘Z` work from every v2c screen, show `undid: …` / `redid: …` as
-      a banner above the content on that screen, and refresh calendar counts,
-      Focus rows, and Overview counts. (Automated:
+- [ ] `⌘1` list, `⌘2` day, `⌘3` focus, `⌘4` waiting, and `Tab` triage route to
+      the right screen from each other screen. `Esc` leaves focus and waiting
+      for the list; Day and triage keep their existing Escape order.
+- [ ] `⌘Z` and `⇧⌘Z` work from every v2c screen, show a neutral
+      `Undid: …` / `Redid: …` notice over the content on that screen, and
+      refresh the week strip, Focus rows, and sidebar counts. (Automated:
       `undo_shortcut_restores_rows_and_triage_and_names_the_entry`,
       `redo_shortcut_reapplies_the_entry_and_refreshes_the_models`,
       `named_screens_receive_the_app_undo_notice`.)
@@ -305,15 +267,16 @@ tasks, and accepted blocks across the week.
       `Esc`, `Backspace`, and the up/down arrows remain picker controls.
       Control/Alt chords are left to the system. (Automated:
       `focus_key_mapping_ignores_control_and_alt_chords`.)
-- [ ] Holding `↑`/`↓` repeats picker or overview movement; holding `Enter` or
+- [ ] Holding `↑`/`↓` repeats picker movement; holding `Enter` or
       another action key issues one command, not a stream.
 - [ ] A successful undo/redo notice is replaced by the next mutation or notice;
       a newer inline refusal is not masked by the older success message.
-- [ ] Selecting a sidebar row or a calendar day clears any stale undo/redo
+- [ ] Selecting a sidebar row or a week-strip day clears any stale undo/redo
       notice without changing the journal.
-- [ ] Undo after archiving a project skips the archive (it is unjournaled) and
-      undoes the previous user command instead; Overview and Focus stay
-      consistent with the resulting state.
+- [ ] Undo after archiving a project restores the project (the archive is a
+      journal entry); Focus and the sidebar stay consistent with the resulting
+      state, and a Focus or list filter on a project that is archived again by
+      redo falls back to **All**.
 
 ## 6. Performance sanity
 
@@ -324,10 +287,10 @@ the cache-first structure.
 - [ ] Record the external warm launch-to-interactive measurement with the
       [v0 procedure](v0-checklist.md#1-launch-to-interactive-release-acceptance);
       the target remains **<200 ms**.
-- [ ] Switching `⌘3`, `⌘4`, `⌘5`, `⌘2`, and `⌘1` twenty times each feels
+- [ ] Switching `⌘3`, `⌘4`, `⌘2`, and `⌘1` twenty times each feels
       immediate; there is no visible scan, spinner, or multi-frame pause, and
       each screen shows the current counts after entry.
-- [ ] Holding `h`/`l` through many weeks, `j`/`k` through many overview rows,
+- [ ] Holding `←`/`→` through many days, `j`/`k` through many list rows,
       and `↑`/`↓` through many picker matches stays smooth; the capped lists
       scroll without jumping to the top or dropping the highlight.
 - [ ] Typing a long filter in the Focus picker repaints the matches each
@@ -382,7 +345,9 @@ Civil dates and weeks (`tally-core`):
 - `week_start_crosses_a_month_and_a_year_boundary`
 - `week_days_span_dst_days_as_plain_civil_dates`
 
-Calendar and date-parametric Day (`tally-app`):
+Calendar and date-parametric Day (`tally-app`; historical names, the Calendar
+and Overview screens have since been replaced by the Day week strip and the
+sidebar health counts):
 
 - `opening_another_date_materialises_only_that_date_and_keeps_today`
 - `calendar_counts_match_the_blocks_and_open_tasks_due_that_day`
