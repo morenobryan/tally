@@ -164,7 +164,8 @@ public final class DayScreenModel: ObservableObject {
             adjustWipCap(delta)
             return true
         case .today:
-            openDay(backend.todayDate)
+            // Like ←/→ (`step_day`), `g` leaves an open swap preview alone.
+            if snapshot.heldPreview == nil { openDay(backend.todayDate) }
             return true
         }
     }

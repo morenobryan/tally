@@ -531,9 +531,22 @@ final class ListScreenModelTests: XCTestCase {
             .task(0),
             .heading(TaskList.HeadingRow(at: 1, section: "se-hiring", name: "Hiring", icon: nil)),
             .task(1),
+            .heading(TaskList.HeadingRow(at: 2, section: nil, name: "No section", icon: nil)),
             .task(2),
         ])
-        XCTAssertEqual(model.summary, "5 open tasks", "the header counts headings")
+        XCTAssertEqual(model.summary, "3 open tasks", "the header counts task rows, never headings")
+    }
+
+    func testProjectHeaderCountsOnlyTasksWithTwoSectionsAndAnUnsectionedTask() {
+        backend.addTask("a", project: "pr-planning", section: "se-roadmap")
+        backend.addTask("b", project: "pr-planning", section: "se-roadmap")
+        backend.addTask("c", project: "pr-planning", section: "se-hiring")
+        backend.addTask("d", project: "pr-planning", section: "se-hiring")
+        backend.addTask("loose", project: "pr-planning")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        XCTAssertEqual(model.slots.count, 8, "5 tasks and 3 headings (2 sections and No section)")
+        XCTAssertEqual(model.summary, "5 open tasks")
     }
 
     func testFilterTitlesAndSummary() {

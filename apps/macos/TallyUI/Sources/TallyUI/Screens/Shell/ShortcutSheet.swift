@@ -47,7 +47,7 @@ public enum ShortcutReference {
                 row("⌘Z", L("undo")),
                 row("⇧⌘Z", L("redo")),
                 row("⇧⌘B", L("back up vault")),
-                row("?", L("this reference")),
+                row("? / ⌘/", L("this reference")),
             ]),
             ShortcutGroup(scope: L("List"), rows: [
                 row("j / ↓", L("next task")),

@@ -185,11 +185,15 @@ public struct ManagementModal: View {
     private func actionRow(_ snap: ManagementSnapshot) -> some View {
         let hasField = snap.mode != .sections || snap.renamingSection != nil
         return HStack {
-            Text(ManagementModel.footerHints(snap, selectedRow: model.selectedRow).joined(separator: " · "))
-                .font(TallyType.sans(11))
-                .foregroundStyle(PaperInk.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
+            // Hints drop by rank when narrow (never shrink under the 11 pt floor).
+            ViewThatFits(in: .horizontal) {
+                ForEach(Array(FooterHints.variants(ManagementModel.footerHintItems(snap, selectedRow: model.selectedRow)).enumerated()), id: \.offset) { _, variant in
+                    HStack(spacing: 14) { ForEach(variant, id: \.self) { FooterHintLabel(hint: $0) } }
+                }
+            }
+            .font(TallyType.sans(11))
+            .foregroundStyle(PaperInk.muted)
+            .clipped()
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 Button(ManagementModel.dismissLabel(snap)) { model.cancel() }.buttonStyle(ManagementQuietButtonStyle())

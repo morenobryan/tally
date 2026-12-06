@@ -20,8 +20,8 @@ private final class FakeSurface: CaptureSurface {
     var notice: String?
     var info: String?
     var warmed = 0, presented: [CaptureRequest] = [], dismissed = 0, resets = 0
-    var previewSource: ((String) -> String)?
-    func setPreviewSource(_ source: @escaping (String) -> String) { previewSource = source }
+    var previewSource: (@Sendable (String) -> String)?
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String) { previewSource = source }
     let onKey: (CaptureKey, CaptureSurface) -> Bool
     init(onKey: @escaping (CaptureKey, CaptureSurface) -> Bool) { self.onKey = onKey }
 

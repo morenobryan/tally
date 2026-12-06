@@ -585,11 +585,19 @@ public final class MockListBackend: ListBackend {
         rowIndex = Dictionary(uniqueKeysWithValues: rowIDs.enumerated().map { ($1, $0) })
         headings = []
         var emitted = Set<String>()
+        var firstLoose: Int?
         for (index, task) in visible.enumerated() {
-            guard let section = task.section, !emitted.contains(section),
-                  let found = projectSections.first(where: { $0.id == section }) else { continue }
+            guard let section = task.section,
+                  let found = projectSections.first(where: { $0.id == section }) else {
+                if firstLoose == nil { firstLoose = index }
+                continue
+            }
+            if emitted.contains(section) { continue }
             emitted.insert(section)
             headings.append(TaskList.HeadingRow(at: index, section: section, name: found.name, icon: found.icon))
+        }
+        if let at = firstLoose, !headings.isEmpty {
+            headings.append(TaskList.HeadingRow(at: at, section: nil, name: L("No section")))
         }
         revision &+= 1
         startedCount = UInt32(tasks.values.filter { $0.started && $0.state == .active }.count)
@@ -713,6 +721,7 @@ public final class MockListBackend: ListBackend {
         ("Update the hiring scorecard", "pr-planning", "se-hiring"),
         ("Profile the cold sync path", "pr-sync", "se-testing"),
         ("Water the plants", "pr-home", nil),
+        ("Collect the planning inputs", "pr-planning", nil),
     ]
 
     private func seed(count: Int) {

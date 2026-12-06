@@ -106,7 +106,7 @@ public final class TaskListScreenModel {
         listInfo = nil
     }
     public var title: String { TaskList.title(for: viewFilter, project: projectHeader) }
-    /// The header count counts visual slots, headings included.
+    /// The header counts task rows only, never section headings.
     /// Snoozed rows are not open work, so they are not in the open count; while
     /// they are shown the line adds "· N snoozed".
     public var summary: String {
@@ -115,7 +115,7 @@ public final class TaskListScreenModel {
     }
     /// The open count alone: snoozed rows are listed only while the toggle is on.
     var openSummary: String {
-        TaskList.summary(count: slots.count - (showSnoozed ? Int(snoozedCount) : 0))
+        TaskList.summary(count: rows.count - (showSnoozed ? Int(snoozedCount) : 0))
     }
     /// "· 3 snoozed" when any are snoozed, whether or not they are listed.
     var snoozedSummary: String? {

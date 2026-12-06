@@ -141,4 +141,48 @@ final class TypeScaleTests: XCTestCase {
         XCTAssertGreaterThan(scanned, 50, "the scan must really read the sources")
         XCTAssertEqual(offenders, [], "type below the 11 pt floor (serif display faces excepted)")
     }
+
+    // Text must not shrink under the floor: `.minimumScaleFactor(f)` on text of
+    // size N renders at N*f. The size is the nearest `sans(N` in the six lines
+    // above (11 when none is found, the smallest size in use).
+    static func shrunkBelowFloor(in source: String, floor: Double = 11) -> [(line: Int, text: String)] {
+        let factor = try! NSRegularExpression(pattern: #"minimumScaleFactor\(\s*([0-9]*\.?[0-9]+)"#)
+        let size = try! NSRegularExpression(pattern: #"sans\(\s*([0-9]+(?:\.[0-9]+)?)"#)
+        let lines = source.components(separatedBy: "\n")
+        var found: [(Int, String)] = []
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("//") { continue }
+            guard let match = factor.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                  let r = Range(match.range(at: 1), in: line), let f = Double(line[r]) else { continue }
+            var base = 11.0
+            for back in stride(from: index, through: max(0, index - 6), by: -1) {
+                let above = lines[back]
+                if let m = size.firstMatch(in: above, range: NSRange(above.startIndex..., in: above)),
+                   let sr = Range(m.range(at: 1), in: above), let n = Double(above[sr]) { base = n; break }
+            }
+            if base * f < floor { found.append((index + 1, trimmed)) }
+        }
+        return found
+    }
+
+    func testTheShrinkScannerSeesTextScaledUnderTheFloor() {
+        XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x).font(TallyType.sans(11))\n.minimumScaleFactor(0.9)").count, 1)
+        XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x).font(TallyType.sans(13))\n.minimumScaleFactor(0.9)").count, 0, "11.7 pt clears the floor")
+        XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x)\n.minimumScaleFactor(1)").count, 0)
+    }
+
+    func testNoTextShrinksBelowTheElevenPointFloor() throws {
+        let tests = URL(fileURLWithPath: #filePath)
+        let package = tests.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var offenders: [String] = []
+        for root in [package.appendingPathComponent("Sources"), package.deletingLastPathComponent().appendingPathComponent("App/Sources")] {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in walker where url.pathExtension == "swift" {
+                let source = try String(contentsOf: url, encoding: .utf8)
+                for hit in Self.shrunkBelowFloor(in: source) { offenders.append("\(url.lastPathComponent):\(hit.line)") }
+            }
+        }
+        XCTAssertEqual(offenders, [], "minimumScaleFactor must not take text under 11 pt")
+    }
 }

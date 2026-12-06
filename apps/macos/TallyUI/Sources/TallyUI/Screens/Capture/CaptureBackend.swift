@@ -17,7 +17,8 @@ public protocol CaptureBackend: AnyObject {
     /// The one-line preview of what `text` would file ("P2 · due Fri · Work"),
     /// from the capture parser: only recognised tokens, nothing filed. Empty
     /// when the line names nothing.
-    func preview(_ text: String) -> String
+    /// Runs on a worker thread (the capture panel keeps the main actor free).
+    nonisolated func preview(_ text: String) -> String
 
     /// Whether the journal has an entry that can be undone.
     var canUndo: Bool { get }
@@ -35,7 +36,7 @@ public protocol CaptureBackend: AnyObject {
 }
 
 public extension CaptureBackend {
-    func preview(_ text: String) -> String { "" }
+    nonisolated func preview(_ text: String) -> String { "" }
 }
 
 /// An in-memory stand-in for the Rust app: files titles into a list with a
@@ -86,7 +87,7 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
     /// A small stand-in for the parser's preview: `!p1`..`!p3`, `/deep`,
     /// `/reactive`, `~today|tomorrow|<weekday>` and `@project`; any other
     /// sigil word stays in the title and is not previewed.
-    public func preview(_ text: String) -> String {
+    public nonisolated func preview(_ text: String) -> String {
         var parts: [String] = []
         var project: String?
         var titleWords = 0

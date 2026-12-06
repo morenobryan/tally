@@ -8,6 +8,13 @@ import XCTest
 
 // MARK: List and sidebar
 
+final class Asked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ text: String) { lock.lock(); items.append(text); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
 @MainActor
 final class ListSidebarLayoutTests: XCTestCase {
     // L3
@@ -96,21 +103,53 @@ final class CaptureLayoutTests: XCTestCase {
     func test_rapidEditsAskForThePreviewOnceForTheFinalText() async {
         let model = CaptureModel()
         model.sleep = { _ in } // no real clock: only cancellation coalesces
-        var asked: [String] = []
-        model.previewSource = { text in asked.append(text); return "P2 · Inbox" }
+        let asked = Asked()
+        model.previewSource = { text in asked.add(text); return "P2 · Inbox" }
         for text in ["C", "Ca", "Cal", "Call", "Call Sam !p2"] { model.textChanged(text) }
-        XCTAssertEqual(asked, [], "nothing is asked while the line is still changing")
+        XCTAssertEqual(asked.all, [], "nothing is asked while the line is still changing")
         await model.settlePreview()
-        XCTAssertEqual(asked, ["Call Sam !p2"])
+        XCTAssertEqual(asked.all, ["Call Sam !p2"])
         XCTAssertEqual(model.previewRequests, 1)
         XCTAssertEqual(model.preview, "P2 · Inbox")
+    }
+
+    func test_aSlowPreviewDoesNotBlockTheMainActor() async {
+        let model = CaptureModel()
+        model.sleep = { _ in }
+        let gate = DispatchSemaphore(value: 0)
+        model.previewSource = { _ in
+            _ = gate.wait(timeout: .now() + 2) // a slow worker call
+            return "P2 · Inbox"
+        }
+        let start = Date()
+        model.textChanged("Call Sam !p2")
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1, "the main actor stayed free while the worker was busy")
+        XCTAssertEqual(model.preview, "", "nothing is applied before the worker answers")
+        gate.signal()
+        await model.settlePreview()
+        XCTAssertEqual(model.preview, "P2 · Inbox")
+    }
+
+    func test_aStalePreviewIsDroppedWhenTheLineMovedOnOrWasFiled() async {
+        let model = CaptureModel()
+        model.sleep = { _ in }
+        let gate = DispatchSemaphore(value: 0)
+        model.previewSource = { _ in _ = gate.wait(timeout: .now() + 2); return "P1 · Inbox" }
+        model.textChanged("Call Sam !p1")
+        for _ in 0..<20 { await Task.yield() }
+        model.resetPreview() // filing resets the preview
+        gate.signal()
+        await model.settlePreview()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.preview, "", "a result that arrives after the reset is not shown")
     }
 
     func test_clearingTheLineEmptiesThePreviewWithoutParsing() async {
         let model = CaptureModel()
         model.sleep = { _ in }
-        var asked = 0
-        model.previewSource = { _ in asked += 1; return "P2 · Inbox" }
+        let asked = Asked()
+        model.previewSource = { text in asked.add(text); return "P2 · Inbox" }
         model.textChanged("Call Sam !p2")
         await model.settlePreview()
         model.textChanged("")
@@ -118,7 +157,7 @@ final class CaptureLayoutTests: XCTestCase {
         model.textChanged("later")
         model.resetPreview()
         await model.settlePreview()
-        XCTAssertEqual(asked, 1, "a reset drops the waiting request")
+        XCTAssertEqual(asked.all.count, 1, "a reset drops the waiting request")
         XCTAssertEqual(model.preview, "")
     }
 

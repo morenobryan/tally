@@ -75,13 +75,14 @@ public enum TaskList {
     public struct HeadingRow: Hashable, Sendable {
         /// Index into `rows` this heading appears before.
         public var at: Int
-        /// The section's id.
-        public var section: String
+        /// The section's id; nil for the "No section" heading that introduces
+        /// a project's unsectioned tasks.
+        public var section: String?
         public var name: String
         /// Stored icon slug ("tabler:…"), if any.
         public var icon: String?
 
-        public init(at: Int, section: String, name: String, icon: String? = nil) {
+        public init(at: Int, section: String?, name: String, icon: String? = nil) {
             self.at = at
             self.section = section
             self.name = name

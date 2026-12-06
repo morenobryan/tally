@@ -606,7 +606,7 @@ final class HeadingRowCell: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
 
     override func mouseDown(with event: NSEvent) {
-        guard let section = heading?.section else { return }
+        guard let section = heading?.section else { return } // "No section" has no icon to change
         onClick?(section)
     }
 }

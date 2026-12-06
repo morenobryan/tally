@@ -595,6 +595,15 @@ public final class ManagementModel: ObservableObject {
         return hints + [L("⌃Tab next tab"), L("esc close")]
     }
 
+    /// The footer as styled hints. The last one (esc) is never dropped; the
+    /// earlier ones drop from the end when the modal is narrow.
+    static func footerHintItems(_ snap: ManagementSnapshot, selectedRow: String?) -> [FooterHint] {
+        let texts = footerHints(snap, selectedRow: selectedRow)
+        return texts.enumerated().map { index, text in
+            FooterHint(text, drop: index == texts.count - 1 ? 0 : index + 1)
+        }
+    }
+
     /// The modal's dismiss button: Close, or Cancel while a name is being edited.
     static func dismissLabel(_ snap: ManagementSnapshot) -> String {
         snap.isRenaming ? L("Cancel") : L("Close")

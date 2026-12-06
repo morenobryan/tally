@@ -131,7 +131,7 @@ pub enum FocusCommand {
     PickerUp,
     /// p.
     OpenPicker,
-    /// ↵.
+    /// d (opens the Day), or ↵ in the picker.
     Confirm,
     /// esc.
     Escape,

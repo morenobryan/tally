@@ -264,8 +264,9 @@ fn project_item(
 pub struct HeadingRow {
     /// Index into `rows` this heading appears before.
     pub at: usize,
-    /// Section the heading names.
-    pub section: SectionId,
+    /// Section the heading names; `None` is the "No section" heading that
+    /// introduces a project's unsectioned tasks.
+    pub section: Option<SectionId>,
     /// Display name.
     pub name: String,
     /// Optional icon reference.
@@ -805,22 +806,38 @@ impl TaskListViewModel {
             .collect();
         let mut emitted = Vec::new();
         let mut headings = Vec::new();
+        let mut first_loose = None;
         for (index, id) in self.rows.iter().enumerate() {
-            let Some(section) = controller.get(*id).and_then(|task| task.section_id) else {
+            let section = controller.get(*id).and_then(|task| task.section_id);
+            let found = section.and_then(|section| {
+                sections
+                    .iter()
+                    .find(|candidate| candidate.id == section)
+                    .map(|found| (section, found))
+            });
+            let Some((section, found)) = found else {
+                first_loose.get_or_insert(index);
                 continue;
             };
             if emitted.contains(&section) {
                 continue;
             }
-            let Some(found) = sections.iter().find(|candidate| candidate.id == section) else {
-                continue;
-            };
             emitted.push(section);
             headings.push(HeadingRow {
                 at: index,
-                section,
+                section: Some(section),
                 name: found.name.clone(),
                 icon: controller.section_icon(section).map(str::to_owned),
+            });
+        }
+        // Unsectioned work sorts last; without its own heading it would read
+        // as part of the final section.
+        if let Some(at) = first_loose.filter(|_| !headings.is_empty()) {
+            headings.push(HeadingRow {
+                at,
+                section: None,
+                name: t("No section").to_owned(),
+                icon: None,
             });
         }
         headings
@@ -3537,7 +3554,8 @@ pub fn focus_key_for(picker_open: bool, key: &str, control: bool, alt: bool) -> 
     } else {
         match key {
             "p" => Some(FocusKey::OpenPicker),
-            "enter" => Some(FocusKey::Confirm),
+            // `d` opens the Day; ↵ belongs to Details, so it maps to nothing here.
+            "d" => Some(FocusKey::Confirm),
             "escape" => Some(FocusKey::Escape),
             _ => None,
         }
@@ -3545,7 +3563,7 @@ pub fn focus_key_for(picker_open: bool, key: &str, control: bool, alt: bool) -> 
 }
 
 /// Legend shown at the bottom of the focus screen.
-pub const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "↵ day", "esc list"];
+pub const FOCUS_FOOTER_HINTS: [&str; 3] = ["p project", "d day", "esc list"];
 
 /// One waiting task as the Waiting screen shows it.
 ///
@@ -6406,7 +6424,15 @@ mod tests {
         assert_eq!(meta(SECOND), "P4");
         assert_eq!(meta(FIRST), "P4");
         assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4");
-        assert_eq!(vm.headings.len(), 2, "the sections are named by headings");
+        assert_eq!(
+            vm.headings
+                .iter()
+                .map(|heading| (heading.at, heading.section.is_some()))
+                .collect::<Vec<_>>(),
+            [(0, true), (1, true), (3, false)],
+            "two sections, then a No section heading before the leftover work"
+        );
+        assert_eq!(vm.headings[2].name, "No section");
     }
 
     #[test]
@@ -10978,7 +11004,12 @@ mod tests {
             Some(FocusKey::OpenPicker)
         );
         assert_eq!(focus_key_for(false, "p", true, false), None);
-        assert_eq!(focus_key_for(false, "enter", false, true), None);
+        assert_eq!(focus_key_for(false, "d", false, true), None);
+        assert_eq!(
+            focus_key_for(false, "d", false, false),
+            Some(FocusKey::Confirm)
+        );
+        assert_eq!(focus_key_for(false, "enter", false, false), None);
         assert_eq!(focus_key_for(true, "j", true, false), None);
         assert_eq!(
             focus_key_for(true, "down", false, false),

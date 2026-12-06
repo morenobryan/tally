@@ -488,13 +488,12 @@ fn the_snapshot_carries_the_header_picker_and_completion_state() {
     let header = project.snap.project_header.clone().unwrap();
     assert_eq!(format!("project:{}", header.id), home);
     assert_eq!(header.name, "Home");
-    assert!(
-        project
-            .snap
-            .headings
-            .iter()
-            .all(|heading| heading.section_id.parse::<tally_core::SectionId>().is_ok())
-    );
+    assert!(project.snap.headings.iter().all(|heading| {
+        heading
+            .section_id
+            .as_ref()
+            .is_none_or(|id| id.parse::<tally_core::SectionId>().is_ok())
+    }));
 
     // The delegate picker, with its people and chase date.
     client.send(ListKey::Down);

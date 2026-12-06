@@ -2,8 +2,8 @@
 // them as CALayers (`TaskRowCell`); Day, Focus, Triage and Waiting draw the
 // SwiftUI `TaskRing`. Both read one `TaskRingLook`, so they cannot drift.
 //
-// The ring carries the priority twice: by weight (P1 heaviest to P4 thinnest)
-// and by colour. P1 to P3 in their colour, P4 neutral (accent
+// The ring carries the priority twice: by shape (P1 a double ring, P2 a heavy
+// ring, P3 a normal one, P4 a thin one) and by colour. P1 to P3 in their colour, P4 neutral (accent
 // when the row is selected: P4 clears 3:1 on the pill too, but the accent
 // keeps a selected row's state visible, as the accent bar does). Started
 // adds a half-fill in the same colour; snoozed dims the ring and dashes it.

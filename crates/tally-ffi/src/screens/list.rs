@@ -130,8 +130,8 @@ pub struct ListRows {
 pub struct ListHeading {
     /// Index into the rows this heading precedes.
     pub before_index: u32,
-    /// The section's ULID.
-    pub section_id: String,
+    /// The section's ULID; `None` for the "No section" heading.
+    pub section_id: Option<String>,
     /// Display name.
     pub name: String,
     /// Optional icon reference.
@@ -567,7 +567,7 @@ impl ListBridge {
                 .iter()
                 .map(|heading| ListHeading {
                     before_index: u32::try_from(heading.at).unwrap_or(u32::MAX),
-                    section_id: heading.section.to_string(),
+                    section_id: heading.section.map(|section| section.to_string()),
                     name: heading.name.clone(),
                     icon: heading.icon.clone(),
                 })

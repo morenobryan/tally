@@ -231,9 +231,15 @@ struct KeyFooter: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The key in the text colour and semibold, the verb muted; a destructive
-    /// hint is all danger, its verb kept so the cue is never colour alone.
-    private func hintView(_ hint: FooterHint) -> some View {
+    private func hintView(_ hint: FooterHint) -> some View { FooterHintLabel(hint: hint) }
+}
+
+/// One hint: the key in the text colour and semibold, the verb muted; a
+/// destructive hint is all danger, its verb kept so the cue is never colour alone.
+struct FooterHintLabel: View {
+    let hint: FooterHint
+
+    var body: some View {
         let key = hint.keyPart
         let verb = hint.verbPart
         let keyColor = hint.destructive ? PaperInk.danger : PaperInk.text

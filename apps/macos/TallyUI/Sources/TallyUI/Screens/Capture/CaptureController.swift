@@ -39,11 +39,11 @@ protocol CaptureSurface: AnyObject {
     /// Back to a fresh panel: empty field, no notice or confirmation, field focused.
     func reset()
     /// Where the typed line's preview comes from (the backend's parser).
-    func setPreviewSource(_ source: @escaping (String) -> String)
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String)
 }
 
 extension CaptureSurface {
-    func setPreviewSource(_ source: @escaping (String) -> String) {}
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String) {}
 }
 
 /// The platform side of capture: panels, the frontmost app, the list window.
@@ -257,7 +257,8 @@ public final class CaptureController {
         let surface = environment.makeSurface { [weak self] key, surface in
             self?.handleKey(key, from: surface) ?? false
         }
-        surface.setPreviewSource { [weak self] text in self?.backend.preview(text) ?? "" }
+        let backend = backend
+        surface.setPreviewSource { text in backend.preview(text) }
         return surface
     }
 

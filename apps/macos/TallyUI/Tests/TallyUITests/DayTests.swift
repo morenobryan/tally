@@ -376,6 +376,24 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertTrue(left)
     }
 
+    func testTodayKeyIsSwallowedWhileASwapPreviewIsOpen() {
+        typealias T = MockDayBackend.Task
+        let backend = MockDayBackend(
+            today: "2026-12-04", nowMin: 600,
+            tasks: [T(id: "p1", title: "Planned 1", kind: .reactive, estimate: 30),
+                    T(id: "h", title: "Urgent", kind: .reactive, estimate: 40)],
+            held: [MockDayBackend.Held(id: "H1", taskId: "h", action: .swap)])
+        _ = backend.open(date: "2026-12-04")
+        backend.handle(.acceptAll)
+        let model = DayScreenModel(backend: backend, onLeave: {})
+        XCTAssertTrue(model.press(key: KeyEquivalent("h"), characters: "h", modifiers: [], isRepeat: false))
+        XCTAssertTrue(model.press(key: KeyEquivalent("s"), characters: "s", modifiers: [], isRepeat: false))
+        XCTAssertNotNil(model.snapshot.heldPreview, "the swap preview is open")
+        XCTAssertTrue(model.press(key: KeyEquivalent("g"), characters: "g", modifiers: [], isRepeat: false),
+                      "g is consumed, like the arrows, while a preview is open")
+        XCTAssertNotNil(model.snapshot.heldPreview, "g must not discard the open preview")
+    }
+
     func testAppNoticeWinsAndAKeyClearsIt() {
         let backend = DayGallery.fixture()
         let model = DayScreenModel(backend: backend)

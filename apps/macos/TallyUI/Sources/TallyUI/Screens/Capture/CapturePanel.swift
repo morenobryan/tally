@@ -81,7 +81,7 @@ final class CaptureModel: ObservableObject {
     /// "P2 · due Fri · Work": what the parser recognised in the typed line.
     @Published var preview = ""
     /// Where the preview comes from; the controller sets it to the backend's parser.
-    var previewSource: (String) -> String = { _ in "" }
+    var previewSource: @Sendable (String) -> String = { _ in "" }
     /// The AppKit field, once the hosting view has built it.
     weak var field: NSTextField?
     var onKey: (CaptureKey) -> Bool = { _ in false }
@@ -93,6 +93,10 @@ final class CaptureModel: ObservableObject {
     /// How many times the source was asked (tests).
     private(set) var previewRequests = 0
     private var pendingText: String?
+    /// The text the preview must still match when a result arrives.
+    private var currentText: String?
+    /// The worker call in flight; the next one waits for it (single flight).
+    private var flight: Task<String, Never>?
     private var previewTask: Task<Void, Never>?
 
     /// The line changed. The preview is coalesced: it is asked for once, for
@@ -103,17 +107,29 @@ final class CaptureModel: ObservableObject {
         previewTask?.cancel()
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else {
             pendingText = nil
+            currentText = nil
             if !preview.isEmpty { preview = "" }
             return
         }
         pendingText = text
+        currentText = text
         let sleep = sleep
         previewTask = Task { [weak self] in
             await sleep(Self.previewDelay)
             guard !Task.isCancelled, let self, let latest = pendingText else { return }
             pendingText = nil
             previewRequests += 1
-            let next = previewSource(latest)
+            // The parser runs off the main actor, one call at a time; the
+            // result applies only if the line has not moved on or been filed.
+            let source = previewSource
+            let previous = flight
+            let call = Task.detached { () -> String in
+                _ = await previous?.value
+                return source(latest)
+            }
+            flight = call
+            let next = await call.value
+            guard !Task.isCancelled, currentText == latest else { return }
             if next != preview { preview = next }
         }
     }
@@ -125,6 +141,7 @@ final class CaptureModel: ObservableObject {
     func resetPreview() {
         previewTask?.cancel()
         pendingText = nil
+        currentText = nil
         preview = ""
     }
 }
@@ -216,7 +233,7 @@ final class CapturePanel: NSPanel, CaptureSurface {
         return editor
     }
 
-    func setPreviewSource(_ source: @escaping (String) -> String) {
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String) {
         model.previewSource = source
     }
 

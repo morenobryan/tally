@@ -16,7 +16,7 @@ final class CaptureAdapter: CaptureBackend {
 
     func capture(_ text: String) throws { try core.capture(text) }
 
-    func preview(_ text: String) -> String { core.session.shellCapturePreview(text: text) }
+    nonisolated func preview(_ text: String) -> String { core.session.shellCapturePreview(text: text) }
 
     var canUndo: Bool { core.session.shellSnapshot().canUndo }
     var canRedo: Bool { core.session.shellSnapshot().canRedo }
