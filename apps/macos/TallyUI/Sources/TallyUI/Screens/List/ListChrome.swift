@@ -5,53 +5,32 @@
 
 import SwiftUI
 
-/// The serif screen title, with quiet status right. On Today the date sits
+/// The shared screen header, fed from the list model. On Today the date sits
 /// beside the title; a project's folder does the same.
 struct ListHeader: View {
     let model: TaskListScreenModel
 
     var body: some View {
-        HStack(alignment: .lastTextBaseline, spacing: 24) {
-            HStack(alignment: .lastTextBaseline, spacing: 12) {
-                if let project = model.projectHeader {
-                    ProjectTitle(project: project, model: model)
-                    if let folder = project.folder {
-                        sideText(folder)
-                    }
-                } else {
-                    Text(model.title)
-                        .font(TallyType.screenTitle)
-                        .foregroundStyle(PaperInk.text)
-                        .lineLimit(1)
-                    if model.viewFilter == .today, !model.todayLabel.isEmpty {
-                        sideText(model.todayLabel)
-                    }
-                }
+        if let project = model.projectHeader {
+            ScreenHeader(side: project.folder, meta: model.openSummary, wip: model.wip,
+                         onAdjustWip: { model.adjustCap($0) }) {
+                ProjectTitle(project: project, model: model)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 18) {
-                Text(model.summary)
-                    .font(TallyType.meta)
-                    .foregroundStyle(PaperInk.muted)
-                    .fixedSize()
-                WipStatus(wip: model.wip) { model.adjustCap($0) }
-            }
-            .fixedSize()
+            .metaLink(model.metaLink)
+        } else {
+            ScreenHeader(
+                title: model.title,
+                side: model.viewFilter == .today ? model.todayLabel : nil,
+                meta: model.openSummary,
+                wip: model.wip,
+                onAdjustWip: { model.adjustCap($0) }
+            )
+            .metaLink(model.metaLink)
         }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
-    }
-
-    private func sideText(_ text: String) -> some View {
-        Text(text)
-            .font(TallyType.sans(13))
-            .foregroundStyle(PaperInk.muted)
-            .lineLimit(1)
     }
 }
 
-/// A project view's title: the name and the two header actions. Right-click opens the project menu.
+/// A project view's title: the name and its one header action. Right-click opens the project menu.
 private struct ProjectTitle: View {
     let project: TaskList.ProjectHeader
     let model: TaskListScreenModel
@@ -64,31 +43,47 @@ private struct ProjectTitle: View {
                 .foregroundStyle(PaperInk.text)
                 .lineLimit(1)
                 .contextMenu { ProjectContextMenu(project: project, model: model) }
-            HeaderAction(icon: "tabler:plus", label: L("Add section…")) {
+            HeaderAction(icon: "tabler:plus", label: L("Add section…"), title: ProjectHeaderActions.addSectionTitle) {
                 model.send(.openSectionEditor(projectID: project.id))
-            }
-            HeaderAction(icon: "tabler:archive", label: L("Archive…")) {
-                model.send(.requestArchive(projectID: project.id))
             }
         }
     }
 }
 
-/// `header_action`: a quiet 24pt icon button.
+/// What the project header offers. Archive is not here: it is a rare,
+/// consequential action and lives in the project's context menu.
+enum ProjectHeaderActions {
+    static var labels: [String] { [L("Add section…")] }
+    /// The visible words beside the "+": an icon alone does not say what it adds.
+    static var addSectionTitle: String { L("Add section") }
+}
+
+/// `header_action`: a quiet raised button, the icon and (when given) its words.
 private struct HeaderAction: View {
     let icon: String
     let label: String
+    var title: String?
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         Button(action: action) {
-            TallyIcon(icon, size: 15, color: PaperInk.muted)
-                .frame(width: 24, height: 24)
-                .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
-                .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
-                .contentShape(shape)
+            HStack(spacing: 4) {
+                TallyIcon(icon, size: 15, color: PaperInk.muted)
+                if let title {
+                    Text(title)
+                        .font(TallyType.caption)
+                        .foregroundStyle(PaperInk.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, title == nil ? 0 : 7)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
+            .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
+            .contentShape(shape)
         }
         .buttonStyle(PressableStyle(shape: shape))
         .onHover { hovered = $0 }
@@ -103,31 +98,6 @@ private struct PressableStyle<S: Shape>: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .overlay(configuration.isPressed ? shape.fill(PaperInk.pressed.opacity(0.6)) : nil)
-    }
-}
-
-/// The WIP status text: `started of cap in progress`. The cap changes from a
-/// right-click menu, which calls the same adjustments the stepper used.
-struct WipStatus: View {
-    let wip: TaskList.Wip
-    let adjust: (Int8) -> Void
-
-    var body: some View {
-        let status = LF("{} of {} in progress", String(wip.started), String(wip.cap))
-        Text(status)
-            .font(TallyType.sans(12))
-            .foregroundStyle(wip.started >= UInt32(wip.cap) ? PaperInk.danger : PaperInk.muted)
-            .monospacedDigit()
-            .lineLimit(1)
-            .help(L("Right-click to change the limit"))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(status)
-            .accessibilityAction(named: L("Raise the WIP cap")) { adjust(1) }
-            .accessibilityAction(named: L("Lower the WIP cap")) { adjust(-1) }
-            .contextMenu {
-                Button(L("Raise the WIP cap")) { adjust(1) }
-                Button(L("Lower the WIP cap")) { adjust(-1) }
-            }
     }
 }
 
@@ -178,66 +148,39 @@ struct DelegatePickerPanel: View {
     }
 }
 
-/// `notice_banner`.
-struct ListNoticeBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(message)
-            .font(TallyType.sans(12))
-            .foregroundStyle(PaperInk.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 9)
-            .background(PaperInk.dangerBackground)
-            .accessibilityAddTraits(.updatesFrequently)
-    }
-}
-
-/// `empty_state`.
+/// `empty_state`: its words depend on the filter, so an empty Inbox does not
+/// tell you to type a task below.
 struct EmptyListState: View {
     let searching: Bool
+    var filter: TaskList.ViewFilter = .all
+
+    /// The title and the one hint line for `filter`.
+    static func copy(filter: TaskList.ViewFilter, searching: Bool) -> (title: String, hint: String) {
+        if searching {
+            return (L("Nothing matches"), L("Try a shorter search, or clear it with esc."))
+        }
+        switch filter {
+        case .all: return (L("Nothing open"), L("Press ⌥Space anywhere, or type a task below."))
+        case .today: return (L("Nothing due today"), L("Tasks due today, and work you have started, show here."))
+        case .inbox: return (L("Inbox is empty"), L("Captured tasks wait here until you triage them."))
+        case .waiting: return (L("Nothing waiting"), L("Press d on a task to hand it to someone and track it here."))
+        case .project: return (L("No open tasks in this project"), L("Type a task below to add the first one."))
+        }
+    }
 
     var body: some View {
+        let copy = Self.copy(filter: filter, searching: searching)
         VStack(spacing: 6) {
-            Text(searching ? L("Nothing matches") : L("Nothing open"))
+            Text(copy.title)
                 .font(TallyType.serif(20))
                 .foregroundStyle(PaperInk.muted)
-            Text(searching ? L("Try a shorter search, or clear it with esc.") : L("Press ⌥Space anywhere, or type a task below."))
+            Text(copy.hint)
                 .font(TallyType.sans(12))
                 .foregroundStyle(PaperInk.muted)
         }
         .multilineTextAlignment(.center)
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// `footer`: the key hints.
-struct ListFooter: View {
-    var body: some View {
-        // A flow layout would wrap like the original flex wrap; the hints are
-        // short enough that clipping the tail on a narrow window reads fine.
-        HStack(spacing: 18) {
-            ForEach(Self.hints, id: \.self) { hint in
-                Text(hint).lineLimit(1).fixedSize()
-            }
-            Spacer(minLength: 0)
-        }
-        .font(TallyType.sans(11))
-        .foregroundStyle(PaperInk.muted)
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .clipped()
-        .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
-    }
-
-    static var hints: [String] {
-        [
-            L("↵ complete"), L("space start"), L("j / k move"), L("s snooze"),
-            L("x drop"), L("tab triage"),
-        ]
     }
 }
 
@@ -260,9 +203,9 @@ public struct ProjectContextMenu: View {
         Menu(L("Colour")) {
             // A checkmark marks the current colour, as the ring did in the original Rust view.
             ForEach(TaskList.projectColours, id: \.self) { hex in
-                Toggle(isOn: Binding(get: { project.color == hex }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
+                Toggle(isOn: Binding(get: { ManagementPalette.isCurrent(stored: project.color, swatch: hex) }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
                     Label {
-                        Text(hex)
+                        Text(ManagementPalette.name(forHex: hex))
                     } icon: {
                         Image(nsImage: TaskTable.Coordinator.dot(Color(hexString: hex) ?? PaperInk.accent))
                     }

@@ -3,6 +3,9 @@
 //   TALLY_GALLERY=details swift run TallyGallery
 //   TALLY_GALLERY_DETAILS_TASK=draft|blank|done   which task opens (default draft)
 //   TALLY_GALLERY_DETAILS_PEOPLE=none             no people, to see the refusal
+//   TALLY_GALLERY_DETAILS_STATE=longtitle         the long task's title, idle: wraps to two lines
+//   TALLY_GALLERY_DETAILS_STATE=discard           an unreadable date and one esc: the discard warning
+//   TALLY_GALLERY_DETAILS_STATE=error             an invalid date typed and saved: the inline error
 //   TALLY_DETAILS_SCRIPT=…                        drive it; see DetailsGalleryScript
 
 import SwiftUI
@@ -11,6 +14,41 @@ enum DetailsGallery {
     @MainActor
     static func make() -> AnyView {
         AnyView(DetailsGalleryView())
+    }
+
+    /// Details with the keyboard reference open above it, the way the app
+    /// stacks them (⌘/ pressed from Details).
+    @MainActor
+    static func makeWithSheet() -> AnyView {
+        let shell = ShellModel(backend: MockShellBackend())
+        shell.shortcutsOpen = true
+        ShellRegistry.shared.register(shell)
+        return AnyView(ZStack {
+            DetailsGalleryView()
+            ShortcutSheetLayer()
+        })
+    }
+
+    /// The editor for a gallery state: `error` has a date that cannot be read
+    /// typed in and saved, so the refusal shows inline under the fields.
+    @MainActor
+    static func makeEditor(state: String, task: String = "draft", backend: MockDetailsBackend? = nil) -> DetailsEditor? {
+        let backend = backend ?? MockDetailsBackend(today: DetailsDate(year: 2026, month: 12, day: 4))
+        guard let editor = DetailsEditor(backend: backend, taskID: task) else { return nil }
+        if state == "longtitle" {
+            // Focus off the title, so it is drawn idle (wrapped, not edited).
+            editor.focusField(.notes, clearError: true)
+        }
+        if state == "discard" {
+            // An unreadable date and one esc: the footer warns the next esc discards.
+            editor.setText(.due, "next blursday")
+            editor.dismiss()
+        }
+        if state == "error" {
+            editor.setText(.due, "next blursday")
+            editor.save()
+        }
+        return editor
     }
 }
 
@@ -25,9 +63,10 @@ struct DetailsGalleryView: View {
         if ProcessInfo.processInfo.environment["TALLY_GALLERY_DETAILS_PEOPLE"] == "none" {
             backend.persons = []
         }
-        let id = ProcessInfo.processInfo.environment["TALLY_GALLERY_DETAILS_TASK"] ?? "draft"
+        let env = ProcessInfo.processInfo.environment
+        let id = env["TALLY_GALLERY_DETAILS_TASK"] ?? "draft"
         _backend = State(initialValue: backend)
-        _editor = State(initialValue: DetailsEditor(backend: backend, taskID: id))
+        _editor = State(initialValue: DetailsGallery.makeEditor(state: env["TALLY_GALLERY_DETAILS_STATE"] ?? "", task: id, backend: backend))
     }
 
     var body: some View {

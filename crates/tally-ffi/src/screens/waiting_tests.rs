@@ -16,19 +16,17 @@ fn open_waiting() -> (tempfile::TempDir, TallySession, WaitingBridgeSnapshot) {
 }
 
 #[test]
-fn rows_carry_chase_states_and_person_counts() {
+fn rows_carry_chase_states_and_person_groups() {
     let (_temp, _session, snap) = open_waiting();
     assert_ne!(snap.rows.len(), 0, "the seed delegates some tasks");
-    let total: usize = snap.counts.iter().map(|count| count.total as usize).sum();
-    assert_eq!(total, snap.rows.len());
     let due = snap.rows.iter().filter(|row| row.due).count();
     assert_eq!(snap.due_count as usize, due);
     for row in &snap.rows {
         match &row.chase {
-            WaitingBridgeChase::Today | WaitingBridgeChase::Overdue { .. } => assert!(row.due),
-            WaitingBridgeChase::Upcoming { date } => {
+            WaitingBridgeChase::Today | WaitingBridgeChase::Overdue => assert!(row.due),
+            WaitingBridgeChase::Upcoming => {
                 assert!(!row.due);
-                assert_ne!(date.len(), 0);
+                assert_ne!(row.chase_label.len(), 0);
             }
             WaitingBridgeChase::None => assert!(!row.due),
         }
@@ -41,12 +39,35 @@ fn rows_carry_chase_states_and_person_counts() {
             seen.push(&row.person);
         }
     }
-    let order: Vec<&str> = snap
-        .counts
-        .iter()
-        .map(|count| count.person.as_str())
-        .collect();
-    assert_eq!(seen, order);
+    let mut unique = seen.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(seen.len(), unique.len(), "each person is one group");
+}
+
+#[test]
+fn waiting_rows_have_no_absolute_dates() {
+    let (_temp, _session, snap) = open_waiting();
+    assert_ne!(snap.rows.len(), 0);
+    for row in &snap.rows {
+        for label in [&row.chase_label, &row.waited_label] {
+            assert!(
+                !label.contains(['.', '/']) && !label.contains("20"),
+                "{label:?} reads as an absolute date"
+            );
+        }
+        assert!(row.waited_label.ends_with("day") || row.waited_label.ends_with("days"));
+        assert!(
+            row.chase_label.starts_with("chase ") || row.chase_label == "no chase date",
+            "{:?}",
+            row.chase_label
+        );
+        match row.chase {
+            WaitingBridgeChase::Today => assert_eq!(row.chase_label, "chase today"),
+            WaitingBridgeChase::Overdue => assert!(row.chase_label.ends_with("overdue")),
+            _ => {}
+        }
+    }
 }
 
 #[test]
@@ -84,7 +105,7 @@ fn push_keeps_the_selection_and_updates_the_sidebar() {
         .iter()
         .find(|row| row.id == selected)
         .unwrap();
-    assert!(matches!(row.chase, WaitingBridgeChase::Upcoming { .. }));
+    assert!(matches!(row.chase, WaitingBridgeChase::Upcoming));
     let badge = session
         .shell_snapshot()
         .sidebar
@@ -92,4 +113,77 @@ fn push_keeps_the_selection_and_updates_the_sidebar() {
         .find(|item| item.id == "waiting")
         .unwrap();
     assert_eq!(badge.count as usize, step.snapshot.rows.len());
+}
+
+#[test]
+fn waiting_rows_carry_priority_started_and_project_name() {
+    let (_temp, session, _) = open_waiting();
+    // Delegate a started P1 project task: `started_at` survives delegation.
+    let target = session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let person = controller.persons().first().expect("a person").id;
+            let task = controller
+                .tasks(&tally_core::Query::new(controller.now()))
+                .into_iter()
+                .find(|task| {
+                    task.state == tally_core::State::Active
+                        && task.started_at.is_none()
+                        && task.project_id.is_some()
+                })
+                .expect("an open project task")
+                .clone();
+            controller
+                .dispatch(tally_core::Command::SetPriority {
+                    id: task.id,
+                    priority: tally_core::Priority::P1,
+                })
+                .unwrap();
+            controller
+                .dispatch(tally_core::Command::Start(task.id))
+                .unwrap();
+            controller
+                .dispatch(tally_core::Command::Delegate {
+                    id: task.id,
+                    person,
+                    chase_on: None,
+                })
+                .unwrap();
+            task.id.to_string()
+        })
+        .unwrap();
+    session.waiting_clear_error();
+    let snap = session.waiting_refresh();
+    let row = snap
+        .rows
+        .iter()
+        .find(|row| row.id == target)
+        .expect("the delegated task waits");
+    assert_eq!(row.priority, 1);
+    assert!(row.started, "started before it was delegated");
+    assert_ne!(row.project_name, "");
+    assert_eq!(snap.wip_cap, tally_core::WIP_CAP_DEFAULT);
+    assert!(
+        snap.rows
+            .iter()
+            .any(|row| row.priority == 4 && !row.started),
+        "other waiting rows keep the defaults"
+    );
+    let rows = snap.rows;
+    let all_match = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            rows.iter().all(|row| {
+                let task = controller.get(row.id.parse().unwrap()).unwrap();
+                let project = task
+                    .project_id
+                    .and_then(|id| controller.projects().into_iter().find(|p| p.id == id))
+                    .map_or_else(String::new, |project| project.name.clone());
+                row.priority == task.priority as u8
+                    && row.started == task.started_at.is_some()
+                    && row.project_name == project
+            })
+        })
+        .unwrap();
+    assert!(all_match);
 }

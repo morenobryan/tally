@@ -8,8 +8,8 @@ the original language preference after testing.
 
 1. Set the first preferred macOS language to **Português (Brasil)**, quit Tally
    if it is running, and relaunch it. The interface should be in pt-BR.
-2. Visit every screen: list and sidebar, triage, Day and held lane, Calendar,
-   Focus, Overview, Waiting, and capture. Exercise populated and empty states.
+2. Visit every screen: list and sidebar (project health counts), triage, Day with its week
+   strip and held lane, Focus, Waiting, and capture. Exercise populated and empty states.
 3. Open each modal and picker, including task details, management, icons and
    keyboard shortcuts; inspect the macOS and context menus, notices, and
    confirmation and error states. Look for leftover English, clipped or

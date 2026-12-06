@@ -6,7 +6,7 @@ use super::*;
 use crate::test_support::stored_controller;
 use crate::view_model::{ManagementMode, ViewFilter};
 use tally_core::test_support::date;
-use tally_core::{Change, Command, FolderId, IconTarget, ProjectId, SectionId};
+use tally_core::{Change, Command, FolderId, IconTarget, PersonId, ProjectId, SectionId};
 
 fn shell(dir: &tempfile::TempDir) -> Shell {
     let mut app = Shell::new(Some(stored_controller(dir)), date(2026, 11, 25));
@@ -129,6 +129,145 @@ fn rename_entry_points_look_up_the_current_names() {
     app.start_folder_rename(FolderId::new());
     assert_eq!(app.management.renaming, None);
     assert_eq!(app.management.input, "");
+}
+
+fn person(app: &mut Shell, name: &str) -> PersonId {
+    match dispatch(
+        app,
+        Command::CreatePerson {
+            name: name.into(),
+            handle: None,
+        },
+    ) {
+        Change::PersonCreated(id) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn people_rows_count_their_waiting_tasks_and_section_rows_their_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let priya = person(&mut app, "Priya");
+    let sam = person(&mut app, "Sam");
+    let work = project(&mut app, "Work");
+    let ops = section(&mut app, work, "Ops");
+    for title in ["send deck", "send report"] {
+        let Change::Captured(task) = dispatch(&mut app, Command::Capture(title.into())) else {
+            unreachable!()
+        };
+        dispatch(
+            &mut app,
+            Command::Delegate {
+                id: task,
+                person: priya,
+                chase_on: None,
+            },
+        );
+    }
+    let Change::Captured(task) = dispatch(&mut app, Command::Capture("patch".into())) else {
+        unreachable!()
+    };
+    dispatch(
+        &mut app,
+        Command::AssignProject {
+            id: task,
+            project: Some(work),
+        },
+    );
+    dispatch(
+        &mut app,
+        Command::AssignSection {
+            id: task,
+            section: Some(ops),
+        },
+    );
+
+    let lists = app.management_lists();
+    let waiting = |id| lists.people.iter().find(|p| p.id == id).unwrap().waiting;
+    assert_eq!((waiting(priya), waiting(sam)), (2, 0));
+    assert_eq!(lists.section_groups[0].sections[0].tasks, 1);
+}
+
+#[test]
+fn person_and_section_entry_points_rename_move_and_gate_deletes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let priya = person(&mut app, "Priya");
+    let work = project(&mut app, "Work");
+    let first = section(&mut app, work, "First");
+    let second = section(&mut app, work, "Second");
+
+    app.management.open_people();
+    app.start_person_rename(priya);
+    assert_eq!(app.management.renaming_person, Some(priya));
+    assert_eq!(app.management.input, "Priya");
+    app.start_person_rename(PersonId::new());
+    assert_eq!(
+        app.management.renaming_person,
+        Some(priya),
+        "unknown id changes nothing"
+    );
+
+    app.management.open_sections();
+    app.start_section_rename(second);
+    assert_eq!(app.management.renaming_section, Some(second));
+    assert_eq!(app.management.input, "Second");
+
+    app.manage_edit(ManagementEdit::MoveSection {
+        id: second,
+        up: true,
+    })
+    .unwrap();
+    let names: Vec<String> = app.management_lists().section_groups[0]
+        .sections
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(names, ["Second", "First"]);
+
+    app.request_section_delete(first);
+    assert_eq!(app.management.section_confirm, Some(first));
+    let action = app.handle_management_key(ManagementKey::Confirm);
+    assert_eq!(action, Some(ManagementAction::Changed));
+    assert_eq!(app.management_lists().section_groups[0].sections.len(), 1);
+
+    app.request_person_delete(priya);
+    assert_eq!(app.management.person_confirm, Some(priya));
+    assert_eq!(
+        app.handle_management_key(ManagementKey::Enter),
+        Some(ManagementAction::Changed),
+        "a bare return cancels"
+    );
+    assert_eq!(app.management_lists().people.len(), 1);
+}
+
+#[test]
+fn the_archive_confirmation_counts_open_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let work = project(&mut app, "Work");
+    app.management.request_archive(work);
+    assert_eq!(app.management_confirm_open_tasks(), 0);
+    let controller = app.controller.as_mut().unwrap();
+    for title in ["one", "two", "three"] {
+        let tally_core::Change::Captured(id) = controller
+            .dispatch(tally_core::Command::Capture(title.into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        controller
+            .dispatch(tally_core::Command::AssignProject {
+                id,
+                project: Some(work),
+            })
+            .unwrap();
+        if title == "three" {
+            controller.dispatch(tally_core::Command::Drop(id)).unwrap();
+        }
+    }
+    assert_eq!(app.management_confirm_open_tasks(), 2);
 }
 
 #[test]
@@ -266,7 +405,7 @@ fn assigning_an_icon_remembers_it_closes_the_picker_and_sets_it() {
 fn creating_a_project_by_key_filters_the_list_to_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = shell(&dir);
-    app.notice = Some("undid: something".into());
+    app.notice = Some("Undid: something".into());
     app.management.open_projects();
     app.management.set_input("Garden");
 
@@ -291,7 +430,7 @@ fn archiving_the_filtered_project_clears_the_filter() {
 
     app.management.request_archive(work);
     assert_eq!(
-        app.handle_management_key(ManagementKey::Enter),
+        app.handle_management_key(ManagementKey::Confirm),
         Some(ManagementAction::Archived(work))
     );
     assert_eq!(app.view_model.view_filter, ViewFilter::All);
@@ -307,8 +446,31 @@ fn archiving_the_filtered_project_clears_the_filter() {
     app.view_model.view_filter = ViewFilter::Project(home);
     let third = project(&mut app, "Third");
     app.management.request_archive(third);
-    app.handle_management_key(ManagementKey::Enter);
+    app.handle_management_key(ManagementKey::Confirm);
     assert_eq!(app.view_model.view_filter, ViewFilter::Project(home));
+}
+
+#[test]
+fn redoing_an_archive_clears_a_filter_pointing_at_that_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = shell(&dir);
+    let work = project(&mut app, "Work");
+    app.refresh_rows();
+    app.management.request_archive(work);
+    assert_eq!(
+        app.handle_management_key(ManagementKey::Confirm),
+        Some(ManagementAction::Archived(work))
+    );
+    assert!(app.undo(), "the archive is undoable");
+    // The project is back; the person filters on it, then redoes the archive.
+    app.view_model.view_filter = ViewFilter::Project(work);
+    app.refresh_rows();
+    assert!(app.redo());
+    assert_eq!(
+        app.view_model.view_filter,
+        ViewFilter::All,
+        "the list must not stay on an archived project"
+    );
 }
 
 #[test]

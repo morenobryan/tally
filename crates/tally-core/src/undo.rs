@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use ulid::{DecodeError, Ulid};
 
 use crate::day::{Block, BlockId, HeldId, HeldItem};
-use crate::entities::{Folder, FolderId, IconTarget, ProjectId};
+use crate::entities::{
+    Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, Section, SectionId,
+};
 use crate::ids::{TaskId, next_ulid};
 use crate::task::Task;
 use crate::time::Timestamp;
@@ -103,6 +105,10 @@ pub struct UndoEntry {
 /// names it is written, and an unplanned task is written before its block is
 /// deleted. Callers may list operations in any order within a phase.
 ///
+/// Person and section restores run before everything else, so a block or task
+/// that names them finds the row; person and section deletes run after the
+/// task and block restores, so nothing still names a row when it goes.
+///
 /// Block restores skip the per-row overlap check while the batch runs; the
 /// store validates the final layout of every touched date before committing.
 ///
@@ -145,6 +151,28 @@ pub enum UndoOp {
     RestoreFolder(Box<Folder>),
     /// Deletes the folder row; its projects are unfiled by the same write.
     DeleteFolder(FolderId),
+    /// Writes the project, creating it when it does not exist. Archive and
+    /// unarchive both record this with the full before and after rows.
+    RestoreProject(Box<Project>),
+    /// Writes the person, creating it when it does not exist. Rename and
+    /// delete-person undo both record this with the full row.
+    RestorePerson(Box<Person>),
+    /// Deletes the person row. The controller only records it for a person no
+    /// task names, so nothing references the row.
+    DeletePerson(PersonId),
+    /// Writes the section and its icon, creating the row when it does not
+    /// exist. Rename, move and delete-section undo all record this.
+    RestoreSection {
+        /// The section row to write.
+        section: Box<Section>,
+        /// The section's icon, written with the row so a restore after a
+        /// delete brings the icon back too.
+        #[serde(default)]
+        icon: Option<String>,
+    },
+    /// Deletes the section row; every task and block that named it is moved to
+    /// no section by the same write.
+    DeleteSection(SectionId),
     /// Files `project` into `folder`, or unfiles it when `folder` is [`None`].
     SetProjectFolder {
         /// Project being filed.

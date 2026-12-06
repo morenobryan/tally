@@ -128,6 +128,15 @@ struct DetailsKeyMonitor: NSViewRepresentable {
         }
 
         private func route(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+            // The keyboard reference draws above Details: while it is open it
+            // owns the keyboard, and esc closes it before Details sees the key.
+            switch SheetIntercept.decide(shell: ShellRegistry.shared.active, keyCode: event.keyCode,
+                                         characters: event.characters,
+                                         command: !event.modifierFlags.intersection([.command, .control]).isEmpty) {
+            case .pass: break
+            case .swallow: return nil
+            case .closed: return nil
+            }
             if detailsIsComposing(window) { return event }
             guard let key = DetailsKey(event: event) else { return event }
             if editor.handle(key, isRepeat: event.isARepeat) { return nil }
@@ -170,5 +179,28 @@ private final class DetailsWindowReportingView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         windowRef?.window = window
+    }
+}
+
+
+/// What an open keyboard reference does with a key meant for Details.
+enum SheetIntercept: Equatable {
+    /// The sheet is closed (or the key is a menu chord): Details gets it.
+    case pass
+    /// The sheet is open and swallows the key.
+    case swallow
+    /// The sheet was open and this key (esc or ?) closed it.
+    case closed
+
+    @MainActor
+    static func decide(shell: ShellModel?, keyCode: UInt16, characters: String?, command: Bool) -> SheetIntercept {
+        guard let shell, shell.shortcutsOpen else { return .pass }
+        // Menu chords (⌘/ toggles it, ⌘Q quits) still reach the menus.
+        if command { return .pass }
+        if keyCode == 53 || characters == "?" {
+            shell.shortcutsOpen = false
+            return .closed
+        }
+        return .swallow
     }
 }

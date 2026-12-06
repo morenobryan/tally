@@ -22,6 +22,9 @@ public protocol DayBackend: AnyObject {
     @discardableResult
     func open(date: String) -> Result<Bool, BackendError>
 
+    /// Today's date, ISO `YYYY-MM-DD`, for the jump-to-today key.
+    var todayDate: String { get }
+
     /// `DayViewModel::refresh`: rebuilds the cache for the open date. Clears
     /// the notice and any swap preview.
     func refresh()
@@ -30,6 +33,12 @@ public protocol DayBackend: AnyObject {
     /// refusal records `snapshot.notice` and returns nil.
     @discardableResult
     func handle(_ key: DayKey) -> DayAction?
+
+    /// The WIP meter's `+` (1) and `−` (-1): moves the cap through the same
+    /// write as the List's. `.changed` when the cap moved; a refusal is
+    /// `snapshot.notice`.
+    @discardableResult
+    func adjustWipCap(_ delta: Int8) -> DayAction?
 
     /// `DayViewModel::resolve_held` (public in Rust): resolves the selected
     /// held item directly, without the swap preview.

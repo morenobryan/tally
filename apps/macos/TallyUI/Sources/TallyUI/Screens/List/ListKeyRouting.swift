@@ -18,6 +18,8 @@ public enum ListKeyCommand: Equatable, Sendable {
     case view(TaskList.ViewKey)
     /// n: focus the composer.
     case focusComposer
+    /// + or −: raise or lower the WIP cap.
+    case adjustWip(Int8)
     /// ?: the shortcuts sheet (Shell).
     case toggleShortcuts
     /// tab: triage (Shell).
@@ -117,6 +119,9 @@ public enum ListKeyRouting {
         if event.control || event.option { return .pass }
         if event.characters == "?" { return .toggleShortcuts }
         if event.characters == "n" { return .focusComposer }
+        if let delta = WipKeys.delta(event.characters) {
+            return event.isRepeat ? .swallow : .adjustWip(delta)
+        }
         let key: TaskList.ViewKey? = switch event.name {
         case .up: .up
         case .down: .down
@@ -186,6 +191,19 @@ public enum ListKeyRouting {
         case .up: return .view(.up)
         case .down: return .view(.down)
         default: return .pass
+        }
+    }
+}
+
+/// The WIP cap keys, shared by List and Day: `+` raises, `−` lowers. The
+/// unshifted keys count too (`=` is the `+` key, and a typed hyphen or the
+/// true minus sign lowers).
+enum WipKeys {
+    static func delta(_ characters: String) -> Int8? {
+        switch characters {
+        case "+", "=": 1
+        case "-", "−": -1
+        default: nil
         }
     }
 }

@@ -31,6 +31,35 @@ public final class ShellModel {
     /// ⌘/ and the menu item (`toggle_shortcuts`).
     public func toggleShortcuts() { shortcutsOpen.toggle() }
 
+    /// Keys that reach the shell once the screen under it passed. Returns
+    /// whether the shell consumed the key.
+    ///
+    /// - A plain key dismisses undo/redo feedback; menu chords (⌘, ⌃) keep it
+    ///   (`clear_app_notice`).
+    /// - While the reference is open, `?` or esc closes it and every other key
+    ///   is swallowed.
+    /// - tab toggles Triage; `?` opens the reference on every screen.
+    @discardableResult
+    public func keyDown(_ event: ListKeyEvent, textEditing: Bool = false) -> Bool {
+        // A focused text field owns its typing: `?`, `+` and `-` are text there.
+        if textEditing, !event.command, !event.control { return false }
+        let chord = event.command || event.control
+        if !chord { backend.clearNotice() }
+        if shortcutsOpen {
+            if event.name == .escape || event.characters == "?" { shortcutsOpen = false }
+            return true
+        }
+        if event.name == .tab, !chord, !event.option, !event.shift {
+            backend.toggleTriage()
+            return true
+        }
+        if event.characters == "?", !chord {
+            shortcutsOpen = true
+            return true
+        }
+        return false
+    }
+
     /// Call when a task drag starts (List screen) and when it ends.
     public func beginTaskDrag() { taskDragActive = true }
     public func endTaskDrag() { taskDragActive = false }

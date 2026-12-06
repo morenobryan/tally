@@ -46,6 +46,8 @@ final class ManagementAdapter: ManagementBackend {
 
     func openProjectRename(project: String) { apply(session.managementOpenProjectRename(project: project)) }
     func startRename(folder: String) { apply(session.managementStartRename(folder: folder)) }
+    func startRename(person: String) { apply(session.managementStartPersonRename(person: person)) }
+    func startRename(section: String) { apply(session.managementStartSectionRename(section: section)) }
     func cancelRename() { apply(session.managementCancelRename()) }
 
     func setInput(_ text: String) { apply(session.managementSetInput(text: text)) }
@@ -53,6 +55,7 @@ final class ManagementAdapter: ManagementBackend {
     func handleKey(_ key: TallyUI.ManagementKey) -> ManagementAction? {
         let bridgeKey: ManagementPanelKey = switch key {
         case .enter: .enter
+        case .confirm: .confirm
         case .escape: .escape
         case .backspace: .backspace
         }
@@ -106,6 +109,15 @@ final class ManagementAdapter: ManagementBackend {
     func cancelFolderDelete() { apply(session.managementCancelFolderDelete()) }
     func deleteFolder(_ folder: String) { edited(session.managementDeleteFolder(folder: folder)) }
 
+    // MARK: People and sections
+
+    func requestPersonDelete(_ person: String) { apply(session.managementRequestPersonDelete(person: person)) }
+    func requestSectionDelete(_ section: String) { apply(session.managementRequestSectionDelete(section: section)) }
+
+    func moveSection(_ section: String, up: Bool) {
+        edited(session.managementMoveSection(section: section, up: up))
+    }
+
     func setProjectColor(_ project: String, color: String?) {
         edited(session.managementSetProjectColor(project: project, color: color))
     }
@@ -152,10 +164,14 @@ final class ManagementAdapter: ManagementBackend {
         }
         snap.input = bridge.input
         snap.error = bridge.error
-        snap.confirm = bridge.confirm.map { ManagementArchiveConfirm(project: $0.project, name: $0.name) }
+        snap.confirm = bridge.confirm.map { ManagementArchiveConfirm(project: $0.project, name: $0.name, openTasks: Int($0.openTasks)) }
         snap.folderConfirm = bridge.folderConfirm
         snap.renamingFolder = bridge.renamingFolder
         snap.renamingProject = bridge.renamingProject
+        snap.renamingPerson = bridge.renamingPerson
+        snap.renamingSection = bridge.renamingSection
+        snap.personConfirm = bridge.personConfirm
+        snap.sectionConfirm = bridge.sectionConfirm
         snap.folderPicker = bridge.folderPicker
         snap.sectionTarget = bridge.sectionTarget
         snap.iconPicker = bridge.iconPicker.map {
@@ -170,10 +186,10 @@ final class ManagementAdapter: ManagementBackend {
             ManagedSectionGroup(
                 project: group.project,
                 projectName: group.projectName,
-                sections: group.sections.map { ManagedSection(id: $0.id, name: $0.name, icon: $0.icon) }
+                sections: group.sections.map { ManagedSection(id: $0.id, name: $0.name, icon: $0.icon, tasks: Int($0.tasks)) }
             )
         }
-        snap.people = bridge.people.map { ManagedPerson(id: $0.id, name: $0.name, handle: $0.handle) }
+        snap.people = bridge.people.map { ManagedPerson(id: $0.id, name: $0.name, handle: $0.handle, waiting: Int($0.waiting)) }
         return snap
     }
 }

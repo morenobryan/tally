@@ -30,6 +30,9 @@ public final class MockDetailsBackend: DetailsBackend {
     public private(set) var dispatched: [String] = []
     /// When set, the next dispatch fails with this message, like a store error.
     public var refuseNextDispatch: String?
+    /// When set, the next delegation is refused after any edit before it has
+    /// committed: a partial failure.
+    public var refuseNextDelegate: String?
 
     public init(today: DetailsDate = .today(), tasks: [DetailsTask]? = nil) {
         self.today = today
@@ -65,7 +68,7 @@ public final class MockDetailsBackend: DetailsBackend {
         [
             DetailsTask(
                 id: "draft",
-                title: "Draft the **Q1 roadmap** for `sync`",
+                title: "Draft the Q1 roadmap for the sync engine",
                 notes: """
                 ## Open questions
                 Collect them from the *design review*; keep it to **one page**.
@@ -91,6 +94,11 @@ public final class MockDetailsBackend: DetailsBackend {
                 sectionID: "planning",
                 priority: 2,
                 state: .inbox
+            ),
+            DetailsTask(
+                id: "long",
+                title: "Draft the quarterly roadmap for the sync engine, including the migration plan for existing vaults and the rollout schedule for each platform",
+                projectID: "work", sectionID: "planning", priority: 3, state: .active
             ),
             DetailsTask(id: "blank", title: "Call the plumber", priority: 4, state: .active),
             DetailsTask(
@@ -160,6 +168,27 @@ public final class MockDetailsBackend: DetailsBackend {
         Self.shortFormatter.string(from: date.foundationDate)
     }
 
+    /// The core's vocabulary (`i18n::relative_date`): English "Fri" / "12 Sep",
+    /// Portuguese "sex" / "12 set", from fixed tables, not ICU.
+    public func relativeDate(_ date: DetailsDate, today: DetailsDate) -> String {
+        let days = DetailsDate.gregorian.dateComponents([.day], from: today.foundationDate, to: date.foundationDate).day ?? 0
+        switch days {
+        case -1: return L("yesterday")
+        case 0: return L("today")
+        case 1: return L("tomorrow")
+        default:
+            let pt = Localization.isPortuguese
+            if (2...6).contains(days) {
+                let names = pt ? ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                return names[date.mondayOffset]
+            }
+            let months = pt
+                ? ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+                : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            return "\(date.day) \(months[date.month - 1])"
+        }
+    }
+
     public func formatMonthYear(_ date: DetailsDate) -> String {
         Self.monthFormatter.string(from: date.foundationDate)
     }
@@ -217,6 +246,10 @@ public final class MockDetailsBackend: DetailsBackend {
                 tasks[draft.taskID] = edited
             }
         }
+        if let message = refuseNextDelegate {
+            refuseNextDelegate = nil
+            return message
+        }
         if let message = dispatch("Delegate \(draft.taskID) \(personID)") { return message }
         task.state = .waiting
         task.assigneeID = personID
@@ -252,7 +285,7 @@ public final class MockDetailsBackend: DetailsBackend {
         case .success(let value): deadlineOn = value
         }
         if let dueOn, let deadlineOn, dueOn > deadlineOn {
-            return .failure(BackendError(message: L("the due date is after the deadline")))
+            return .failure(BackendError(message: L("The due date is after the hard due date.")))
         }
         task.title = text.title
         task.notes = text.notes
@@ -269,14 +302,14 @@ public final class MockDetailsBackend: DetailsBackend {
 
     private static func text(_ draft: DetailsDraft) -> Result<(title: String, notes: String?), BackendError> {
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.isEmpty { return .failure(BackendError(message: L("a task title is required"))) }
+        if title.isEmpty { return .failure(BackendError(message: L("Add a title, then try again."))) }
         if title.count > maxTitleGraphemes {
-            return .failure(BackendError(message: LF("title is {} graphemes; the maximum is {}",
+            return .failure(BackendError(message: LF("Too long: {} characters, limit {}. Shorten it and press return.",
                                                      String(title.count), String(maxTitleGraphemes))))
         }
         let notes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if notes.count > maxNotesGraphemes {
-            return .failure(BackendError(message: LF("notes are {} graphemes; the maximum is {}",
+            return .failure(BackendError(message: LF("Notes are too long: {} characters, limit {}. Shorten them and try again.",
                                                      String(notes.count), String(maxNotesGraphemes))))
         }
         return .success((title, notes.isEmpty ? nil : notes))

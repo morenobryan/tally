@@ -37,8 +37,11 @@ private struct WaitingHost: View {
                 WaitingScreen(
                     backend: adapter,
                     appNotice: core.shell.notice,
+                    appNoticeStyle: NoticeStyle(core.shell.noticeKind),
                     revision: revision,
-                    onLeave: { left = true }
+                    onLeave: { left = true },
+                    onOpenDetails: { core.openDetails(taskID: $0) },
+                    onDismissAppNotice: { core.clearNotice() }
                 )
             }
         }

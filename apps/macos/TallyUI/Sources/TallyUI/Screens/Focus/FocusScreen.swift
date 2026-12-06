@@ -6,30 +6,57 @@ import SwiftUI
 
 public struct FocusScreen: View {
     let model: FocusModel
+    /// The shell, when this screen runs inside it: its undo and backup notices
+    /// float above this screen's own footer (never over it).
+    @Environment(ShellModel.self) private var shell: ShellModel?
 
     public init(model: FocusModel) {
         self.model = model
     }
 
+    /// The title says where you are, as on Day: "Focus", with the project beside it.
+    static func headerTitle(_ snapshot: FocusSnapshot) -> String { L("Focus") }
+
+    static func headerSide(_ snapshot: FocusSnapshot) -> String? { snapshot.projectName }
+
+    /// The label over the sections column, which has no card title of its own.
+    static var sectionColumnLabel: String { L("Also planned") }
+
+    /// The next-priorities card is the screen's primary card: a raised surface
+    /// with a rule of its own (the surface alone is faint on the paper).
+    static let nextCardIsFilled = true
+
+    /// "3 of 8 planned today": how much of the project's open work today covers.
+    static func summaryLine(open: Int, planned: Int) -> String {
+        LF("{} of {} open tasks planned today", String(planned), String(open))
+    }
+
+    /// The shell's notice as a banner.
+    static func banner(_ appNotice: String?, style: NoticeStyle = .error) -> Notice? {
+        appNotice.map { Notice($0, style: style) }
+    }
+
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            CalendarChrome.Header(
-                kicker: snapshot.projectName == nil ? L("No project selected") : L("Focus"),
-                title: snapshot.projectName ?? L("Focus"),
-                meta: LF("WIP {} / {}", String(snapshot.wipStarted), String(snapshot.wipCap))
+            ScreenHeader(
+                title: Self.headerTitle(snapshot),
+                side: Self.headerSide(snapshot),
+                wip: TaskList.Wip(started: UInt32(max(snapshot.wipStarted, 0)), cap: UInt8(clamping: snapshot.wipCap))
             )
-            if let picker = snapshot.picker {
-                FocusPickerPanel(picker: picker, rows: snapshot.pickerRows)
+            VStack(spacing: 0) {
+                if let picker = snapshot.picker {
+                    FocusPickerPanel(picker: picker, rows: snapshot.pickerRows, current: snapshot.project)
+                }
+                if snapshot.project == nil {
+                    FocusPrompt(pickerOpen: snapshot.picker != nil)
+                } else {
+                    FocusProjectBody(snapshot: snapshot, selected: model.selectedTaskId)
+                }
             }
-            if snapshot.project == nil {
-                FocusPrompt()
-            } else {
-                FocusProjectBody(snapshot: snapshot)
-            }
-            CalendarChrome.Footer(hints: snapshot.picker != nil
-                ? [L("type filter"), L("↑↓ move"), L("↵ select"), L("esc close")]
-                : [L("p project"), L("↵ day"), L("esc list")])
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .noticeOverlay(Self.banner(shell?.snapshot.notice, style: shell?.snapshot.noticeStyle ?? .error), onDismiss: { shell?.backend.clearNotice() })
+            KeyFooter(hints: FooterHints.focus(hasProject: snapshot.project != nil, pickerOpen: snapshot.picker != nil))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
@@ -39,37 +66,75 @@ public struct FocusScreen: View {
 }
 
 
-private struct FocusPrompt: View {
+struct FocusPrompt: View {
+    /// The empty prompt is a quiet line, not a display heading.
+    static let headingSize: CGFloat = 17
+
+    /// While the picker is open it is the empty state's control, so the
+    /// "press p" line (which would point at it) goes.
+    let pickerOpen: Bool
+
     var body: some View {
         VStack(spacing: 8) {
             Text(L("Choose a project to focus on"))
-                .font(TallyType.serif(22))
+                .font(TallyType.serif(Self.headingSize))
                 .foregroundStyle(PaperInk.muted)
-            Text(L("Press p, or select a project in the list first."))
-                .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.muted)
+            if !pickerOpen {
+                Text(L("Press p, or select a project in the list first."))
+                    .font(TallyType.sans(12))
+                    .foregroundStyle(PaperInk.muted)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private struct FocusPickerPanel: View {
+struct FocusPickerPanel: View {
     let picker: FocusPicker
     let rows: [FocusProjectRow]
+    /// The project Focus is on now, marked in the list.
+    var current: String?
+
+    /// The filter field is real text input, so it shows a caret.
+    static let fieldShowsCaret = true
+
+    /// "focused" beside the project Focus is already on, so the list says more than names.
+    static func marker(for row: FocusProjectRow, current: String?) -> String? {
+        row.id == current ? L("focused") : nil
+    }
+
+    /// "5 open · 2 planned today": the counts beside a project's name. Planned
+    /// work today is words, not a colour.
+    static func counts(for row: FocusProjectRow) -> String {
+        let open = LN(row.openCount, "{} open", "{} open")
+        return row.plannedToday > 0 ? LF("{} · {} planned today", open, String(row.plannedToday)) : open
+    }
 
     /// The Rust view used `selected` here, but in light mode it is indistinguishable
     /// from the `panel` fill (#E9E2D2 on #E9E1D4), so the highlight was
     /// invisible. Deliberate deviation: `surface` in light, `selected` in dark.
     static let highlight = Color(light: 0xFCFAF5, dark: 0x2E2B24)
 
+    private var caret: some View {
+        Rectangle().fill(PaperInk.accent).frame(width: 1.5, height: 14).accessibilityHidden(true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 CalendarChrome.Label(L("Project"))
-                Text(picker.query.isEmpty ? L("type to filter") : picker.query)
-                    .font(TallyType.sans(12))
-                    .foregroundStyle(picker.query.isEmpty ? PaperInk.muted : PaperInk.text)
-                    .lineLimit(1)
+                HStack(spacing: 0) {
+                    if Self.fieldShowsCaret {
+                        // The caret leads when the field is empty (the placeholder follows it) and trails the typed text.
+                        if picker.query.isEmpty { caret }
+                    }
+                    Text(picker.query.isEmpty ? L("type to filter") : picker.query)
+                        .font(TallyType.sans(12))
+                        .foregroundStyle(picker.query.isEmpty ? PaperInk.muted : PaperInk.text)
+                        .lineLimit(1)
+                    if Self.fieldShowsCaret, !picker.query.isEmpty { caret }
+                    Spacer(minLength: 0)
+                }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -84,10 +149,22 @@ private struct FocusPickerPanel: View {
                                 .foregroundStyle(PaperInk.muted)
                         } else {
                             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                                Text(row.name)
-                                    .font(TallyType.sans(12.5))
-                                    .foregroundStyle(PaperInk.text)
-                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    Text(row.name)
+                                        .font(TallyType.sans(13))
+                                        .foregroundStyle(PaperInk.text)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if let marker = Self.marker(for: row, current: current) {
+                                        Text(marker)
+                                            .font(TallyType.sans(11, weight: .semibold))
+                                            .foregroundStyle(PaperInk.text)
+                                    }
+                                    Text(Self.counts(for: row))
+                                        .font(TallyType.sans(11))
+                                        .foregroundStyle(row.plannedToday > 0 ? PaperInk.text : PaperInk.muted)
+                                        .monospacedDigit()
+                                }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -120,17 +197,21 @@ private struct FocusPickerPanel: View {
 
 private struct FocusProjectBody: View {
     let snapshot: FocusSnapshot
+    let selected: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 12) {
-                FocusBlockCard(block: snapshot.currentBlock)
-                FocusNextPanel(next: snapshot.next)
+                FocusNextPanel(next: snapshot.next, block: snapshot.currentBlock, selected: selected)
+                FocusSummaryCard(open: snapshot.openCount, planned: snapshot.plannedCount)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            FocusSectionColumn(sections: snapshot.sections)
-                .frame(width: 300)
+            VStack(alignment: .leading, spacing: 8) {
+                CalendarChrome.Label(FocusScreen.sectionColumnLabel)
+                FocusSectionColumn(sections: snapshot.remainingSections, allShownAbove: !snapshot.next.isEmpty, selected: selected)
+            }
+            .frame(width: 300)
         }
         .padding(.horizontal, PaperInk.gutter)
         .padding(.top, 6)
@@ -150,48 +231,79 @@ private struct FocusCard<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(filled ? PaperInk.surface : Color.clear, in: shape)
-            .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
+            .overlay(shape.strokeBorder(filled ? PaperInk.muted : PaperInk.border, lineWidth: 1))
     }
 }
 
-private struct FocusBlockCard: View {
-    let block: FocusBlock?
+/// The j/k cursor's mark: the selection fill plus an accent outline, so the
+/// cue is not the fill alone.
+private struct FocusCursor: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        content
+            .background(on ? PaperInk.selected : Color.clear, in: shape)
+            .overlay(shape.strokeBorder(on ? PaperInk.accent : Color.clear, lineWidth: 1))
+    }
+}
+
+/// The project at a glance: how many open tasks today's blocks cover, in words
+/// and as a bar, under the priorities card.
+private struct FocusSummaryCard: View {
+    let open: Int
+    let planned: Int
 
     var body: some View {
-        FocusCard {
-            CalendarChrome.Label(L("Now / next"))
-            if let block {
-                HStack(spacing: 10) {
-                    Capsule()
-                        .fill(CalendarChrome.kindColor(block.kind))
-                        .frame(width: 2, height: 24)
-                    Text("\(CalendarChrome.minutes(block.startMin)) – \(CalendarChrome.minutes(block.endMin))")
-                        .font(TallyType.serif(18))
-                        .foregroundStyle(PaperInk.text)
-                    Text("\(CalendarChrome.kindLabel(block.kind)) · \(CalendarChrome.flexLabel(block.flexibility))")
-                        .font(TallyType.meta)
-                        .foregroundStyle(PaperInk.muted)
+        FocusCard(filled: false) {
+            CalendarChrome.Label(L("This project"))
+            Text(FocusScreen.summaryLine(open: open, planned: planned))
+                .font(TallyType.sans(13))
+                .foregroundStyle(PaperInk.text)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(PaperInk.surface)
+                    Capsule().strokeBorder(PaperInk.border, lineWidth: 0.5)
+                    Capsule().fill(PaperInk.accent)
+                        .frame(width: proxy.size.width * (open > 0 ? min(CGFloat(planned) / CGFloat(open), 1) : 0))
                 }
-            } else {
-                Text(L("No block left today."))
-                    .font(TallyType.sans(12))
-                    .foregroundStyle(PaperInk.muted)
             }
+            .frame(height: 4)
+            .accessibilityHidden(true)
         }
     }
 }
 
 private struct FocusNextPanel: View {
     let next: [FocusItem]
+    let block: FocusBlock?
+    let selected: String?
 
     var body: some View {
-        FocusCard(filled: false) {
-            CalendarChrome.Label(L("Next priorities"))
+        FocusCard(filled: FocusScreen.nextCardIsFilled) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                CalendarChrome.Label(L("Next priorities"))
+                Spacer(minLength: 8)
+                if let block {
+                    Capsule()
+                        .fill(CalendarChrome.kindColor(block.kind))
+                        .frame(width: 2, height: 12)
+                    Text(block.heading)
+                        .font(TallyType.meta)
+                        .foregroundStyle(PaperInk.muted)
+                        .lineLimit(1)
+                } else {
+                    Text(L("No block left today."))
+                        .font(TallyType.meta)
+                        .foregroundStyle(PaperInk.muted)
+                }
+            }
             if next.isEmpty {
                 Text(L("Nothing proposed for this project today."))
                     .font(TallyType.sans(12))
                     .foregroundStyle(PaperInk.muted)
             } else {
+                ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(next.enumerated()), id: \.offset) { index, item in
@@ -199,18 +311,26 @@ private struct FocusNextPanel: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                                     Text(String(index + 1))
                                         .font(TallyType.serif(14))
-                                        .foregroundStyle(PaperInk.accent)
-                                    InlineMarkdownText(item.titleSpans, look: .title(size: 13))
+                                        .foregroundStyle(PaperInk.link)
+                                    TaskRing(priority: item.priority, started: item.started)
+                                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                                    InlineMarkdownText(item.titleSpans, look: .title(size: 13, color: selected == item.taskId ? PaperInk.selectedText : PaperInk.text))
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 3)
+                                .padding(.horizontal, 4)
+                                .modifier(FocusCursor(on: selected == item.taskId))
                                 .contentShape(Rectangle())
                                 .focusTaskDraggable(item)
+                                .id(item.taskId)
                                 if !item.explanation.isEmpty {
-                                    Text(item.explanation)
-                                        .font(TallyType.sans(11))
-                                        .foregroundStyle(PaperInk.muted)
-                                        .padding(.leading, 22)
+                                    HStack(spacing: 5) {
+                                        if item.hardDeadline { HardDeadlineGlyph() }
+                                        Text(item.explanation)
+                                            .font(TallyType.sans(11))
+                                            .foregroundStyle(PaperInk.muted)
+                                    }
+                                    .padding(.leading, 22 + 10 + TaskRingLook.size)
                                 }
                             }
                         }
@@ -219,6 +339,8 @@ private struct FocusNextPanel: View {
                 .scrollIndicators(.automatic)
                 .frame(maxHeight: 280 - 50)
                 .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
+                }
             }
         }
     }
@@ -226,21 +348,26 @@ private struct FocusNextPanel: View {
 
 private struct FocusSectionColumn: View {
     let sections: [FocusSection]
+    /// The priorities card already shows every planned task.
+    var allShownAbove = false
+    let selected: String?
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 10) {
                 if sections.isEmpty {
-                    Text(L("No planned work yet."))
+                    Text(allShownAbove ? L("Nothing else planned.") : L("No planned work yet."))
                         .font(TallyType.sans(12))
                         .foregroundStyle(PaperInk.muted)
                 } else {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         FocusCard(padding: 14) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                // Work with no section is not a section: a quiet label, not a card title.
                                 Text(section.name)
-                                    .font(TallyType.cardTitle)
-                                    .foregroundStyle(PaperInk.text)
+                                    .font(section.section == nil ? TallyType.sans(12) : TallyType.serif(DayBlockHeading.timeSize, weight: TallyType.titleWeight))
+                                    .foregroundStyle(section.section == nil ? PaperInk.muted : PaperInk.text)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
                                 Text(String(section.tasks.count))
@@ -248,10 +375,26 @@ private struct FocusSectionColumn: View {
                                     .foregroundStyle(PaperInk.muted)
                             }
                             ForEach(Array(section.tasks.enumerated()), id: \.offset) { _, task in
-                                InlineMarkdownText(task.titleSpans, look: .title(size: 12.5))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                    .focusTaskDraggable(task)
+                                HStack(spacing: 8) {
+                                    TaskRing(priority: task.priority, started: task.started)
+                                    InlineMarkdownText(task.titleSpans, look: .title(size: 12.5, color: selected == task.taskId ? PaperInk.selectedText : PaperInk.text))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !task.dueLabel.isEmpty {
+                                        HStack(spacing: 4) {
+                                            if task.hardDeadline { HardDeadlineGlyph() }
+                                            Text(task.dueLabel)
+                                                .font(TallyType.sans(11))
+                                                .foregroundStyle(PaperInk.muted)
+                                                .lineLimit(1)
+                                        }
+                                        .fixedSize()
+                                    }
+                                }
+                                .padding(.horizontal, 4)
+                                .modifier(FocusCursor(on: selected == task.taskId))
+                                .contentShape(Rectangle())
+                                .focusTaskDraggable(task)
+                                .id(task.taskId)
                             }
                         }
                     }
@@ -260,6 +403,8 @@ private struct FocusSectionColumn: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.never)
+        .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
+        }
     }
 }
 
@@ -270,7 +415,7 @@ private extension View {
     func focusTaskDraggable(_ item: FocusItem) -> some View {
         draggable(TaskList.DraggedTask(id: item.taskId, title: item.title)) {
             Text(item.title)
-                .font(TallyType.sans(12.5))
+                .font(TallyType.sans(13))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(PaperInk.surface, in: RoundedRectangle(cornerRadius: 6))

@@ -50,6 +50,23 @@ fn creating_a_project_by_enter_closes_and_filters_the_list() {
 }
 
 #[test]
+fn reopening_the_projects_tab_after_a_create_keeps_the_new_filter() {
+    // The Swift model reopens the tab after a create so the field stays open.
+    let (_dir, session) = open();
+    session.management_open_projects();
+    session.management_set_input("Garden".into());
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    let Some(ManagementOutcome::CreatedProject { id }) = result.outcome else {
+        panic!("{:?}", result.outcome);
+    };
+    let reopened = session.management_open_projects();
+    assert_eq!(reopened.mode, ManagementPanelMode::Projects);
+    assert_eq!(reopened.input, "");
+    assert!(reopened.projects.iter().any(|p| p.id == id));
+    assert_eq!(list_filter(&session), Some(format!("project:{id}")));
+}
+
+#[test]
 fn a_duplicate_keeps_the_input_and_editing_clears_the_error() {
     let (_dir, session) = open();
     let existing = session.management_snapshot().projects[0].name.clone();
@@ -182,7 +199,19 @@ fn archive_confirmation_names_the_project_and_clears_the_filter() {
     let confirm = snap.confirm.unwrap();
     assert_eq!(confirm.name.as_deref(), Some(project.name.as_str()));
 
-    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    // A bare return cancels: confirmations default to Cancel.
+    let cancelled = session.management_handle_key(ManagementPanelKey::Enter);
+    assert!(cancelled.snapshot.confirm.is_none());
+    assert!(
+        cancelled
+            .snapshot
+            .projects
+            .iter()
+            .any(|p| p.id == project.id)
+    );
+    session.management_request_archive(project.id.clone());
+
+    let result = session.management_handle_key(ManagementPanelKey::Confirm);
     assert_eq!(
         result.outcome,
         Some(ManagementOutcome::Archived {
@@ -219,8 +248,169 @@ fn a_section_target_creates_a_section() {
 #[test]
 fn openers_clear_the_app_notice() {
     let (_dir, session) = open();
-    session.run(|state| state.shell.notice = Some("undid: x".into()));
+    session.run(|state| state.shell.notice = Some("Undid: x".into()));
     session.management_open_people();
     let notice = session.run(|state| state.shell.notice.clone()).unwrap();
     assert_eq!(notice, None);
+}
+
+/// Creates a person through the panel the way the Swift model does.
+fn new_person(session: &TallySession, name: &str) -> String {
+    session.management_open_people();
+    session.management_set_input(name.into());
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    let Some(ManagementOutcome::CreatedPerson { id }) = result.outcome else {
+        panic!("{:?}", result.outcome);
+    };
+    id
+}
+
+#[test]
+fn people_rows_carry_waiting_counts_and_refuse_a_delete_that_would_orphan_work() {
+    let (_dir, session) = open();
+    let snap = session.management_snapshot();
+    let busy = snap
+        .people
+        .iter()
+        .find(|person| person.waiting > 0)
+        .expect("the seeded vault delegates work to someone");
+
+    let snap = session.management_request_person_delete(busy.id.clone());
+    assert_eq!(
+        snap.person_confirm, None,
+        "no confirmation for a refused delete"
+    );
+    let error = snap.error.expect("the refusal shows inline");
+    assert!(error.contains(&busy.name), "{error}");
+    assert!(
+        error.contains(&busy.waiting.to_string()) || busy.waiting == 1,
+        "{error}"
+    );
+    assert!(error.contains("Reassign"), "{error}");
+    assert!(
+        snap.people.iter().any(|person| person.id == busy.id),
+        "the person stays"
+    );
+}
+
+#[test]
+fn a_bare_return_cancels_a_person_delete_and_only_confirm_deletes_and_undo_restores() {
+    let (_dir, session) = open();
+    let id = new_person(&session, "Zelda Quinn");
+    let before = session.management_snapshot().people.len();
+
+    let snap = session.management_request_person_delete(id.clone());
+    assert_eq!(snap.person_confirm.as_deref(), Some(id.as_str()));
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    assert_eq!(result.outcome, Some(ManagementOutcome::Changed));
+    assert_eq!(result.snapshot.person_confirm, None);
+    assert_eq!(result.snapshot.people.len(), before, "Enter never deletes");
+
+    session.management_request_person_delete(id.clone());
+    let result = session.management_handle_key(ManagementPanelKey::Confirm);
+    assert_eq!(result.outcome, Some(ManagementOutcome::Changed));
+    assert_eq!(result.snapshot.people.len(), before - 1);
+
+    assert!(session.shell_undo(false), "the delete is on the journal");
+    let people = session.management_snapshot().people;
+    assert_eq!(people.len(), before);
+    assert!(people.iter().any(|person| person.id == id));
+}
+
+#[test]
+fn renaming_a_person_loads_the_name_and_enter_renames_it() {
+    let (_dir, session) = open();
+    let id = new_person(&session, "Zelda Quinn");
+    session.management_open_people();
+
+    let snap = session.management_start_person_rename(id.clone());
+    assert_eq!(snap.renaming_person.as_deref(), Some(id.as_str()));
+    assert_eq!(snap.input, "Zelda Quinn");
+    session.management_set_input("Zelda Q".into());
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    assert_eq!(result.snapshot.renaming_person, None);
+    assert!(result.snapshot.people.iter().any(|p| p.name == "Zelda Q"));
+
+    session.management_start_person_rename(id);
+    let result = session.management_handle_key(ManagementPanelKey::Escape);
+    assert_eq!(result.outcome, Some(ManagementOutcome::Changed));
+    assert_eq!(result.snapshot.renaming_person, None);
+    assert_eq!(result.snapshot.input, "");
+}
+
+#[test]
+fn section_rows_rename_move_and_delete_with_one_undo() {
+    let (_dir, session) = open();
+    let snap = session.management_snapshot();
+    let group = snap
+        .section_groups
+        .iter()
+        .find(|group| group.sections.len() >= 2)
+        .expect("a seeded project has two sections");
+    let first = group.sections[0].clone();
+    let second = group.sections[1].clone();
+    let project = group.project.clone();
+    let order = |snap: &ManagementPanelSnapshot| -> Vec<String> {
+        snap.section_groups
+            .iter()
+            .find(|group| group.project == project)
+            .unwrap()
+            .sections
+            .iter()
+            .map(|section| section.id.clone())
+            .collect()
+    };
+
+    let snap = session.management_move_section(second.id.clone(), true);
+    assert_eq!(order(&snap)[0], second.id, "up puts it first");
+    let snap = session.management_move_section(second.id.clone(), true);
+    assert_eq!(
+        order(&snap)[0],
+        second.id,
+        "at the top a move changes nothing"
+    );
+    assert!(session.shell_undo(false));
+    assert_eq!(order(&session.management_snapshot())[0], first.id);
+
+    session.management_open_sections();
+    let snap = session.management_start_section_rename(first.id.clone());
+    assert_eq!(snap.renaming_section.as_deref(), Some(first.id.as_str()));
+    assert_eq!(snap.input, first.name);
+    session.management_set_input("Renamed".into());
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    assert_eq!(result.snapshot.renaming_section, None);
+    assert!(
+        result
+            .snapshot
+            .section_groups
+            .iter()
+            .flat_map(|group| &group.sections)
+            .any(|section| section.name == "Renamed")
+    );
+
+    let snap = session.management_request_section_delete(first.id.clone());
+    assert_eq!(snap.section_confirm.as_deref(), Some(first.id.as_str()));
+    let result = session.management_handle_key(ManagementPanelKey::Enter);
+    assert_eq!(result.snapshot.section_confirm, None);
+    session.management_request_section_delete(first.id.clone());
+    let result = session.management_handle_key(ManagementPanelKey::Confirm);
+    assert!(
+        !result
+            .snapshot
+            .section_groups
+            .iter()
+            .flat_map(|group| &group.sections)
+            .any(|section| section.id == first.id)
+    );
+    // ⌘Z is gated while the panel is open, so close it first.
+    session.management_close();
+    assert!(session.shell_undo(false));
+    assert!(
+        session
+            .management_snapshot()
+            .section_groups
+            .iter()
+            .flat_map(|group| &group.sections)
+            .any(|section| section.id == first.id)
+    );
 }

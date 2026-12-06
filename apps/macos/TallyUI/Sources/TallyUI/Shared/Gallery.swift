@@ -9,14 +9,14 @@ public enum Gallery {
         switch name {
         case "list": ListGallery.make()
         case "details": DetailsGallery.make()
+        case "details-sheet": DetailsGallery.makeWithSheet()
         case "management": ManagementGallery.make()
         case "triage": TriageGallery.make()
         case "waiting": WaitingGallery.make()
         case "day": DayGallery.make()
-        case "calendar": CalendarGallery.make()
         case "focus": FocusGallery.make()
-        case "overview": OverviewGallery.make()
         case "capture": CaptureGallery.make()
+        case "rings": RingsGallery.make()
         default: ShellGallery.make()
         }
     }

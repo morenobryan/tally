@@ -31,22 +31,14 @@ public struct TaskListScreen: View {
             if let picker = model.delegatePicker {
                 DelegatePickerPanel(picker: picker)
             }
-            if let notice = model.notice {
-                ListNoticeBanner(message: notice)
-            }
             rowsArea
             ComposerRow(model: model, focus: $focus)
-            ListFooter()
+            KeyFooter(hints: FooterHints.list(selected: model.selectedRow))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
-        // `dim_drag_surface`: dim the column while a task is dragged, so the
-        // sidebar targets stand out.
-        .overlay {
-            if model.draggingTaskID != nil {
-                Color.black.opacity(0.47).allowsHitTesting(false)
-            }
-        }
+        // The drag veil is the Shell's: one layer over the content and the
+        // resize handle (`DragVeil`), so the column never dims twice.
         .onAppear {
             model.reduceMotion = reduceMotion || ListGalleryOptions.forceReduceMotion
             focus = .list
@@ -67,7 +59,7 @@ public struct TaskListScreen: View {
     private var rowsArea: some View {
         ZStack {
             if model.rows.isEmpty {
-                EmptyListState(searching: model.searching)
+                EmptyListState(searching: model.searching, filter: model.viewFilter)
             } else if ListGalleryOptions.useSwiftUIList {
                 SwiftUIListProbe(model: model)
             } else {
@@ -75,6 +67,7 @@ public struct TaskListScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .noticeOverlay(model.displayedNotice, onDismiss: model.dismissNotice)
         .focusable()
         .focusEffectDisabled()
         .focused($focus, equals: .list)

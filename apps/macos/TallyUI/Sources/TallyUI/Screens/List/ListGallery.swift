@@ -24,18 +24,27 @@ enum ListGallery {
         default: backend = MockListBackend(taskCount: ListGalleryOptions.rowCount)
         }
         if let snoozed = ListGalleryOptions.snoozed, !snoozed.isEmpty, snoozed != "0" {
-            // Few rows, so the snoozed ones sit in view under the awake ones.
-            let short = MockListBackend(taskCount: 7)
-            let napping = [
-                short.addTask("Renew the passport", priority: 1, dueOn: 2, snoozedUntilDay: 5),
-                short.addTask("Read the lease before signing", priority: 2, snoozedUntilDay: 1),
-                short.addTask("Sort the **photo archive**", priority: 4, snoozedUntilDay: 12),
-            ]
-            short.setShowSnoozed(true)
-            if snoozed == "select" { short.select(napping[0]) }
-            return makeView(short)
+            return makeView(snoozedBackend(snoozed))
         }
         return makeView(backend)
+    }
+
+    /// A short list with three snoozed tasks (few rows, so they sit in view).
+    /// `1` shows them (View ▸ Show Snoozed on), `select` also selects the
+    /// first, and `meta` leaves Show Snoozed off so the header's
+    /// "· 3 snoozed" link is what the frame shows.
+    @MainActor
+    static func snoozedBackend(_ mode: String) -> MockListBackend {
+        let short = MockListBackend(taskCount: 7)
+        let napping = [
+            short.addTask("Renew the passport", priority: 1, dueOn: 2, snoozedUntilDay: 5),
+            short.addTask("Read the lease before signing", priority: 2, snoozedUntilDay: 1),
+            short.addTask("Sort the **photo archive**", priority: 4, snoozedUntilDay: 12),
+        ]
+        short.setShowSnoozed(mode != "meta")
+        short.reload()
+        if mode == "select" { _ = short.select(napping[0]) }
+        return short
     }
 
     @MainActor
@@ -66,6 +75,7 @@ private struct ListGalleryView: View {
             StandInSidebar(model: model, backend: backend)
             // The shell gives screens the title strip; stand in for it here.
             TaskListScreen(model: model).padding(.top, PaperInk.titleStrip)
+                .dragVeil(active: model.draggingTaskID != nil)
         }
         .background(PaperInk.background)
         .ignoresSafeArea()
@@ -75,6 +85,10 @@ private struct ListGalleryView: View {
                     print("list-gallery window=\(window.windowNumber)")
                     fflush(stdout)
                 }
+            }
+            // TALLY_GALLERY_LIST_DRAG=1: a drag in progress, for the veil's screenshot.
+            if ProcessInfo.processInfo.environment["TALLY_GALLERY_LIST_DRAG"] == "1" {
+                model.draggingTaskID = model.rows.first?.id
             }
             ListAutopilot.start(model: model) { [log] in log.items }
         }

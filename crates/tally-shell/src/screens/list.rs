@@ -10,12 +10,12 @@
 //! Every method that the app routes through `clear_app_notice` drops the app
 //! notice ([`Shell::notice`]) first, as the former Rust UI did.
 
-use tally_core::{Command, DomainError, PersonId, ProjectId, TaskId, default_chase_date};
+use tally_core::{Command, PersonId, ProjectId, TaskId, default_chase_date};
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
 use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
 
-use crate::i18n::{localized_error, numeric_date, t, tf};
-use crate::shell::{AppMode, Shell};
+use crate::i18n::{localized_error, numeric_date, t};
+use crate::shell::{AppMode, NoticeKind, Shell};
 
 /// What a drop of a dragged task onto a sidebar row did (`drop_task`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,20 +98,15 @@ impl Shell {
     ///
     /// # Errors
     ///
-    /// The localized refusal: exactly "waiting tasks keep their chase date"
-    /// for a waiting task (R18, without the generic prefix), otherwise
-    /// "could not snooze the task: {reason}". Nothing changes then.
+    /// The localized refusal sentence (a waiting task keeps its chase date).
+    /// Nothing changes then.
     pub fn snooze_tomorrow(&mut self, id: TaskId) -> Result<bool, String> {
         let Some(controller) = self.controller.as_mut() else {
             return Ok(false);
         };
         match controller.dispatch(Command::SnoozeTomorrow(id)) {
             Ok(_) => Ok(true),
-            Err(DomainError::SnoozeWaiting) => Err(localized_error(&DomainError::SnoozeWaiting)),
-            Err(error) => Err(tf(
-                "could not snooze the task: {}",
-                &[&localized_error(&error)],
-            )),
+            Err(error) => Err(localized_error(&error)),
         }
     }
 
@@ -264,7 +259,7 @@ impl Shell {
         self.clear_notice();
         let Some(controller) = self.controller.as_mut() else {
             let message = t("Tally is quitting").to_owned();
-            self.notice = Some(message.clone());
+            self.set_notice(message.clone(), NoticeKind::Error);
             return DropOutcome::Refused(message);
         };
         let previous = controller.get(id).and_then(|task| {
@@ -283,11 +278,12 @@ impl Shell {
                     DropTarget::Project(_) => None,
                 };
                 self.notice.clone_from(&notice);
+                self.notice_kind = NoticeKind::Info;
                 DropOutcome::Moved { notice }
             }
             Ok(false) => DropOutcome::Unchanged,
             Err(message) => {
-                self.notice = Some(message.clone());
+                self.set_notice(message.clone(), NoticeKind::Error);
                 DropOutcome::Refused(message)
             }
         }

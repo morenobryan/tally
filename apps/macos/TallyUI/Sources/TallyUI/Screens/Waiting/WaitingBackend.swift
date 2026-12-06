@@ -14,12 +14,12 @@ import Foundation
 public enum WaitingChase: Hashable, Sendable {
     /// A legacy row without a chase date.
     case none
-    /// Chase date before today: "chase {} · overdue" in danger.
-    case overdue(String)
-    /// Chase date is today: "chase today".
+    /// Chase date before today, drawn in danger.
+    case overdue
+    /// Chase date is today.
     case today
-    /// Chase date after today: "chase {}" muted.
-    case upcoming(String)
+    /// Chase date after today, drawn muted.
+    case upcoming
 }
 
 /// One waiting task (Rust `WaitingRow`).
@@ -33,29 +33,34 @@ public struct WaitingRowModel: Identifiable, Hashable, Sendable {
     public var person: String
     /// Whole local days since delegation, never negative.
     public var daysWaiting: UInt32
-    /// The chase date and how it compares with today.
+    /// How long it has waited: "10 days" (`i18n::waited_label`).
+    public var waitedLabel: String
+    /// How the chase date compares with today (the tone).
     public var chase: WaitingChase
+    /// The chase relative to today: "chase Fri", "chase 2 days overdue".
+    public var chaseLabel: String
     /// Whether the chase is today or earlier.
     public var due: Bool
+    /// Priority 1 (P1) through 4 (P4): the ring's colour.
+    public var priority: Int
+    /// Active and started: the ring's half-fill.
+    public var started: Bool
+    /// The delegating task's project, shown muted; empty for Inbox work.
+    public var projectName: String
 
-    public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, daysWaiting: UInt32, chase: WaitingChase, due: Bool) {
+    public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, daysWaiting: UInt32, waitedLabel: String? = nil, chase: WaitingChase, chaseLabel: String? = nil, due: Bool, priority: Int = 4, started: Bool = false, projectName: String = "") {
         self.id = id
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
         self.person = person
         self.daysWaiting = daysWaiting
+        self.waitedLabel = waitedLabel ?? LN(Int(daysWaiting), "waiting {} day", "waiting {} days")
         self.chase = chase
+        self.chaseLabel = chaseLabel ?? (chase == .none ? L("no chase date") : "")
         self.due = due
-    }
-}
-
-/// Cached per-person totals for the headers (Rust `WaitingPersonCount`).
-public struct WaitingPersonCount: Hashable, Sendable {
-    public var total: UInt32
-    public var due: UInt32
-    public init(total: UInt32 = 0, due: UInt32 = 0) {
-        self.total = total
-        self.due = due
+        self.priority = priority
+        self.started = started
+        self.projectName = projectName
     }
 }
 
@@ -65,21 +70,16 @@ public struct WaitingSnapshot: Hashable, Sendable {
     public var rows: [WaitingRowModel]
     /// The row the keyboard cursor is on.
     public var selected: String?
-    /// Per-person totals, keyed by person name.
-    public var counts: [String: WaitingPersonCount]
     /// The most recent refusal (`WaitingViewModel::error`).
     public var error: String?
+    /// Started tasks and the cap: resuming started work takes a slot (read-only here).
+    public var wip: TaskList.Wip
 
-    public init(rows: [WaitingRowModel] = [], selected: String? = nil, counts: [String: WaitingPersonCount] = [:], error: String? = nil) {
+    public init(rows: [WaitingRowModel] = [], selected: String? = nil, error: String? = nil, wip: TaskList.Wip = TaskList.Wip(started: 0, cap: 3)) {
         self.rows = rows
         self.selected = selected
-        self.counts = counts
         self.error = error
-    }
-
-    /// `person_count`.
-    public func personCount(_ person: String) -> WaitingPersonCount {
-        counts[person] ?? WaitingPersonCount()
+        self.wip = wip
     }
 
     /// Rows due for a chase, for the header meta.
@@ -103,7 +103,7 @@ public struct WaitingSnapshot: Hashable, Sendable {
 
 /// One keystroke the Waiting screen understands (Rust `WaitingKey`).
 public enum WaitingKey: Hashable, Sendable {
-    case next, prev, resume, push, escape
+    case next, prev, resume, push, pushWeek, escape
 
     /// Only selection moves auto-repeat.
     public var acceptsRepeat: Bool { self == .next || self == .prev }
@@ -116,14 +116,15 @@ public enum WaitingAction: Hashable, Sendable {
     case leave
 }
 
-/// Maps a keystroke exactly like Rust `waiting_key_for`.
-public func waitingKey(for key: String, control: Bool, alt: Bool) -> WaitingKey? {
+/// Maps a keystroke exactly like Rust `waiting_key_for` (`shift` is its
+/// `shift-p` name: ⇧p chases in one week).
+public func waitingKey(for key: String, control: Bool, alt: Bool, shift: Bool = false) -> WaitingKey? {
     if control || alt { return nil }
     switch key {
     case "j", "down": return .next
     case "k", "up": return .prev
     case "r": return .resume
-    case "p": return .push
+    case "p": return shift ? .pushWeek : .push
     case "escape": return .escape
     default: return nil
     }

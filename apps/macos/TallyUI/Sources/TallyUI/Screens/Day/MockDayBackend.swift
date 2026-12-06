@@ -16,6 +16,10 @@ import Foundation
 public final class MockDayBackend: DayBackend {
     // MARK: Controller stand-in
 
+    static func calendarKind(_ kind: Kind) -> CalendarBlockKind {
+        switch kind { case .deep: .deep; case .reactive: .reactive; case .admin: .admin }
+    }
+
     public enum Kind: Sendable { case deep, reactive, admin }
     public enum Flexibility: Sendable { case committed, flexible }
 
@@ -28,8 +32,15 @@ public final class MockDayBackend: DayBackend {
         /// Planner explanation the fixture wants shown for this candidate.
         public var explanation: String
         public var started: Bool
+        /// Whether the explanation cites a hard deadline.
+        public var hardDeadline: Bool
+        /// 1 (P1) through 4 (P4).
+        public var priority: Int
+        /// ISO due date, for the week strip's open counts.
+        public var dueOn: String?
 
-        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false) {
+        public init(id: DayTaskID, title: String, kind: Kind, estimate: Int? = nil, blockId: DayBlockID? = nil, explanation: String = "", started: Bool = false, hardDeadline: Bool = false, priority: Int = 4, dueOn: String? = nil) {
+            self.dueOn = dueOn
             self.id = id
             self.title = title
             self.kind = kind
@@ -37,6 +48,8 @@ public final class MockDayBackend: DayBackend {
             self.blockId = blockId
             self.explanation = explanation
             self.started = started
+            self.hardDeadline = hardDeadline
+            self.priority = priority
         }
 
         var minutes: Int {
@@ -78,6 +91,9 @@ public final class MockDayBackend: DayBackend {
 
     public var today: String
     /// The clock's minute of day, for the held lane's "blocks still ahead".
+    /// Gallery only: pins the week totals' "unscheduled" count, so frames of
+    /// different scenarios (some accept the plan first) read the same.
+    public var unscheduledOverride: Int?
     public var nowMin: Int
     public var tasks: [Task]
     public var blocks: [Block]
@@ -94,6 +110,8 @@ public final class MockDayBackend: DayBackend {
     private var nextId = 1
 
     // MARK: View-model state
+
+    public var todayDate: String { today }
 
     public private(set) var snapshot = DaySnapshot()
     /// Sentinel matching `LocalDate::MAX`: the first refresh adopts today.
@@ -113,6 +131,7 @@ public final class MockDayBackend: DayBackend {
     @discardableResult
     public func open(date: String) -> Result<Bool, BackendError> {
         snapshot.date = date
+        if date < today { snapshot.unplannedFocused = false }
         opened = true
         snapshot.followsToday = date == today
         let outcome: Result<Bool, BackendError>
@@ -122,14 +141,29 @@ public final class MockDayBackend: DayBackend {
             outcome = materialise(date)
         }
         refresh()
+        if date == today { selectCurrentBlock() }
         if case .failure(let error) = outcome {
-            return .failure(BackendError(message: LF("could not create {}'s template blocks: {}", date, error.message)))
+            return .failure(BackendError(message: LF("Could not create {}'s template blocks. {}", date, error.message)))
         }
         return outcome
     }
 
+    /// Opening today puts the cursor on the block that is running, or the next
+    /// one to start between blocks (`DayViewModel::select_current_block`).
+    private func selectCurrentBlock() {
+        let rows = snapshot.timeline.blocks
+        guard let current = rows.first(where: { $0.startMin <= nowMin && nowMin < $0.endMin })
+            ?? rows.first(where: { $0.startMin > nowMin }) else { return }
+        snapshot.selectedTask = Self.taskSelectionAfterRefresh(
+            previousBlock: nil, previousTask: nil, previousTaskIndex: nil,
+            selectedBlock: current.id, rows: rows
+        )
+        snapshot.selectedBlock = current.id
+    }
+
     public func refresh() {
         let day = opened ? snapshot.date : today
+        snapshot.isPast = day < today
         if !opened {
             snapshot.followsToday = true
             opened = true
@@ -148,18 +182,19 @@ public final class MockDayBackend: DayBackend {
         for block in dayBlocks {
             let proposed = proposal.blocks[block.id] ?? []
             var items = tasks.filter { $0.blockId == block.id }.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: "", proposed: false)
+                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: "", proposed: false, priority: task.priority, started: task.started)
             }
             items += proposed.map { task in
-                DayItemRow(taskId: task.id, title: task.title, minutes: task.minutes, explanation: task.explanation, proposed: true)
+                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, overdue: task.hardDeadline && (task.dueOn ?? "9") < today, priority: task.priority, started: task.started)
             }
             rows.append(DayBlockRow(
                 id: block.id, startMin: block.start, endMin: block.end, label: label(block),
+                kind: Self.calendarKind(block.kind),
                 usedMin: items.reduce(0) { $0 + $1.minutes }, capacityMin: block.duration, items: items
             ))
         }
         let unplanned = proposal.unplanned.map {
-            DayItemRow(taskId: $0.id, title: $0.title, minutes: $0.minutes, explanation: $0.explanation, proposed: true)
+            DayItemRow(taskId: $0.id, title: $0.title, titleSpans: MockInlineParser.parse($0.title), minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, overdue: $0.hardDeadline && ($0.dueOn ?? "9") < today, priority: $0.priority, started: $0.started)
         }
         let selectedBlock = Self.selectionAfterRefresh(previous: previous, previousIndex: previousIndex, rows: rows)
         snapshot.selectedTask = Self.taskSelectionAfterRefresh(
@@ -167,9 +202,19 @@ public final class MockDayBackend: DayBackend {
             selectedBlock: selectedBlock, rows: rows
         )
         snapshot.selectedBlock = selectedBlock
+        let previousUnplanned = snapshot.selectedUnplanned
+        let previousUnplannedIndex = previousUnplanned.flatMap { id in snapshot.timeline.unplanned.firstIndex { $0.taskId == id } }
         snapshot.timeline = DayTimeline(blocks: rows, unplanned: unplanned)
+        if unplanned.isEmpty {
+            snapshot.selectedUnplanned = nil
+            snapshot.unplannedFocused = false
+        } else if let previousUnplanned, unplanned.contains(where: { $0.taskId == previousUnplanned }) {
+            snapshot.selectedUnplanned = previousUnplanned
+        } else {
+            snapshot.selectedUnplanned = unplanned[min(previousUnplannedIndex ?? 0, unplanned.count - 1)].taskId
+        }
         snapshot.date = day
-        snapshot.dateLabel = Self.longDate(day)
+        snapshot.dateLabel = Self.longDate(day, today: today)
 
         let previousHeld = snapshot.selectedHeld
         snapshot.held = held.map { item in
@@ -181,7 +226,7 @@ public final class MockDayBackend: DayBackend {
             case let preview?: cost = .displaces(preview.freedMin)
             }
             return DayHeldRow(
-                id: item.id, taskId: item.taskId, title: title, proposedAction: item.action, cost: cost,
+                id: item.id, taskId: item.taskId, title: title, titleSpans: MockInlineParser.parse(title), proposedAction: item.action, cost: cost,
                 actionLabel: item.action == .swap ? L("swap") : L("defer"),
                 detailLabel: Self.costLabel(cost)
             )
@@ -195,16 +240,27 @@ public final class MockDayBackend: DayBackend {
         snapshot.heldPreview = nil
         snapshot.wipStarted = tasks.filter(\.started).count
         snapshot.wipCap = wipCap
+        snapshot.week = week(around: day)
+        snapshot.nowMinute = day == today ? nowMin : nil
         snapshot.notice = nil
+    }
+
+    @discardableResult
+    public func adjustWipCap(_ delta: Int8) -> DayAction? {
+        let target = min(max(wipCap + Int(delta), 1), 32)
+        guard target != wipCap else { return nil }
+        wipCap = target
+        snapshot.wipCap = target
+        return .changed
     }
 
     @discardableResult
     public func handle(_ key: DayKey) -> DayAction? {
         snapshot.notice = nil
         let writes: Set<DayKey> = [.acceptAll, .acceptBlock, .newBlock, .unplanTask, .cycleKind, .toggleFlexibility,
-                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss]
+                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss, .placeTask, .focusUnplanned]
         if snapshot.date < today && writes.contains(key) {
-            snapshot.notice = L("past dates are read-only; nothing was changed")
+            snapshot.notice = L("Past days are read-only. Nothing was changed.")
             return nil
         }
         switch key {
@@ -214,9 +270,17 @@ public final class MockDayBackend: DayBackend {
         case .prevTask: moveTask(-1); return nil
         case .unplanTask:
             guard !snapshot.heldFocused, let id = snapshot.selectedTask else { return nil }
-            return apply(L("could not unplan the task"), "UnplanTask(\(id))") { self.setBlock(of: id, to: nil) }
+            return apply(L("Could not unplan the task."), "UnplanTask(\(id))") { self.setBlock(of: id, to: nil) }
         case .escape: return escape()
+        case .prevDay: stepDay(-1); return nil
+        case .nextDay: stepDay(1); return nil
+        case .prevWeek: stepDay(-7); return nil
+        case .nextWeek: stepDay(7); return nil
         case .holdSelected: toggleHeld(); return nil
+        case .focusUnplanned: toggleUnplannedFocus(); return nil
+        case .nextUnplanned: moveUnplanned(1); return nil
+        case .prevUnplanned: moveUnplanned(-1); return nil
+        case .placeTask: return placeSelected()
         case .nextHeld: moveHeld(1); return nil
         case .prevHeld: moveHeld(-1); return nil
         case .resolveSwap: return resolveSwap()
@@ -224,29 +288,29 @@ public final class MockDayBackend: DayBackend {
         case .resolveDismiss: return resolveHeld(.dismiss)
         case .acceptAll:
             let date = snapshot.date
-            return apply(L("could not accept the plan"), "AcceptPlan(\(date))") { self.accept(date: date, only: nil) }
+            return apply(L("Could not accept the plan."), "AcceptPlan(\(date))") { self.accept(date: date, only: nil) }
         case .acceptBlock:
             guard let block = snapshot.selectedBlock else { return nil }
             let date = snapshot.date
-            return apply(L("could not accept the block"), "AcceptBlock(\(block))") { self.accept(date: date, only: block) }
+            return apply(L("Could not accept the block."), "AcceptBlock(\(block))") { self.accept(date: date, only: block) }
         case .newBlock: return createDefaultBlock()
         case .cycleKind:
             guard !snapshot.heldFocused, let id = snapshot.selectedBlock,
                   let index = blocks.firstIndex(where: { $0.id == id }) else { return nil }
             let next: Kind = switch blocks[index].kind { case .deep: .reactive; case .reactive: .admin; case .admin: .deep }
-            return apply(L("could not change the block kind"), "SetBlockKind(\(id))") { self.blocks[index].kind = next }
+            return apply(L("Could not change the block kind."), "SetBlockKind(\(id))") { self.blocks[index].kind = next }
         case .toggleFlexibility:
             guard !snapshot.heldFocused, let id = snapshot.selectedBlock,
                   let index = blocks.firstIndex(where: { $0.id == id }) else { return nil }
             let next: Flexibility = blocks[index].flexibility == .committed ? .flexible : .committed
-            return apply(L("could not change the block flexibility"), "SetBlockFlexibility(\(id))") {
+            return apply(L("Could not change the block flexibility."), "SetBlockFlexibility(\(id))") {
                 self.blocks[index].flexibility = next
             }
         case .deleteBlock:
             guard let id = snapshot.selectedBlock else { return nil }
-            return apply(L("could not delete the block"), "DeleteBlock(\(id))") {
+            return apply(L("Could not delete the block."), "DeleteBlock(\(id))") {
                 if self.tasks.contains(where: { $0.blockId == id }) {
-                    throw BackendError(message: L("a block with planned tasks cannot be deleted"))
+                    throw BackendError(message: L("This block has planned tasks. Unplan them, then delete the block."))
                 }
                 self.blocks.removeAll { $0.id == id }
             }
@@ -265,7 +329,7 @@ public final class MockDayBackend: DayBackend {
                     break
                 case .swap:
                     guard let preview = self.swapPreview(item) else {
-                        throw BackendError(message: L("no block today can take this task"))
+                        throw BackendError(message: L("No block today can take this task."))
                     }
                     for row in preview.rows { self.setBlock(of: row.taskId, to: row.nextFit) }
                     self.setBlock(of: item.taskId, to: preview.blockId)
@@ -273,14 +337,14 @@ public final class MockDayBackend: DayBackend {
                     if let target = self.deferTarget(for: item.taskId) {
                         self.setBlock(of: item.taskId, to: target)
                     } else {
-                        notice = L("no compatible block today or tomorrow; left unplanned")
+                        notice = L("No compatible block today or tomorrow. Left unplanned.")
                     }
                 }
                 self.held.removeAll { $0.id == id }
             }
         } catch {
             clearPreview()
-            snapshot.notice = LF("could not resolve the held item: {}", (error as? BackendError)?.message ?? "\(error)")
+            snapshot.notice = LF("Could not resolve the held item. {}", (error as? BackendError)?.message ?? "\(error)")
             return nil
         }
         refresh()
@@ -330,8 +394,67 @@ public final class MockDayBackend: DayBackend {
         snapshot.selectedTask = ids[next]
     }
 
+    /// `DayViewModel::toggle_unplanned_focus`: an empty lane has nothing to place.
+    private func toggleUnplannedFocus() {
+        if snapshot.heldFocused { return }
+        if snapshot.unplannedFocused {
+            snapshot.unplannedFocused = false
+            return
+        }
+        guard !snapshot.timeline.unplanned.isEmpty else { return }
+        if snapshot.selectedUnplanned == nil { snapshot.selectedUnplanned = snapshot.timeline.unplanned.first?.taskId }
+        snapshot.unplannedFocused = true
+    }
+
+    private func moveUnplanned(_ delta: Int) {
+        let rows = snapshot.timeline.unplanned
+        guard snapshot.unplannedFocused, !rows.isEmpty else { return }
+        guard let current = snapshot.selectedUnplanned.flatMap({ id in rows.firstIndex { $0.taskId == id } }) else {
+            snapshot.selectedUnplanned = rows[delta < 0 ? rows.count - 1 : 0].taskId
+            return
+        }
+        snapshot.selectedUnplanned = rows[min(max(current + delta, 0), rows.count - 1)].taskId
+    }
+
+    /// `Command::PlaceTask`: the first block on the shown day that takes the
+    /// task (kind, room in accepted work, and on today a block not yet over).
+    private func placeSelected() -> DayAction? {
+        guard snapshot.unplannedFocused, let id = snapshot.selectedUnplanned, let task = task(id) else { return nil }
+        let date = snapshot.date
+        let rows = snapshot.timeline.unplanned
+        let index = rows.firstIndex { $0.taskId == id }
+        let neighbour = index.flatMap { i in
+            i + 1 < rows.count ? rows[i + 1].taskId : (i > 0 ? rows[i - 1].taskId : nil)
+        }
+        defer {
+            if let neighbour, snapshot.timeline.unplanned.contains(where: { $0.taskId == neighbour }) {
+                snapshot.selectedUnplanned = neighbour
+            }
+        }
+        return apply(L("Could not place the task."), "PlaceTask(\(id))") {
+            // Free room first (accepted work plus the proposal); only without it, the
+            // first block with room for accepted work (which re-flows the proposal there).
+            let proposed = self.propose(date).blocks
+            let ordered = self.blocksOn(date)
+            let target = ordered.first { self.placeFits(task, $0, date: date, proposed: proposed) }
+                ?? ordered.first { self.placeFits(task, $0, date: date, proposed: nil) }
+            guard let target else {
+                throw BackendError(message: L("No block has room for this task. Make a block longer or add one."))
+            }
+            self.setBlock(of: id, to: target.id)
+        }
+    }
+
+    /// Room for `task` in `block`: accepted work, plus the proposal when given.
+    private func placeFits(_ task: Task, _ block: Block, date: String, proposed: [DayBlockID: [Task]]?) -> Bool {
+        let extra = (proposed?[block.id] ?? []).filter { $0.id != task.id }.reduce(0) { $0 + $1.minutes }
+        return (date != today || block.end > nowMin) && fits(task, block)
+            && plannedMinutes(block.id) + extra + task.minutes <= block.duration
+    }
+
     private func toggleHeld() {
         clearPreview()
+        snapshot.unplannedFocused = false
         if snapshot.heldFocused {
             snapshot.heldFocused = false
             return
@@ -357,6 +480,65 @@ public final class MockDayBackend: DayBackend {
         snapshot.selectedHeld = rows[min(max(current + delta, 0), rows.count - 1)].id
     }
 
+    /// `DayViewModel::step_day`: opens the date `days` away from the shown one.
+    private func stepDay(_ days: Int) {
+        // An open swap preview waits for esc or s; a hop would discard it.
+        guard snapshot.heldPreview == nil else { return }
+        if case .failure(let error) = open(date: Self.addDays(snapshot.date, days)) {
+            snapshot.notice = error.message
+        }
+    }
+
+    /// `WeekStrip::build`: the Monday-first week holding `shown`, its block
+    /// hours by flexibility, the open tasks due per date, and the global
+    /// count of tasks that sit in no block.
+    private func week(around shown: String) -> WeekStrip {
+        let monday = Self.addDays(shown, 1 - Self.weekdayNumber(shown))
+        let days = (0..<7).map { offset -> StripDay in
+            let date = Self.addDays(monday, offset)
+            let dayBlocks = blocksOn(date)
+            return StripDay(
+                date: date,
+                weekdayLabel: Self.weekdayNames[offset],
+                dayLabel: Self.dayLabel(date),
+                committedMin: dayBlocks.filter { $0.flexibility == .committed }.reduce(0) { $0 + $1.duration },
+                capacityMin: dayBlocks.reduce(0) { $0 + $1.duration },
+                openCount: tasks.filter { $0.dueOn == date }.count,
+                isToday: date == today,
+                isShown: date == shown
+            )
+        }
+        let committed = days.reduce(0) { $0 + $1.committedMin }
+        let capacity = days.reduce(0) { $0 + $1.capacityMin }
+        return WeekStrip(days: days, totalsLabel: LF(
+            "Week: {} committed · {} flexible",
+            Self.hours(committed), Self.hours(capacity - committed)
+        ))
+    }
+
+    /// The day of the month; the first of a month adds its month ("1 Dec").
+    static func dayLabel(_ iso: String) -> String {
+        let day = Int(iso.suffix(2)) ?? 0
+        guard day == 1, let date = parse(iso) else { return String(day) }
+        return "1 " + monthNames[calendar.component(.month, from: date) - 1]
+    }
+
+    static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    static let weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+    /// Monday 1 through Sunday 7.
+    static func weekdayNumber(_ iso: String) -> Int {
+        guard let date = parse(iso) else { return 1 }
+        return (calendar.component(.weekday, from: date) + 5) % 7 + 1
+    }
+
+    /// `hours_label`: whole hours, or one decimal ("5 h", "2.5 h").
+    static func hours(_ minutes: Int) -> String {
+        let tenths = (minutes * 10 + 30) / 60
+        return tenths % 10 == 0 ? "\(tenths / 10) h" : "\(tenths / 10).\(tenths % 10) h"
+    }
+
     private func escape() -> DayAction? {
         if snapshot.heldPreview != nil {
             clearPreview()
@@ -364,6 +546,10 @@ public final class MockDayBackend: DayBackend {
         }
         if snapshot.heldFocused {
             snapshot.heldFocused = false
+            return nil
+        }
+        if snapshot.unplannedFocused {
+            snapshot.unplannedFocused = false
             return nil
         }
         return .leave
@@ -381,7 +567,7 @@ public final class MockDayBackend: DayBackend {
             return nil
         }
         guard let item = held.first(where: { $0.id == id }), let preview = swapPreview(item) else {
-            snapshot.notice = L("no swap fits today; defer instead")
+            snapshot.notice = L("No swap fits today. Defer instead.")
             return nil
         }
         snapshot.heldPreview = preview
@@ -392,7 +578,7 @@ public final class MockDayBackend: DayBackend {
         do {
             try write(command, body)
         } catch {
-            snapshot.notice = "\(message): \((error as? BackendError)?.message ?? "\(error)")"
+            snapshot.notice = "\(message) \((error as? BackendError)?.message ?? "\(error)")"
             return nil
         }
         refresh()
@@ -401,7 +587,7 @@ public final class MockDayBackend: DayBackend {
 
     private func createDefaultBlock() -> DayAction? {
         guard let (start, end) = findSlot(on: snapshot.date, duration: 60) else {
-            snapshot.notice = L("no free 60-minute slot left today")
+            snapshot.notice = L("No free 60-minute slot left today.")
             return nil
         }
         let id = makeId("b")
@@ -411,7 +597,7 @@ public final class MockDayBackend: DayBackend {
                 self.blocks.append(Block(id: id, date: date, start: start, end: end, kind: .admin, flexibility: .flexible))
             }
         } catch {
-            snapshot.notice = LF("could not create the block: {}", (error as? BackendError)?.message ?? "\(error)")
+            snapshot.notice = LF("Could not create the block. {}", (error as? BackendError)?.message ?? "\(error)")
             return nil
         }
         refresh()
@@ -562,7 +748,7 @@ public final class MockDayBackend: DayBackend {
             let rows = displaced.map { moved -> DayHeldPreviewRow in
                 let next = ahead.first { $0.id != block.id && fits(moved, $0) && room[$0.id]! >= moved.minutes }
                 if let next { room[next.id]! -= moved.minutes }
-                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, minutes: moved.minutes, nextFit: next?.id,
+                return DayHeldPreviewRow(taskId: moved.id, title: moved.title, titleSpans: MockInlineParser.parse(moved.title), minutes: moved.minutes, nextFit: next?.id,
                                          nextLabel: next.map(label) ?? L("no fit"))
             }
             return DayHeldPreview(heldId: item.id, blockId: block.id, freedMin: freed, targetLabel: label(block),
@@ -619,14 +805,16 @@ public final class MockDayBackend: DayBackend {
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
-    /// Stand-in for `tally_platform::locale::format_weekday_date`.
-    static func longDate(_ iso: String) -> String {
+    /// Stand-in for `tally_platform::locale::format_weekday_date`: the year
+    /// appears only outside `today`'s year ("Friday, December 4").
+    static func longDate(_ iso: String, today: String) -> String {
         guard let date = parse(iso) else { return iso }
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_US")
-        formatter.dateStyle = .full
+        let sameYear = iso.prefix(4) == today.prefix(4)
+        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEEMMMMd" : "EEEEMMMMdy")
         return formatter.string(from: date)
     }
 }

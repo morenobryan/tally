@@ -1,7 +1,9 @@
 // Gallery entry for the management modal, running on MockManagementBackend.
 //
 //   TALLY_GALLERY=management swift run TallyGallery
-//   TALLY_GALLERY_MANAGEMENT=projects|folders|sections|people|icons|confirm|section|rename|error|folderdelete|chooser|closed
+//   TALLY_GALLERY_MANAGEMENT=projects|selected (Projects, second row selected)|folders|sections|people|icons|confirm|section|rename|error|folderdelete|chooser|closed
+//       newproject: the folder menu's "New project in folder…" (Life)
+//       empty-projects|empty-folders|empty-people|empty-sections: an empty vault
 //   TALLY_GALLERY_TRACE=1   print each snapshot change and action to stderr
 
 import SwiftUI
@@ -9,15 +11,20 @@ import SwiftUI
 enum ManagementGallery {
     @MainActor
     static func make() -> AnyView {
-        let backend = MockManagementBackend.sample()
-        let model = ManagementModel(backend: backend, catalog: MockManagementIconCatalog())
         let start = ProcessInfo.processInfo.environment["TALLY_GALLERY_MANAGEMENT"] ?? "projects"
+        let backend = start.hasPrefix("empty-") ? MockManagementBackend() : MockManagementBackend.sample()
+        let model = ManagementModel(backend: backend, catalog: MockManagementIconCatalog())
         model.perform { backend in
             switch start {
+            case "empty-projects": backend.openProjects()
+            case "empty-folders": backend.openFolders()
+            case "empty-people": backend.openPeople()
+            case "empty-sections": backend.openSections()
+            case "newproject":
+                FolderMenuAction.newProject.apply(to: backend, folder: "f-life")
             case "folders": backend.openFolders()
             case "sections": backend.openSections()
             case "people": backend.openPeople()
-            case "icons": backend.openIconPicker(target: .project("p-work"))
             case "confirm": backend.requestArchive(project: "p-home")
             case "section": backend.openSection(project: "p-work")
             case "rename": backend.openFolders(); backend.startRename(folder: "f-life")
@@ -28,9 +35,13 @@ enum ManagementGallery {
             case "folderdelete": backend.openFolders(); backend.requestFolderDelete("f-life")
             case "chooser": backend.openProjects(); backend.openFolderPicker(project: "p-garden")
             case "closed": break
+            case "selected": backend.openProjects()
             default: backend.openProjects()
             }
         }
+        if start == "selected" { _ = model.handle(.down); _ = model.handle(.down) }
+        if start == "icons" { model.openIconPicker(target: .project("p-work")) }
+        if start == "newproject" { model.newProjectFolder = "f-life" }
         return AnyView(ManagementGalleryHost(model: model))
     }
 }

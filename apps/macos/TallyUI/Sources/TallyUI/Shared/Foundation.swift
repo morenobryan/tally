@@ -80,7 +80,7 @@ public enum TallyFonts {
 
 /// The window's screens, matching tally-shell's `AppMode`.
 public enum AppMode: String, CaseIterable, Sendable {
-    case list, day, calendar, focus, overview, waiting, triage
+    case list, day, focus, waiting, triage
 }
 
 // MARK: - Shared models

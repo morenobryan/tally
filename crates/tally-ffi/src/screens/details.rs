@@ -24,11 +24,13 @@
 //! Notes blocks nest (quotes, list items), so [`DetailsNotes`] sends them as
 //! a flat table: each block names its children by index.
 
-use tally_core::{PersonId, Priority, ProjectId, SectionId, State, Task, default_chase_date};
+use tally_core::{
+    LocalDate, PersonId, Priority, ProjectId, SectionId, State, Task, default_chase_date,
+};
 use tally_shell::Shell;
 use tally_shell::screens::details::DetailsSave;
 use tally_viewmodel::details::DetailsDraft;
-use tally_viewmodel::i18n::{numeric_date, parse_date, tf};
+use tally_viewmodel::i18n::{due_label, hard_due_label, lang, numeric_date, parse_date, tf};
 use tally_viewmodel::markdown::{Block, parse_notes, parse_title};
 use tally_viewmodel::view_model::{filtered_persons, filtered_projects, filtered_sections};
 
@@ -81,6 +83,10 @@ pub struct DetailsTaskRecord {
     pub due_on: Option<String>,
     /// ISO deadline.
     pub deadline_on: Option<String>,
+    /// The due date relative to today ("due Fri"), for a tooltip.
+    pub due_relative: Option<String>,
+    /// The deadline relative to today, worded "hard due Mon", for a tooltip.
+    pub deadline_relative: Option<String>,
     /// The project's ULID.
     pub project_id: Option<String>,
     /// The section's ULID.
@@ -94,13 +100,17 @@ pub struct DetailsTaskRecord {
 }
 
 impl DetailsTaskRecord {
-    fn new(task: &Task) -> Self {
+    fn new(task: &Task, today: LocalDate) -> Self {
         Self {
             id: task.id.to_string(),
             title: task.title.clone(),
             notes: task.notes.clone(),
             due_on: task.due_on.map(iso_date),
             deadline_on: task.deadline_on.map(iso_date),
+            due_relative: task.due_on.map(|date| due_label(lang(), date, today)),
+            deadline_relative: task
+                .deadline_on
+                .map(|date| hard_due_label(lang(), date, today)),
             project_id: task.project_id.map(|id| id.to_string()),
             section_id: task.section_id.map(|id| id.to_string()),
             priority: task.priority as u8,
@@ -324,11 +334,12 @@ impl TallySession {
     pub fn details_open(&self, id: String) -> Option<DetailsTaskRecord> {
         self.run(move |state| {
             let id = parse_task_id(&id)?;
+            let today = state.shell.today();
             state
                 .shell
                 .open_details(id)
                 .as_ref()
-                .map(DetailsTaskRecord::new)
+                .map(|task| DetailsTaskRecord::new(task, today))
         })
         .flatten()
     }
@@ -337,11 +348,12 @@ impl TallySession {
     pub fn details_task(&self, id: String) -> Option<DetailsTaskRecord> {
         self.run(move |state| {
             let id = parse_task_id(&id)?;
+            let today = state.shell.today();
             state
                 .shell
                 .details_task(id)
                 .as_ref()
-                .map(DetailsTaskRecord::new)
+                .map(|task| DetailsTaskRecord::new(task, today))
         })
         .flatten()
     }
@@ -445,7 +457,7 @@ impl TallySession {
         .flatten()
     }
 
-    /// Why the person picker may not open ("add someone in People"), or
+    /// Why the person picker may not open ("There is no one to delegate to. Add someone in People first."), or
     /// `None` when it may.
     pub fn details_person_picker_refusal(&self) -> Option<String> {
         self.run(|state| state.shell.open_details_person_picker().err())
@@ -511,6 +523,17 @@ pub fn details_parse_date(input: String, today: String) -> Option<String> {
 #[uniffi::export]
 pub fn details_format_date(date: String) -> String {
     parse_iso(&date).map_or(date, numeric_date)
+}
+
+/// A date as every other label names it ("tomorrow", "Fri", "12 Sep"), from
+/// ISO dates; malformed input comes back unchanged.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn details_relative_date(date: String, today: String) -> String {
+    match (parse_iso(&date), parse_iso(&today)) {
+        (Some(d), Some(t)) => tally_viewmodel::i18n::relative_date(lang(), d, t),
+        _ => date,
+    }
 }
 
 /// The calendar's month title, from ISO.

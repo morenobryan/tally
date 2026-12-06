@@ -26,6 +26,8 @@ enum DetailsIntegration {
         return AnyView(DetailsHost(editor: editor) { outcome in
             switch outcome {
             case .saved, .delegated: core.refresh()
+            case .discarded:
+                if let notice = editor.notice { core.postNotice(notice.text) }
             case .closed: break
             }
             onClose()
@@ -79,7 +81,7 @@ private struct DetailsDevScreen: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("All tasks")).font(TallyType.screenTitle).padding(.bottom, 12)
                 ForEach(core.list.rows.prefix(14), id: \.id) { row in
-                    Text(row.title).font(.custom(PaperInk.sans, size: 14))
+                    Text(row.title).font(.custom(PaperInk.sans, size: 13))
                         .frame(height: PaperInk.rowHeight)
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { open(row.id) }

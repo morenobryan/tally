@@ -132,6 +132,11 @@ fn decode_kind(value: &str) -> Result<EventKind, StoreError> {
         "folder_moved" => Ok(EventKind::FolderMoved),
         "project_filed" => Ok(EventKind::ProjectFiled),
         "icon_changed" => Ok(EventKind::IconChanged),
+        "person_renamed" => Ok(EventKind::PersonRenamed),
+        "person_deleted" => Ok(EventKind::PersonDeleted),
+        "section_renamed" => Ok(EventKind::SectionRenamed),
+        "section_moved" => Ok(EventKind::SectionMoved),
+        "section_deleted" => Ok(EventKind::SectionDeleted),
         _ => Err(corrupt("kind")),
     }
 }
@@ -184,6 +189,11 @@ const fn kind_str(kind: EventKind) -> &'static str {
         EventKind::FolderMoved => "folder_moved",
         EventKind::ProjectFiled => "project_filed",
         EventKind::IconChanged => "icon_changed",
+        EventKind::PersonRenamed => "person_renamed",
+        EventKind::PersonDeleted => "person_deleted",
+        EventKind::SectionRenamed => "section_renamed",
+        EventKind::SectionMoved => "section_moved",
+        EventKind::SectionDeleted => "section_deleted",
     }
 }
 

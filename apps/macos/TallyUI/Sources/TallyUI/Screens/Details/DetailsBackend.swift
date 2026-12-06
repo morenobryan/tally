@@ -81,7 +81,9 @@ public enum DetailsTaskState: String, Sendable, CaseIterable {
     /// The state's name in the breadcrumb (`state_label`).
     var label: String {
         switch self {
-        case .inbox: L("Inbox")
+        // "Inbox" names a place; the state is "not yet triaged", so a task already
+        // filed under a project never contradicts its breadcrumb.
+        case .inbox: L("To triage")
         case .active: L("Active")
         case .waiting: L("Waiting")
         case .done: L("Done")
@@ -106,10 +108,15 @@ public struct DetailsTask: Hashable, Sendable {
     public var priority: Int
     public var state: DetailsTaskState
     public var assigneeID: String?
+    /// The due date relative to today ("due Fri"), for a tooltip.
+    public var dueRelative: String?
+    /// The hard deadline relative to today, worded "due Mon", for a tooltip.
+    public var deadlineRelative: String?
 
     public init(id: String, title: String, notes: String? = nil, dueOn: DetailsDate? = nil,
                 deadlineOn: DetailsDate? = nil, projectID: String? = nil, sectionID: String? = nil,
-                priority: Int = 4, state: DetailsTaskState = .inbox, assigneeID: String? = nil) {
+                priority: Int = 4, state: DetailsTaskState = .inbox, assigneeID: String? = nil,
+                dueRelative: String? = nil, deadlineRelative: String? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -120,6 +127,8 @@ public struct DetailsTask: Hashable, Sendable {
         self.priority = priority
         self.state = state
         self.assigneeID = assigneeID
+        self.dueRelative = dueRelative
+        self.deadlineRelative = deadlineRelative
     }
 }
 
@@ -227,7 +236,7 @@ public protocol DetailsBackend: AnyObject {
     func sections(of projectID: String, matching query: String) -> [DetailsSection]
     /// People whose names contain `query`, sorted by name (`filtered_persons`).
     func persons(matching query: String) -> [DetailsPerson]
-    /// Why the person picker may not open ("add someone in People"), or nil
+    /// Why the person picker may not open ("There is no one to delegate to. Add someone in People first."), or nil
     /// (`Shell::open_details_person_picker`).
     func personPickerRefusal() -> String?
 
@@ -240,6 +249,9 @@ public protocol DetailsBackend: AnyObject {
     func parseDate(_ input: String, today: DetailsDate) -> DetailsDate?
     /// The short numeric date the fields show (`i18n::numeric_date`).
     func formatDate(_ date: DetailsDate) -> String
+    /// The date as every other label names it: "tomorrow", "Fri", "12 Sep"
+    /// (`i18n::relative_date`), so Details shares the core's vocabulary.
+    func relativeDate(_ date: DetailsDate, today: DetailsDate) -> String
     /// The calendar's month title (`locale::format_month_year`).
     func formatMonthYear(_ date: DetailsDate) -> String
     /// When a delegated task is chased by default (`default_chase_date`).
@@ -262,6 +274,31 @@ public protocol DetailsBackend: AnyObject {
 extension DetailsBackend {
     /// The rule as the mock knows it: nobody to delegate to refuses.
     public func personPickerRefusal() -> String? {
-        persons(matching: "").isEmpty ? L("add someone in People") : nil
+        persons(matching: "").isEmpty ? L("There is no one to delegate to. Add someone in People first.") : nil
+    }
+}
+
+/// Which field a refused save is about, from the draft itself rather than the
+/// refusal's wording. The save checks the title, then the notes, then the
+/// dates (`DetailsDraft::command`), so the first of those that fails is the
+/// field.
+@MainActor
+enum DetailsRefusal {
+    /// The core's limits (`MAX_TITLE_GRAPHEMES`, `MAX_NOTES_GRAPHEMES`).
+    static let maxTitle = 500
+    static let maxNotes = 10_000
+
+    static func field(of draft: DetailsDraft, backend: DetailsBackend) -> DetailsField? {
+        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty || title.count > maxTitle { return .title }
+        if draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).count > maxNotes { return .notes }
+        for (field, raw, original) in [(DetailsField.due, draft.due, draft.originalDue),
+                                       (.deadline, draft.deadline, draft.originalDeadline)] {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if let original, text == backend.formatDate(original) { continue }
+            if backend.parseDate(text, today: backend.today) == nil { return field }
+        }
+        return nil
     }
 }

@@ -85,7 +85,7 @@ impl Shell {
     ///
     /// # Errors
     ///
-    /// "add someone in People" when there is nobody to delegate to.
+    /// "There is no one to delegate to. Add someone in People first." when there is nobody to delegate to.
     pub fn open_details_person_picker(&self) -> Result<(), String> {
         let anyone = self
             .controller
@@ -94,7 +94,7 @@ impl Shell {
         if anyone {
             Ok(())
         } else {
-            Err(t("add someone in People").to_owned())
+            Err(t("There is no one to delegate to. Add someone in People first.").to_owned())
         }
     }
 
@@ -143,20 +143,19 @@ impl Shell {
         self.dispatch_details(commands)
     }
 
-    /// Dispatches `commands` in order, stopping at the first refusal, then
-    /// rebuilds the list rows and Waiting when every one succeeded.
+    /// Dispatches `commands` in order as one undo entry, stopping at the first refusal, then
+    /// rebuilds the list rows and Waiting either way.
     fn dispatch_details(&mut self, commands: Vec<Command>) -> Result<(), String> {
         let Some(controller) = self.controller.as_mut() else {
             return Err(t("Tally is quitting").to_owned());
         };
-        for command in commands {
-            controller
-                .dispatch(command)
-                .map_err(|error| localized_error(&error))?;
-        }
+        // One journal entry, so one ⌘Z restores the row however many commands
+        // the save needed.
+        let result = controller.dispatch_group(commands);
+        // Rebuild even after a refusal: an earlier command may have committed.
         self.refresh_rows();
         self.refresh_waiting();
-        Ok(())
+        result.map(|_| ()).map_err(|error| localized_error(&error))
     }
 }
 

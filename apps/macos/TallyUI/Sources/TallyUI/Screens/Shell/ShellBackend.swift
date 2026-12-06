@@ -48,6 +48,11 @@ public enum SidebarKind: Hashable, Sendable {
         }
     }
 
+    /// A project row.
+    public var isProject: Bool {
+        if case .project = self { true } else { false }
+    }
+
     /// One of the four fixed rows at the top.
     public var isFixed: Bool {
         switch self {
@@ -55,6 +60,15 @@ public enum SidebarKind: Hashable, Sendable {
         default: false
         }
     }
+}
+
+/// How the sidebar orders the projects inside each folder (`SidebarSort`).
+/// Per session; it starts on `manual`.
+public enum SidebarSort: Hashable, Sendable {
+    /// By name, the order the sidebar always had.
+    case manual
+    /// Most overdue first, then most waiting, then name.
+    case needsAttention
 }
 
 /// Which tasks the list shows (`ViewFilter`).
@@ -81,6 +95,10 @@ public struct SidebarItem: Hashable, Sendable {
     public var count: UInt32
     /// Chases due today or earlier; only the Waiting row uses it.
     public var due: UInt32
+    /// Open tasks past their due date or deadline; project rows only.
+    public var overdue: UInt32
+    /// Open tasks waiting on someone; project rows only.
+    public var waiting: UInt32
     /// Icon reference (`tabler:<slug>`), or nil for no glyph.
     public var icon: String?
     /// Indentation depth: 0 for fixed rows and folders, 1 for projects.
@@ -90,12 +108,15 @@ public struct SidebarItem: Hashable, Sendable {
     /// Optional project colour, `#RRGGBB`.
     public var color: String?
 
-    public init(kind: SidebarKind, label: String, count: UInt32 = 0, due: UInt32 = 0, icon: String? = nil,
-                depth: UInt8 = 0, collapsed: Bool = false, color: String? = nil) {
+    public init(kind: SidebarKind, label: String, count: UInt32 = 0, due: UInt32 = 0, overdue: UInt32 = 0,
+                waiting: UInt32 = 0, icon: String? = nil, depth: UInt8 = 0, collapsed: Bool = false,
+                color: String? = nil) {
         self.kind = kind
         self.label = label
         self.count = count
         self.due = due
+        self.overdue = overdue
+        self.waiting = waiting
         self.icon = icon
         self.depth = depth
         self.collapsed = collapsed
@@ -132,6 +153,8 @@ public enum ManagementTab: String, Sendable {
 public struct ShellSnapshot: Hashable, Sendable {
     /// Sidebar rows (`TaskListViewModel::sidebar`).
     public var sidebar: [SidebarItem]
+    /// How projects are ordered inside each folder (`sidebar_sort`).
+    public var sidebarSort: SidebarSort
     /// The list filter (`TaskListViewModel::view_filter`).
     public var viewFilter: ViewFilter
     /// The screen showing (`TallyApp::mode`).
@@ -139,6 +162,9 @@ public struct ShellSnapshot: Hashable, Sendable {
     /// The app notice (`TallyApp::notice`, plus the Waiting refusal while
     /// Waiting shows, as `named_screen_notice` does).
     public var notice: String?
+    /// Whether `notice` is a confirmation or a refusal, as the core posted it.
+    /// Nil when the producer gives no kind (screens then guess from the text).
+    public var noticeStyle: NoticeStyle
     /// Whether the journal can undo / redo (`TallyApp::can_undo` / `can_redo`).
     public var canUndo: Bool
     public var canRedo: Bool
@@ -147,13 +173,15 @@ public struct ShellSnapshot: Hashable, Sendable {
     /// View ▸ Show Snoozed is on (`TaskListViewModel::show_snoozed`).
     public var showSnoozed: Bool
 
-    public init(sidebar: [SidebarItem] = [], viewFilter: ViewFilter = .today, mode: AppMode = .list,
-                notice: String? = nil, canUndo: Bool = false, canRedo: Bool = false, themeMode: ThemeMode = .system,
-                showSnoozed: Bool = false) {
+    public init(sidebar: [SidebarItem] = [], sidebarSort: SidebarSort = .manual, viewFilter: ViewFilter = .today,
+                mode: AppMode = .list, notice: String? = nil, noticeStyle: NoticeStyle = .error, canUndo: Bool = false, canRedo: Bool = false,
+                themeMode: ThemeMode = .system, showSnoozed: Bool = false) {
         self.sidebar = sidebar
+        self.sidebarSort = sidebarSort
         self.viewFilter = viewFilter
         self.mode = mode
         self.notice = notice
+        self.noticeStyle = noticeStyle
         self.canUndo = canUndo
         self.canRedo = canRedo
         self.themeMode = themeMode
@@ -189,18 +217,22 @@ public protocol ShellBackend: AnyObject {
     func chooseSidebar(_ kind: SidebarKind)
     /// Collapses or expands a folder (`toggle_folder`).
     func toggleFolder(_ id: String)
-    /// Switches screens (`show_list`, `show_day`, … from ⌘1–⌘6, the Day row
-    /// and the menu). Every screen but List clears the app notice first.
+    /// The sidebar header's toggle (`set_sidebar_sort`): manual (name) order or
+    /// Needs attention. Lasts for the session.
+    func setSidebarSort(_ sort: SidebarSort)
+    /// Switches screens (`show_list`, `show_day`, … from ⌘1–⌘4, the Day,
+    /// Focus and Waiting rows and the menu). Every screen but List clears the
+    /// app notice first.
     func showMode(_ mode: AppMode)
     /// Tab: List ⇄ Triage (`toggle_triage`).
     func toggleTriage()
     /// ⌘Z (`undo_shortcut`): ignored when `isRepeat` or an app text editor is
-    /// open; posts "undid: …" or "could not undo: …".
+    /// open; posts "Undid: …" or "could not undo: …".
     func undo(isRepeat: Bool)
     /// ⇧⌘Z (`redo_shortcut`), the mirror of `undo`.
     func redo(isRepeat: Bool)
     /// Tally → Back Up Vault (`back_up_vault_with_repeat`): ignored when
-    /// `isRepeat`; posts "backed up to {}" or "could not back up: {}".
+    /// `isRepeat`; posts "Backed up to {}" or "Could not back up: {}. Check the folder and try again.".
     func backUp(isRepeat: Bool)
     /// Appearance menu (`set_theme_mode`): applies and remembers the choice.
     func setAppearance(_ mode: ThemeMode)

@@ -72,6 +72,31 @@ fn opening_today_follows_it_and_switches_the_shell_to_day() {
 }
 
 #[test]
+fn only_today_carries_the_clock_minute() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let now = session.day_snapshot().now_min;
+    assert!(now.is_some_and(|minute| minute < 24 * 60), "{now:?}");
+    session
+        .day_open(iso_date(today.saturating_add(1.day())))
+        .unwrap();
+    assert_eq!(session.day_snapshot().now_min, None);
+}
+
+#[test]
+fn the_day_screen_moves_the_wip_cap() {
+    let (_temp, session) = open_seeded(40);
+    session.day_open(iso_date(today(&session))).unwrap();
+    let cap = session.day_snapshot().wip_cap;
+    let raised = session.day_adjust_wip_cap(1);
+    assert_eq!(raised.action, Some(DayAction::Changed));
+    assert_eq!(raised.snapshot.wip_cap, cap + 1);
+    let lowered = session.day_adjust_wip_cap(-1);
+    assert_eq!(lowered.snapshot.wip_cap, cap);
+}
+
+#[test]
 fn weekdays_materialise_and_weekends_and_past_dates_do_not() {
     let (_temp, session) = open_seeded(40);
     let today = today(&session);
@@ -115,12 +140,13 @@ fn past_dates_are_read_only_but_navigable() {
         DayKey::ToggleFlexibility,
         DayKey::DeleteBlock,
         DayKey::UnplanTask,
+        DayKey::PlaceTask,
     ] {
         let outcome = session.day_handle(key);
         assert_eq!(outcome.action, None);
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("past dates are read-only; nothing was changed")
+            Some("Past days are read-only. Nothing was changed.")
         );
     }
     let outcome = session.day_handle(DayKey::NextBlock);
@@ -174,7 +200,9 @@ fn a_future_weekday_takes_writes_and_explains_its_proposals() {
         assert_eq!(outcome.action, None);
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("could not delete the block: a block with planned tasks cannot be deleted")
+            Some(
+                "Could not delete the block. This block has planned tasks. Unplan them, then delete the block."
+            )
         );
     }
 
@@ -265,7 +293,7 @@ fn the_held_lane_previews_swaps_defers_and_dismisses() {
     } else {
         assert_eq!(
             outcome.snapshot.notice.as_deref(),
-            Some("no swap fits today; defer instead")
+            Some("No swap fits today. Defer instead.")
         );
         assert_eq!(
             session.day_handle(DayKey::ResolveDismiss).action,
@@ -304,4 +332,124 @@ fn the_held_lane_previews_swaps_defers_and_dismisses() {
         session.day_handle(DayKey::Escape).action,
         Some(DayAction::Leave)
     );
+}
+
+#[test]
+fn day_items_carry_priority_and_started() {
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    session.day_handle(DayKey::AcceptAll);
+    let snap = session.day_snapshot();
+    let items: Vec<DayItem> = snap
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.clone())
+        .chain(snap.unplanned.clone())
+        .collect();
+    assert_ne!(items.len(), 0);
+    let expected = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            items
+                .iter()
+                .map(|item| {
+                    let task = controller.get(item.task_id.parse().unwrap()).unwrap();
+                    let started =
+                        task.state == tally_core::State::Active && task.started_at.is_some();
+                    (
+                        item.priority == task.priority as u8,
+                        item.started == started,
+                        item.priority,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|(priority, started, _)| *priority && *started)
+    );
+    assert!(
+        expected.iter().any(|(_, _, priority)| *priority != 4),
+        "the seed has urgent work"
+    );
+}
+
+#[test]
+fn week_strip_follows_the_shown_day_and_arrow_keys_open_neighbours() {
+    let (_temp, session) = open_seeded(40);
+    let today = today(&session);
+    session.day_open(iso_date(today)).unwrap();
+    let snap = session.day_snapshot();
+    assert_eq!(snap.week.days.len(), 7);
+    let marked: Vec<_> = snap.week.days.iter().filter(|day| day.is_today).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].date, iso_date(today));
+    assert!(marked[0].is_shown, "today is shown when Day opens on today");
+    assert!(snap.week.totals_label.contains(" committed · "));
+    assert!(snap.week.totals_label.starts_with("Week: "));
+
+    let outcome = session.day_handle(DayKey::NextDay);
+    assert_eq!(outcome.action, None);
+    let tomorrow = today.saturating_add(1.day());
+    assert_eq!(outcome.snapshot.date, iso_date(tomorrow));
+    assert!(!outcome.snapshot.follows_today);
+    let shown: Vec<_> = outcome
+        .snapshot
+        .week
+        .days
+        .iter()
+        .filter(|day| day.is_shown)
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].date, iso_date(tomorrow));
+
+    let outcome = session.day_handle(DayKey::PrevWeek);
+    assert_eq!(
+        outcome.snapshot.date,
+        iso_date(tomorrow.saturating_sub(7.days()))
+    );
+    let outcome = session.day_handle(DayKey::PrevDay);
+    assert_eq!(
+        outcome.snapshot.date,
+        iso_date(today.saturating_sub(7.days()))
+    );
+}
+
+#[test]
+fn the_not_planned_lane_takes_the_keys_and_place_is_one_undoable_write() {
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let snap = session.day_snapshot();
+    assert!(!snap.unplanned_focused);
+    assert!(
+        !snap.unplanned.is_empty(),
+        "120 seeded tasks overflow a Monday's blocks, so the lane has rows"
+    );
+    let outcome = session.day_handle(DayKey::FocusUnplanned);
+    assert!(outcome.snapshot.unplanned_focused);
+    assert_eq!(
+        outcome.snapshot.selected_unplanned,
+        Some(outcome.snapshot.unplanned[0].task_id.clone())
+    );
+    let placed = outcome.snapshot.unplanned[0].task_id.clone();
+    let outcome = session.day_handle(DayKey::PlaceTask);
+    assert_eq!(
+        outcome.action,
+        Some(DayAction::Changed),
+        "{:?}",
+        outcome.snapshot.notice
+    );
+    assert!(
+        outcome
+            .snapshot
+            .blocks
+            .iter()
+            .flat_map(|block| &block.items)
+            .any(|item| item.task_id == placed && !item.proposed)
+    );
+    assert!(session.shell_undo(false), "one undo reverses the place");
 }

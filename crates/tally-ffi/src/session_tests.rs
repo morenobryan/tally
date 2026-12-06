@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::BridgeError;
-use crate::screens::shell::BridgeAppMode;
+use crate::screens::shell::{BridgeAppMode, BridgeNoticeKind};
 
 /// Opens a dev session on a fresh temp dir seeded with `count` tasks
 /// (0: an empty vault). Shared by the screen tests.
@@ -85,6 +85,22 @@ fn a_second_session_on_the_same_vault_is_a_startup_error() {
 }
 
 #[test]
+fn the_capture_preview_names_recognised_tokens_and_files_nothing() {
+    let (_temp, session) = open_seeded(30);
+    let before = session.shell_snapshot().can_undo;
+    assert_eq!(
+        session.shell_capture_preview("Call Sam !p2 ~tomorrow".to_owned()),
+        "P2 · due tomorrow · Inbox"
+    );
+    assert_eq!(session.shell_capture_preview("Plain words".to_owned()), "");
+    assert_eq!(
+        session.shell_snapshot().can_undo,
+        before,
+        "a preview files nothing"
+    );
+}
+
+#[test]
 fn shows_follow_the_notice_rule() {
     let (_temp, session) = open_seeded(30);
     session
@@ -100,9 +116,7 @@ fn shows_follow_the_notice_rule() {
     assert_eq!(day.mode, BridgeAppMode::Day);
     assert_eq!(day.notice, None);
     for mode in [
-        BridgeAppMode::Calendar,
         BridgeAppMode::Focus,
-        BridgeAppMode::Overview,
         BridgeAppMode::Waiting,
         BridgeAppMode::List,
     ] {
@@ -133,7 +147,8 @@ fn capture_undo_and_redo_round_trip_with_notices() {
     assert!(session.shell_undo(false));
     assert_eq!(open_count(&session), 0);
     let snapshot = session.shell_snapshot();
-    assert!(snapshot.notice.unwrap().starts_with("undid: "));
+    assert_eq!(snapshot.notice_kind, BridgeNoticeKind::Info);
+    assert!(snapshot.notice.unwrap().starts_with("Undid: "));
     assert!(snapshot.can_redo);
 
     assert!(session.shell_redo(false));
@@ -143,16 +158,13 @@ fn capture_undo_and_redo_round_trip_with_notices() {
             .shell_snapshot()
             .notice
             .unwrap()
-            .starts_with("redid: ")
+            .starts_with("Redid: ")
     );
 
     let Err(BridgeError::Refused { message }) = session.shell_capture("   ".to_owned()) else {
         panic!("blank capture text must be refused");
     };
-    assert!(
-        message.starts_with("could not capture the task: "),
-        "{message}"
-    );
+    assert!(message == "Add a title, then try again.", "{message}");
 }
 
 #[test]
@@ -184,7 +196,7 @@ fn backups_of_a_dev_vault_land_beside_it() {
     );
     assert!(session.shell_back_up_vault(false));
     let notice = session.shell_snapshot().notice.unwrap();
-    assert!(notice.starts_with("backed up to "), "{notice}");
+    assert!(notice.starts_with("Backed up to "), "{notice}");
     let backups = std::fs::read_dir(temp.path().join("Backups"))
         .unwrap()
         .count();

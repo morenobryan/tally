@@ -46,6 +46,7 @@ enum ListIntegration {
         if let model = models[key] { return model }
         let model = TaskListScreenModel(backend: ListBackendAdapter(list: core.list))
         model.appNotice = core.shell.notice
+        model.appNoticeStyle = NoticeStyle(core.shell.noticeKind)
         // The root routes list intents (details, triage, shortcuts,
         // management, data changed, notice) through `core.handle`.
         core.registerList(model)
@@ -97,6 +98,8 @@ private struct ListScreenHost: View {
             .onChange(of: core.revision) { _, _ in
                 model.reload()
                 if model.appNotice != core.shell.notice { model.appNotice = core.shell.notice }
+                // The kind travels with the text, so a drop confirmation stays info.
+                model.appNoticeStyle = NoticeStyle(core.shell.noticeKind)
             }
     }
 }

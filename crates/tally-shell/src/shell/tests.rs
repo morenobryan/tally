@@ -19,12 +19,12 @@ fn diagnostics_remain_english_while_user_messages_are_portuguese() {
     let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::AlreadyRunning);
     assert_eq!(
         error.diagnostic,
-        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
     assert_ne!(error.message, "Tally is already running for this database.");
     assert_ne!(
         error.recovery,
-        "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
     let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::KeyMissing);
     assert_eq!(
@@ -43,7 +43,7 @@ fn diagnostics_remain_english_while_user_messages_are_portuguese() {
     let (diagnostic, notice) = template_failure_in(crate::i18n::Lang::PtBr, &template_error);
     assert_eq!(
         diagnostic,
-        "could not create today's template blocks: a task title is required"
+        "Could not create today's template blocks. Add a title, then try again."
     );
     assert_ne!(notice, diagnostic);
 }
@@ -282,7 +282,6 @@ fn a_focus_wake_refreshes_at_the_next_block_boundary() {
         Some(540)
     );
     let mut app = Shell {
-        calendar: CalendarViewModel::default(),
         focus,
         mode: AppMode::Focus,
         ..Shell::new(Some(controller), day)
@@ -331,13 +330,12 @@ fn a_midnight_wake_materialises_the_new_day_once() {
     );
     assert_eq!(materialise_day(&mut controller, &templates), Ok(true));
     let mut app = Shell {
-        calendar: CalendarViewModel::default(),
         mode: AppMode::Day,
         ..Shell::new(Some(controller), day1)
     };
     let controller = app.controller.as_mut().unwrap();
     assert_eq!(app.day.open(day1, controller), Ok(false));
-    app.notice = Some("undid: accept task".to_owned());
+    app.notice = Some("Undid: accept task".to_owned());
 
     {
         clock.advance(ts_within(day2, 0, 1), day2);
@@ -361,13 +359,12 @@ fn a_midnight_wake_materialises_the_new_day_once() {
 }
 
 #[test]
-fn a_midnight_wake_materialises_today_from_calendar_and_focus() {
+fn a_midnight_wake_materialises_today_from_day_and_focus() {
     let day1 = date(2026, 11, 25);
     let day2 = date(2026, 11, 26);
-    for mode in [AppMode::Calendar, AppMode::Focus] {
+    for mode in [AppMode::Day, AppMode::Focus] {
         let (mut app, _dir, clock, project) = midnight_screen_app(mode, day1);
-        let before_week = app.overview.week.block_count;
-        assert_eq!(before_week, 4);
+        assert_eq!(app.controller.as_ref().unwrap().blocks(day1).len(), 4);
         assert_eq!(
             app.controller.as_ref().unwrap().blocks(day2).len(),
             0,
@@ -388,7 +385,7 @@ fn a_midnight_wake_materialises_today_from_calendar_and_focus() {
             assert!(app.notice.is_none());
         }
 
-        // Every screen, when reopened, sees today's blocks and counts.
+        // Every screen, when reopened, sees today's blocks.
         {
             app.show_focus_for(Some(project));
         }
@@ -400,31 +397,6 @@ fn a_midnight_wake_materialises_today_from_calendar_and_focus() {
                     .map(|block| block.start_min),
                 Some(540),
                 "{mode:?} wake must give Focus a current block"
-            );
-        }
-        {
-            app.show_calendar();
-        }
-        {
-            let today = app
-                .calendar
-                .days
-                .iter()
-                .find(|day| day.date == day2)
-                .expect("today is in the calendar week");
-            assert_eq!(
-                today.block_count, 4,
-                "{mode:?} calendar counts today's blocks"
-            );
-        }
-        {
-            app.show_overview();
-        }
-        {
-            assert_eq!(
-                app.overview.week.block_count,
-                before_week + 4,
-                "{mode:?} overview totals include today's blocks"
             );
         }
     }
@@ -557,73 +529,6 @@ fn a_midnight_wake_refreshes_day_after_an_expired_item_defers() {
 }
 
 #[test]
-fn calendar_follows_today_across_a_monday_boundary() {
-    let sunday = date(2026, 11, 29);
-    let monday = date(2026, 11, 30);
-    let clock = MovableClock::at(sunday);
-    let (mut app, _dir) = wake_app(clock.clone(), sunday, AppMode::Calendar);
-    app.show_calendar();
-    assert_eq!(app.calendar.week_start, date(2026, 11, 23));
-    assert!(app.calendar.following);
-
-    {
-        clock.advance(ts_within(monday, 0, 1), monday);
-        app.check_wakes();
-    }
-
-    {
-        let calendar = &app.calendar;
-        assert_eq!(calendar.week_start, monday);
-        assert_eq!(calendar.days[0].date, monday);
-        assert!(calendar.days[0].is_today);
-        assert!(calendar.following);
-    }
-}
-
-#[test]
-fn calendar_wake_refreshes_stale_counts() {
-    let day1 = date(2026, 11, 25);
-    let day2 = date(2026, 11, 26);
-    let clock = MovableClock::at(day1);
-    let (mut app, _dir) = wake_app(clock.clone(), day1, AppMode::Calendar);
-    app.show_calendar();
-    let before = app
-        .calendar
-        .days
-        .iter()
-        .find(|day| day.date == day2)
-        .unwrap()
-        .block_count;
-    assert_eq!(before, 0);
-
-    app.controller
-        .as_mut()
-        .unwrap()
-        .dispatch(Command::CreateBlock {
-            date: day2,
-            start_min: 540,
-            end_min: 600,
-            kind: BlockKind::Deep,
-            flexibility: Flexibility::Committed,
-            project: None,
-            section: None,
-        })
-        .unwrap();
-
-    {
-        clock.advance(ts_within(day2, 0, 1), day2);
-        app.check_wakes();
-    }
-
-    {
-        let calendar = &app.calendar;
-        let day = calendar.days.iter().find(|day| day.date == day2).unwrap();
-        assert_eq!(day.block_count, 1, "the wake rebuilt the cached counts");
-        assert!(day.is_today);
-    }
-}
-
-#[test]
 fn a_list_mode_wake_clears_a_plan_from_the_previous_day() {
     let day1 = date(2026, 11, 25);
     let day2 = date(2026, 11, 26);
@@ -665,10 +570,7 @@ fn a_list_mode_wake_clears_a_plan_from_the_previous_day() {
         store,
         Box::new(clock.clone()),
     );
-    let mut app = Shell {
-        calendar: CalendarViewModel::default(),
-        ..Shell::new(Some(controller), day1)
-    };
+    let mut app = Shell::new(Some(controller), day1);
     app.refresh_rows();
 
     {
@@ -724,7 +626,6 @@ fn only_a_successful_materialisation_clears_a_stale_startup_notice() {
         Box::new(FixedClock::at(day)),
     );
     let mut app = Shell {
-        calendar: CalendarViewModel::default(),
         template_notice: Some("startup template failed".to_owned()),
         ..Shell::new(Some(controller), day)
     };
@@ -767,7 +668,6 @@ fn only_a_successful_materialisation_clears_a_stale_startup_notice() {
         })
         .unwrap();
     let mut app = Shell {
-        calendar: CalendarViewModel::default(),
         template_notice: Some("startup template failed".to_owned()),
         ..Shell::new(Some(controller), day)
     };
@@ -1026,21 +926,19 @@ fn midnight_screen_app(
     app.focus.show(Some(project_id));
     let controller = app.controller.as_ref().unwrap();
     app.focus.refresh(controller, day);
-    app.calendar.refresh(controller, day);
-    app.overview.refresh(controller, day);
     (app, dir, clock, project_id)
 }
 
 #[test]
 fn named_screens_receive_the_app_undo_notice() {
     let day = date(2026, 11, 25);
-    let (mut app, _dir) = wake_app(MovableClock::at(day), day, AppMode::Calendar);
-    app.notice = Some("undid: accept plan".to_owned());
+    let (mut app, _dir) = wake_app(MovableClock::at(day), day, AppMode::Focus);
+    app.notice = Some("Undid: accept plan".to_owned());
 
     assert_eq!(
         app.named_screen_notice(),
-        Some("undid: accept plan"),
-        "calendar, focus, and overview share the app-wide banner"
+        Some("Undid: accept plan"),
+        "focus shares the app-wide banner"
     );
 }
 
@@ -1102,8 +1000,12 @@ fn resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list() {
     );
     let notice = app.named_screen_notice().unwrap();
     assert!(
-        notice.contains("could not resume the task"),
+        notice.contains("Could not resume the task"),
         "the Waiting screen paints the refusal: {notice}"
+    );
+    assert!(
+        notice.contains("Press esc for the List"),
+        "T-10: the refusal names a way to the started tasks: {notice}"
     );
     assert!(
         app.notice.is_none(),
@@ -1242,10 +1144,7 @@ fn capture_from_the_list_leaves_waiting_to_rebuild_when_shown() {
 /// A list-mode shell over `controller` with the list, triage and Day caches
 /// built, the way the main window opens.
 fn listed(controller: Controller<TaskStore>) -> Shell {
-    let mut app = Shell {
-        calendar: CalendarViewModel::default(),
-        ..Shell::new(Some(controller), date(2026, 11, 25))
-    };
+    let mut app = Shell::new(Some(controller), date(2026, 11, 25));
     app.refresh_rows();
     if let Some(controller) = app.controller.as_ref() {
         app.triage.refresh(controller);
@@ -1272,13 +1171,19 @@ fn undo_and_redo_name_the_entry_and_refresh_rows_and_triage() {
     assert_eq!(app.triage.current, None);
 
     assert!(app.undo());
-    assert_eq!(app.notice.as_deref(), Some("undid: accept task"));
+    assert_eq!(app.notice.as_deref(), Some("Undid: accept task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Inbox
     );
     assert_eq!(app.view_model.rows, [id]);
-    assert_eq!(app.view_model.sidebar[0].count, 1, "Inbox badge refreshed");
+    let inbox = app
+        .view_model
+        .sidebar
+        .iter()
+        .find(|item| item.kind == crate::view_model::SidebarKind::Inbox)
+        .unwrap();
+    assert_eq!(inbox.count, 1, "Inbox badge refreshed");
     // The hidden triage queue is rebuilt when it is entered.
     app.toggle_triage();
     assert_eq!(app.triage.current, Some(id));
@@ -1286,7 +1191,7 @@ fn undo_and_redo_name_the_entry_and_refresh_rows_and_triage() {
 
     // Redo from the visible triage screen rebuilds it at once.
     assert!(app.redo());
-    assert_eq!(app.notice.as_deref(), Some("redid: accept task"));
+    assert_eq!(app.notice.as_deref(), Some("Redid: accept task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Active
@@ -1381,7 +1286,7 @@ fn repeated_or_empty_undo_shortcut_changes_nothing_and_reports_the_refusal() {
     assert!(!app.undo_shortcut(false));
     assert_eq!(
         app.notice.as_deref(),
-        Some("could not undo: there is nothing to undo")
+        Some("Could not undo. There is nothing to undo.")
     );
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
@@ -1392,7 +1297,7 @@ fn repeated_or_empty_undo_shortcut_changes_nothing_and_reports_the_refusal() {
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|notice| notice.starts_with("could not redo: ")),
+            .is_some_and(|notice| notice.starts_with("Could not redo. ")),
         "{:?}",
         app.notice
     );
@@ -1433,13 +1338,13 @@ fn undo_shortcuts_are_ignored_while_an_app_level_editor_owns_the_keyboard() {
     assert!(app.notice.is_none());
 
     // Any screen change closes the list-only picker and frees the keys.
-    app.show_overview();
+    app.show_focus();
     assert!(app.view_model.delegate_picker.is_none());
     assert!(app.undo_shortcut(false));
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|notice| notice.starts_with("undid: ")),
+            .is_some_and(|notice| notice.starts_with("Undid: ")),
         "{:?}",
         app.notice
     );
@@ -1448,11 +1353,9 @@ fn undo_shortcuts_are_ignored_while_an_app_level_editor_owns_the_keyboard() {
 #[test]
 fn entering_any_other_screen_closes_the_management_panel() {
     type Enter = fn(&mut Shell);
-    let entries: [(Enter, AppMode); 6] = [
+    let entries: [(Enter, AppMode); 4] = [
         (Shell::show_day, AppMode::Day),
-        (Shell::show_calendar, AppMode::Calendar),
         (Shell::show_focus, AppMode::Focus),
-        (Shell::show_overview, AppMode::Overview),
         (Shell::show_waiting, AppMode::Waiting),
         (Shell::toggle_triage, AppMode::Triage),
     ];
@@ -1479,9 +1382,9 @@ fn toggling_triage_twice_returns_to_the_list() {
     assert_eq!(app.mode, AppMode::List);
     assert!(app.triage.picker.is_none());
     // Leaving when not in triage is a no-op.
-    app.show_calendar();
+    app.show_waiting();
     app.leave_triage();
-    assert_eq!(app.mode, AppMode::Calendar);
+    assert_eq!(app.mode, AppMode::Waiting);
 }
 
 #[test]
@@ -1494,7 +1397,7 @@ fn undo_during_a_completion_animation_commits_it_and_then_reverses_it() {
     assert_eq!(app.view_model.completing(), [id]);
 
     assert!(app.undo());
-    assert_eq!(app.notice.as_deref(), Some("undid: complete task"));
+    assert_eq!(app.notice.as_deref(), Some("Undid: complete task"));
     assert_eq!(
         app.controller.as_ref().unwrap().get(id).unwrap().state,
         State::Active
@@ -1581,7 +1484,6 @@ fn load_from_opens_a_new_vault_and_refuses_a_second_owner() {
     assert!(app.template_notice.is_none());
     let controller = app.controller.as_ref().unwrap();
     assert_eq!(app.last_date, controller.today());
-    assert_eq!(app.calendar.selected_date(), controller.today());
     assert!(
         !controller.blocks(controller.today()).is_empty()
             || matches!(
@@ -1594,7 +1496,7 @@ fn load_from_opens_a_new_vault_and_refuses_a_second_owner() {
     let second = Shell::load_from(&path, &keys, None, Instant::now()).unwrap_err();
     assert_eq!(
         second.diagnostic,
-        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
 
     // An existing vault whose key is gone is refused, never replaced.
@@ -1647,7 +1549,7 @@ fn capture_from_the_composer_files_into_the_viewed_project_and_clears_the_notice
     app.view_model.view_filter = ViewFilter::Project(work);
     app.refresh_rows();
     assert_eq!(app.composer_project(), Some(work));
-    app.notice = Some("undid: accept task".to_owned());
+    app.notice = Some("Undid: accept task".to_owned());
 
     app.capture_from_composer("draft roadmap").unwrap();
 
@@ -1660,7 +1562,7 @@ fn capture_from_the_composer_files_into_the_viewed_project_and_clears_the_notice
     assert!(
         refused
             .as_ref()
-            .is_err_and(|notice| notice.starts_with("could not capture the task: ")),
+            .is_err_and(|notice| notice == "Add a title, then try again."),
         "{refused:?}"
     );
 }
@@ -1677,7 +1579,7 @@ fn back_up_vault_posts_the_path_then_a_single_failure_prefix_and_ignores_repeats
 
     assert!(app.back_up_vault(Some(&backups), false));
     let notice = app.notice.clone().unwrap();
-    let path = PathBuf::from(notice.strip_prefix("backed up to ").unwrap());
+    let path = PathBuf::from(notice.strip_prefix("Backed up to ").unwrap());
     assert!(path.is_file(), "{notice}");
     assert_eq!(path.parent(), Some(backups.as_path()));
 
@@ -1685,8 +1587,8 @@ fn back_up_vault_posts_the_path_then_a_single_failure_prefix_and_ignores_repeats
     std::fs::write(&blocked, b"not a folder").unwrap();
     assert!(app.back_up_vault(Some(&blocked), false));
     let notice = app.notice.clone().unwrap();
-    assert!(notice.starts_with("could not back up: "), "{notice}");
-    assert_eq!(notice.matches("could not back up").count(), 1, "{notice}");
+    assert!(notice.starts_with("Could not back up: "), "{notice}");
+    assert_eq!(notice.matches("Could not back up").count(), 1, "{notice}");
 }
 
 #[test]
@@ -1709,7 +1611,7 @@ fn leaving_waiting_by_any_route_drops_its_refusal() {
     app.handle_waiting(WaitingKey::Resume);
     assert!(app.waiting.error().is_some());
 
-    app.show_calendar();
+    app.show_day();
     app.show_waiting();
     assert!(
         app.waiting.error().is_none(),

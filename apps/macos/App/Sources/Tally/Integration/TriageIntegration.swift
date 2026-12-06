@@ -43,10 +43,21 @@ private struct TriageHost: View {
                 TriageScreen(
                     backend: adapter,
                     appNotice: core.shell.notice,
+                    appNoticeStyle: NoticeStyle(core.shell.noticeKind),
                     revision: revision,
                     // `apply_triage` and `snooze_from_triage` drop the app
                     // notice in Rust; the next core refresh shows that.
                     onClearAppNotice: {},
+                    // A timed-out info notice drops the shell's, so the same
+                    // text can show again.
+                    onDismissAppNotice: { core.clearNotice() },
+                    // ↵ on an empty queue: the List, on its Today filter.
+                    onGoToToday: {
+                        core.chooseSidebar(.today)
+                        left = true
+                    },
+                    // `e`: the card's task in the Details modal.
+                    onOpenDetails: { core.openDetails(taskID: $0) },
                     onExit: { left = true }
                 )
                 .id(entry)

@@ -54,7 +54,7 @@ fn snoozing_a_waiting_task_uses_the_exact_wording() {
     let (mut app, _dir, waiting) = triage_app(&["first"]);
     assert_eq!(
         app.snooze_from_triage(waiting),
-        Err("waiting tasks keep their chase date".to_owned())
+        Err("Waiting tasks keep their chase date. Change the chase date instead.".to_owned())
     );
     let task = app.controller.as_ref().unwrap().get(waiting).unwrap();
     assert_eq!(task.state, State::Waiting);
@@ -62,11 +62,11 @@ fn snoozing_a_waiting_task_uses_the_exact_wording() {
 }
 
 #[test]
-fn other_snooze_refusals_carry_the_generic_prefix() {
+fn other_snooze_refusals_are_plain_sentences() {
     let (mut app, _dir, _) = triage_app(&["first"]);
     let error = app.snooze_from_triage(TaskId::new()).unwrap_err();
     assert!(
-        error.starts_with("could not snooze the task: "),
+        error.starts_with("no task with id "),
         "unexpected wording: {error}"
     );
 }
@@ -77,7 +77,10 @@ fn triage_and_the_list_share_one_snooze_with_the_same_wording() {
     let gone = TaskId::new();
     let core_waiting = app.snooze_tomorrow(waiting).unwrap_err();
     let core_gone = app.snooze_tomorrow(gone).unwrap_err();
-    assert_eq!(core_waiting, "waiting tasks keep their chase date");
+    assert_eq!(
+        core_waiting,
+        "Waiting tasks keep their chase date. Change the chase date instead."
+    );
 
     assert_eq!(app.snooze_from_triage(waiting), Err(core_waiting.clone()));
     assert_eq!(app.list_snooze(waiting), Some(core_waiting));
@@ -199,7 +202,10 @@ fn a_refusal_becomes_the_notice_and_the_next_key_clears_it() {
     let (mut app, _dir, _) = triage_app(&["first"]);
     // The task has no project, so the section picker refuses.
     let step = app.apply_triage(TriageKey::Section);
-    assert_eq!(step.notice.as_deref(), Some("pick a project first"));
+    assert_eq!(
+        step.notice.as_deref(),
+        Some("Pick a project first, then press return.")
+    );
     app.notice = Some("app notice".into());
     let step = app.apply_triage(TriageKey::Priority(tally_core::Priority::P1));
     assert_eq!(step.notice, None);

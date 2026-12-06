@@ -10,7 +10,9 @@
 //   TALLY_LIST_IMPL=swiftui        draw rows with a SwiftUI List instead
 //   TALLY_GALLERY_LIST_SNOOZED=1   a short list with View ▸ Show Snoozed on and
 //                                  snoozed rows at the bottom (=select also
-//                                  selects the first snoozed row)
+//                                  selects the first snoozed row; =meta leaves
+//                                  Show Snoozed off, so the header shows its
+//                                  "· 3 snoozed" link)
 //   TALLY_REDUCE_MOTION=1          behave as if Reduce Motion were on
 //   TALLY_LIST_KEYS=steps          run steps, log state after each, then quit:
 //       <n>x<key>   key: down up j k return esc space n cmdk s x d tab question backspace

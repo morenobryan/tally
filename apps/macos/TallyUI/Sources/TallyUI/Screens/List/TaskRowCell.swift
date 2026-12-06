@@ -41,6 +41,8 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let checkWash = CALayer()
     private let circle = CAShapeLayer()
     private let startedHalf = CAShapeLayer()
+    /// P1's inner ring.
+    private let innerRing = CAShapeLayer()
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
@@ -53,8 +55,19 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// contrast: title and label are `muted` (5.07:1 light, 6.58:1 dark on the
     /// background), and on the selected pill `selectedText` at
     /// `snoozedSelectedAlpha` (5.67:1 light, 8.46:1 dark).
-    static let snoozedMarkOpacity: Float = 0.45
+    static let snoozedMarkOpacity: Float = TaskRingLook.snoozedOpacity
     static let snoozedSelectedAlpha: CGFloat = 0.8
+    /// Meta on the selected pill: 0.7 measured 4.36:1; 0.8 clears 4.5:1.
+    static let selectedMetaAlpha: CGFloat = 0.8
+    /// Meta never takes more than this share of the row, so a long project or
+    /// person name truncates (tail) instead of cutting the title.
+    static let metaShare: CGFloat = 0.4
+
+    /// The width meta gets: its text, capped at `metaShare` of the row.
+    static func metaWidth(natural: CGFloat, rowWidth: CGFloat) -> CGFloat {
+        min(natural, rowWidth * metaShare)
+    }
+
     private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
 
     // Geometry from `row_element`, in points.
@@ -73,14 +86,16 @@ final class TaskRowCell: NSView, NSDraggingSource {
         marker.cornerRadius = 1
         checkWash.cornerRadius = 12
         circle.lineWidth = 1
+        innerRing.fillColor = nil
+        innerRing.lineWidth = TaskRingLook.innerRingWidth
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, startedHalf] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, marker, checkWash, circle, innerRing, startedHalf] { layer.addSublayer(sublayer) }
         metaField.font = Self.metaFont
         metaField.alignment = .right
         dueField.font = Self.metaFont
         dueField.alignment = .right
-        checkMark.font = .systemFont(ofSize: 10, weight: .bold)
+        checkMark.font = .systemFont(ofSize: 11, weight: .bold)
         checkMark.alignment = .center
         checkMark.stringValue = "✓"
         for view in [titleField, dueField, metaField, checkMark] { addSubview(view) }
@@ -147,17 +162,16 @@ final class TaskRowCell: NSView, NSDraggingSource {
         x += 2 + Self.spacing
         checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
-        circle.path = CGPath(ellipseIn: CGRect(x: 4.5, y: 4.5, width: 15, height: 15), transform: nil)
+        circle.path = TaskRingLook.circlePath
+        innerRing.frame = checkWash.frame
+        innerRing.path = TaskRingLook.innerPath
         // The started look: the circle's left half, filled.
         startedHalf.frame = checkWash.frame
-        let half = CGMutablePath()
-        half.addArc(center: CGPoint(x: 12, y: 12), radius: 7.5, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: false)
-        half.closeSubpath()
-        startedHalf.path = half
+        startedHalf.path = TaskRingLook.halfPath
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
-        let metaWidth = Self.textWidth(metaField)
+        let metaWidth = Self.metaWidth(natural: Self.textWidth(metaField), rowWidth: pillFrame.width)
         metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
         let dueWidth = Self.textWidth(dueField)
         // Meta's text starts 4pt inside its frame; the due text ends flush with it.
@@ -198,7 +212,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 size: Self.titleSize,
                 color: titleColor.usingColorSpace(.sRGB) ?? titleColor,
                 codeBackground: NSColor(PaperInk.hover).usingColorSpace(.sRGB) ?? .clear,
-                link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
+                link: PaperInk.linkNS
             )
         }
         metaField.stringValue = metaText(model.row)
@@ -214,7 +228,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// Secondary text on this row: `muted`, or `selectedText` on the pill.
     private func secondaryColor(_ model: Model) -> NSColor {
         if model.selected {
-            let alpha = model.row.snoozedLabel.isEmpty ? 0.7 : Self.snoozedSelectedAlpha
+            let alpha = model.row.snoozedLabel.isEmpty ? Self.selectedMetaAlpha : Self.snoozedSelectedAlpha
             return NSColor(PaperInk.selectedText).withAlphaComponent(alpha)
         }
         return NSColor(PaperInk.muted)
@@ -268,25 +282,26 @@ final class TaskRowCell: NSView, NSDraggingSource {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             func cg(_ color: Color) -> CGColor { NSColor(color).cgColor }
             pill.backgroundColor = selected ? cg(PaperInk.selected) : hovered ? cg(PaperInk.hover) : nil
-            marker.backgroundColor = selected ? cg(PaperInk.accent) : nil
+            marker.backgroundColor = TaskRingLook.bar(selected: selected).map(cg)
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
-            let accent = cg(PaperInk.accent)
-            let started = model.row.started
-            // The ring carries the priority: P1 to P3 in their colour, P4 neutral.
-            // Hover and completing keep the accent look; a started P4 uses accent.
-            let level = model.row.priorityLevel
-            // `faint` is under 3:1 on the selected pill, so a selected P4 uses accent.
-            let ring = level < 4 ? cg(PaperInk.priority(level)) : selected ? accent : cg(PaperInk.faint)
             let highlighted = completing || checkHovered
-            circle.fillColor = highlighted ? accent : nil
-            circle.strokeColor = highlighted ? accent : started && level == 4 ? accent : ring
-            circle.lineWidth = started && !highlighted ? 1.5 : 1
-            // A snoozed row: dim, dashed ring (hover and completing restore it).
-            let snoozed = !model.row.snoozedLabel.isEmpty && !highlighted
-            circle.opacity = snoozed ? Self.snoozedMarkOpacity : 1
-            circle.lineDashPattern = snoozed ? [2.5, 2.5] : nil
-            startedHalf.fillColor = level < 4 ? ring : accent
-            startedHalf.isHidden = !started || highlighted
+            let look = TaskRingLook(
+                priority: model.row.priorityLevel,
+                started: model.row.started,
+                snoozed: !model.row.snoozedLabel.isEmpty,
+                selected: selected,
+                highlighted: highlighted
+            )
+            circle.fillColor = look.fill.map(cg)
+            circle.strokeColor = cg(look.stroke)
+            circle.lineWidth = look.lineWidth
+            circle.opacity = look.opacity
+            innerRing.strokeColor = cg(look.stroke)
+            innerRing.opacity = look.opacity
+            innerRing.isHidden = !look.innerRing
+            circle.lineDashPattern = look.dash.map { $0.map { NSNumber(value: Double($0)) } }
+            startedHalf.fillColor = cg(look.halfFill ?? look.tint)
+            startedHalf.isHidden = look.halfFill == nil
             strike.backgroundColor = cg(PaperInk.text)
         }
         CATransaction.commit()
@@ -484,7 +499,7 @@ enum DragPreview {
                 spans, size: 13,
                 color: NSColor(PaperInk.text).usingColorSpace(.sRGB) ?? .labelColor,
                 codeBackground: NSColor(PaperInk.hover).usingColorSpace(.sRGB) ?? .clear,
-                link: NSColor(PaperInk.accent).usingColorSpace(.sRGB) ?? .linkColor
+                link: PaperInk.linkNS
             )
             fill = NSColor(PaperInk.surface).usingColorSpace(.sRGB) ?? .white
             stroke = NSColor(PaperInk.border).usingColorSpace(.sRGB) ?? .gray
@@ -504,7 +519,7 @@ enum DragPreview {
     }
 }
 
-/// A section heading row: 14pt icon, uppercase 10pt semibold name, hairline.
+/// A section heading row: 14pt icon, uppercase 11pt semibold name, hairline.
 /// Clicking it opens the icon picker for the section.
 final class HeadingRowCell: NSView {
     var onClick: ((String) -> Void)?
@@ -519,11 +534,11 @@ final class HeadingRowCell: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        let base = NSFont(name: PaperInk.sans, size: 10) ?? .systemFont(ofSize: 10)
+        let base = NSFont(name: PaperInk.sans, size: 11) ?? .systemFont(ofSize: 11)
         let semibold = base.fontDescriptor.addingAttributes([
             .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold],
         ])
-        field.font = NSFont(descriptor: semibold, size: 10) ?? base
+        field.font = NSFont(descriptor: semibold, size: 11) ?? base
         layer?.addSublayer(wash)
         addSubview(icon)
         addSubview(field)
@@ -591,7 +606,7 @@ final class HeadingRowCell: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
 
     override func mouseDown(with event: NSEvent) {
-        guard let section = heading?.section else { return }
+        guard let section = heading?.section else { return } // "No section" has no icon to change
         onClick?(section)
     }
 }

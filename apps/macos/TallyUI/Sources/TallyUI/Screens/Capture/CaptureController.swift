@@ -28,14 +28,22 @@ protocol CaptureSurface: AnyObject {
     var isKey: Bool { get }
     /// The refusal shown under the field.
     var notice: String? { get set }
+    /// The confirmation shown after a capture was filed ("Added to Inbox").
+    var info: String? { get set }
     /// Prepares it hidden: focus the field, render one invisible frame.
     func warm()
     /// Centres, focuses and orders it front, then activates the app.
     func present(for request: CaptureRequest)
     /// Orders it out.
     func dismiss()
-    /// Back to a fresh panel: empty field, no notice, field focused.
+    /// Back to a fresh panel: empty field, no notice or confirmation, field focused.
     func reset()
+    /// Where the typed line's preview comes from (the backend's parser).
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String)
+}
+
+extension CaptureSurface {
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String) {}
 }
 
 /// The platform side of capture: panels, the frontmost app, the list window.
@@ -79,14 +87,25 @@ public final class CaptureController {
     private(set) var visible: CaptureSurface?
     /// Where focus goes when the panel closes; nil means Tally's list.
     private(set) var previous: CaptureFocusTarget?
+    /// The panel showing "Added to Inbox" before it closes; keys other than
+    /// esc do nothing meanwhile, so ↵ cannot file the same draft twice.
+    private var confirming: CaptureSurface?
+    /// Runs its work after the confirmation beat (~600 ms).
+    private let afterConfirmation: (@escaping @MainActor () -> Void) -> Void
 
     init(
         backend: CaptureBackend,
         environment: CaptureEnvironment,
-        schedule: ((@escaping @MainActor () -> Void) -> Void)? = nil
+        schedule: ((@escaping @MainActor () -> Void) -> Void)? = nil,
+        afterConfirmation: ((@escaping @MainActor () -> Void) -> Void)? = nil
     ) {
         self.backend = backend
         self.environment = environment
+        self.afterConfirmation = afterConfirmation ?? { work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(600)) {
+                MainActor.assumeIsolated { work() }
+            }
+        }
         let deliver: (CaptureRequest) -> Void = { [weak self] request in self?.handle(request) }
         if let schedule {
             queue = CaptureRequestQueue(schedule: schedule, deliver: deliver)
@@ -218,6 +237,12 @@ public final class CaptureController {
             // `prepare(previous, replace_invoker || !window.is_window_active())`:
             // keep the draft; refresh where focus returns.
             if front != nil || local || !panel.isKey { previous = front }
+            // A press during the "Added to Inbox" beat reopens the panel: end
+            // the beat so its pending timer cannot close it again.
+            if confirming === panel {
+                confirming = nil
+                panel.info = nil
+            }
             panel.present(for: request)
             return
         }
@@ -229,9 +254,12 @@ public final class CaptureController {
     }
 
     private func makeSurface() -> CaptureSurface {
-        environment.makeSurface { [weak self] key, surface in
+        let surface = environment.makeSurface { [weak self] key, surface in
             self?.handleKey(key, from: surface) ?? false
         }
+        let backend = backend
+        surface.setPreviewSource { text in backend.preview(text) }
+        return surface
     }
 
     // MARK: Keys
@@ -262,6 +290,16 @@ public final class CaptureController {
             key, text: surface.draft, isComposing: surface.isComposing,
             canUndo: backend.canUndo, canRedo: backend.canRedo
         )
+        if confirming === surface {
+            if surface.draft.isEmpty {
+                // Only esc acts during the confirmation beat, so ↵ cannot file
+                // anything twice.
+                if case .cancel = action { finish(surface) }
+                return true
+            }
+            // The user typed during the beat: it is over, the text is theirs.
+            endConfirmation(surface)
+        }
         switch action {
         case .submit:
             submit(from: surface)
@@ -286,9 +324,29 @@ public final class CaptureController {
     private func submit(from surface: CaptureSurface) {
         switch submitCapture(text: surface.draft, isComposing: surface.isComposing, backend: backend) {
         case .ignored: break
-        case .filed: finish(surface)
+        case .filed:
+            // Clear the field first so nothing filed lingers; text typed during
+            // the beat is then new and must survive the timer.
+            surface.reset()
+            surface.info = L("Added to Inbox")
+            confirming = surface
+            afterConfirmation { [weak self] in
+                // A panel closed meanwhile (esc) or reopened is already gone.
+                guard let self, self.confirming === surface else { return }
+                if surface.draft.isEmpty {
+                    self.finish(surface)
+                } else {
+                    self.endConfirmation(surface)
+                }
+            }
         case .refused(let message): surface.notice = message
         }
+    }
+
+    /// Ends the confirmation beat but keeps the panel open.
+    private func endConfirmation(_ surface: CaptureSurface) {
+        if confirming === surface { confirming = nil }
+        surface.info = nil
     }
 
     // MARK: Closing
@@ -298,6 +356,7 @@ public final class CaptureController {
         // A late close for a panel that is no longer current changes nothing
         // (`clear_if_current`).
         guard surface === visible else { return }
+        if confirming === surface { confirming = nil }
         visible = nil
         surface.dismiss()
         let target = previous

@@ -28,8 +28,10 @@ public final class MockTriageBackend: TriageBackend {
         public var startedAt: Int?
         public var assigneeID: String?
         public var chaseOn: TriageWaitingDay?
+        public var notes: String?
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4, projectID: String? = nil, sectionID: String? = nil, dueOn: TriageWaitingDay? = nil, deadlineOn: TriageWaitingDay? = nil, createdAt: Int, snoozedUntil: TriageWaitingDay? = nil) {
+        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4, projectID: String? = nil, sectionID: String? = nil, dueOn: TriageWaitingDay? = nil, deadlineOn: TriageWaitingDay? = nil, createdAt: Int, snoozedUntil: TriageWaitingDay? = nil, notes: String? = nil) {
+            self.notes = notes
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
@@ -101,6 +103,10 @@ public final class MockTriageBackend: TriageBackend {
         refreshQueue()
     }
 
+    /// Started tasks and the cap, for the header's read-only WIP status.
+    public var wipStarted = 1
+    public var wipCap = 3
+
     public func task(_ id: String) -> Task? { tasks.first { $0.id == id } }
 
     // MARK: TriageBackend
@@ -109,9 +115,10 @@ public final class MockTriageBackend: TriageBackend {
         var picker = self.picker
         if picker != nil {
             picker!.matches = pickerMatches()
-            if picker!.kind == .person { picker!.defaultChaseOn = today.defaultChaseDate.formatted }
+            if picker!.kind == .person { picker!.defaultChaseOn = today.defaultChaseDate.relative(to: today) }
         }
-        return TriageSnapshot(current: current.flatMap(taskModel), remaining: remaining, picker: picker, error: error)
+        return TriageSnapshot(current: current.flatMap(taskModel), remaining: remaining, picker: picker, error: error,
+                              wip: TaskList.Wip(started: UInt32(wipStarted), cap: UInt8(wipCap)))
     }
 
     public func refresh() -> TriageSnapshot {
@@ -145,16 +152,16 @@ public final class MockTriageBackend: TriageBackend {
 
     public func snoozeTomorrow(id: String) throws -> TriageSnapshot {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
-            throw BackendError(message: LF("could not snooze the task: {}", LF("no task with id {}", id)))
+            throw BackendError(message: LF("no task with id {}", id))
         }
         if tasks[index].state == .waiting {
-            throw BackendError(message: L("waiting tasks keep their chase date"))
+            throw BackendError(message: L("Waiting tasks keep their chase date. Change the chase date instead."))
         }
         if tasks[index].startedAt != nil {
-            throw BackendError(message: LF("could not snooze the task: {}", L("cannot snooze a started task: complete or drop it first")))
+            throw BackendError(message: L("A started task cannot be snoozed. Complete or drop it first."))
         }
         if let reason = refuseWritesWith {
-            throw BackendError(message: LF("could not snooze the task: {}", reason))
+            throw BackendError(message: reason)
         }
         tasks[index].snoozedUntil = today.adding(days: 1)
         refreshQueue()
@@ -183,29 +190,29 @@ public final class MockTriageBackend: TriageBackend {
         if picker != nil { return handlePicker(key) }
         switch key {
         case .accept:
-            return apply(L("could not accept the task")) { $0.state = .active; return nil }
+            return apply(L("Could not keep the task.")) { $0.state = .active; return nil }
         case .drop:
-            return apply(L("could not drop the task")) { $0.state = .dropped; return nil }
+            return apply(L("Could not drop the task.")) { $0.state = .dropped; return nil }
         case .snooze:
             return current.map(TriageAction.snooze)
         case .dueToday:
             let today = today
-            return apply(L("could not set the due date")) { task in
+            return apply(L("Could not set the due date.")) { task in
                 if let deadline = task.deadlineOn, today > deadline {
-                    return LF("due date {} is after the deadline {}", today.formatted, deadline.formatted)
+                    return LF("The due date {} is after the hard due date {}. Pick an earlier due date or move the hard due date.", today.formatted, deadline.formatted)
                 }
                 task.dueOn = today
                 return nil
             }
         case .priority(let level):
-            return apply(L("could not set the priority")) { $0.priority = level; return nil }
+            return apply(L("Could not set the priority.")) { $0.priority = level; return nil }
         case .project:
             picker = TriagePickerModel(kind: .project)
             return .changed
         case .section:
             guard let id = current, let task = task(id) else { return nil }
             if task.projectID == nil {
-                error = L("pick a project first")
+                error = L("Pick a project first, then press return.")
                 return nil
             }
             picker = TriagePickerModel(kind: .section)
@@ -213,7 +220,7 @@ public final class MockTriageBackend: TriageBackend {
         case .delegate:
             guard current != nil else { return nil }
             if persons.isEmpty {
-                error = L("add someone in People")
+                error = L("There is no one to delegate to. Add someone in People first.")
                 return nil
             }
             picker = TriagePickerModel(kind: .person)
@@ -230,12 +237,12 @@ public final class MockTriageBackend: TriageBackend {
     private func apply(_ message: String, _ mutate: (inout Task) -> String?) -> TriageAction? {
         guard let id = current, let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
         if let reason = refuseWritesWith {
-            error = "\(message): \(reason)"
+            error = "\(message) \(reason)"
             return nil
         }
         var task = tasks[index]
         if let reason = mutate(&task) {
-            error = "\(message): \(reason)"
+            error = "\(message) \(reason)"
             return nil
         }
         tasks[index] = task
@@ -295,7 +302,7 @@ public final class MockTriageBackend: TriageBackend {
     private func confirmPicker() -> TriageAction? {
         guard let open = picker, let id = current, let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
         if open.kind == .section, tasks[index].projectID == nil {
-            error = L("pick a project first")
+            error = L("Pick a project first, then press return.")
             picker = nil
             return nil
         }
@@ -304,9 +311,9 @@ public final class MockTriageBackend: TriageBackend {
         let chosen = matches[min(open.selected, matches.count - 1)].id
         if let reason = refuseWritesWith {
             error = switch open.kind {
-            case .project: LF("could not assign the project: {}", reason)
-            case .section: LF("could not assign the section: {}", reason)
-            case .person: LF("could not delegate the task: {}", reason)
+            case .project: LF("Could not assign the project. {}", reason)
+            case .section: LF("Could not assign the section. {}", reason)
+            case .person: LF("Could not delegate the task. {}", reason)
             }
             return nil
         }
@@ -333,7 +340,10 @@ public final class MockTriageBackend: TriageBackend {
         return TriageTaskModel(
             id: task.id, title: task.title, titleSpans: task.titleSpans, priority: task.priority,
             project: project, section: section,
-            dueOn: task.dueOn?.formatted, deadlineOn: task.deadlineOn?.formatted
+            dueLabel: task.dueOn.map { $0.dueLabel(today: today) },
+            deadlineLabel: task.deadlineOn.map { $0.hardDueLabel(today: today) },
+            hardDeadline: task.deadlineOn != nil,
+            notesLine: task.notes?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
         )
     }
 }
@@ -344,7 +354,7 @@ public extension MockTriageBackend {
         MockTriageBackend(
             tasks: [
                 Task(id: "01T1", title: "Reply to the landlord about the boiler service", priority: 2, projectID: "home", sectionID: "home-admin", dueOn: today.adding(days: 3), createdAt: 1),
-                Task(id: "01T2", title: "Draft the Q1 roadmap one-pager", priority: 1, projectID: "work", deadlineOn: today.adding(days: -1), createdAt: 2),
+                Task(id: "01T2", title: "Draft the Q1 roadmap one-pager", priority: 1, projectID: "work", deadlineOn: today.adding(days: -1), createdAt: 2, notes: "Start from last quarter's outline; Priya has the metrics."),
                 Task(id: "01T3", title: "Book a dentist appointment", createdAt: 3),
                 Task(id: "01T4", title: "Read the Rust 2027 edition notes", priority: 3, createdAt: 4),
                 Task(id: "01T5", title: "Renew passport", createdAt: 5, snoozedUntil: today.adding(days: 2)),

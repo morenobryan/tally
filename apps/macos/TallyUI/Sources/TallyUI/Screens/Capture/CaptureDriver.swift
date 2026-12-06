@@ -238,7 +238,7 @@ enum CaptureDriver {
             await type([kVK_ANSI_X])
             await key(kVK_Return)
             check("refusal shows the notice and keeps the draft",
-                  controller.isVisible && panel?.draft == "  x" && panel?.notice == "could not capture the task: the disk is full",
+                  controller.isVisible && panel?.draft == "  x" && panel?.notice == "the disk is full",
                   "\(panel?.draft.debugDescription ?? "-") \(panel?.notice ?? "nil")")
 
             // Modified ↵ neither files nor inserts a line break.

@@ -810,7 +810,34 @@ impl TaskSink for TaskStore {
 
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
-        person_repo::write_person(&tx, person).map_err(|error| sink_error(&error))?;
+        person_repo::upsert_person(&tx, person).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn delete_person(&mut self, id: tally_core::PersonId, event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        person_repo::delete_person_in(&tx, id).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn commit_sections(&mut self, sections: &[Section], event: &Event) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        for section in sections {
+            project_repo::rewrite_section(&tx, section).map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
+    fn delete_section(
+        &mut self,
+        id: tally_core::SectionId,
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        project_repo::delete_section_in(&tx, id).map_err(|error| sink_error(&error))?;
         event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
         tx.commit().map_err(|error| sink_error(&error))
     }

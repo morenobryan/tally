@@ -56,6 +56,7 @@ use crate::common::{
     parse_sidebar_id, parse_task_id,
 };
 use crate::error::BridgeError;
+use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, SessionState, TallySession};
 
 /// One task row, already formatted by the view model.
@@ -129,8 +130,8 @@ pub struct ListRows {
 pub struct ListHeading {
     /// Index into the rows this heading precedes.
     pub before_index: u32,
-    /// The section's ULID.
-    pub section_id: String,
+    /// The section's ULID; `None` for the "No section" heading.
+    pub section_id: Option<String>,
     /// Display name.
     pub name: String,
     /// Optional icon reference.
@@ -241,7 +242,8 @@ pub struct ListSnapshot {
     pub error: Option<String>,
     /// View ▸ Show Snoozed is on.
     pub show_snoozed: bool,
-    /// Snoozed rows in the list; counted only while the toggle is on.
+    /// Snoozed tasks the current view would list with the toggle on, counted
+    /// whether or not it is on, so the header can say they exist.
     pub snoozed_count: u32,
     /// The viewed project, in a project view.
     pub project_header: Option<ListProjectHeader>,
@@ -252,6 +254,8 @@ pub struct ListSnapshot {
     pub notice: Option<String>,
     /// The app-wide notice alone (undo feedback, drop results).
     pub app_notice: Option<String>,
+    /// Whether `app_notice` is a confirmation or a refusal.
+    pub app_notice_kind: BridgeNoticeKind,
 }
 
 /// A key the list understands.
@@ -563,7 +567,7 @@ impl ListBridge {
                 .iter()
                 .map(|heading| ListHeading {
                     before_index: u32::try_from(heading.at).unwrap_or(u32::MAX),
-                    section_id: heading.section.to_string(),
+                    section_id: heading.section.map(|section| section.to_string()),
                     name: heading.name.clone(),
                     icon: heading.icon.clone(),
                 })
@@ -610,6 +614,7 @@ impl ListBridge {
             today_label: shell.list_today_label(),
             notice: shell.notice.clone().or_else(|| self.notice.clone()),
             app_notice: shell.notice.clone(),
+            app_notice_kind: shell.notice_kind.into(),
         }
     }
 
@@ -761,6 +766,7 @@ fn stopped_snapshot() -> ListSnapshot {
         today_label: String::new(),
         notice: Some(STOPPED.to_owned()),
         app_notice: Some(STOPPED.to_owned()),
+        app_notice_kind: BridgeNoticeKind::Error,
     }
 }
 
@@ -831,7 +837,7 @@ impl TallySession {
     ///
     /// # Errors
     ///
-    /// `Refused` with "could not capture the task: …".
+    /// `Refused` with the localized refusal sentence.
     pub fn list_capture(&self, text: String, project: Option<String>) -> Result<(), BridgeError> {
         self.on_list(Err(STOPPED.to_owned()), move |shell, list| {
             list.capture(shell, &text, project.as_deref())
@@ -863,8 +869,7 @@ impl TallySession {
     }
 
     /// Snoozes a task until tomorrow. Returns the notice, or `None` on
-    /// success: exactly "waiting tasks keep their chase date" for a waiting
-    /// task, else "could not snooze the task: …".
+    /// success: the localized refusal sentence.
     pub fn list_snooze(&self, id: String) -> Option<String> {
         self.on_list(None, move |shell, list| list.snooze(shell, &id))
     }

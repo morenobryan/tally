@@ -8,6 +8,7 @@
 //   day            the Day screen (Day row active)
 //   triage         Triage, full window
 //   collapsed      the Work folder collapsed
+//   attention      projects sorted by Needs attention
 //   startup-error  the startup error window content
 //   icons          Tabler icons at several sizes and tints
 
@@ -21,7 +22,7 @@ enum ShellGallery {
         case "startup-error":
             return AnyView(StartupErrorView(error: StartupErrorModel(
                 message: "Another copy of Tally already has the vault open.",
-                recovery: "Quit the other copy, then relaunch Tally."
+                recovery: "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
             )))
         case "icons":
             return AnyView(IconSampler())
@@ -35,10 +36,11 @@ enum ShellGallery {
         case "drag": model.taskDragActive = true
         case "banner":
             backend.showMode(.waiting)
-            backend.post("could not back up: the disk is full")
+            backend.post("Could not back up: the disk is full. Check the folder and try again.")
         case "day": backend.showMode(.day)
         case "triage": backend.showMode(.triage)
         case "collapsed": backend.toggleFolder("f-work")
+        case "attention": backend.setSidebarSort(.needsAttention)
         default: break
         }
         return AnyView(ShellView(model: model, content: placeholder, projectMenu: { _ in
@@ -70,7 +72,7 @@ private struct PlaceholderScreen: View {
             Text(verbatim: "Placeholder for the \(mode.rawValue) screen. ? opens the keyboard reference (List), tab toggles Triage.")
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
-            if let notice = shell.snapshot.notice, !ShellView.showsBanner(mode) {
+            if let notice = shell.snapshot.notice {
                 Text(verbatim: notice).font(TallyType.meta).foregroundStyle(PaperInk.danger)
             }
             Spacer()

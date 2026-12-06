@@ -7,7 +7,7 @@
 //!
 //! Owned by the management integration agent.
 
-use tally_core::{Command, FolderId, IconTarget, ProjectId};
+use tally_core::{Command, FolderId, IconTarget, PersonId, ProjectId, SectionId};
 
 use crate::i18n::{localized_error, t};
 use crate::shell::{AppMode, Shell};
@@ -50,6 +50,9 @@ pub struct ManagedSection {
     pub name: String,
     /// Stored icon reference, if any.
     pub icon: Option<String>,
+    /// Tasks in the section, finished ones included: what a delete moves to
+    /// no section.
+    pub tasks: u32,
 }
 
 /// One active project's sections, for the Sections tab.
@@ -59,7 +62,7 @@ pub struct ManagedSectionGroup {
     pub project: ProjectId,
     /// Its name.
     pub project_name: String,
-    /// Its sections in vault order.
+    /// Its sections in position order.
     pub sections: Vec<ManagedSection>,
 }
 
@@ -72,6 +75,8 @@ pub struct ManagedPerson {
     pub name: String,
     /// Optional handle, shown as "Name · handle".
     pub handle: Option<String>,
+    /// Tasks waiting on them; a person with any cannot be deleted.
+    pub waiting: u32,
 }
 
 /// Everything the panel lists, ready to draw.
@@ -120,6 +125,13 @@ pub enum ManagementEdit {
     },
     /// Delete a folder; its projects become unfiled.
     DeleteFolder(FolderId),
+    /// Move a section one place up or down within its project.
+    MoveSection {
+        /// Section being moved.
+        id: SectionId,
+        /// `true` toward the start of the project's list.
+        up: bool,
+    },
 }
 
 impl ManagementEdit {
@@ -134,6 +146,7 @@ impl ManagementEdit {
             }
             Self::MoveFolder { id, position } => Command::MoveFolder { id, position },
             Self::DeleteFolder(id) => Command::DeleteFolder(id),
+            Self::MoveSection { id, up } => Command::MoveSection { id, up },
         }
     }
 }
@@ -180,7 +193,10 @@ impl Shell {
                 }
             })
             .collect();
-        let sections = controller.sections();
+        let (section_tasks, waiting) = controller.section_and_waiting_counts();
+        let mut sections = controller.sections();
+        // A move rewrites positions in place, so list in position order.
+        sections.sort_by_key(|section| (section.position, section.id));
         let section_groups = active
             .iter()
             .map(|project| ManagedSectionGroup {
@@ -193,6 +209,7 @@ impl Shell {
                         id: section.id,
                         name: section.name.clone(),
                         icon: controller.section_icon(section.id).map(str::to_owned),
+                        tasks: count(section_tasks.get(&section.id).copied().unwrap_or(0)),
                     })
                     .collect(),
             })
@@ -204,6 +221,7 @@ impl Shell {
                 id: person.id,
                 name: person.name.clone(),
                 handle: person.handle.clone(),
+                waiting: count(waiting.get(&person.id).copied().unwrap_or(0)),
             })
             .collect();
         ManagementLists {
@@ -219,6 +237,24 @@ impl Shell {
     pub fn management_confirm_name(&self) -> Option<String> {
         let project = self.management.confirm?.project;
         self.project_name(project)
+    }
+
+    /// How many open (not done or dropped) tasks the project awaiting an
+    /// archive confirmation holds, snoozed ones included; `0` when unknown.
+    pub fn management_confirm_open_tasks(&self) -> u32 {
+        let (Some(confirm), Some(controller)) = (self.management.confirm, self.controller.as_ref())
+        else {
+            return 0;
+        };
+        let mut query = tally_core::Query::new(controller.now());
+        query.include_snoozed = true;
+        query.project = Some(confirm.project);
+        let open = controller
+            .tasks(&query)
+            .into_iter()
+            .filter(|task| !task.is_terminal())
+            .count();
+        u32::try_from(open).unwrap_or(u32::MAX)
     }
 
     fn project_name(&self, id: ProjectId) -> Option<String> {
@@ -251,6 +287,49 @@ impl Shell {
         if let Some(name) = name {
             self.management.start_rename(id, &name);
         }
+    }
+
+    /// A click on a person's name: their name loaded for renaming. An unknown
+    /// person changes nothing.
+    pub fn start_person_rename(&mut self, id: PersonId) {
+        let name = self.controller.as_ref().and_then(|controller| {
+            controller
+                .persons()
+                .into_iter()
+                .find(|person| person.id == id)
+                .map(|person| person.name.clone())
+        });
+        if let Some(name) = name {
+            self.management.start_rename_person(id, &name);
+        }
+    }
+
+    /// A click on a section's name: its name loaded for renaming. An unknown
+    /// section changes nothing.
+    pub fn start_section_rename(&mut self, id: SectionId) {
+        let name = self.controller.as_ref().and_then(|controller| {
+            controller
+                .sections()
+                .into_iter()
+                .find(|section| section.id == id)
+                .map(|section| section.name.clone())
+        });
+        if let Some(name) = name {
+            self.management.start_rename_section(id, &name);
+        }
+    }
+
+    /// ✕ on a person row: the delete confirmation, or the inline refusal when
+    /// tasks are still waiting on them.
+    pub fn request_person_delete(&mut self, id: PersonId) {
+        if let Some(controller) = self.controller.as_ref() {
+            self.management.request_person_delete(id, controller);
+        }
+    }
+
+    /// ✕ on a section row: the delete confirmation.
+    pub fn request_section_delete(&mut self, id: SectionId) {
+        self.management.request_section_delete(id);
     }
 
     /// `TaskListView::apply_management`: one key through `handle_key`, then
@@ -360,6 +439,11 @@ impl Shell {
         self.management.folder_confirm = None;
         self.manage_edit(ManagementEdit::DeleteFolder(id))
     }
+}
+
+/// A task count as the bridge's `u32`.
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

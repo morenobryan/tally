@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use tally_shell::{AppMode, Shell, ThemeMode};
+use tally_shell::{AppMode, NoticeKind, Shell, ThemeMode};
 
-use tally_viewmodel::view_model::SidebarKind;
+use tally_viewmodel::view_model::{SidebarKind, SidebarSort};
 
 use crate::common::{
     BridgeSidebarItem, bridge_sidebar, filter_sidebar_id, iso_date, parse_sidebar_id,
@@ -23,12 +23,8 @@ pub enum BridgeAppMode {
     List,
     /// The day plan.
     Day,
-    /// The week calendar.
-    Calendar,
     /// One project's focus.
     Focus,
-    /// The project overview.
-    Overview,
     /// Waiting work by person.
     Waiting,
     /// The triage queue.
@@ -40,11 +36,55 @@ impl From<AppMode> for BridgeAppMode {
         match mode {
             AppMode::List => Self::List,
             AppMode::Day => Self::Day,
-            AppMode::Calendar => Self::Calendar,
             AppMode::Focus => Self::Focus,
-            AppMode::Overview => Self::Overview,
             AppMode::Waiting => Self::Waiting,
             AppMode::Triage => Self::Triage,
+        }
+    }
+}
+
+/// What an app notice says, carried with its text so no screen guesses it from
+/// the wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeNoticeKind {
+    /// A confirmation: neutral, dismisses itself.
+    Info,
+    /// A refusal or failure: stays until the next key.
+    Error,
+}
+
+impl From<NoticeKind> for BridgeNoticeKind {
+    fn from(kind: NoticeKind) -> Self {
+        match kind {
+            NoticeKind::Info => Self::Info,
+            NoticeKind::Error => Self::Error,
+        }
+    }
+}
+
+/// How the sidebar orders projects inside each folder. Per session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeSidebarSort {
+    /// By name, the order the sidebar always had.
+    Manual,
+    /// Most overdue first, then most waiting, then name.
+    NeedsAttention,
+}
+
+impl From<SidebarSort> for BridgeSidebarSort {
+    fn from(sort: SidebarSort) -> Self {
+        match sort {
+            SidebarSort::Manual => Self::Manual,
+            SidebarSort::NeedsAttention => Self::NeedsAttention,
+        }
+    }
+}
+
+impl From<BridgeSidebarSort> for SidebarSort {
+    fn from(sort: BridgeSidebarSort) -> Self {
+        match sort {
+            BridgeSidebarSort::Manual => Self::Manual,
+            BridgeSidebarSort::NeedsAttention => Self::NeedsAttention,
         }
     }
 }
@@ -61,9 +101,13 @@ pub struct ShellSnapshot {
     /// The app-wide notice (undo/redo feedback, backup result). The list,
     /// Day and triage prefer it to their own notice.
     pub notice: Option<String>,
-    /// The banner Calendar, Focus, Overview and Waiting paint
+    /// Whether `notice` is a confirmation or a refusal.
+    pub notice_kind: BridgeNoticeKind,
+    /// The banner Focus and Waiting paint
     /// (`Shell::named_screen_notice`).
     pub named_screen_notice: Option<String>,
+    /// Whether `named_screen_notice` is a confirmation or a refusal.
+    pub named_screen_notice_kind: BridgeNoticeKind,
     /// Whether Undo has an entry. Enable the menu item only when this holds
     /// and no text editor is focused.
     pub can_undo: bool,
@@ -78,6 +122,8 @@ pub struct ShellSnapshot {
     pub today: String,
     /// Sidebar rows, in order.
     pub sidebar: Vec<BridgeSidebarItem>,
+    /// How the sidebar orders projects inside each folder.
+    pub sidebar_sort: BridgeSidebarSort,
     /// The sidebar row matching the list's filter.
     pub active_sidebar_id: Option<String>,
     /// Whether the vault has been closed for quit; every command now refuses.
@@ -102,13 +148,16 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
     ShellSnapshot {
         mode: shell.mode.into(),
         notice: shell.notice.clone(),
+        notice_kind: shell.notice_kind.into(),
         named_screen_notice: shell.named_screen_notice().map(str::to_owned),
+        named_screen_notice_kind: shell.named_screen_notice_kind().into(),
         can_undo: shell.can_undo(),
         can_redo: shell.can_redo(),
         app_text_editor_open: shell.app_text_editor_open(),
         theme_mode: shell.theme_mode.as_str().to_owned(),
         today: iso_date(shell.today()),
         sidebar: bridge_sidebar(&shell.view_model.sidebar),
+        sidebar_sort: shell.view_model.sidebar_sort().into(),
         active_sidebar_id: Some(filter_sidebar_id(shell.view_model.view_filter)),
         closed: shell.controller.is_none(),
         management_open: shell.management.is_open(),
@@ -119,13 +168,16 @@ fn stopped_snapshot() -> ShellSnapshot {
     ShellSnapshot {
         mode: BridgeAppMode::List,
         notice: Some(STOPPED.to_owned()),
+        notice_kind: BridgeNoticeKind::Error,
         named_screen_notice: Some(STOPPED.to_owned()),
+        named_screen_notice_kind: BridgeNoticeKind::Error,
         can_undo: false,
         can_redo: false,
         app_text_editor_open: false,
         theme_mode: ThemeMode::System.as_str().to_owned(),
         today: String::new(),
         sidebar: Vec::new(),
+        sidebar_sort: BridgeSidebarSort::Manual,
         active_sidebar_id: None,
         closed: true,
         management_open: false,
@@ -134,8 +186,7 @@ fn stopped_snapshot() -> ShellSnapshot {
 
 /// Switches the window to `mode` with the app's notice rule.
 ///
-/// Day, Calendar, Focus, Overview and Waiting drop the app notice first (menu
-/// and ⌘2–⌘6);
+/// Day, Focus and Waiting drop the app notice first (menu and ⌘2–⌘4);
 /// the list (⌘1) keeps it; triage is entered as by its toggle, which drops
 /// the notice, and showing triage while in triage changes nothing.
 pub fn show(state: &mut SessionState, mode: BridgeAppMode) {
@@ -146,17 +197,9 @@ pub fn show(state: &mut SessionState, mode: BridgeAppMode) {
             shell.clear_notice();
             shell.show_day();
         }
-        BridgeAppMode::Calendar => {
-            shell.clear_notice();
-            shell.show_calendar();
-        }
         BridgeAppMode::Focus => {
             shell.clear_notice();
             shell.show_focus();
-        }
-        BridgeAppMode::Overview => {
-            shell.clear_notice();
-            shell.show_overview();
         }
         BridgeAppMode::Waiting => {
             shell.clear_notice();
@@ -234,6 +277,17 @@ impl TallySession {
         .unwrap_or_else(stopped_snapshot)
     }
 
+    /// Picks how the sidebar orders projects inside each folder. The choice
+    /// lasts for the session; the sidebar starts on manual (name) order.
+    pub fn shell_set_sidebar_sort(&self, sort: BridgeSidebarSort) -> ShellSnapshot {
+        self.run(move |state| {
+            state.shell.view_model.set_sidebar_sort(sort.into());
+            state.shell.refresh_rows();
+            shell_snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
     /// Collapses or expands one folder (by ULID) without changing screens.
     pub fn shell_toggle_folder(&self, id: String) -> ShellSnapshot {
         self.run(move |state| {
@@ -265,6 +319,11 @@ impl TallySession {
     /// Drops the app notice (undo/redo feedback) before another message.
     pub fn shell_clear_notice(&self) {
         let _ = self.run(|state| state.shell.clear_notice());
+    }
+
+    /// Shows `text` as the app notice (a modal's closing message).
+    pub fn shell_post_notice(&self, text: String) {
+        let _ = self.run(move |state| state.shell.post_notice(text));
     }
 
     /// ⌘Z: ignored for an auto-repeat or an open app editor. Returns whether
@@ -322,6 +381,13 @@ impl TallySession {
                 state.quit_lock = Some(lock);
             }
         });
+    }
+
+    /// The one-line preview of what the capture line would file, for the
+    /// panel while it is typed. Empty when the line names nothing.
+    pub fn shell_capture_preview(&self, text: String) -> String {
+        self.run(move |state| state.shell.capture_preview(&text))
+            .unwrap_or_default()
     }
 
     /// Files one line from the global capture panel into the inbox.

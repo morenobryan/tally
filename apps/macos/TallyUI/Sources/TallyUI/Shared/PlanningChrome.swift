@@ -1,65 +1,10 @@
-// Pieces the three planning read-outs share: Calendar, Focus and Overview.
-// Owned by the Calendar+Focus+Overview agent. Everything is nested in
-// `CalendarChrome` so other screens' type names never collide with it.
+// Pieces the planning screens share: Focus and Day. Everything is nested in
+// `CalendarChrome` so other screens' type names never collide with it. (The
+// name stays from the Calendar screen these pieces came from.)
 //
-// Spec: the header/footer shape of the original Rust calendar view,
-// focus.rs and overview.rs, and `planning_hint` in ui/day.rs.
+// Spec: the header/footer shape of focus.rs and `planning_hint` in ui/day.rs.
 
 import SwiftUI
-
-/// A civil date (no time zone), mirroring jiff's `civil::Date`.
-public struct CalendarDate: Hashable, Comparable, Sendable, CustomStringConvertible {
-    public var year: Int
-    public var month: Int
-    public var day: Int
-
-    public init(year: Int, month: Int, day: Int) {
-        self.year = year
-        self.month = month
-        self.day = day
-    }
-
-    /// Today in the current time zone.
-    public static func today(_ now: Date = Date()) -> CalendarDate {
-        let parts = Calendar.current.dateComponents([.year, .month, .day], from: now)
-        return CalendarDate(year: parts.year ?? 1970, month: parts.month ?? 1, day: parts.day ?? 1)
-    }
-
-    public static func < (lhs: CalendarDate, rhs: CalendarDate) -> Bool {
-        (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
-    }
-
-    public var description: String {
-        String(format: "%04d-%02d-%02d", year, month, day)
-    }
-
-    private static let gregorian: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }()
-
-    /// Noon UTC on this date, for formatting and arithmetic only.
-    var noonUTC: Date {
-        Self.gregorian.date(from: DateComponents(year: year, month: month, day: day, hour: 12)) ?? Date()
-    }
-
-    /// This date moved by `days` (negative goes back).
-    public func adding(days: Int) -> CalendarDate {
-        let moved = Self.gregorian.date(byAdding: .day, value: days, to: noonUTC) ?? noonUTC
-        let parts = Self.gregorian.dateComponents([.year, .month, .day], from: moved)
-        return CalendarDate(year: parts.year ?? year, month: parts.month ?? month, day: parts.day ?? day)
-    }
-
-    /// 0 for Monday through 6 for Sunday, like jiff's `to_monday_zero_offset`.
-    public var mondayOffset: Int {
-        let weekday = Self.gregorian.component(.weekday, from: noonUTC) // 1 = Sunday
-        return (weekday + 5) % 7
-    }
-
-    /// The Monday that starts this date's week.
-    public var monday: CalendarDate { adding(days: -mondayOffset) }
-}
 
 /// Kind of work a block holds (tally-core `BlockKind`).
 public enum CalendarBlockKind: String, Hashable, Sendable {
@@ -77,11 +22,19 @@ enum CalendarChrome {
         String(format: "%02d:%02d", minute / 60, minute % 60)
     }
 
+    /// "09:00–11:00": the one way a block's time range is written, in Day's
+    /// headings and in Focus's block summary.
+    static func timeRange(_ start: Int, _ end: Int) -> String {
+        "\(minutes(start))–\(minutes(end))"
+    }
+
     static func kindColor(_ kind: CalendarBlockKind) -> Color {
         switch kind {
-        case .deep: PaperInk.accent
-        case .reactive: PaperInk.priority(2)
-        case .admin: PaperInk.faint
+        // Hues of their own, apart from the priority colours and from danger; 3:1
+        // or more on every surface. The kind is also written in each block's heading.
+        case .deep: Color(light: 0x257A55, dark: 0x5FC49B)
+        case .reactive: Color(light: 0x6B5FA8, dark: 0xB2A5E6)
+        case .admin: Color(light: 0x94487F, dark: 0xD98CC8)
         }
     }
 
@@ -137,26 +90,6 @@ enum CalendarChrome {
             .padding(.horizontal, PaperInk.gutter)
             .padding(.top, 4)
             .padding(.bottom, bottom)
-        }
-    }
-
-    /// The hint legend along the bottom edge.
-    struct Footer: View {
-        let hints: [String]
-
-        var body: some View {
-            HStack(spacing: 18) {
-                ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
-                    Text(hint).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(TallyType.sans(11))
-            .foregroundStyle(PaperInk.muted)
-            .padding(.horizontal, PaperInk.gutter)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
         }
     }
 

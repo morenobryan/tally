@@ -21,6 +21,11 @@ public final class WaitingScreenModel {
     public private(set) var keyCount = 0
     /// Called when the screen should return to the list (Escape).
     @ObservationIgnored public var onLeave: () -> Void = {}
+    /// Called with the selected task's id when Return asks for its details.
+    @ObservationIgnored public var onOpenDetails: (String) -> Void = { _ in }
+    /// Called when an info notice timed out: the shell drops its notice so an
+    /// identical later one is a new message.
+    @ObservationIgnored public var onDismissAppNotice: () -> Void = {}
 
     public init(backend: WaitingBackend) {
         self.backend = backend
@@ -38,10 +43,39 @@ public final class WaitingScreenModel {
         snapshot = backend.snapshot()
     }
 
+    /// The shell notice the user already saw time out.
+    private var dismissedAppNotice: String?
+
+    /// The notice to float over the list: the shell's undo and redo feedback
+    /// wins over this screen's refusal (`named_screen_notice`).
+    func displayedNotice(appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error) -> Notice? {
+        if let appNotice, appNotice != dismissedAppNotice {
+            return Notice(appNotice, style: appNoticeStyle)
+        }
+        if let error = snapshot.error { return Notice(error, style: .error) }
+        return nil
+    }
+
+    /// An info notice timed out; the shell's current one stays hidden until it
+    /// posts a different one or clears it.
+    func dismissNotice(appNotice: String?) {
+        dismissedAppNotice = appNotice
+        if appNotice != nil { onDismissAppNotice() }
+    }
+
+    /// Once the shell's notice is gone, a later identical text is a new message.
+    func appNoticeChanged(_ appNotice: String?) {
+        if appNotice == nil { dismissedAppNotice = nil }
+    }
+
     /// Handles one key press; returns whether the screen consumed it.
     func press(_ keystroke: TriageWaitingKeystroke) -> Bool {
         if keystroke.command { return false }
-        guard let key = waitingKey(for: keystroke.key, control: keystroke.control, alt: keystroke.alt) else {
+        if keystroke.key == "enter", !keystroke.control, !keystroke.alt {
+            if !keystroke.isRepeat, let selected = snapshot.selected { onOpenDetails(selected) }
+            return true
+        }
+        guard let key = waitingKey(for: keystroke.key, control: keystroke.control, alt: keystroke.alt, shift: keystroke.shift) else {
             return false
         }
         if !key.acceptsRepeat && keystroke.isRepeat { return true }
@@ -70,6 +104,7 @@ public struct WaitingScreen: View {
     @State private var model: WaitingScreenModel
     @FocusState private var focused: Bool
     private let appNotice: String?
+    private let appNoticeStyle: NoticeStyle
     private var revision = 0
     private var afterAppear: (WaitingScreenModel) -> Void = { _ in }
 
@@ -79,11 +114,17 @@ public struct WaitingScreen: View {
     ///   - revision: bump it after the backend changed outside the screen
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
     ///   - onLeave: return to the list (the Shell switches mode).
-    public init(backend: WaitingBackend, appNotice: String? = nil, revision: Int = 0, onLeave: @escaping () -> Void = {}) {
+    ///   - onOpenDetails: Return on the selected row opens that task's details.
+    public init(backend: WaitingBackend, appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error, revision: Int = 0, onLeave: @escaping () -> Void = {},
+                onOpenDetails: @escaping (String) -> Void = { _ in },
+                onDismissAppNotice: @escaping () -> Void = {}) {
         let model = WaitingScreenModel(backend: backend)
         model.onLeave = onLeave
+        model.onOpenDetails = onOpenDetails
+        model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
+        self.appNoticeStyle = appNoticeStyle
         self.revision = revision
     }
 
@@ -92,28 +133,34 @@ public struct WaitingScreen: View {
     init(model: WaitingScreenModel, afterAppear: @escaping (WaitingScreenModel) -> Void) {
         _model = State(initialValue: model)
         appNotice = nil
+        appNoticeStyle = .error
         self.afterAppear = afterAppear
     }
 
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            if let message = appNotice ?? snapshot.error {
-                TriageNoticeBanner(message: message)
-            }
-            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    WaitingList(snapshot: snapshot)
-                        .padding(.horizontal, PaperInk.gutter)
+            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount, wip: snapshot.wip)
+            Group {
+                if snapshot.rows.isEmpty {
+                    WaitingEmptyState()
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            WaitingList(snapshot: snapshot)
+                                .padding(.horizontal, PaperInk.gutter)
+                        }
+                        .onChange(of: model.keyCount) {
+                            // `scroll_to_item(selected_display_index)` after every key,
+                            // including a push that moves the selected row.
+                            if let selected = model.snapshot.selected { proxy.scrollTo(selected) }
+                        }
+                    }
                 }
-                .onChange(of: model.keyCount) {
-                    // `scroll_to_item(selected_display_index)` after every key,
-                    // including a push that moves the selected row.
-                    if let selected = model.snapshot.selected { proxy.scrollTo(selected) }
-                }
             }
-            TriageWaitingFooter(hints: [L("j k waiting work"), L("r resume"), L("p chase +2wd"), L("esc list")])
+            .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
+                           onDismiss: { model.dismissNotice(appNotice: appNotice) })
+            KeyFooter(hints: FooterHints.waiting(hasRows: !snapshot.rows.isEmpty))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
@@ -132,6 +179,7 @@ public struct WaitingScreen: View {
         }
         .reclaimsFocus($focused)
         .onChange(of: revision) { model.reload() }
+        .onChange(of: appNotice) { _, new in model.appNoticeChanged(new) }
     }
 }
 
@@ -140,43 +188,31 @@ public struct WaitingScreen: View {
 struct WaitingHeader: View {
     let total: Int
     let due: Int
+    var wip: TaskList.Wip?
+
+    /// Blank when nothing is delegated: "0 delegated · 0 to chase" is noise.
+    static func meta(total: Int, due: Int) -> String {
+        total == 0 ? "" : LF("{} delegated · {} to chase", String(total), String(due))
+    }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L("Delegated").uppercased())
-                    .font(TallyType.label)
-                    .foregroundStyle(PaperInk.muted)
-                Text(L("Waiting"))
-                    .font(TallyType.screenTitle)
-                    .foregroundStyle(PaperInk.text)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(LF("{} waiting · {} due", String(total), String(due)))
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .fixedSize()
-        }
-        .padding(.horizontal, PaperInk.gutter)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
+        ScreenHeader(title: L("Waiting"), meta: Self.meta(total: total, due: due), wip: wip)
     }
 }
 
 struct WaitingList: View {
     let snapshot: WaitingSnapshot
 
+    /// The empty state teaches how work gets here.
+    static var emptyText: String { L("Delegate from Triage (press d on a task), or set a task's Person in Details.") }
+
     var body: some View {
         if snapshot.rows.isEmpty {
-            Text(L("No waiting work."))
-                .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 24)
+            WaitingEmptyState()
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(snapshot.groups, id: \.person) { group in
-                    WaitingPersonHeader(person: group.person, count: snapshot.personCount(group.person).total)
+                    WaitingPersonHeader(person: group.person)
                     ForEach(group.rows) { row in
                         WaitingRowView(row: row, selected: snapshot.selected == row.id)
                             .id(row.id)
@@ -187,9 +223,17 @@ struct WaitingList: View {
     }
 }
 
+/// The shared empty state: it teaches how work gets here.
+struct WaitingEmptyState: View {
+    static var content: EmptyStateContent {
+        EmptyStateContent(title: L("Nothing waiting"), message: WaitingList.emptyText)
+    }
+
+    var body: some View { ScreenEmptyState(content: Self.content) }
+}
+
 struct WaitingPersonHeader: View {
     let person: String
-    let count: UInt32
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -197,9 +241,6 @@ struct WaitingPersonHeader: View {
                 .font(TallyType.cardTitle)
                 .foregroundStyle(PaperInk.text)
             Spacer(minLength: 0)
-            Text(LF("{} waiting", String(count)))
-                .font(TallyType.sans(10.5))
-                .foregroundStyle(PaperInk.muted)
         }
         .padding(.top, 20)
         .padding(.bottom, 6)
@@ -210,29 +251,44 @@ struct WaitingPersonHeader: View {
 }
 
 struct WaitingRowView: View {
+    /// The shared row height token (T-17), so Waiting rows match the List.
+    static let rowHeight = PaperInk.rowHeight
+
     let row: WaitingRowModel
     let selected: Bool
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            InlineMarkdownText(
-                row.titleSpans,
-                look: .title(size: 13, color: selected ? PaperInk.selectedText : PaperInk.text)
-            )
+        HStack(spacing: 12) {
+            TaskAccentBar(selected: selected)
+            TaskRing(priority: row.priority, started: row.started, selected: selected)
+            HStack(spacing: 10) {
+                InlineMarkdownText(
+                    row.titleSpans,
+                    look: .title(size: 13, color: selected ? PaperInk.selectedText : PaperInk.text)
+                )
+                if !row.projectName.isEmpty {
+                    Text(verbatim: row.projectName)
+                        .font(TallyType.sans(12))
+                        // `selectedText` at 0.8 on the selected pill: 5.69:1 light, 8.46:1 dark
+                        // (0.7 measured 4.34:1 in light, under 4.5:1).
+                        .foregroundStyle(selected ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
+                        .lineLimit(1)
+                }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(LF("{}d waiting", String(row.daysWaiting)))
+            Text(verbatim: row.waitedLabel)
                 .font(TallyType.sans(11))
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)
-                .frame(width: 90, alignment: .leading)
+                .frame(width: 110, alignment: .leading)
             Text(chase.text)
                 .font(TallyType.sans(11))
                 .foregroundStyle(chase.color)
                 .lineLimit(1)
                 .frame(width: 190, alignment: .leading)
         }
-        .frame(height: 40)
+        .frame(height: Self.rowHeight)
         .padding(.leading, 8)
         .padding(.trailing, 2)
         .background(
@@ -249,10 +305,10 @@ struct WaitingRowView: View {
     /// `waiting_row`'s chase text and colour.
     private var chase: (text: String, color: Color) {
         switch row.chase {
-        case .none: (L("no chase date"), PaperInk.muted)
-        case .overdue(let date): (LF("chase {} · overdue", date), PaperInk.danger)
-        case .today: (L("chase today"), PaperInk.text)
-        case .upcoming(let date): (LF("chase {}", date), PaperInk.muted)
+        case .none: (row.chaseLabel, PaperInk.muted)
+        case .overdue: (row.chaseLabel, PaperInk.danger)
+        case .today: (row.chaseLabel, PaperInk.text)
+        case .upcoming: (row.chaseLabel, PaperInk.muted)
         }
     }
 }

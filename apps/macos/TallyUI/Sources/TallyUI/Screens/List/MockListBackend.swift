@@ -76,6 +76,8 @@ public final class MockListBackend: ListBackend {
     private var headings: [TaskList.HeadingRow] = []
     private var viewFilter: TaskList.ViewFilter = .all
     private var showSnoozed = false
+    /// Snoozed tasks this view would list with the toggle on.
+    private var snoozedTotal = 0
     private var picker: (query: String, selected: Int)?
     private var completing: [String] = []
     private var error: String?
@@ -159,7 +161,7 @@ public final class MockListBackend: ListBackend {
             projectHeader: header,
             todayLabel: "Thursday, 4 December",
             showSnoozed: showSnoozed,
-            snoozedCount: showSnoozed ? UInt32(rows.filter { !$0.snoozedLabel.isEmpty }.count) : 0
+            snoozedCount: UInt32(snoozedTotal)
         )
     }
 
@@ -253,7 +255,7 @@ public final class MockListBackend: ListBackend {
         completing.remove(at: index)
         let result = dispatchComplete(id)
         refresh()
-        return result.map { LF("could not complete the task: {}", $0) }
+        return result.map { LF("Could not complete the task. {}", $0) }
     }
 
     public func flushCompletions() {
@@ -265,11 +267,11 @@ public final class MockListBackend: ListBackend {
     }
 
     public func snooze(_ id: String) -> String? {
-        guard let task = tasks[id] else { return LF("could not snooze the task: {}", LF("no task with id {}", id)) }
-        if task.state == .waiting { return L("waiting tasks keep their chase date") }
-        if let failure = takeFailure() { return LF("could not snooze the task: {}", failure) }
+        guard let task = tasks[id] else { return LF("no task with id {}", id) }
+        if task.state == .waiting { return L("Waiting tasks keep their chase date. Change the chase date instead.") }
+        if let failure = takeFailure() { return failure }
         if task.started {
-            return LF("could not snooze the task: {}", L("cannot snooze a started task: complete or drop it first"))
+            return L("A started task cannot be snoozed. Complete or drop it first.")
         }
         tasks[id]?.snoozedUntilDay = today + 1
         log.append("snooze \(id)")
@@ -301,13 +303,13 @@ public final class MockListBackend: ListBackend {
 
     public func capture(_ text: String, project: String?) throws {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw BackendError(message: LF("could not capture the task: {}", L("a task title is required")))
+            throw BackendError(message: L("Add a title, then try again."))
         }
         if let failure = takeFailure() {
-            throw BackendError(message: LF("could not capture the task: {}", failure))
+            throw BackendError(message: failure)
         }
         if let project, projects.first(where: { $0.id == project })?.archived ?? true {
-            throw BackendError(message: LF("could not capture the task: {}", L("that project is archived")))
+            throw BackendError(message: L("That project is archived. Restore it first."))
         }
         let id = addTask(text, state: .inbox, project: project)
         log.append(project.map { "capture-in \($0) \(id)" } ?? "capture \(id)")
@@ -318,7 +320,7 @@ public final class MockListBackend: ListBackend {
         let target = UInt8(max(1, min(32, Int(cap) + Int(delta))))
         guard target != cap else { return false }
         if let failure = takeFailure() {
-            error = LF("could not change the WIP cap: {}", failure)
+            error = LF("Could not change the WIP cap. {}", failure)
             return false
         }
         cap = target
@@ -356,7 +358,7 @@ public final class MockListBackend: ListBackend {
             guard !matches.isEmpty else { return false }
             let person = matches[min(current.selected, matches.count - 1)]
             if let failure = takeFailure() {
-                error = LF("could not delegate the task: {}", failure)
+                error = LF("Could not delegate the task. {}", failure)
                 return false
             }
             tasks[id]?.state = .waiting
@@ -381,7 +383,7 @@ public final class MockListBackend: ListBackend {
         }
         guard task.project != destination else { return .unchanged }
         if let destination, projects.first(where: { $0.id == destination })?.archived ?? true {
-            return .refused(L("that project is archived"))
+            return .refused(L("That project is archived. Restore it first."))
         }
         if let failure = takeFailure() { return .refused(failure) }
         let previous = task.project.flatMap { project in projects.first { $0.id == project }?.name }
@@ -424,7 +426,7 @@ public final class MockListBackend: ListBackend {
         guard let task = tasks[id] else { return LF("no task with id {}", id) }
         if let failure = takeFailure() { return failure }
         if task.state == .done || task.state == .dropped {
-            return LF("cannot {} a task in the {} state", "complete", task.state == .done ? "done" : "dropped")
+            return LF("Cannot {} a task in the {} state. Choose another task or action.", "complete", task.state == .done ? "done" : "dropped")
         }
         tasks[id]?.state = .done
         log.append("complete \(id)")
@@ -434,7 +436,7 @@ public final class MockListBackend: ListBackend {
     private func completeSelected() -> TaskList.ViewAction? {
         guard let id = selected else { return nil }
         if let failure = dispatchComplete(id) {
-            error = LF("could not complete the task: {}", failure)
+            error = LF("Could not complete the task. {}", failure)
             return nil
         }
         refresh()
@@ -444,7 +446,7 @@ public final class MockListBackend: ListBackend {
     private func dropSelected() -> TaskList.ViewAction? {
         guard let id = selected else { return nil }
         if let failure = takeFailure() {
-            error = LF("could not drop the task: {}", failure)
+            error = LF("Could not drop the task. {}", failure)
             return nil
         }
         tasks[id]?.state = .dropped
@@ -456,15 +458,15 @@ public final class MockListBackend: ListBackend {
     private func startSelected() -> TaskList.ViewAction? {
         guard let id = selected, let task = tasks[id] else { return nil }
         if task.state == .waiting || task.state == .done || task.state == .dropped {
-            error = LF("could not start the task: {}", LF("cannot {} a task in the {} state", "start", "waiting"))
+            error = LF("Could not start the task. {}", LF("Cannot {} a task in the {} state. Choose another task or action.", "start", "waiting"))
             return nil
         }
         if startedCount >= UInt32(cap) {
-            error = LF("could not start the task: {}", LF("cannot start another task: {} already started, cap is {}", String(startedCount), String(cap)))
+            error = LF("Could not start the task. {}", LF("You already have {} started and the cap is {}. Finish or drop one first.", String(startedCount), String(cap)))
             return nil
         }
         if let failure = takeFailure() {
-            error = LF("could not start the task: {}", failure)
+            error = LF("Could not start the task. {}", failure)
             return nil
         }
         tasks[id]?.state = .active
@@ -478,7 +480,7 @@ public final class MockListBackend: ListBackend {
     private func openDelegatePicker() {
         error = nil
         guard let id = selected else {
-            error = L("select a task first")
+            error = L("Select a task first.")
             return
         }
         guard let task = tasks[id] else {
@@ -488,14 +490,14 @@ public final class MockListBackend: ListBackend {
         switch task.state {
         case .inbox, .active: break
         case .waiting:
-            error = L("that task is already waiting on someone")
+            error = L("That task is already waiting on someone. Pick another task.")
             return
         case .done, .dropped:
-            error = LF("cannot {} a task in the {} state", "delegate", task.state == .done ? "done" : "dropped")
+            error = LF("Cannot {} a task in the {} state. Choose another task or action.", "delegate", task.state == .done ? "done" : "dropped")
             return
         }
         if persons.isEmpty {
-            error = L("add someone in People")
+            error = L("There is no one to delegate to. Add someone in People first.")
             return
         }
         picker = (query: "", selected: 0)
@@ -525,10 +527,9 @@ public final class MockListBackend: ListBackend {
         let previous = selected
         let previousIndex = previous.flatMap { rowIndex[$0] }
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
-        var visible = tasks.values.filter { task in
-            // Inbox and Waiting never list snoozed work.
-            let listsSnoozed = showSnoozed && ![.inbox, .waiting].contains(viewFilter)
-            guard !task.snoozed || listsSnoozed else { return false }
+        // Inbox and Waiting never list snoozed work.
+        let listsSnoozed = showSnoozed && ![.inbox, .waiting].contains(viewFilter)
+        let inView = tasks.values.filter { task in
             switch viewFilter {
             case .inbox: guard task.state == .inbox else { return false }
             case .waiting: guard task.state == .waiting else { return false }
@@ -543,6 +544,9 @@ public final class MockListBackend: ListBackend {
             }
             return text.isEmpty || task.title.lowercased().contains(text)
         }
+        var visible = inView.filter { !$0.snoozed || listsSnoozed }
+        // Counted whether or not they are listed, so the header can say they exist.
+        snoozedTotal = [.inbox, .waiting].contains(viewFilter) ? 0 : inView.filter(\.snoozed).count
         // The index orders by priority, then due date, then creation.
         visible.sort { a, b in
             if a.priority != b.priority { return a.priority < b.priority }
@@ -581,11 +585,19 @@ public final class MockListBackend: ListBackend {
         rowIndex = Dictionary(uniqueKeysWithValues: rowIDs.enumerated().map { ($1, $0) })
         headings = []
         var emitted = Set<String>()
+        var firstLoose: Int?
         for (index, task) in visible.enumerated() {
-            guard let section = task.section, !emitted.contains(section),
-                  let found = projectSections.first(where: { $0.id == section }) else { continue }
+            guard let section = task.section,
+                  let found = projectSections.first(where: { $0.id == section }) else {
+                if firstLoose == nil { firstLoose = index }
+                continue
+            }
+            if emitted.contains(section) { continue }
             emitted.insert(section)
             headings.append(TaskList.HeadingRow(at: index, section: section, name: found.name, icon: found.icon))
+        }
+        if let at = firstLoose, !headings.isEmpty {
+            headings.append(TaskList.HeadingRow(at: at, section: nil, name: L("No section")))
         }
         revision &+= 1
         startedCount = UInt32(tasks.values.filter { $0.started && $0.state == .active }.count)
@@ -631,7 +643,9 @@ public final class MockListBackend: ListBackend {
         } else {
             meta = label
         }
-        if let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
+        // A project view drops the project and the section (L4): the title and
+        // the section headings say them.
+        if !viewFilter.isProject, let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
             meta += " · " + project.name
             if let section = task.section.flatMap({ id in project.sections.first { $0.id == id } }) {
                 meta += " · " + section.name
@@ -707,6 +721,7 @@ public final class MockListBackend: ListBackend {
         ("Update the hiring scorecard", "pr-planning", "se-hiring"),
         ("Profile the cold sync path", "pr-sync", "se-testing"),
         ("Water the plants", "pr-home", nil),
+        ("Collect the planning inputs", "pr-planning", nil),
     ]
 
     private func seed(count: Int) {

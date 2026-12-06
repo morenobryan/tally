@@ -4,13 +4,13 @@ Tally is a local, encrypted, keyboard-first to-do app for macOS. It is built in
 slices; this repository contains **v5 backups and release polish** — one-action
 encrypted vault backups with documented restore — on top of **v4 diagnostics**,
 a Model Context Protocol (MCP) server for local AI clients, **v3
-delegation and chase**, the v2c calendar, focus, and overview, the v2a day
+delegation and chase**, the v2c focus and day week strip, the v2a day
 planner, and v2b undo: capture a task from anywhere with a global hotkey, drain
 the inbox one task at a time, organise work into projects and sections, keep a
 visible WIP limit, delegate work to people and chase it, plan today into time
 blocks with accept-or-refuse proposals, handle urgent interruptions in a held
-lane, browse the week read-only, focus one project, see every project at a
-glance, and back up the vault without quitting — while still completing,
+lane, see the week at the top of Day, focus one project, see each project's
+overdue count in the sidebar, and back up the vault without quitting — while still completing,
 snoozing and searching the fast list from v0. There are no accounts, no sync,
 and no network calls. The app is native SwiftUI over a Rust core (see
 [Architecture](#architecture)). Vaults created by v0 or v1 are
@@ -88,8 +88,8 @@ TALLY_DEV_VAULT_DIR=$(mktemp -d) TALLY_DEV_SEED=500 swift run --package-path app
 - `TALLY_DEV_HOTKEY=<spec|none>` picks a dev run's capture hotkey (default
   ⌃⌥⌘Space; `none` registers nothing). A dev run refuses ⌥Space so it never
   takes the real app's shortcut.
-- `TALLY_DEV_SCREEN=<mode>` opens on a screen (`list`, `day`, `calendar`,
-  `focus`, `overview`, `waiting`, `triage`); `TALLY_DEV_QUIT_AFTER=<seconds>`
+- `TALLY_DEV_SCREEN=<mode>` opens on a screen (`list`, `day`, `focus`,
+  `waiting`, `triage`); `TALLY_DEV_QUIT_AFTER=<seconds>`
   quits on a timer for scripted runs.
 
 Each screen also runs alone on a mock backend, with no Rust at all:
@@ -621,7 +621,9 @@ section's owning project.
 
 Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
 or failed save leaves the exact draft in the field; Tally closes the panel
-only after a successful save or when you cancel.
+only after a successful save or when you cancel. After a save the panel shows
+"Added to Inbox" for about 0.6 s with an empty field and then closes; text you
+type during that moment keeps the panel open as a new draft.
 
 Capture still files when the task-list window is closed. Use **Tally →
 Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
@@ -629,14 +631,25 @@ Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
 
 ### Projects, sections, and people
 
-The sidebar lists **Inbox**, **Today**, **Waiting**, **All**, then every active
-project with its open-task count. Selecting a row filters the list for real.
+The sidebar lists **Today**, **Inbox**, **All**, **Day**, **Focus**, **Waiting**,
+then every active project with its open-task count. Selecting a row filters the list for real.
 **+** creates a project; **People** opens the people list. Both open the same
 small management panel: type a name and press `Enter`, or `Esc` to close.
+The panel has one segmented control, Folders, Projects and People, and
+`⌃Tab` / `⌃⇧Tab` cycle those three. Sections is a sub-state of Projects: use
+**Sections ›** on the Projects view (or **+ Section** on a project row), and
+**‹ Projects** to come back. Each project row shows its colour, its folder as a
+labelled control (**Life ▾**) and **+ Section**. Deleting a folder, person or
+section asks first, and only the Delete button confirms; `Enter` cancels.
 
 The **Waiting** row counts every delegated task, with a second badge for chases
-that are due today or earlier. Selecting it narrows the list to waiting work in
-chase order; `⌘6` opens the grouped Waiting screen instead.
+that are due today or earlier. Selecting it (or `⌘4`) opens the grouped Waiting
+screen. The fixed rows read Today, Inbox, All, Day, Focus, Waiting; Today, Day,
+Focus and Waiting carry their `⌘` digit at the right (`⌘1` to `⌘4`), while Inbox
+and All have none. Every project row carries an overdue count in red (only
+above zero, as text) next to its open count; its waiting count is in the tooltip.
+The **Projects** heading has a toggle that sorts each folder's projects by
+**Needs attention** (most overdue, then most waiting, then name) for the session.
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
@@ -665,18 +678,18 @@ chase order; `⌘6` opens the grouped Waiting screen instead.
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
 | `x` | drop the selected task |
 | `d` | delegate the selected task to a person |
+| `+` / `−` | raise / lower the WIP cap |
+| `?` | the keyboard reference, on every screen, with the current screen's keys first |
 | `Tab` | open the triage screen |
 | `⌘2` | open the day plan |
-| `⌘3` | open the week calendar |
-| `⌘4` | open focus for the current project filter |
-| `⌘5` | open the big-picture overview |
-| `⌘6` | open the Waiting screen grouped by person |
+| `⌘3` | open focus for the current project filter |
+| `⌘4` | open the Waiting screen grouped by person |
 | `⌘1` | return to the list from any other screen |
 | `⌘Z` | undo the most recent change |
 | `⇧⌘Z` | redo the most recently undone change |
 | `⇧⌘B` | back up the vault (also **Tally → Back Up Vault**) |
 | `⌘K` | focus the search field |
-| `⌘↵` / `Esc` | save / discard in the task details modal (right-click → **Open details…**) |
+| `⌘↵` / `Esc` | save and close the task details modal (right-click → **Open details…**) |
 | `Esc` | clear the search and return focus to the list |
 
 Search is a case-insensitive substring match over titles and notes, evaluated
@@ -684,7 +697,8 @@ against the in-memory index. Every view shows open tasks (inbox, active,
 waiting); **Inbox** narrows to untriaged tasks, **Today** to tasks due today or
 earlier (undated tasks are excluded), **Waiting** to delegated work ordered by
 chase (due first, then the oldest chase, then title), **All** to every open task,
-and a project row to that project. Future snoozes are hidden everywhere, and
+and a project row to that project. Future snoozes are hidden everywhere (the
+header says "· N snoozed"; click it, or press `⇧⌘S`, to list them), and
 with an empty search each sidebar badge counts exactly the rows its filter
 shows. An open list refreshes at expiry and at local midnight without clearing
 its search or moving a still-visible selection. Completed tasks stay in the
@@ -694,8 +708,8 @@ the selection.
 
 The header's **WIP** meter shows `started / cap`. Only tasks that are both
 **active** and **started** count; waiting, unstarted, and finished tasks do not.
-The default cap is **8**; the **-** and **+** buttons move it one step between
-**1 and 32**, and the value is persisted as a setting across restarts. Pressing
+The default cap is **8**; the `-` and `+` keys (or the right-click menu) move it
+one step between **1 and 32**, on the list and on Day, and the value is persisted as a setting across restarts. Pressing
 `Space` at the cap is refused with a notice and changes nothing. Completing or
 dropping a started task lowers the count immediately. A started task cannot be
 snoozed: `s` reports that it must be completed or dropped first, so `x` is its
@@ -729,8 +743,10 @@ selects it; dragging never fires a click.
 ### Task details
 
 Right-click a task and choose **Open details…** (the first menu item) to edit it
-in an in-window modal, 560 px wide over a dimmed backdrop. Clicking the backdrop
-closes the modal without saving, as do **Cancel** and **Esc**.
+in an in-window modal, 560 px wide over a dimmed backdrop. The modal saves when
+it closes: **Esc**, a click on the backdrop and **⌘↵** all save the draft, and
+there are no Save or Cancel buttons. A draft that has not changed closes
+without writing anything.
 
 | Field | Behavior |
 | --- | --- |
@@ -738,16 +754,20 @@ closes the modal without saving, as do **Cancel** and **Esc**.
 | Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. |
 | Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Dates display in the macOS regional format. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
-| Person | Inbox and active tasks open a picker; choosing someone saves the draft first and then delegates with the default chase date, so this can take two undo steps. Waiting tasks show the assignee read-only. |
+| Person | Inbox and active tasks open a picker; choosing someone saves the draft and delegates with the default chase date as one undo step. Waiting tasks show the assignee read-only. |
 | Priority | **P1**–**P4** chips. |
 
-**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** saves; **Esc**
-or **Cancel** discards the draft. In a picker, type to filter, use **↑** / **↓**
-and **Enter** to choose, and **Backspace** to edit the filter; **Esc** closes
-only the picker, and a second **Esc** closes the modal. Undo and redo are
+**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** and **Esc**
+both save and close. If the draft is invalid (a bad date, or a due date after
+the deadline), the first **Esc** or **⌘↵** keeps the modal open and shows the
+error inline; a second **Esc** discards the draft and shows a "Changes
+discarded" notice. In a picker, type to filter, use **↑** / **↓** and **Enter**
+to choose, and **Backspace** to edit the filter; **Esc** closes only the
+picker, and the next **Esc** saves and closes the modal. Undo and redo are
 disabled while the modal is open.
 
-Save is one undoable edit. Saving without changes writes nothing. As with a
+Closing the modal is one undoable edit, so one **⌘Z** restores the task as it
+was. Closing without changes writes nothing. As with a
 priority change, setting P1 or a deadline within a day can place the task in the
 held lane, still as a single undo step.
 
@@ -778,9 +798,11 @@ for strikethrough.
 
 **⌘Z** undoes the most recent change and **⇧⌘Z** redoes it. The **Tally** menu
 carries the same **Undo** and **Redo** items; each is greyed out when its side
-of the journal is empty. A successful command shows `undid: <label>` or
-`redid: <label>`, for example `undid: complete task`, as a banner above the
-content on every screen, including the calendar, focus, and overview. Held or
+of the journal is empty. A successful command shows a neutral notice, `Undid: <label>` or
+`Redid: <label>`, for example `Undid: complete task`, floating over the content
+on every screen, including focus. It fades after about three seconds and never
+moves the layout; refusals use the danger style instead and stay until the next
+key. Held or
 repeated presses do not repeat the command.
 
 Undo covers task state, priority, due date, and project/section assignment;
@@ -789,8 +811,12 @@ flexibility, and delete; per-task unplan; held resolution; delegation, resume,
 and chase pushes; and the WIP cap. A legacy journal entry written before schema
 v5 that restores a waiting task without delegation fields is normalized to
 active, exactly like the migration, so it undoes and redoes without a corrupt
-row. Creating projects, sections, or people and archiving a project are not
-undoable and write no journal entry. Automatic held expiry and the rollover's
+row. Archiving a project is undoable (**⌘Z** restores it; if the list is filtered on
+a project that a redo archives again, the list returns to **All**). So are
+renaming and deleting a person (deleting is refused while the person still has
+waiting tasks) and renaming, moving and deleting a section (deleting moves its
+tasks to **No section**). Creating projects, sections, or people writes no
+journal entry. Automatic held expiry and the rollover's
 unplanning also write no journal entry, so **⌘Z** skips them and undoes the
 previous undoable command instead. Automatic template materialisation at
 startup, when the Day view opens, and after a midnight rollover writes no
@@ -805,8 +831,8 @@ restored held row whose expiry has passed is resolved, rather than left stale.
 The journal is strictly LIFO and keeps the newest **50** entries across
 restarts. Undoing takes the newest entry and moves it to the redo side; redo
 takes the most recently undone entry first. Any successful command clears the
-redo side, including a project, section, or person creation or an archive that
-writes no journal entry of its own. Undo and redo are atomic: if any row cannot
+redo side, including a project, section, or person creation, which writes no journal
+entry of its own. Undo and redo are atomic: if any row cannot
 be restored, nothing changes and the notice reports the error. Every successful
 undo or redo refreshes the list, sidebar, triage queue, and Day timeline, and a
 local-date change dismisses any undo/redo notice left from the previous day. If
@@ -826,7 +852,17 @@ blocks on the left, the work each block proposes or already holds, and a **Not
 planned** column with the candidates that did not fit. `⌘1`, `Esc`, or the list
 row returns to the task list.
 
-The Day view is date-parametric. Opening a date from the calendar sets the
+Under the title sits the **week strip**: seven cells, Monday to Sunday, each
+with the weekday, the day number, a thin bar of committed time and the number of
+tasks due. The day Day is showing has the selection fill, and today carries the
+word **Today** under its date. `←` / `→` load the previous or next day at once,
+`⌥←` / `⌥→` page by a week, and clicking a cell opens it. The week's totals sit
+at the right in hours. In a narrow window the totals drop below the cells, then
+the cells drop their due counts; the strip never scrolls sideways. In the
+sidebar, a project row with overdue work shows that count in red beside its open
+count.
+
+The Day view is date-parametric. Opening a date from the week strip sets the
 screen to that date and materialises that weekday's template once when the date
 has no blocks. Opening today follows the clock across midnight; opening another
 date pins the view there until the next open. Plans for a future date are real
@@ -978,30 +1014,9 @@ wake ticks; an expired item is resolved by **defer**, so urgent work is not
 silently dropped. If no block still fits, the task stays open and unplanned. A
 held item whose task was finished elsewhere is removed on the next sweep.
 
-### Calendar
-
-`⌘3` opens a read-only week calendar. Weeks start on **Monday** and show seven
-columns with the date, today's highlight, each block as a compact bar with its
-start–end time, kind colour, and committed/flexible marker, plus the number of
-open tasks due that day. There is no drag-and-drop in v3: move blocks in the
-Day view or let re-flow move flexible blocks.
-
-| Key | Action |
-| --- | --- |
-| `h` / `←`, `l` / `→` | previous or next week |
-| `j` / `↓`, `k` / `↑` | select the next or previous day in the week |
-| `Enter` | open the selected date in the Day view |
-| `t` | return to today's week and select today |
-| `Esc` | return to the list |
-
-The calendar follows today's week when it opens. Moving to another week stops
-that follow until the calendar is opened again or `t` is pressed. Opening a
-date materialises only that date's template; it never duplicates a day, changes
-today's plan, or enables undo.
-
 ### Focus
 
-`⌘4` shows one project's focus. Focus starts from the list's current project
+`⌘3` shows one project's focus. Focus starts from the list's current project
 filter. With no filter it remembers the project last chosen in Focus, so leaving
 and reopening does not drop it; only a view with no remembered choice shows the
 choose-a-project prompt instead of guessing. The screen shows the block
@@ -1019,28 +1034,13 @@ never leak into the list or section groups.
 | typing, `Backspace` | filter the project picker; `j` and `k` are ordinary filter text |
 
 The picker lists every non-archived project by name. A Focus choice survives
-`Esc` and `⌘4` while the list has no project filter; selecting a sidebar project
+`Esc` and `⌘3` while the list has no project filter; selecting a sidebar project
 replaces it. Archiving or removing that project clears the choice on the next
 refresh and shows the prompt again. Focus refreshes at block start and end
 boundaries as well as on entry, date changes, expiries, capture, and undo/redo,
 so the current/next block does not go stale.
 
-### Overview
-
-`⌘5` shows the big picture. Every non-archived project is listed by name with
-its open (non-terminal), overdue, and waiting counts. Overdue means a deadline
-or due date before today. The header carries the same **WIP** meter as the list.
-The week summary counts Monday through Sunday: committed minutes, flexible
-minutes, and the number of blocks. A second count shows active tasks with no
-block, hiding future snoozes.
-
-| Key | Action |
-| --- | --- |
-| `j` / `↓`, `k` / `↑` | select a project row |
-| `Enter` | open Focus for the selected project |
-| `Esc` | return to the list |
-
-All three screens rebuild their rows on entry, after undo or redo, and on a wake
+The Day, Focus and Waiting screens rebuild their rows on entry, after undo or redo, and on a wake
 that changes the date or expiries. Focus also rebuilds at each block start and
 end, so its current/next block stays current without a per-frame scan. Rendering
 reads only the cached rows; it does not scan the controller per frame.
@@ -1057,9 +1057,9 @@ what remains. Decisions are durable before the next task appears.
 | `1` … `4` | set priority P1 … P4 |
 | `t` | set the due date to today |
 | `p` | open the project picker |
-| `s` | open the section picker for the task's project |
+| `g` | open the section picker for the task's project |
 | `d` | delegate to a person (`↑`/`↓`, type to filter, `Enter`) |
-| `n` | snooze until tomorrow at 09:00 local time |
+| `s` | snooze until tomorrow at 09:00 local time |
 | `x` | drop the task |
 | `Esc` | close an open picker, or leave triage when none is open |
 | `↑` / `↓` | move the picker highlight |
@@ -1069,7 +1069,7 @@ The project picker lists active projects. The section picker lists the current
 task's project's sections and asks you to pick a project first when the task has
 none. The person picker lists every person by name. While a picker is open,
 printable characters edit its filter first —
-including `p`, `s`, `d`, `n`, `t`, `x`, and `1`–`4`, which are triage shortcuts
+including `p`, `g`, `d`, `s`, `t`, `x`, and `1`–`4`, which are triage shortcuts
 only when no picker is open. `Enter` confirms the highlighted match, `↑`/`↓`
 move the highlight, and `Esc` closes the picker. Accepting keeps every other
 field as-is, including P4, and does not count against WIP. Dropping, accepting,
@@ -1109,8 +1109,7 @@ delegated.
 
 ### The Waiting screen
 
-`⌘6` opens the Waiting screen; the sidebar's **Waiting** row filters the list
-instead. Waiting tasks are grouped by person, and the groups are ordered by each
+`⌘4` (or the sidebar's **Waiting** row) opens the Waiting screen. Waiting tasks are grouped by person, and the groups are ordered by each
 person's earliest chase, so the most overdue relationship is first. Rows show
 the title, how many whole local days the task has been waiting, and its chase
 date. An overdue chase is highlighted; a chase due today is marked separately.
@@ -1164,9 +1163,9 @@ the row cache on refresh, not scanned from the controller every frame.
 - **No skip.** Triage and day decisions are immediate and durable. Undo and redo
   are available as described above; the held lane is not an undo stack, and
   there is still no skip command.
-- **The calendar is read-only.** It shows the week and opens a date, but v2c has
-  no drag-and-drop and no week planner. Blocks are created, retimed, or deleted
-  in the Day view, or moved by flexible re-flow.
+- **The week strip is read-only.** It shows the week and opens a date, but
+  there is no drag-and-drop and no week planner. Blocks are created, retimed, or
+  deleted in the Day view, or moved by flexible re-flow.
 - **Past dates cannot be planned or edited.** Opening a past date shows only
   blocks that already exist. Accepting, unplanning, creating, changing, or
   deleting there is refused with a notice and writes nothing; only today and
@@ -1280,7 +1279,7 @@ restore rehearsal, and the final release gate, then
 [`docs/qa/v4-checklist.md`](docs/qa/v4-checklist.md) for the read-only MCP
 server, then
 [`docs/qa/v3-checklist.md`](docs/qa/v3-checklist.md) for delegation, chase, and
-the Waiting screen. It keeps the v2c calendar, focus, and overview pass in
+the Waiting screen. It keeps the v2c week-strip, focus, and sidebar-health pass in
 [`docs/qa/v2c-checklist.md`](docs/qa/v2c-checklist.md), sends the v2b undo and
 migration checks to [`docs/qa/v2b-checklist.md`](docs/qa/v2b-checklist.md),
 reuses [`docs/qa/v2a-checklist.md`](docs/qa/v2a-checklist.md) for the
@@ -1304,10 +1303,10 @@ Deliberately **not** in Tally:
 - Any notification to a delegate — no email, push, OS reminder, or network
   message. Chase dates exist only inside Tally.
 - Recurring tasks, automatic re-creation, or a recurrence rule.
-- Planner undo of entity creation or archive. Creating projects, sections, or
-  people and archiving a project write no undo entry; task, plan, held, and
-  delegation commands do.
-- Drag-and-drop on the calendar or week planning beyond opening a date; past
+- Undo of entity creation. Creating projects, sections, or people writes no
+  undo entry; task, plan, held, delegation, archive, person and section
+  rename/delete commands do.
+- Drag-and-drop on the week strip or week planning beyond opening a date; past
   dates stay read-only and cannot be planned.
 - Focus's per-kind filter and a section-level focus target.
 - Drag reordering or drag scheduling. Drag *filing* (dropping a task on a

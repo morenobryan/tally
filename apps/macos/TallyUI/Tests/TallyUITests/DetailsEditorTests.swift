@@ -349,11 +349,11 @@ final class DetailsEditorTests: XCTestCase {
         editor.focusField(.section)
         editor.handle(.space)
         XCTAssertNil(editor.picker)
-        XCTAssertEqual(editor.error, "pick a project first")
+        XCTAssertEqual(editor.error, "Pick a project first, then press return.")
         backend.persons = []
         editor.openPersonPicker()
         XCTAssertNil(editor.picker)
-        XCTAssertEqual(editor.error, "add someone in People")
+        XCTAssertEqual(editor.error, "There is no one to delegate to. Add someone in People first.")
     }
 
     func testClickingAPickerAgainClosesItAndAnotherReplacesIt() {
@@ -394,10 +394,10 @@ final class DetailsEditorTests: XCTestCase {
     func testPersonPickerHeaderShowsTheChaseDate() {
         let (backend, editor) = make(draftTask())
         editor.openPersonPicker()
-        // Friday 4 December 2026: two working days on is Tuesday the 8th.
-        let chase = backend.formatDate(DetailsDate(year: 2026, month: 12, day: 8))
+        // Friday 4 December 2026: two working days on is Tuesday the 8th, named (T-12).
+        _ = backend
         XCTAssertEqual(editor.pickerHeader.prefix, "Person: ")
-        XCTAssertEqual(editor.pickerHeader.suffix, " · chase \(chase)")
+        XCTAssertEqual(editor.pickerHeader.suffix, " · chase Tue")
         XCTAssertEqual(editor.pickerRows.map(\.label), ["Ana Souza", "Kenji Watanabe", "Léa Martin", "Sam Okafor"])
     }
 
@@ -425,7 +425,7 @@ final class DetailsEditorTests: XCTestCase {
         editor.openPersonPicker()
         editor.handle(.enter)
         XCTAssertNil(editor.outcome)
-        XCTAssertEqual(editor.error, "a task title is required")
+        XCTAssertEqual(editor.error, "Add a title, then try again.")
         XCTAssertEqual(backend.dispatched, [])
     }
 
@@ -433,7 +433,7 @@ final class DetailsEditorTests: XCTestCase {
         let (backend, editor) = make(draftTask())
         editor.setText(.title, "")
         editor.handle(.commandEnter)
-        XCTAssertEqual(editor.error, "a task title is required")
+        XCTAssertEqual(editor.error, "Add a title, then try again.")
         XCTAssertNil(editor.outcome)
         editor.setText(.title, "ok")
         XCTAssertNil(editor.error)
@@ -450,6 +450,85 @@ final class DetailsEditorTests: XCTestCase {
         editor.save()
         XCTAssertEqual(editor.outcome, .closed)
         XCTAssertEqual(backend.dispatched, [])
+    }
+
+    func test_dismiss_cleanDraft_writesNothing() {
+        let (backend, editor) = make(draftTask())
+        editor.dismiss()
+        XCTAssertEqual(editor.outcome, .closed)
+        XCTAssertEqual(backend.dispatched, [])
+        XCTAssertNil(editor.notice)
+    }
+
+    func test_dismiss_dirtyValid_saves() {
+        let (backend, editor) = make(draftTask())
+        editor.setText(.title, "renamed")
+        editor.dismiss()
+        XCTAssertEqual(editor.outcome, .saved)
+        XCTAssertEqual(backend.task(id: "t")?.title, "renamed")
+        XCTAssertEqual(backend.dispatched, ["EditTask t"])
+    }
+
+    func test_dismiss_invalid_firstShowsError_secondDiscards() {
+        let (backend, editor) = make(draftTask())
+        editor.setText(.title, "")
+        editor.dismiss()
+        XCTAssertNil(editor.outcome, "the first dismiss stays open")
+        XCTAssertEqual(editor.error, "Add a title, then try again.")
+        XCTAssertNil(editor.notice)
+        editor.dismiss()
+        XCTAssertEqual(editor.outcome, .discarded)
+        XCTAssertEqual(editor.notice, Notice("Changes discarded", style: .info))
+        XCTAssertEqual(backend.dispatched, [])
+        XCTAssertEqual(backend.task(id: "t")?.title, "draft")
+    }
+
+    func test_dismiss_invalid_editBetweenRearmsTheError() {
+        let (_, editor) = make(draftTask())
+        editor.setText(.title, "")
+        editor.dismiss()
+        editor.setText(.title, " ")
+        XCTAssertNil(editor.error)
+        editor.dismiss()
+        XCTAssertNil(editor.outcome, "an edit clears the error, so the next dismiss asks again")
+        XCTAssertNotNil(editor.error)
+    }
+
+    func test_dismiss_invalid_keyRepeat_doesNotDiscard() {
+        let (backend, editor) = make(draftTask())
+        editor.setText(.title, "")
+        editor.handle(.escape)
+        XCTAssertNotNil(editor.error)
+        editor.handle(.escape, isRepeat: true)
+        editor.dismiss(isRepeat: true)
+        XCTAssertNil(editor.outcome, "a held esc never counts as the second press")
+        XCTAssertNil(editor.notice)
+        editor.handle(.escape)
+        XCTAssertEqual(editor.outcome, .discarded)
+        XCTAssertEqual(backend.dispatched, [])
+    }
+
+    func test_dismiss_afterPartialDelegateFailure_neverSaysDiscarded() {
+        let (backend, editor) = make(draftTask())
+        editor.setText(.title, "")
+        editor.dismiss()                    // armed on the blank title
+        editor.setText(.title, "kept")
+        backend.refuseNextDelegate = "refused"
+        editor.openPersonPicker()
+        editor.handle(.enter)               // the edit commits, the delegation fails
+        XCTAssertEqual(editor.error, "refused")
+        XCTAssertEqual(backend.task(id: "t")?.title, "kept")
+        editor.dismiss()
+        XCTAssertNotEqual(editor.outcome, .discarded)
+        XCTAssertNil(editor.notice)
+    }
+
+    func testEscapeAndCommandEnterBothDismiss() {
+        let (backend, editor) = make(draftTask())
+        editor.setText(.title, "via esc")
+        editor.handle(.escape)
+        XCTAssertEqual(editor.outcome, .saved)
+        XCTAssertEqual(backend.task(id: "t")?.title, "via esc")
     }
 
     func testSaveIsRefusedWhileComposing() {
@@ -469,13 +548,13 @@ final class DetailsEditorTests: XCTestCase {
         task.projectID = "work"
         task.sectionID = "planning"
         let (_, editor) = make(task)
-        XCTAssertEqual(editor.breadcrumb, "Work / Planning · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Work / Planning")
         editor.openSectionPicker()
         editor.choosePicker(0)
-        XCTAssertEqual(editor.breadcrumb, "Work · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Work")
         editor.openProjectPicker()
         editor.choosePicker(0)
-        XCTAssertEqual(editor.breadcrumb, "Task details · Inbox")
+        XCTAssertEqual(editor.breadcrumb, "Task details")
     }
 
     func testKeyMappingFromEvents() throws {

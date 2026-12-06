@@ -75,13 +75,14 @@ public enum TaskList {
     public struct HeadingRow: Hashable, Sendable {
         /// Index into `rows` this heading appears before.
         public var at: Int
-        /// The section's id.
-        public var section: String
+        /// The section's id; nil for the "No section" heading that introduces
+        /// a project's unsectioned tasks.
+        public var section: String?
         public var name: String
         /// Stored icon slug ("tabler:…"), if any.
         public var icon: String?
 
-        public init(at: Int, section: String, name: String, icon: String? = nil) {
+        public init(at: Int, section: String?, name: String, icon: String? = nil) {
             self.at = at
             self.section = section
             self.name = name
@@ -98,6 +99,8 @@ public enum TaskList {
             if case let .project(id) = self { return id }
             return nil
         }
+
+        public var isProject: Bool { projectID != nil }
     }
 
     /// `ViewKey`: one keystroke the list understands.
@@ -261,7 +264,8 @@ public enum TaskList {
         public var todayLabel: String
         /// View ▸ Show Snoozed is on.
         public var showSnoozed: Bool
-        /// Snoozed rows in the list; counted only while `showSnoozed`.
+        /// Snoozed tasks this view would list with the toggle on, counted whether
+        /// or not `showSnoozed` is on.
         public var snoozedCount: UInt32
 
         public init(
@@ -343,7 +347,5 @@ public enum TaskList {
     }
 
     /// The colours offered for a project (`PROJECT_COLOURS`).
-    public static let projectColours = [
-        "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
-    ]
+    public static let projectColours = ManagementPalette.projectColours
 }

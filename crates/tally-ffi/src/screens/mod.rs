@@ -25,14 +25,12 @@
 //! Records several screens share belong in [`crate::common`]; agree changes
 //! there with the other screen owners.
 
-pub mod calendar;
 pub mod capture;
 pub mod day;
 pub mod details;
 pub mod focus;
 pub mod list;
 pub mod management;
-pub mod overview;
 pub mod shell;
 pub mod triage;
 pub mod waiting;
@@ -44,12 +42,8 @@ pub struct Screens {
     pub list: list::ListBridge,
     /// Day.
     pub day: day::DayBridge,
-    /// Calendar.
-    pub calendar: calendar::CalendarBridge,
     /// Focus.
     pub focus: focus::FocusBridge,
-    /// Overview.
-    pub overview: overview::OverviewBridge,
     /// Waiting.
     pub waiting: waiting::WaitingBridge,
     /// Triage.

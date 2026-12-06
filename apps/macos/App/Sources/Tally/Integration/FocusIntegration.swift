@@ -27,6 +27,7 @@ private struct FocusIntegrationView: View {
             guard let core else { return }
             switch intent {
             case .openDay: core.openTodayFromFocus()
+            case let .openDetails(id): core.openDetails(taskID: id)
             case .leave: core.show(.list)
             }
         })
@@ -35,9 +36,10 @@ private struct FocusIntegrationView: View {
     var body: some View {
         FocusScreen(model: model)
             .onAppear {
-                // ⌘4 / Overview ↵ already entered Focus; the dev hook did not.
+                // ⌘3 and the sidebar row already entered Focus; the dev hook did not.
                 if core.mode != .focus { core.show(.focus) }
-                model.reload()
+                // With no project the picker opens: it is the empty state.
+                model.enter()
             }
             // Block boundaries (the 1 s wake), undo, capture.
             .onChange(of: core.revision) { model.reload() }

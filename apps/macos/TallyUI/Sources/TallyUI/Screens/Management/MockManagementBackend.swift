@@ -50,9 +50,20 @@ public final class MockManagementBackend: ManagementBackend {
     private var input = ""
     private var error: String?
     private var confirm: String?
+    /// Open task counts by project id, for the archive confirmation.
+    public var openTaskCounts: [String: Int] = [:]
+    /// Tasks waiting on each person (by id): shown beside the name, and a
+    /// person with any cannot be deleted.
+    public var waitingCounts: [String: Int] = [:]
+    /// Tasks in each section (by id), for the delete confirmation.
+    public var sectionTaskCounts: [String: Int] = [:]
     private var folderConfirm: String?
+    private var personConfirm: String?
+    private var sectionConfirm: String?
     private var renaming: String?
     private var renamingProject: String?
+    private var renamingPerson: String?
+    private var renamingSection: String?
     private var folderPicker: String?
     private var iconPicker: ManagementIconPicker?
     private var recents: [String] = []
@@ -69,7 +80,7 @@ public final class MockManagementBackend: ManagementBackend {
 
     /// A small vault for the gallery.
     public static func sample() -> MockManagementBackend {
-        MockManagementBackend(
+        let backend = MockManagementBackend(
             projects: [
                 Project(id: "p-work", name: "Work", icon: "tabler:briefcase", color: "#6F8F72", folder: "f-office"),
                 Project(id: "p-home", name: "Home", icon: "tabler:home", color: "#B4832F", folder: "f-life"),
@@ -91,6 +102,9 @@ public final class MockManagementBackend: ManagementBackend {
                 Person(id: "u-sam", name: "Sam", handle: nil),
             ]
         )
+        backend.waitingCounts = ["u-priya": 2]
+        backend.sectionTaskCounts = ["s-ops": 3, "s-hiring": 1]
+        return backend
     }
 
     // MARK: Snapshot
@@ -101,11 +115,19 @@ public final class MockManagementBackend: ManagementBackend {
         snap.input = input
         snap.error = error
         snap.confirm = confirm.map { id in
-            ManagementArchiveConfirm(project: id, name: projects.first { $0.id == id }?.name)
+            ManagementArchiveConfirm(
+                project: id,
+                name: projects.first { $0.id == id }?.name,
+                openTasks: openTaskCounts[id] ?? 0
+            )
         }
         snap.folderConfirm = folderConfirm
         snap.renamingFolder = renaming
         snap.renamingProject = renamingProject
+        snap.renamingPerson = renamingPerson
+        snap.renamingSection = renamingSection
+        snap.personConfirm = personConfirm
+        snap.sectionConfirm = sectionConfirm
         snap.folderPicker = folderPicker
         snap.sectionTarget = target
         snap.iconPicker = iconPicker
@@ -122,10 +144,12 @@ public final class MockManagementBackend: ManagementBackend {
             ManagedSectionGroup(
                 project: project.id, projectName: project.name,
                 sections: sections.filter { $0.project == project.id }
-                    .map { ManagedSection(id: $0.id, name: $0.name, icon: $0.icon) }
+                    .map { ManagedSection(id: $0.id, name: $0.name, icon: $0.icon, tasks: sectionTaskCounts[$0.id] ?? 0) }
             )
         }
-        snap.people = persons.map { ManagedPerson(id: $0.id, name: $0.name, handle: $0.handle) }
+        snap.people = persons.map {
+            ManagedPerson(id: $0.id, name: $0.name, handle: $0.handle, waiting: waitingCounts[$0.id] ?? 0)
+        }
         return snap
     }
 
@@ -145,16 +169,7 @@ public final class MockManagementBackend: ManagementBackend {
 
     public func openPeople() {
         mode = .people
-        input = ""
-        error = nil
-        confirm = nil
-        folderConfirm = nil
-        renaming = nil
-        renamingProject = nil
-        folderPicker = nil
-        iconPicker = nil
-        target = nil
-        created = nil
+        resetForTab()
     }
 
     public func openFolders() {
@@ -172,8 +187,12 @@ public final class MockManagementBackend: ManagementBackend {
         error = nil
         confirm = nil
         folderConfirm = nil
+        personConfirm = nil
+        sectionConfirm = nil
         renaming = nil
         renamingProject = nil
+        renamingPerson = nil
+        renamingSection = nil
         folderPicker = nil
         iconPicker = nil
         target = nil
@@ -200,8 +219,24 @@ public final class MockManagementBackend: ManagementBackend {
         error = nil
     }
 
+    public func startRename(person: String) {
+        renamingPerson = person
+        personConfirm = nil
+        input = persons.first { $0.id == person }?.name ?? ""
+        error = nil
+    }
+
+    public func startRename(section: String) {
+        renamingSection = section
+        sectionConfirm = nil
+        input = sections.first { $0.id == section }?.name ?? ""
+        error = nil
+    }
+
     public func cancelRename() {
         renaming = nil
+        renamingPerson = nil
+        renamingSection = nil
         input = ""
     }
 
@@ -215,18 +250,46 @@ public final class MockManagementBackend: ManagementBackend {
     public func handleKey(_ key: ManagementKey) -> ManagementAction? {
         switch key {
         case .enter:
-            if let project = confirm {
-                return archive() ? .archived(project) : nil
+            if confirm != nil {
+                confirm = nil
+                error = nil
+                return .cancelled
+            }
+            if folderConfirm != nil || personConfirm != nil || sectionConfirm != nil {
+                folderConfirm = nil
+                personConfirm = nil
+                sectionConfirm = nil
+                error = nil
+                return .changed
             }
             return submit() ? created.map(ManagementAction.created) : nil
+        case .confirm:
+            if let project = confirm { return archive() ? .archived(project) : nil }
+            if let folder = folderConfirm {
+                deleteFolder(folder)
+                return .changed
+            }
+            if let person = personConfirm {
+                personConfirm = nil
+                return deletePerson(person) ? .changed : nil
+            }
+            if let section = sectionConfirm {
+                sectionConfirm = nil
+                return deleteSection(section) ? .changed : nil
+            }
+            return nil
         case .escape:
-            if renaming != nil {
+            if renaming != nil || renamingPerson != nil || renamingSection != nil {
                 cancelRename()
                 return .changed
             }
-            if iconPicker != nil || folderPicker != nil || folderConfirm != nil {
+            if iconPicker != nil || folderPicker != nil || folderConfirm != nil || personConfirm != nil || sectionConfirm != nil {
                 // Rust's `take()` chain stops at the first open one.
-                if iconPicker != nil { iconPicker = nil } else if folderPicker != nil { folderPicker = nil } else { folderConfirm = nil }
+                if iconPicker != nil { iconPicker = nil }
+                else if folderPicker != nil { folderPicker = nil }
+                else if folderConfirm != nil { folderConfirm = nil }
+                else if personConfirm != nil { personConfirm = nil }
+                else { sectionConfirm = nil }
                 return .changed
             }
             if confirm != nil {
@@ -255,7 +318,31 @@ public final class MockManagementBackend: ManagementBackend {
                 error = nil
                 return true
             case let failure?:
-                error = LF("could not rename the project: {}", failure.message)
+                error = LF("Could not rename the project. {}", failure.message)
+                return false
+            }
+        }
+        if let id = renamingPerson {
+            switch renamePerson(id, input) {
+            case nil:
+                renamingPerson = nil
+                input = ""
+                error = nil
+                return true
+            case let failure?:
+                error = LF("Could not rename the person. {}", failure.message)
+                return false
+            }
+        }
+        if let id = renamingSection {
+            switch renameSection(id, input) {
+            case nil:
+                renamingSection = nil
+                input = ""
+                error = nil
+                return true
+            case let failure?:
+                error = LF("Could not rename the section. {}", failure.message)
                 return false
             }
         }
@@ -267,7 +354,7 @@ public final class MockManagementBackend: ManagementBackend {
                 error = nil
                 return true
             case let failure?:
-                error = LF("could not rename the folder: {}", failure.message)
+                error = LF("Could not rename the folder. {}", failure.message)
                 return false
             }
         }
@@ -275,7 +362,7 @@ public final class MockManagementBackend: ManagementBackend {
         let result: Result<ManagementCreated, DomainError>
         switch mode {
         case .closed:
-            return false // "no management panel is open"; not shown
+            return false // "No management panel is open. Open one first."; not shown
         case .people:
             entity = .person
             result = createPerson(input).map(ManagementCreated.person)
@@ -320,7 +407,7 @@ public final class MockManagementBackend: ManagementBackend {
         guard let id = confirm else { return false }
         commands.append("ArchiveProject(\(id))")
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
-            error = LF("could not archive the project: {}", DomainError.projectNotFound(id).message)
+            error = LF("Could not archive the project. {}", DomainError.projectNotFound(id).message)
             return false
         }
         projects[index].archived = true
@@ -431,6 +518,106 @@ public final class MockManagementBackend: ManagementBackend {
         }
     }
 
+    // MARK: People and sections
+
+    public func requestPersonDelete(_ person: String) {
+        error = nil
+        dropEntityRename()
+        let waiting = waitingCounts[person] ?? 0
+        if waiting > 0 {
+            personConfirm = nil
+            let name = persons.first { $0.id == person }?.name ?? ""
+            error = DomainError.personHasWaiting(name, waiting).message
+            return
+        }
+        personConfirm = person
+    }
+
+    public func requestSectionDelete(_ section: String) {
+        error = nil
+        dropEntityRename()
+        sectionConfirm = section
+    }
+
+    private func dropEntityRename() {
+        if renamingPerson != nil || renamingSection != nil {
+            renamingPerson = nil
+            renamingSection = nil
+            input = ""
+        }
+    }
+
+    public func moveSection(_ section: String, up: Bool) {
+        manageEdit("MoveSection(\(section), \(up ? "up" : "down"))") {
+            guard let index = self.sections.firstIndex(where: { $0.id == section }) else {
+                throw DomainError.sectionNotFound(section)
+            }
+            let project = self.sections[index].project
+            let siblings = self.sections.indices.filter { self.sections[$0].project == project }
+            guard let place = siblings.firstIndex(of: index) else { return }
+            let neighbour = up ? place - 1 : place + 1
+            guard siblings.indices.contains(neighbour) else { return } // at an end: nothing changes
+            self.sections.swapAt(index, siblings[neighbour])
+        }
+    }
+
+    private func deletePerson(_ id: String) -> Bool {
+        commands.append("DeletePerson(\(id))")
+        guard let index = persons.firstIndex(where: { $0.id == id }) else {
+            error = DomainError.personNotFound(id).message
+            return false
+        }
+        let waiting = waitingCounts[id] ?? 0
+        if waiting > 0 {
+            error = DomainError.personHasWaiting(persons[index].name, waiting).message
+            return false
+        }
+        persons.remove(at: index)
+        error = nil
+        return true
+    }
+
+    private func deleteSection(_ id: String) -> Bool {
+        commands.append("DeleteSection(\(id))")
+        guard let index = sections.firstIndex(where: { $0.id == id }) else {
+            error = DomainError.sectionNotFound(id).message
+            return false
+        }
+        sections.remove(at: index)
+        sectionTaskCounts[id] = nil
+        error = nil
+        return true
+    }
+
+    private func renamePerson(_ id: String, _ raw: String) -> DomainError? {
+        commands.append("RenamePerson(\(id), \(raw))")
+        guard let index = persons.firstIndex(where: { $0.id == id }) else { return .personNotFound(id) }
+        switch attempt({ try Self.validateName(raw) }) {
+        case let .failure(failure): return failure
+        case let .success(name):
+            if persons.contains(where: { $0.id != id && $0.name.lowercased() == name.lowercased() }) {
+                return .duplicateName(.person)
+            }
+            persons[index].name = name
+            return nil
+        }
+    }
+
+    private func renameSection(_ id: String, _ raw: String) -> DomainError? {
+        commands.append("RenameSection(\(id), \(raw))")
+        guard let index = sections.firstIndex(where: { $0.id == id }) else { return .sectionNotFound(id) }
+        switch attempt({ try Self.validateToken(raw) }) {
+        case let .failure(failure): return failure
+        case let .success(name):
+            let project = sections[index].project
+            if sections.contains(where: { $0.id != id && $0.project == project && $0.name.lowercased() == name.lowercased() }) {
+                return .duplicateName(.section)
+            }
+            sections[index].name = name
+            return nil
+        }
+    }
+
     public func setProjectColor(_ project: String, color: String?) {
         manageEdit("SetProjectColor(\(project), \(color ?? "nil"))") {
             guard let index = self.projects.firstIndex(where: { $0.id == project }) else {
@@ -468,21 +655,30 @@ public final class MockManagementBackend: ManagementBackend {
         case archivedProject
         case projectNotFound(String)
         case folderNotFound(String)
+        case personNotFound(String)
+        case sectionNotFound(String)
+        case personHasWaiting(String, Int)
         case invalidColor(String)
         case invalidIcon(String)
 
         /// `localized_error`.
         var message: String {
             switch self {
-            case .emptyName: L("a name is required")
-            case let .nameTooLong(count): LF("name is {} graphemes; the maximum is {}", String(count), String(MockManagementBackend.maxNameGraphemes))
-            case .nameContainsWhitespace: L("project and section names cannot contain spaces")
-            case let .duplicateName(entity): LF("a {} with that name already exists", Self.word(entity))
-            case .archivedProject: L("that project is archived")
+            case .emptyName: L("Add a name, then try again.")
+            case let .nameTooLong(count): LF("That name is too long: {} characters, limit {}. Shorten it and try again.", String(count), String(MockManagementBackend.maxNameGraphemes))
+            case .nameContainsWhitespace: L("Project and section names cannot contain spaces. Use a dash instead.")
+            case let .duplicateName(entity): LF("A {} with that name already exists. Pick another name.", Self.word(entity))
+            case .archivedProject: L("That project is archived. Restore it first.")
             case let .projectNotFound(id): LF("no project with id {}", id)
             case let .folderNotFound(id): LF("no folder with id {}", id)
-            case let .invalidColor(color): LF("\"{}\" is not a #RRGGBB colour", color)
-            case let .invalidIcon(icon): LF("\"{}\" is not a tabler:<slug> icon", icon)
+            case let .personNotFound(id): LF("no person with id {}", id)
+            case let .sectionNotFound(id): LF("no section with id {}", id)
+            case let .personHasWaiting(name, count):
+                count == 1
+                    ? LF("{} has 1 waiting task. Reassign it first.", name)
+                    : LF("{} has {} waiting tasks. Reassign them first.", name, String(count))
+            case let .invalidColor(color): LF("\"{}\" is not a valid colour. Use a #RRGGBB value such as #3366CC.", color)
+            case let .invalidIcon(icon): LF("\"{}\" is not a valid icon. Use the form tabler:<slug>, for example tabler:star.", icon)
             }
         }
 
@@ -499,14 +695,18 @@ public final class MockManagementBackend: ManagementBackend {
 
     nonisolated static let maxNameGraphemes = 100
 
-    /// `create_failure`: a duplicate reads bare, anything else is prefixed.
+    /// `create_failure`: a rule broken by typing (duplicate, empty, too long,
+    /// spaces) reads bare, anything else is prefixed.
     private func createFailure(_ entity: Entity, _ failure: DomainError) -> String {
-        if case .duplicateName = failure { return failure.message }
+        switch failure {
+        case .duplicateName, .emptyName, .nameTooLong, .nameContainsWhitespace: return failure.message
+        default: break
+        }
         switch entity {
-        case .person: return LF("could not create the person: {}", failure.message)
-        case .folder: return LF("could not create the folder: {}", failure.message)
-        case .section: return LF("could not create the section: {}", failure.message)
-        case .project: return LF("could not create the project: {}", failure.message)
+        case .person: return LF("Could not create the person. {}", failure.message)
+        case .folder: return LF("Could not create the folder. {}", failure.message)
+        case .section: return LF("Could not create the section. {}", failure.message)
+        case .project: return LF("Could not create the project. {}", failure.message)
         }
     }
 

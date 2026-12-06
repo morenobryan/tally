@@ -1,6 +1,6 @@
-// The keyboard reference shown by "?" and ⌘/, ported from
-// the original Rust shortcuts sheet. Display only: dispatch lives in the
-// screens. Keep `ShortcutReference.groups` identical to `shortcuts()`.
+// The keyboard reference shown by "?" (on every screen) and ⌘/. Display only:
+// dispatch lives in the screens. The group for the screen you are on comes
+// first (`groups(for:)`).
 
 import SwiftUI
 
@@ -18,23 +18,36 @@ public struct ShortcutRow: Hashable, Sendable {
 }
 
 public enum ShortcutReference {
-    /// The reference, translated (`shortcuts()`).
+    /// The reference with the current screen's group first; the rest keep
+    /// their order.
+    public static func groups(for mode: AppMode) -> [ShortcutGroup] {
+        let scope: String = switch mode {
+        case .list: L("List")
+        case .day: L("Day")
+        case .triage: L("Triage")
+        case .focus: L("Focus")
+        case .waiting: L("Waiting")
+        }
+        let all = groups
+        guard let current = all.first(where: { $0.scope == scope }) else { return all }
+        return [current] + all.filter { $0.scope != scope }
+    }
+
+    /// The whole reference, translated, in default order.
     public static var groups: [ShortcutGroup] {
         func row(_ keys: String, _ action: String) -> ShortcutRow { ShortcutRow(keys: keys, action: action) }
         return [
             ShortcutGroup(scope: L("Global"), rows: [
                 row("⌘1", L("task list")),
                 row("⌘2", L("day plan")),
-                row("⌘3", L("week calendar")),
-                row("⌘4", L("project focus")),
-                row("⌘5", L("overview")),
-                row("⌘6", L("waiting")),
+                row("⌘3", L("project focus")),
+                row("⌘4", L("waiting")),
                 row("⌥Space", L("capture anywhere")),
                 row("⇧⌘N", L("capture window")),
                 row("⌘Z", L("undo")),
                 row("⇧⌘Z", L("redo")),
                 row("⇧⌘B", L("back up vault")),
-                row("?", L("this reference")),
+                row("? / ⌘/", L("this reference")),
             ]),
             ShortcutGroup(scope: L("List"), rows: [
                 row("j / ↓", L("next task")),
@@ -45,6 +58,7 @@ public enum ShortcutReference {
                 row("x", L("drop")),
                 row("d", L("delegate")),
                 row("1–4", L("priority")),
+                row("+ / −", L("raise / lower WIP cap")),
                 row("n", L("new task")),
                 row("tab", L("triage")),
                 row("⌘K", L("search")),
@@ -54,41 +68,57 @@ public enum ShortcutReference {
                 row("a", L("accept all")),
                 row("↵", L("accept block")),
                 row("[ ]", L("previous / next block")),
+                row("+ / −", L("raise / lower WIP cap")),
+                row("← →", L("previous / next day")),
+                row("⌥← ⌥→", L("previous / next week")),
                 row("j / k", L("move task")),
                 row("u", L("unplan")),
+                row("g", L("jump to today")),
                 row("t", L("block kind")),
                 row("c", L("commit")),
                 row("n", L("new block")),
                 row("d", L("delete block")),
                 row("h", L("held lane")),
+                row("p", L("not planned lane (↵ place)")),
                 row("esc", L("list")),
             ]),
             ShortcutGroup(scope: L("Triage"), rows: [
-                row("↵", L("accept")),
+                row("↵", L("keep")),
                 row("x", L("drop")),
-                row("n", L("snooze")),
+                row("s", L("snooze")),
                 row("t", L("due today")),
                 row("1–4", L("priority")),
                 row("p", L("project")),
-                row("s", L("section")),
+                row("g", L("section")),
                 row("d", L("delegate")),
+                row("e", L("open details")),
                 row("↑ / ↓", L("move")),
-                row("esc", L("back")),
+                row("esc", L("list")),
                 row("tab", L("list")),
             ]),
-            ShortcutGroup(scope: L("Calendar"), rows: [
-                row("h / l", L("previous / next week")),
-                row("j / k", L("previous / next day")),
-                row("↵", L("open day")),
-                row("t", L("today")),
+            ShortcutGroup(scope: L("Focus"), rows: [
+                row("j / k", L("move")),
+                row("↵", L("open details")),
+                row("d", L("open day")),
+                row("p", L("project picker")),
                 row("esc", L("list")),
             ]),
-            ShortcutGroup(scope: L("Focus, Overview, Waiting"), rows: [
-                row("p", L("project picker (focus)")),
-                row("↵", L("open (focus / overview)")),
-                row("r", L("resume (waiting)")),
+            ShortcutGroup(scope: L("Waiting"), rows: [
+                row("j / k", L("move")),
+                row("r", L("resume")),
                 row("p", L("chase +2 working days")),
+                row("⇧p", L("chase in 1 week")),
+                row("↵", L("open details")),
                 row("esc", L("list")),
+            ]),
+            ShortcutGroup(scope: L("Management"), rows: [
+                row("⌃Tab / ⌃⇧Tab", L("next / previous tab")),
+                row("↑ / ↓", L("select a row")),
+                row("r", L("rename")),
+                row("f", L("move to folder (projects)")),
+                row("s", L("add section (projects)")),
+                row("⌥↑ / ⌥↓", L("reorder (folders, sections)")),
+                row("esc", L("close")),
             ]),
         ]
     }
@@ -97,14 +127,127 @@ public enum ShortcutReference {
 /// The sheet over the window (`sheet`). Clicking anywhere closes it, "?" or
 /// esc closes it, and every other key is swallowed while it is open.
 struct ShortcutSheet: View {
+    /// The screen underneath: its group is listed first.
+    let mode: AppMode
     let close: () -> Void
     @FocusState private var focused: Bool
+    @State private var contentHeight: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
+
+    /// The gap kept between the panel and the window's edge.
+    static let margin: CGFloat = 24
+    /// A group's column width, the gap between columns, and the panel's inner
+    /// padding: three columns (3 x 280 + 2 x 24 = 888) fit inside the 980 pt
+    /// panel's 924 pt of content.
+    static let columnWidth: CGFloat = 280
+    static let columnGap: CGFloat = 24
+    static let panelPadding: CGFloat = 28
+
+    /// How many columns fit a panel of `width`, at least one.
+    static func columnCount(forPanelWidth width: CGFloat) -> Int {
+        let content = width - 2 * panelPadding
+        return max(1, Int((content + columnGap) / (columnWidth + columnGap)))
+    }
+
+    /// The weight of a group in rows: its rows plus its heading and the gap.
+    private static func weight(_ group: ShortcutGroup) -> Int { group.rows.count + 2 }
+
+    /// Deals `groups` into `count` columns so the tallest column is as short
+    /// as it can be (every assignment is tried; there are only a few groups),
+    /// which is what lets the whole reference fit without scrolling. Ties keep
+    /// the groups in reading order. The first group (the current screen's)
+    /// leads the first column, and each column keeps the groups' order.
+    static func columns(_ groups: [ShortcutGroup], count: Int) -> [[ShortcutGroup]] {
+        let count = max(count, 1)
+        guard count > 1, !groups.isEmpty else { return [groups] + [[ShortcutGroup]](repeating: [], count: count - 1) }
+        // Beyond this many groups the search is too wide; deal to the shortest column.
+        guard groups.count <= 10 else { return greedyColumns(groups, count: count) }
+        var best: (max: Int, spread: Int, assignment: [Int])?
+        var assignment = [Int](repeating: 0, count: groups.count)
+        func search(_ index: Int) {
+            if index == groups.count {
+                var heights = [Int](repeating: 0, count: count)
+                for (i, column) in assignment.enumerated() { heights[column] += weight(groups[i]) }
+                let tallest = heights.max() ?? 0
+                let spread = tallest - (heights.min() ?? 0)
+                // Column 0 must hold the leading group.
+                guard assignment[0] == 0 else { return }
+                if best == nil || (tallest, spread) < (best!.max, best!.spread) {
+                    best = (tallest, spread, assignment)
+                }
+                return
+            }
+            // Symmetry: a group may open at most the next unused column.
+            let used = (assignment[..<index].max() ?? -1) + 1
+            for column in 0..<min(count, used + 1) {
+                assignment[index] = column
+                search(index + 1)
+            }
+        }
+        search(0)
+        var columns = [[ShortcutGroup]](repeating: [], count: count)
+        for (i, column) in (best?.assignment ?? assignment).enumerated() { columns[column].append(groups[i]) }
+        return columns
+    }
+
+    private static func greedyColumns(_ groups: [ShortcutGroup], count: Int) -> [[ShortcutGroup]] {
+        var columns = [[ShortcutGroup]](repeating: [], count: count)
+        var heights = [Int](repeating: 0, count: count)
+        for group in groups {
+            let target = heights.indices.min { heights[$0] < heights[$1] } ?? 0
+            columns[target].append(group)
+            heights[target] += weight(group)
+        }
+        return columns
+    }
+
+    /// The panel's title row: fixed, so the room left for the columns is known.
+    static let headerHeight: CGFloat = 34
+    static let headerSpacing: CGFloat = 18
+
+    /// The height the columns may take inside a panel of `panelHeight`.
+    static func contentHeight(panelHeight: CGFloat) -> CGFloat {
+        panelHeight - 2 * panelPadding - headerHeight - headerSpacing
+    }
+
+    /// The groups laid out in their columns.
+    struct ColumnsView: View {
+        let columns: [[ShortcutGroup]]
+
+        var body: some View {
+            HStack(alignment: .top, spacing: ShortcutSheet.columnGap) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(Array(column.enumerated()), id: \.offset) { _, group in
+                            GroupColumn(group: group)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The panel's width and tallest height in a window: the design size
+    /// (980 x 680) when there is room, else the window less its margins and
+    /// the title strip (the traffic lights live there), so
+    /// the sheet never clips at the 760 x 560 minimum. The groups reflow into
+    /// fewer columns and the list scrolls.
+    static func panelSize(window: CGSize) -> CGSize {
+        CGSize(width: min(980, window.width - 2 * margin),
+               height: min(680, window.height - PaperInk.titleStrip - margin))
+    }
 
     var body: some View {
-        ZStack {
-            // rgba(0x00_00_00_aa)
-            Color.black.opacity(Double(0xAA) / 255)
-            panel
+        GeometryReader { proxy in
+            ZStack {
+                // rgba(0x00_00_00_aa)
+                Color.black.opacity(Double(0xAA) / 255)
+                panel(size: Self.panelSize(window: proxy.size))
+                    // Below the title strip, centred in what is left.
+                    .padding(.top, PaperInk.titleStrip - Self.margin)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: close)
@@ -119,8 +262,8 @@ struct ShortcutSheet: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    private var panel: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private func panel(size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: Self.headerSpacing) {
             HStack(alignment: .firstTextBaseline) {
                 Text(L("Keyboard"))
                     .font(TallyType.serif(26))
@@ -129,25 +272,39 @@ struct ShortcutSheet: View {
                     .font(TallyType.sans(11))
                     .foregroundStyle(PaperInk.muted)
             }
+            .frame(height: Self.headerHeight)
             ScrollView(.vertical) {
-                FlowLayout(spacing: 24) {
-                    ForEach(Array(ShortcutReference.groups.enumerated()), id: \.offset) { _, group in
-                        GroupColumn(group: group)
-                    }
+                let columns = Self.columns(ShortcutReference.groups(for: mode), count: Self.columnCount(forPanelWidth: size.width))
+                ColumnsView(columns: columns)
+                .background(GeometryReader { geo in
+                    Color.clear.onAppear { contentHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, new in contentHeight = new }
+                })
+            }
+            .background(GeometryReader { geo in
+                Color.clear.onAppear { viewportHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { _, new in viewportHeight = new }
+            })
+            // Rows below the fold: a fade at the bottom says there are more.
+            .overlay(alignment: .bottom) {
+                if contentHeight > viewportHeight + 1 {
+                    LinearGradient(colors: [PaperInk.surface.opacity(0), PaperInk.surface], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 28)
+                        .allowsHitTesting(false)
                 }
             }
-            .frame(maxHeight: 560)
-            .fixedSize(horizontal: false, vertical: true)
+            .scrollIndicators(.visible)
         }
-        .padding(28)
-        .frame(width: 980)
-        .frame(maxHeight: 680)
+        .padding(Self.panelPadding)
+        .frame(width: size.width)
+        .frame(maxHeight: size.height)
+        .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(PaperInk.text)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(PaperInk.surface))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PaperInk.border, lineWidth: 1))
     }
 
-    private struct GroupColumn: View {
+    fileprivate struct GroupColumn: View {
         let group: ShortcutGroup
 
         var body: some View {
@@ -163,53 +320,13 @@ struct ShortcutSheet: View {
                                 .foregroundStyle(PaperInk.text)
                             Spacer(minLength: 0)
                             Text(row.action)
-                                .font(TallyType.sans(11.5))
+                                .font(TallyType.sans(12))
                                 .foregroundStyle(PaperInk.muted)
                         }
                     }
                 }
             }
-            .frame(width: 300, alignment: .leading)
+            .frame(width: ShortcutSheet.columnWidth, alignment: .leading)
         }
-    }
-}
-
-/// Wraps fixed-width children into rows (`flex_wrap` with a gap).
-struct FlowLayout: Layout {
-    let spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        let width = rows.map { row in row.reduce(0) { $0 + $1.size.width } + spacing * CGFloat(max(0, row.count - 1)) }.max() ?? 0
-        let height = rows.map { $0.map(\.size.height).max() ?? 0 }.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(width: bounds.width, subviews: subviews) {
-            var x = bounds.minX
-            let height = row.map(\.size.height).max() ?? 0
-            for item in row {
-                subviews[item.index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(item.size))
-                x += item.size.width + spacing
-            }
-            y += height + spacing
-        }
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> [[(index: Int, size: CGSize)]] {
-        var rows: [[(index: Int, size: CGSize)]] = [[]]
-        var x: CGFloat = 0
-        for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
-                rows.append([])
-                x = 0
-            }
-            rows[rows.count - 1].append((index, size))
-            x += size.width + spacing
-        }
-        return rows.filter { !$0.isEmpty }
     }
 }

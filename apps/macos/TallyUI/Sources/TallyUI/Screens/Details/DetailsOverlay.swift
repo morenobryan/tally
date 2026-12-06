@@ -34,13 +34,15 @@ public struct DetailsOverlay: View {
             let wide = proxy.size.width >= 900
             let compact = proxy.size.width < 520
             ZStack {
-                Color.black.opacity(Double(0xAA) / 255)
+                PaperInk.scrim
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { editor.close() }
+                    .onTapGesture { editor.dismiss() }
                 DetailsCard(editor: editor, focused: $focused, wide: wide, compact: compact,
+                            cardMaxHeight: proxy.size.height * DetailsMetrics.cardHeightFraction,
                             windowRef: windowRef, reassertFocus: reassertFocus)
                     .frame(width: min(wide ? 800 : 560, proxy.size.width * 0.95))
-                    .frame(maxHeight: proxy.size.height * 0.95)
+                    .frame(maxHeight: proxy.size.height * DetailsMetrics.cardHeightFraction)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -111,6 +113,7 @@ public struct DetailsOverlay: View {
                 settleFocus(pass: pass, tries: tries - 1)
                 return
             }
+            DetailsSelection.apply(to: text)
             Self.caretToEnd(text)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 guard pass == focusPass, windowRef.window?.firstResponder === text else { return }
@@ -195,9 +198,73 @@ public struct DetailsOverlay: View {
 }
 
 enum DetailsMetrics {
+    /// A long title wraps to three lines, idle or edited, instead of
+    /// truncating; beyond that a tooltip carries the whole title.
+    static let titleLineLimit = 3
+    /// The scroll anchor of the inline error under the fields.
+    static let errorAnchor = "details-error"
     static let popoverWidth: CGFloat = 250
-    /// Nine lines of 13.5 pt notes.
-    static let notesHeight: CGFloat = 9 * 19
+    /// The most the notes show: nine lines of 13.5 pt.
+    static let maxNotesHeight: CGFloat = 9 * 19
+    /// The least: four lines, so a short window still shows the notes.
+    static let minNotesHeight: CGFloat = 4 * 19
+    /// The card may fill this much of the window's height.
+    static let cardHeightFraction: CGFloat = 0.95
+    /// A first guess at the card's chrome (everything but the notes), used
+    /// until the card has measured itself.
+    static let estimatedChrome: CGFloat = 418
+    /// The three group headings, before they have been measured.
+    static let estimatedHeadings: CGFloat = 54
+    /// The least the notes show when even the headings are hidden: two lines.
+    static let tightNotesHeight: CGFloat = 2 * 19
+
+    /// The notes' height, and whether the group headings hide, from what the
+    /// card measured. `chrome` is everything that is not the notes (padding,
+    /// breadcrumb, the title at its real line count, the property rows, the
+    /// pinned error, the footer) as drawn now; `headings` is the three group
+    /// headings' height. Nine lines when there is room, down to four; if
+    /// four do not fit, the headings (WHEN, WHERE, WHO: the rows carry their
+    /// own labels) hide and the notes may fall to two lines.
+    static func notesLayout(cardMax: CGFloat, chrome: CGFloat, headings: CGFloat, tight: Bool) -> (notes: CGFloat, tight: Bool) {
+        let loose = chrome + (tight ? headings : 0)
+        if cardMax - loose >= minNotesHeight {
+            return (min(maxNotesHeight, cardMax - loose), false)
+        }
+        return (max(tightNotesHeight, min(maxNotesHeight, cardMax - (loose - headings))), true)
+    }
+    /// The date fields' placeholder text. A TextField's own prompt ignores
+    /// its style and draws at about 1.8:1, so the row draws this itself.
+    static let placeholderInk = PaperInk.muted
+}
+
+/// What the card measures of itself in one layout pass. Fields a reader does
+/// not set stay 0; `headings` sums, the rest take the one that was set.
+struct DetailsMeasure: Equatable {
+    var content: CGFloat = 0
+    var viewport: CGFloat = 0
+    var notes: CGFloat = 0
+    var below: CGFloat = 0
+    var headings: CGFloat = 0
+}
+
+struct DetailsMeasureKey: PreferenceKey {
+    static let defaultValue = DetailsMeasure()
+    static func reduce(value: inout DetailsMeasure, nextValue: () -> DetailsMeasure) {
+        let next = nextValue()
+        if next.content > 0 { value.content = next.content }
+        if next.viewport > 0 { value.viewport = next.viewport }
+        if next.notes > 0 { value.notes = next.notes }
+        if next.below > 0 { value.below = next.below }
+        value.headings += next.headings
+    }
+}
+
+/// What the last Details card measured of itself; read by the layout test.
+@MainActor
+final class DetailsLayoutProbe {
+    static let shared = DetailsLayoutProbe()
+    var content: CGFloat = 0
+    var viewport: CGFloat = 0
 }
 
 struct DetailsAnchorKey: PreferenceKey {
@@ -214,9 +281,31 @@ private struct DetailsCard: View {
     var focused: FocusState<DetailsFocusTarget?>.Binding
     let wide: Bool
     let compact: Bool
+    let cardMaxHeight: CGFloat
     let windowRef: DetailsWindowRef
     let reassertFocus: () -> Void
     @Environment(\.colorScheme) private var scheme
+    // What the card measured of itself, to size the notes (see
+    // `DetailsMetrics.notesLayout`).
+    @State private var contentHeight: CGFloat?
+    @State private var notesBoxMeasured: CGFloat = 0
+    @State private var belowHeight: CGFloat?
+    @State private var headingsHeight = DetailsMetrics.estimatedHeadings
+
+    private var chrome: CGFloat {
+        guard let contentHeight, let belowHeight else { return DetailsMetrics.estimatedChrome }
+        return contentHeight - notesBoxMeasured + belowHeight
+    }
+
+    private var layout: (notes: CGFloat, tight: Bool) {
+        if wide { return (DetailsMetrics.maxNotesHeight, false) }
+        return DetailsMetrics.notesLayout(cardMax: cardMaxHeight, chrome: chrome, headings: headingsHeight, tight: tightHeadings)
+    }
+
+    @State private var tightHeadings = false
+    private var notesBoxHeight: CGFloat { layout.notes }
+    /// The rendered notes' full height, to tell when they overflow their box.
+    @State private var notesContentHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -224,27 +313,45 @@ private struct DetailsCard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         columns
-                        if let error = editor.error {
-                            Text(error)
-                                .font(TallyType.sans(11.5))
-                                .foregroundStyle(PaperInk.danger)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 4))
-                        }
                     }
                     .padding(.horizontal, compact ? 18 : 28)
-                    .padding(.top, 24)
-                    .padding(.bottom, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: DetailsMeasureKey.self, value: .init(content: geo.size.height))
+                    })
                 }
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: DetailsMeasureKey.self, value: .init(viewport: geo.size.height))
+                })
                 .scrollBounceBehavior(.basedOnSize)
+                // When the body is taller than the card, the scroller shows.
+                .scrollIndicators(.visible)
                 // Keep the keyboard's row in view when the body scrolls.
                 .onChange(of: editor.focus) { _, field in
                     withAnimation(.easeOut(duration: 0.12)) { scroller.scrollTo(field) }
                 }
             }
-            footer
+            VStack(spacing: 0) {
+                errorBanner
+                footer
+            }
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: DetailsMeasureKey.self, value: .init(below: geo.size.height))
+            })
+        }
+        .onChange(of: layout.tight) { _, new in tightHeadings = new }
+        // One preference carries every measurement of a layout pass, so they
+        // arrive together (separate callbacks would see mixed passes).
+        .onPreferenceChange(DetailsMeasureKey.self) { m in
+            if m.content > 0, m.notes > 0, m.below > 0 {
+                contentHeight = m.content
+                notesBoxMeasured = m.notes
+                belowHeight = m.below
+            }
+            if m.headings > 0 { headingsHeight = m.headings }
+            DetailsLayoutProbe.shared.content = m.content
+            DetailsLayoutProbe.shared.viewport = m.viewport
         }
         .background(PaperInk.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PaperInk.border, lineWidth: 1))
@@ -264,6 +371,24 @@ private struct DetailsCard: View {
         .focusEffectDisabled()
     }
 
+    /// The error, pinned between the body and the footer so scrolling never
+    /// hides it. The field it is about carries a ⚠ mark and a danger outline.
+    @ViewBuilder private var errorBanner: some View {
+        if let error = editor.error {
+            Text(error)
+                .font(TallyType.sans(12))
+                .foregroundStyle(PaperInk.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(PaperInk.dangerBackground, in: RoundedRectangle(cornerRadius: 4))
+                .padding(.horizontal, compact ? 18 : 28)
+                .padding(.bottom, 10)
+                .accessibilityAddTraits(.isStaticText)
+        }
+    }
+
     @ViewBuilder private var columns: some View {
         if wide {
             HStack(alignment: .top, spacing: 32) {
@@ -271,7 +396,7 @@ private struct DetailsCard: View {
                 properties.frame(width: 270).padding(.top, 30)
             }
         } else {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
                 document
                 properties
             }
@@ -282,10 +407,19 @@ private struct DetailsCard: View {
 
     private var document: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(editor.breadcrumb)
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                Text(editor.breadcrumb)
+                    .font(TallyType.meta)
+                    .foregroundStyle(PaperInk.muted)
+                    .lineLimit(1)
+                Text(editor.statusTag)
+                    .font(TallyType.caption)
+                    .foregroundStyle(PaperInk.muted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1)
+                    .overlay(Capsule().strokeBorder(PaperInk.border, lineWidth: 1))
+                    .accessibilityLabel(LF("Status: {}", editor.statusTag))
+            }
             titleField
             Rectangle().fill(PaperInk.border).frame(height: 1)
             notesField
@@ -303,9 +437,13 @@ private struct DetailsCard: View {
         // focusing it never waits for a new view to be inserted.
         ZStack(alignment: .leading) {
             TextField("", text: binding(.title),
-                      prompt: Text(L("Task title")).foregroundStyle(PaperInk.muted))
+                      prompt: Text(L("Task title")).foregroundStyle(PaperInk.muted),
+                      axis: .vertical)
+                .lineLimit(1...DetailsMetrics.titleLineLimit)
                 .textFieldStyle(.plain)
                 .font(TallyType.serif(26))
+                // Done and Dropped read muted while editing too (T-20).
+                .foregroundStyle(editor.titleIsMuted ? PaperInk.muted : PaperInk.text)
                 .focused(focused, equals: .title)
                 .opacity(active ? 1 : 0)
                 .allowsHitTesting(active)
@@ -315,10 +453,11 @@ private struct DetailsCard: View {
                     if spans.isEmpty {
                         Text(L("Task title")).font(TallyType.serif(26)).foregroundStyle(PaperInk.muted)
                     } else {
-                        Text(DetailsInline.attributed(spans, look: DetailsTextLook(family: PaperInk.serif, size: 26)))
+                        Text(DetailsInline.attributed(spans, look: DetailsTextLook(family: PaperInk.serif, size: 26,
+                                                                                          color: editor.titleIsMuted ? PaperInk.muted : PaperInk.text)))
                     }
                 }
-                .lineLimit(1)
+                .lineLimit(DetailsMetrics.titleLineLimit)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PaperInk.surface)
@@ -326,11 +465,14 @@ private struct DetailsCard: View {
                 .onTapGesture { editor.focusField(.title, clearError: true) }
             }
         }
-        .frame(height: 34)
+        .frame(minHeight: 34)
         .padding(.bottom, 2)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(active ? PaperInk.accent : .clear).frame(height: 1)
+            Rectangle()
+                .fill(editor.errorField == .title ? PaperInk.danger : active ? PaperInk.accent : .clear)
+                .frame(height: editor.errorField == .title ? 2 : 1)
         }
+        .modifier(OptionalHelp(text: editor.title.isEmpty ? nil : editor.title))
         .id(DetailsField.title)
     }
 
@@ -341,7 +483,7 @@ private struct DetailsCard: View {
         ZStack(alignment: .topLeading) {
             // Kept in the hierarchy for the same reason as the title field.
             TextEditor(text: binding(.notes))
-                .font(TallyType.sans(13.5))
+                .font(TallyType.sans(13))
                 .scrollContentBackground(.hidden)
                 .focused(focused, equals: .notes)
                 .padding(.horizontal, -5) // TextEditor insets its text 5 pt
@@ -350,7 +492,7 @@ private struct DetailsCard: View {
             if active {
                 if editor.notes.isEmpty {
                     Text(L("Add notes…"))
-                        .font(TallyType.sans(13.5))
+                        .font(TallyType.sans(13))
                         .foregroundStyle(PaperInk.muted)
                         .allowsHitTesting(false)
                 }
@@ -359,25 +501,41 @@ private struct DetailsCard: View {
                     Group {
                         if editor.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(L("Add notes…"))
-                                .font(TallyType.sans(13.5))
+                                .font(TallyType.sans(13))
                                 .foregroundStyle(PaperInk.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             DetailsNotesView(blocks: editor.backend.parseNotes(editor.notes))
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: DetailsMetrics.notesHeight, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: notesBoxHeight, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onTapGesture { editor.focusField(.notes, clearError: true) }
+                    .background(GeometryReader { geo in
+                        Color.clear.onAppear { notesContentHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, new in notesContentHeight = new }
+                    })
                 }
                 .scrollIndicators(.automatic)
                 .background(PaperInk.surface)
+                // More notes than the box shows: fade the last line out, so a
+                // cut-off line reads as "there is more", not as the end.
+                .overlay(alignment: .bottom) {
+                    if notesContentHeight > notesBoxHeight + 1 {
+                        LinearGradient(colors: [PaperInk.surface.opacity(0), PaperInk.surface], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 22)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
-        .frame(height: DetailsMetrics.notesHeight)
+        .frame(height: notesBoxHeight)
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: DetailsMeasureKey.self, value: .init(notes: geo.size.height))
+        })
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(active ? PaperInk.background : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(active ? PaperInk.background.opacity(0.5) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .padding(.horizontal, -8)
         .id(DetailsField.notes)
     }
@@ -385,12 +543,12 @@ private struct DetailsCard: View {
     // MARK: Properties column
 
     private var properties: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            group(L("Dates")) {
+        VStack(alignment: .leading, spacing: 8) {
+            group(L("When")) {
                 pair(dateRow(.due), dateRow(.deadline))
             }
             rule
-            group(L("Organization")) {
+            group(L("Where")) {
                 pair(
                     pickerRow(.project, kind: .project, icon: "tabler:folder", label: L("Project"),
                               value: editor.projectLabel, placeholder: L("No project")),
@@ -399,7 +557,7 @@ private struct DetailsCard: View {
                 )
             }
             rule
-            group(L("Assignment")) {
+            group(L("Who")) {
                 pair(personRow, priorityRow)
             }
         }
@@ -411,10 +569,16 @@ private struct DetailsCard: View {
 
     private func group<Rows: View>(_ heading: String, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(heading.uppercased())
-                .font(TallyType.label)
-                .foregroundStyle(PaperInk.muted)
-                .padding(.horizontal, 8)
+            // Hidden when the card is short: the rows carry their own labels.
+            if !tightHeadings {
+                Text(heading.uppercased())
+                    .font(TallyType.label)
+                    .foregroundStyle(PaperInk.muted)
+                    .padding(.horizontal, 8)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: DetailsMeasureKey.self, value: .init(headings: geo.size.height + 4))
+                    })
+            }
             rows()
         }
     }
@@ -432,23 +596,32 @@ private struct DetailsCard: View {
         let active = editor.focus == field
         let target: DetailsFocusTarget = field == .due ? .due : .deadline
         return DetailsPropertyLine(
-            icon: field == .due ? "tabler:calendar" : "tabler:hourglass-high",
-            label: field == .due ? L("Due") : L("Deadline"),
+            icon: field == .due ? "tabler:calendar" : "tabler:flag",
+            label: field == .due ? L("Due") : L("Hard due"),
             ring: false,
-            wash: active || open ? PaperInk.selected : nil
+            wash: active || open ? PaperInk.selected : nil,
+            invalid: editor.errorField == field
         ) {
             HStack(spacing: 8) {
-                TextField("", text: binding(field),
-                          prompt: Text(field == .due ? L("due…") : L("by…")).foregroundStyle(PaperInk.muted))
+                TextField("", text: binding(field))
                     .textFieldStyle(.plain)
-                    .font(TallyType.sans(12.5))
+                    .font(TallyType.sans(13))
                     .focused(focused, equals: target)
+                    .overlay(alignment: .leading) {
+                        if editor.text(field).isEmpty {
+                            Text(field == .due ? L("due…") : L("hard due…"))
+                                .font(TallyType.sans(13))
+                                .foregroundStyle(DetailsMetrics.placeholderInk)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 Text(open ? "▴" : "▾")
                     .foregroundStyle(PaperInk.muted)
                     .contentShape(Rectangle())
                     .onTapGesture { editor.openCalendar(field, toggle: true) }
             }
         }
+        .modifier(OptionalHelp(text: editor.dateHelp(field)))
         .contentShape(Rectangle())
         .onTapGesture {} // a click on the row keeps its calendar open
         .id(field)
@@ -462,7 +635,7 @@ private struct DetailsCard: View {
                                    wash: open ? PaperInk.selected : nil, hoverable: !open) {
             HStack(spacing: 8) {
                 Text(value ?? placeholder)
-                    .font(value == nil ? TallyType.sans(12.5).italic() : TallyType.sans(12.5))
+                    .font(value == nil ? TallyType.sans(13).italic() : TallyType.sans(13))
                     .foregroundStyle(value == nil ? PaperInk.muted : PaperInk.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -484,7 +657,7 @@ private struct DetailsCard: View {
         } else {
             DetailsPropertyLine(icon: "tabler:user", label: L("Person"), ring: false, wash: nil, hoverable: false) {
                 Text(editor.assigneeLabel ?? "—")
-                    .font(TallyType.sans(12.5))
+                    .font(TallyType.sans(13))
                     .foregroundStyle(PaperInk.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -515,27 +688,32 @@ private struct DetailsCard: View {
 
     // MARK: Footer
 
-    /// The footer's key hint: how to work a focused drop-down, else how to
-    /// save and close.
-    private var footerHint: String {
-        if editor.picker != nil { return "\(L("↑↓ move")) · \(L("↵ select"))" }
-        if editor.focus.pickerKind != nil { return L("space or ↓ to choose · type to filter") }
-        return L("⌘↵ to save · esc to close")
-    }
-
     private var footer: some View {
-        HStack(spacing: 8) {
-            Text(footerHint)
-                .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            DetailsQuietButton(title: L("Cancel")) { editor.close() }
-            DetailsPrimaryButton(title: L("Save")) { editor.save() }
-        }
-        .padding(.leading, compact ? 18 : 28)
-        .padding(.trailing, 18)
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
+        KeyFooter(hints: editor.footerHints)
+    }
+}
+
+/// A tooltip only when there is text for it.
+private struct OptionalHelp: ViewModifier {
+    let text: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let text { content.help(text) } else { content }
+    }
+}
+
+/// The selection colour in the Details text fields: the accent at 28 %, not
+/// the system blue, so a select-all reads as part of the paper.
+enum DetailsSelection {
+    /// 25-30 %: dark text and the accent wash keep 4.5:1 in both appearances
+    /// (`SelectionContrastTests`).
+    static let alpha: Double = 0.28
+
+    static var background: NSColor { NSColor(PaperInk.accent).withAlphaComponent(alpha) }
+
+    @MainActor
+    static func apply(to text: NSTextView) {
+        text.selectedTextAttributes = [.backgroundColor: background]
     }
 }

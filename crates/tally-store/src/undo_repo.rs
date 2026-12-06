@@ -284,15 +284,20 @@ pub fn apply_ops_mark_and_event(
 /// One predicate selecting a phase of [`apply_ops_in`].
 type Phase = fn(&UndoOp) -> bool;
 
-/// Phases in application order after block restores: task restores, block
-/// deletes, task deletes, held restores, held deletes, then setting restores.
-const PHASES: [Phase; 10] = [
+/// Phases in application order after the person, section and block restores
+/// that `apply_ops_in` runs first: task restores, block deletes, task deletes,
+/// person and section deletes (nothing names them any more), held restores,
+/// held deletes, then setting restores.
+const PHASES: [Phase; 13] = [
+    |op| matches!(op, UndoOp::RestoreProject(_)),
     |op| matches!(op, UndoOp::RestoreFolder(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
     |op| matches!(op, UndoOp::SetProjectFolder { .. }),
     |op| matches!(op, UndoOp::SetIcon { .. }),
     |op| matches!(op, UndoOp::DeleteBlock(_)),
     |op| matches!(op, UndoOp::DeleteTask(_)),
+    |op| matches!(op, UndoOp::DeletePerson(_)),
+    |op| matches!(op, UndoOp::DeleteSection(_)),
     |op| matches!(op, UndoOp::DeleteFolder(_)),
     |op| matches!(op, UndoOp::RestoreHeld(_)),
     |op| matches!(op, UndoOp::DeleteHeld(_)),
@@ -307,6 +312,17 @@ const PHASES: [Phase; 10] = [
 /// not see.
 fn apply_ops_in(conn: &Connection, ops: &[UndoOp]) -> Result<(), StoreError> {
     let mut dates = BTreeSet::new();
+    // A task or block may name a restored person or section, so those rows go
+    // in before anything that could refer to them.
+    for op in ops {
+        match op {
+            UndoOp::RestorePerson(person) => crate::person_repo::upsert_person(conn, person)?,
+            UndoOp::RestoreSection { section, icon } => {
+                crate::project_repo::upsert_section(conn, section, icon.as_deref())?;
+            }
+            _ => {}
+        }
+    }
     for op in ops {
         if let UndoOp::RestoreBlock(block) = op {
             day_repo::restore_block_unchecked(conn, block)?;
@@ -343,8 +359,11 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
             conn.execute("DELETE FROM tasks WHERE id = ?1", [id.to_string()])?;
             Ok(())
         }
-        // Block restores are handled by `apply_ops_in` before the phases.
-        UndoOp::RestoreBlock(_) => Ok(()),
+        // Block, person and section restores are handled by `apply_ops_in`
+        // before the phases.
+        UndoOp::RestoreBlock(_) | UndoOp::RestorePerson(_) | UndoOp::RestoreSection { .. } => {
+            Ok(())
+        }
         UndoOp::DeleteBlock(id) => {
             if day_repo::block_exists(conn, *id)? {
                 day_repo::delete_block_in(conn, *id)?;
@@ -357,6 +376,9 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
             || settings_repo::clear_setting(conn, key),
             |value| settings_repo::set_setting(conn, key, value),
         ),
+        UndoOp::RestoreProject(project) => crate::project_repo::upsert_project(conn, project),
+        UndoOp::DeletePerson(id) => crate::person_repo::delete_person_in(conn, *id),
+        UndoOp::DeleteSection(id) => crate::project_repo::delete_section_in(conn, *id),
         UndoOp::RestoreFolder(folder) => folder_repo::upsert_folder(conn, folder),
         UndoOp::DeleteFolder(id) => {
             if folder_exists(conn, *id)? {
@@ -523,6 +545,14 @@ mod tests {
             },
             UndoOp::RestoreFolder(Box::new(tally_core::Folder::new("Work", 0, ts(1)).unwrap())),
             UndoOp::DeleteFolder(tally_core::FolderId::new()),
+            UndoOp::RestoreProject(Box::new(tally_core::Project::new("Work", ts(1)).unwrap())),
+            UndoOp::RestorePerson(Box::new(Person::new("Priya", None, ts(1)).unwrap())),
+            UndoOp::DeletePerson(tally_core::PersonId::new()),
+            UndoOp::RestoreSection {
+                section: Box::new(Section::new(tally_core::ProjectId::new(), "Ops", 0).unwrap()),
+                icon: Some("tabler:star".into()),
+            },
+            UndoOp::DeleteSection(tally_core::SectionId::new()),
             UndoOp::SetProjectFolder {
                 project: tally_core::ProjectId::new(),
                 folder: None,
@@ -541,6 +571,138 @@ mod tests {
         let stored = store.push_undo(&pushed).unwrap();
         assert_eq!(stored, expected);
         assert_eq!(store.undo_entries(10).unwrap(), vec![stored]);
+    }
+
+    #[test]
+    fn restore_project_round_trips_through_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let active = tally_core::Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&active).unwrap();
+        let mut archived = active.clone();
+        archived.archive(ts(5));
+        store
+            .apply_ops(&[UndoOp::RestoreProject(Box::new(archived.clone()))])
+            .unwrap();
+        assert_eq!(store.all_projects().unwrap(), vec![archived.clone()]);
+
+        let mut pushed = entry("archive project");
+        pushed.undo_ops = vec![UndoOp::RestoreProject(Box::new(active.clone()))];
+        pushed.redo_ops = vec![UndoOp::RestoreProject(Box::new(archived))];
+        let stored = store.push_undo(&pushed).unwrap();
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
+
+        store.apply_ops(&stored.undo_ops).unwrap();
+        assert_eq!(store.all_projects().unwrap(), vec![active]);
+    }
+
+    #[test]
+    fn person_ops_round_trip_through_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let mut renamed = Person::new("Priya", None, ts(1)).unwrap();
+        store.insert_person(&renamed).unwrap();
+        renamed.rename("Priya Raman", ts(5)).unwrap();
+
+        store
+            .apply_ops(&[UndoOp::RestorePerson(Box::new(renamed.clone()))])
+            .unwrap();
+        assert_eq!(store.all_persons().unwrap(), vec![renamed.clone()]);
+
+        let mut pushed = entry("delete person");
+        pushed.undo_ops = vec![UndoOp::RestorePerson(Box::new(renamed.clone()))];
+        pushed.redo_ops = vec![UndoOp::DeletePerson(renamed.id)];
+        let stored = store.push_undo(&pushed).unwrap();
+        assert_eq!(store.undo_entries(10).unwrap(), vec![stored.clone()]);
+
+        store.apply_ops(&stored.redo_ops).unwrap();
+        assert_eq!(store.all_persons().unwrap(), vec![]);
+        store.apply_ops(&stored.undo_ops).unwrap();
+        assert_eq!(store.all_persons().unwrap(), vec![renamed]);
+    }
+
+    #[test]
+    fn section_ops_round_trip_and_delete_unsections_tasks_and_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let project = Project::new("Work", ts(1)).unwrap();
+        store.insert_project(&project).unwrap();
+        let section = Section::new(project.id, "Now", 0).unwrap();
+        store.insert_section(&section).unwrap();
+        store
+            .apply_ops(&[UndoOp::SetIcon {
+                target: tally_core::IconTarget::Section(section.id),
+                icon: Some("tabler:star".into()),
+            }])
+            .unwrap();
+        let mut b = block();
+        b.section_id = Some(section.id);
+        b.project_id = Some(project.id);
+        store.insert_block(&b).unwrap();
+        let task = full_task(TaskId::new(), &section, &{
+            let mut plain = block();
+            plain.id = BlockId::new();
+            plain.date = date(2026, 12, 2);
+            store.insert_block(&plain).unwrap();
+            plain
+        });
+        let mut store = store;
+        store.insert(&task).unwrap();
+
+        store
+            .apply_ops(&[UndoOp::DeleteSection(section.id)])
+            .unwrap();
+        assert_eq!(store.all_sections().unwrap(), vec![]);
+        assert_eq!(store.get(&task.id).unwrap().unwrap().section_id, None);
+        assert!(
+            store
+                .all_blocks()
+                .unwrap()
+                .iter()
+                .all(|b| b.section_id.is_none())
+        );
+        assert!(store.section_icons().unwrap().is_empty());
+
+        // One batch puts the section back before the rows that name it, even
+        // though blocks are restored ahead of every other phase.
+        store
+            .apply_ops(&[
+                UndoOp::RestoreBlock(b.clone()),
+                UndoOp::RestoreTask(Box::new(task.clone())),
+                UndoOp::RestoreSection {
+                    section: Box::new(section.clone()),
+                    icon: Some("tabler:star".into()),
+                },
+            ])
+            .unwrap();
+        assert_eq!(store.all_sections().unwrap(), vec![section.clone()]);
+        assert_eq!(store.get(&task.id).unwrap(), Some(task));
+        assert_eq!(
+            store
+                .section_icons()
+                .unwrap()
+                .get(&section.id)
+                .map(String::as_str),
+            Some("tabler:star")
+        );
+        assert!(
+            store
+                .all_blocks()
+                .unwrap()
+                .iter()
+                .any(|stored| stored.id == b.id && stored.section_id == Some(section.id))
+        );
+
+        // A rename restores the row in place and keeps the icon.
+        let mut renamed = section;
+        renamed.rename("Later").unwrap();
+        store
+            .apply_ops(&[UndoOp::RestoreSection {
+                section: Box::new(renamed.clone()),
+                icon: Some("tabler:star".into()),
+            }])
+            .unwrap();
+        assert_eq!(store.all_sections().unwrap(), vec![renamed]);
     }
 
     #[test]

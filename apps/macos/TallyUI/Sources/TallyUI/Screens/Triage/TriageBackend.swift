@@ -25,14 +25,19 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
     public var project: String?
     /// Section name, when the task has one.
     public var section: String?
-    /// Due date in the locale's short format (`i18n::numeric_date`).
-    public var dueOn: String?
-    /// Deadline in the locale's short format.
-    public var deadlineOn: String?
+    /// The due date relative to today: "due Fri" (`i18n::due_label`).
+    public var dueLabel: String?
+    /// The hard deadline relative to today, worded as "due Mon".
+    public var deadlineLabel: String?
+    /// The task has a hard deadline (drawn with a glyph).
+    public var hardDeadline: Bool
+    /// The first non-blank line of the notes, shown muted under the title.
+    public var notesLine: String?
 
     public init(
         id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4,
-        project: String? = nil, section: String? = nil, dueOn: String? = nil, deadlineOn: String? = nil
+        project: String? = nil, section: String? = nil, dueLabel: String? = nil, deadlineLabel: String? = nil,
+        hardDeadline: Bool? = nil, notesLine: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -40,8 +45,10 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
         self.priority = priority
         self.project = project
         self.section = section
-        self.dueOn = dueOn
-        self.deadlineOn = deadlineOn
+        self.dueLabel = dueLabel
+        self.deadlineLabel = deadlineLabel
+        self.hardDeadline = hardDeadline ?? (deadlineLabel != nil)
+        self.notesLine = notesLine
     }
 }
 
@@ -92,12 +99,15 @@ public struct TriageSnapshot: Hashable, Sendable {
     public var picker: TriagePickerModel?
     /// The most recent refusal (`TriageViewModel::error`).
     public var error: String?
+    /// Started tasks and the cap: accepting work can take a slot (read-only here).
+    public var wip: TaskList.Wip
 
-    public init(current: TriageTaskModel? = nil, remaining: UInt32 = 0, picker: TriagePickerModel? = nil, error: String? = nil) {
+    public init(current: TriageTaskModel? = nil, remaining: UInt32 = 0, picker: TriagePickerModel? = nil, error: String? = nil, wip: TaskList.Wip = TaskList.Wip(started: 0, cap: 3)) {
         self.current = current
         self.remaining = remaining
         self.picker = picker
         self.error = error
+        self.wip = wip
     }
 
     /// Whether a picker owns the keyboard (the Shell also uses this to keep
@@ -170,10 +180,10 @@ public func routeTriageKey(_ key: String, keyChar: String?, pickerOpen: Bool) ->
     case "3": return .command(.priority(3))
     case "4": return .command(.priority(4))
     case "t": return .command(.dueToday)
-    case "n": return .command(.snooze)
+    case "s": return .command(.snooze)
     case "x": return .command(.drop)
     case "p": return .command(.project)
-    case "s": return .command(.section)
+    case "g": return .command(.section)
     case "d": return .command(.delegate)
     default: return .idle
     }
@@ -201,8 +211,8 @@ public protocol TriageBackend: AnyObject {
     func backspace() -> TriageSnapshot
     /// Dispatches `Command::SnoozeTomorrow(id)`, then rebuilds the list rows and
     /// the queue (`TaskListView::snooze`). Throws a `BackendError` whose message
-    /// is the localized refusal: exactly "waiting tasks keep their chase date"
-    /// for `SnoozeWaiting`, otherwise "could not snooze the task: {reason}".
+    /// is the localized refusal: exactly "Waiting tasks keep their chase date. Change the chase date instead."
+    /// for `SnoozeWaiting`, otherwise a plain refusal sentence.
     func snoozeTomorrow(id: String) throws -> TriageSnapshot
     /// Leaves triage (`TallyApp::leave_triage`): closes any picker; the real app
     /// also rebuilds the list rows.

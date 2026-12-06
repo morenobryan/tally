@@ -28,6 +28,31 @@ fn entering_shows_the_oldest_inbox_task_with_its_lookups() {
 }
 
 #[test]
+fn cards_carry_relative_date_labels_and_the_hard_deadline_flag() {
+    let (_temp, session, mut snap) = open_triage();
+    let mut seen = 0;
+    while let Some(task) = snap.current.clone() {
+        assert_eq!(task.hard_deadline, task.deadline_label.is_some());
+        for (label, prefix) in [
+            (&task.due_label, "due "),
+            (&task.deadline_label, "hard due "),
+        ] {
+            let Some(label) = label else { continue };
+            assert!(label.starts_with(prefix), "{label:?}");
+            assert!(!label.contains('.'), "{label:?} is an absolute date");
+            assert!(!label.contains("deadline"));
+            seen += 1;
+        }
+        let next = session.triage_handle(TriageBridgeKey::Drop).snapshot;
+        if next.current.as_ref().map(|task| &task.id) == Some(&task.id) {
+            break;
+        }
+        snap = next;
+    }
+    assert_ne!(seen, 0, "the seed dates some inbox tasks");
+}
+
+#[test]
 fn priority_and_project_assignment_update_the_card() {
     let (_temp, session, snap) = open_triage();
     let id = snap.current.unwrap().id;
@@ -65,7 +90,11 @@ fn the_person_picker_filters_and_shows_the_default_chase() {
         .picker
         .unwrap();
     assert_eq!(picker.kind, TriageBridgePickerKind::Person);
-    assert!(picker.default_chase_on.is_some());
+    let chase = picker.default_chase_on.clone().unwrap();
+    assert!(
+        !chase.chars().any(|c| c.is_ascii_digit() || c == '/'),
+        "T-12: the default chase date is named, not numeric: {chase}"
+    );
     let name = picker.matches[1].name.clone();
     let prefix: String = name.chars().take(3).collect();
     let picker = session.triage_type_text(prefix.clone()).picker.unwrap();
@@ -99,17 +128,20 @@ fn snooze_advances_and_refusals_keep_their_wording() {
     let waiting = session.waiting_refresh().rows[0].id.clone();
     match session.triage_snooze(waiting) {
         Err(BridgeError::Refused { message }) => {
-            assert_eq!(message, "waiting tasks keep their chase date");
+            assert_eq!(
+                message,
+                "Waiting tasks keep their chase date. Change the chase date instead."
+            );
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert_eq!(
         session.triage_snapshot().error.as_deref(),
-        Some("waiting tasks keep their chase date")
+        Some("Waiting tasks keep their chase date. Change the chase date instead.")
     );
     match session.triage_snooze("nonsense".into()) {
         Err(BridgeError::Refused { message }) => {
-            assert!(message.starts_with("could not snooze the task: "));
+            assert!(message.starts_with("no task with id "), "{message}");
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -128,4 +160,23 @@ fn escape_leaves_through_the_shell() {
     // Leaving again is harmless.
     session.triage_leave();
     assert_eq!(session.shell_snapshot().mode, BridgeAppMode::List);
+}
+
+#[test]
+fn the_card_previews_the_first_non_blank_notes_line() {
+    assert_eq!(first_notes_line(None), None);
+    assert_eq!(first_notes_line(Some("")), None);
+    assert_eq!(first_notes_line(Some("  \n\n")), None);
+    assert_eq!(
+        first_notes_line(Some("\n  Call Sam first  \nthen the rest")),
+        Some("Call Sam first".to_owned())
+    );
+    let long = "x".repeat(400);
+    assert_eq!(
+        first_notes_line(Some(&long)).map(|line| line.chars().count()),
+        Some(NOTES_LINE_MAX)
+    );
+    let (_temp, _session, snap) = open_triage();
+    let current = snap.current.unwrap();
+    assert!(current.notes_line.is_none_or(|line| !line.contains('\n')));
 }

@@ -21,6 +21,7 @@ enum DayIntegration {
     static func makeModel(core: TallyCore) -> DayScreenModel {
         let model = DayScreenModel(backend: DayAdapter(session: core.session), onLeave: { core.refresh() })
         model.onChanged = { core.dataChanged() }
+        model.onDismissAppNotice = { core.clearNotice() }
         return model
     }
 }
@@ -51,6 +52,7 @@ private struct DayIntegrationView: View {
         adapter.reload()
         model.reload()
         model.appNotice = adapter.appNotice
+        model.appNoticeStyle = adapter.appNoticeStyle
     }
 
     #if DEBUG

@@ -23,12 +23,15 @@ final class ShellAdapter: ShellBackend {
         return TallyUI.ShellSnapshot(
             sidebar: shell.sidebar.map { item in
                 SidebarItem(kind: SidebarKind(item.kind), label: item.label, count: item.count, due: item.due,
-                            icon: item.icon, depth: item.depth, collapsed: item.collapsed, color: item.color)
+                            overdue: item.overdue, waiting: item.waiting, icon: item.icon, depth: item.depth,
+                            collapsed: item.collapsed, color: item.color)
             },
+            sidebarSort: SidebarSort(shell.sidebarSort),
             viewFilter: ViewFilter(sidebarID: shell.activeSidebarId),
             mode: AppMode(shell.mode),
             // Waiting paints its own refusal; the banner shows the app notice only.
             notice: shell.notice,
+            noticeStyle: NoticeStyle(shell.noticeKind),
             canUndo: shell.canUndo && !blocked,
             canRedo: shell.canRedo && !blocked,
             themeMode: ThemeMode.parse(shell.themeMode),
@@ -38,6 +41,7 @@ final class ShellAdapter: ShellBackend {
 
     func chooseSidebar(_ kind: SidebarKind) { core.chooseSidebar(kind) }
     func toggleFolder(_ id: String) { core.toggleFolder(id) }
+    func setSidebarSort(_ sort: SidebarSort) { core.setSidebarSort(sort) }
     func showMode(_ mode: AppMode) {
         core.show(mode)
         AppLaunch.showMainWindow()

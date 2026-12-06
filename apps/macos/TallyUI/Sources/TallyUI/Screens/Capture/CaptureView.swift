@@ -1,33 +1,60 @@
 // The overlay's content: a header, one text field, an inline notice.
 // Layout mirrors `CaptureOverlayView::render` (padding 18 × 14, gap 10,
-// 10 pt header, 16 pt field, 14 pt notice in the danger colour).
+// 10 pt header, 16 pt field, 14 pt notice in the danger colour, wrapping to two
+// lines; a neutral "Added to Inbox" shows for a beat before the panel closes).
 
 import AppKit
 import SwiftUI
 
+/// What the band under the field holds. One thing at a time, so the panel
+/// never grows: a refusal, the "Added to Inbox" beat, the parsed preview, or
+/// the destination.
+enum CaptureBand: Equatable {
+    case error(String)
+    case info(String)
+    case preview(String)
+    case destination(String)
+
+    static func content(notice: String?, info: String?, preview: String) -> CaptureBand {
+        if let notice { return .error(notice) }
+        if let info { return .info(info) }
+        if !preview.isEmpty { return .preview(preview) }
+        return .destination(L("→ Inbox"))
+    }
+}
+
 struct CaptureView: View {
     @ObservedObject var model: CaptureModel
+
+    @ViewBuilder
+    private var band: some View {
+        switch CaptureBand.content(notice: model.notice, info: model.info, preview: model.preview) {
+        case let .error(text): NoticeView(style: .error, text: text)
+        case let .info(text): NoticeView(style: .info, text: text)
+        case let .preview(text), let .destination(text):
+            Text(verbatim: text)
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.muted)
+                .lineLimit(1)
+                .padding(.horizontal, 2)
+                .accessibilityLabel(text)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(L("CAPTURE"))
-                    .font(TallyType.sans(10))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
                 Spacer()
                 Text(L("↵ add · esc cancel"))
-                    .font(TallyType.sans(10))
+                    .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
             }
             CaptureField(model: model)
                 .frame(height: CaptureMetrics.fieldHeight)
-            if let notice = model.notice {
-                Text(notice)
-                    .font(TallyType.sans(14))
-                    .foregroundStyle(PaperInk.danger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
+            band
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 18)
@@ -59,6 +86,9 @@ struct CaptureView: View {
 struct CaptureField: NSViewRepresentable {
     let model: CaptureModel
 
+    /// The placeholder teaches the grammar: priority, due date, project.
+    static var placeholderText: String { L("What needs doing? Try !p1 ~fri @project") }
+
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     func makeNSView(context: Context) -> NSTextField {
@@ -75,7 +105,7 @@ struct CaptureField: NSViewRepresentable {
         field.font = font
         field.textColor = NSColor(PaperInk.text)
         field.placeholderAttributedString = NSAttributedString(
-            string: L("What needs doing?"),
+            string: Self.placeholderText,
             attributes: [.foregroundColor: NSColor(PaperInk.muted), .font: font]
         )
         field.delegate = context.coordinator
@@ -97,6 +127,7 @@ struct CaptureField: NSViewRepresentable {
             guard let editor = note.userInfo?["NSFieldEditor"] as? NSTextView, !editor.hasMarkedText() else { return }
             let text = editor.string
             let cleaned = singleLine(text)
+            model.textChanged(cleaned)
             guard cleaned != text else { return }
             let caret = editor.selectedRange().location
             let prefix = String(text.utf16.prefix(caret)) ?? text

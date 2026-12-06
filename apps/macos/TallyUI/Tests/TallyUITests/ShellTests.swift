@@ -8,25 +8,110 @@ final class ShellTests: XCTestCase {
     func testSidebarOrderMatchesTheViewModel() {
         let backend = MockShellBackend()
         let kinds = backend.snapshot.sidebar.map(\.kind)
-        XCTAssertEqual(Array(kinds.prefix(4)), [.inbox, .today, .waiting, .all])
-        XCTAssertEqual(kinds[4], .folder("f-work"))
+        XCTAssertEqual(Array(kinds.prefix(4)), [.today, .inbox, .all, .waiting])
+        // One heading above the tree, then the folders.
+        XCTAssertEqual(kinds[4], .heading)
+        XCTAssertEqual(backend.snapshot.sidebar[4].label, "Projects")
+        XCTAssertEqual(kinds[5], .folder("f-work"))
         // Projects inside a folder are sorted by name, at depth 1.
-        XCTAssertEqual(kinds[5], .project("p-hiring"))
-        XCTAssertEqual(kinds[6], .project("p-launch"))
-        XCTAssertEqual(backend.snapshot.sidebar[5].depth, 1)
-        XCTAssertTrue(kinds.contains(.heading))
-        let heading = kinds.firstIndex(of: .heading)!
-        XCTAssertEqual(backend.snapshot.sidebar[heading].label, "Projects")
-        XCTAssertEqual(kinds[(heading + 1)...].first, .project("p-misc"))
+        XCTAssertEqual(kinds[6], .project("p-hiring"))
+        XCTAssertEqual(kinds[7], .project("p-launch"))
+        XCTAssertEqual(backend.snapshot.sidebar[6].depth, 1)
+        // Projects in no folder follow under "Ungrouped".
+        let headings = kinds.indices.filter { kinds[$0] == .heading }
+        XCTAssertEqual(headings.count, 2)
+        XCTAssertEqual(backend.snapshot.sidebar[headings[1]].label, "Ungrouped")
+        XCTAssertEqual(kinds[(headings[1] + 1)...].first, .project("p-misc"))
     }
+
+    func test_sidebar_fixedRows_order_and_digits() {
+        let rows = SidebarView.fixedRows(MockShellBackend().snapshot.sidebar)
+        XCTAssertEqual(rows.map(\.title), ["Today", "Inbox", "All tasks", "Day", "Focus", "Waiting"])
+        XCTAssertEqual(rows.map(\.digit), ["⌘1", nil, nil, "⌘2", "⌘3", "⌘4"])
+        XCTAssertEqual(rows.map(\.entry), [
+            .item(.today), .item(.inbox), .item(.all), .mode(.day), .mode(.focus), .item(.waiting),
+        ])
+    }
+
+    func test_shortcuts_renumbered() {
+        XCTAssertEqual(ShellShortcuts.mode(forDigit: 1), .list)
+        XCTAssertEqual(ShellShortcuts.mode(forDigit: 2), .day)
+        XCTAssertEqual(ShellShortcuts.mode(forDigit: 3), .focus)
+        XCTAssertEqual(ShellShortcuts.mode(forDigit: 4), .waiting)
+        XCTAssertNil(ShellShortcuts.mode(forDigit: 5), "⌘5 is unbound")
+        XCTAssertNil(ShellShortcuts.mode(forDigit: 6), "⌘6 is unbound")
+        XCTAssertNil(ShellShortcuts.mode(forDigit: 0))
+        XCTAssertEqual(ShellShortcuts.screens.map(\.digit), [1, 2, 3, 4])
+        XCTAssertFalse(ShellShortcuts.screens.contains { $0.mode == .triage }, "Triage has no key")
+    }
+
+    func testTheCalendarAndOverviewScreensAreGone() {
+        XCTAssertEqual(AppMode.allCases, [.list, .day, .focus, .waiting, .triage])
+        XCTAssertNil(AppMode(rawValue: "calendar"))
+        XCTAssertNil(AppMode(rawValue: "overview"))
+    }
+
+    func testTheWaitingRowOpensTheWaitingScreenAndFilterRowsOpenTheList() {
+        let backend = MockShellBackend()
+        SidebarView.activate(.waiting, on: backend)
+        XCTAssertEqual(backend.snapshot.mode, .waiting)
+        SidebarView.activate(.mode(.focus), on: backend)
+        XCTAssertEqual(backend.snapshot.mode, .focus)
+        SidebarView.activate(.item(.today), on: backend)
+        XCTAssertEqual(backend.snapshot.mode, .list)
+        XCTAssertEqual(backend.snapshot.viewFilter, .today)
+    }
+
+    // MARK: Project health
+
+    func testProjectRowsCarryOverdueAndWaiting() {
+        let rows = MockShellBackend().snapshot.sidebar
+        let launch = rows.first { $0.kind == .project("p-launch") }!
+        let hiring = rows.first { $0.kind == .project("p-hiring") }!
+        let garden = rows.first { $0.kind == .project("p-garden") }!
+        XCTAssertEqual([launch.overdue, launch.waiting], [3, 0])
+        XCTAssertEqual([hiring.overdue, hiring.waiting], [2, 3])
+        XCTAssertEqual([garden.overdue, garden.waiting], [0, 0])
+        XCTAssertTrue(rows.filter { !$0.kind.isProject }.allSatisfy { $0.overdue == 0 && $0.waiting == 0 })
+    }
+
+    func testNeedsAttentionSortsWithinFoldersAndFoldersKeepTheirOrder() {
+        let backend = MockShellBackend()
+        func order() -> [String] { backend.snapshot.sidebar.dropFirst(4).map(\.label) }
+        XCTAssertEqual(backend.snapshot.sidebarSort, .manual)
+        XCTAssertEqual(order(), [
+            "Projects", "Work", "Hiring", "Launch", "Home", "Garden",
+            "Ungrouped", "Odds and ends", "Reading list", "Taxes",
+        ])
+        backend.setSidebarSort(.needsAttention)
+        XCTAssertEqual(backend.snapshot.sidebarSort, .needsAttention)
+        XCTAssertEqual(order(), [
+            "Projects", "Work", "Launch", "Hiring", "Home", "Garden",
+            "Ungrouped", "Reading list", "Odds and ends", "Taxes",
+        ])
+        backend.setSidebarSort(.manual)
+        XCTAssertEqual(order().prefix(4), ["Projects", "Work", "Hiring", "Launch"])
+    }
+
+    func testProjectRowTextNamesOverdueAndWaiting() {
+        let rows = MockShellBackend().snapshot.sidebar
+        let hiring = rows.first { $0.kind == .project("p-hiring") }!
+        let garden = rows.first { $0.kind == .project("p-garden") }!
+        XCTAssertEqual(SidebarRowText.overdue(hiring), "2 overdue")
+        XCTAssertNil(SidebarRowText.overdue(garden), "no overdue text at zero")
+        XCTAssertEqual(SidebarRowText.accessibilityLabel(hiring), "Hiring, 5 open tasks, 2 overdue, 3 waiting")
+        XCTAssertEqual(SidebarRowText.accessibilityLabel(garden), "Garden, 6 open tasks")
+        XCTAssertEqual(SidebarRowText.tooltip(hiring), SidebarRowText.accessibilityLabel(hiring))
+    }
+
 
     func testFixedRowsCarryTheirIconsAndWaitingDue() {
         let rows = MockShellBackend().snapshot.sidebar
-        XCTAssertEqual(rows[0].icon, "tabler:inbox")
-        XCTAssertEqual(rows[1].icon, "tabler:sun")
-        XCTAssertEqual(rows[2].icon, "tabler:hourglass")
-        XCTAssertEqual(rows[3].icon, "tabler:list-check")
-        XCTAssertEqual(rows[2].due, 2)
+        XCTAssertEqual(rows[0].icon, "tabler:sun")
+        XCTAssertEqual(rows[1].icon, "tabler:inbox")
+        XCTAssertEqual(rows[2].icon, "tabler:list-check")
+        XCTAssertEqual(rows[3].icon, "tabler:hourglass")
+        XCTAssertEqual(rows[3].due, 2)
         XCTAssertEqual(rows[0].due, 0)
     }
 
@@ -42,7 +127,7 @@ final class ShellTests: XCTestCase {
     }
 
     func testChoosingAFilterSwitchesToTheList() {
-        let backend = MockShellBackend(mode: .calendar)
+        let backend = MockShellBackend(mode: .day)
         backend.chooseSidebar(.project("p-garden"))
         XCTAssertEqual(backend.snapshot.mode, .list)
         XCTAssertEqual(backend.snapshot.viewFilter, .project("p-garden"))
@@ -67,15 +152,19 @@ final class ShellTests: XCTestCase {
 
     func testShowListKeepsTheNoticeAndOtherScreensClearIt() {
         let backend = MockShellBackend()
-        backend.post("undid: assign project")
+        backend.post("Undid: assign project")
         backend.showMode(.list)
-        XCTAssertEqual(backend.snapshot.notice, "undid: assign project")
-        backend.showMode(.calendar)
+        XCTAssertEqual(backend.snapshot.notice, "Undid: assign project")
+        backend.showMode(.focus)
         XCTAssertNil(backend.snapshot.notice)
     }
 
-    func testOnlyNamedScreensShowTheBanner() {
-        XCTAssertEqual(AppMode.allCases.filter(ShellView.showsBanner), [.calendar, .focus, .overview, .waiting])
+    func testEveryScreenDrawsTheAppNoticeAboveItsOwnFooter() {
+        // The shell no longer floats a banner over the whole content, where it
+        // could sit on Focus's footer: Focus draws its own, above the footer.
+        XCTAssertEqual(FocusScreen.banner("Undid: assign project", style: .info), Notice("Undid: assign project", style: .info))
+        XCTAssertEqual(FocusScreen.banner("store is read-only")?.style, .error)
+        XCTAssertNil(FocusScreen.banner(nil))
     }
 
     // MARK: Drops (drag.rs)
@@ -101,11 +190,11 @@ final class ShellTests: XCTestCase {
         backend.undo(isRepeat: true)
         XCTAssertTrue(backend.snapshot.canUndo, "a repeated press is ignored")
         backend.undo(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "undid: assign project")
+        XCTAssertEqual(backend.snapshot.notice, "Undid: assign project")
         XCTAssertEqual(backend.snapshot.sidebar.first { $0.kind == .project("p-taxes") }!.count, before)
         XCTAssertTrue(backend.snapshot.canRedo)
         backend.redo(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "redid: assign project")
+        XCTAssertEqual(backend.snapshot.notice, "Redid: assign project")
     }
 
     func testDropWhereTheTaskAlreadyIsDoesNothing() {
@@ -121,10 +210,10 @@ final class ShellTests: XCTestCase {
         backend.backUp(isRepeat: true)
         XCTAssertNil(backend.snapshot.notice)
         backend.backUp(isRepeat: false)
-        XCTAssertTrue(backend.snapshot.notice?.hasPrefix("backed up to ") ?? false)
+        XCTAssertTrue(backend.snapshot.notice?.hasPrefix("Backed up to ") ?? false)
         backend.backupFailure = "disk full"
         backend.backUp(isRepeat: false)
-        XCTAssertEqual(backend.snapshot.notice, "could not back up: disk full")
+        XCTAssertEqual(backend.snapshot.notice, "Could not back up: disk full. Check the folder and try again.")
     }
 
     func testThemeModeParsesTheStoredSpelling() {
@@ -179,13 +268,16 @@ final class ShellTests: XCTestCase {
 
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
-        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Calendar", "Focus, Overview, Waiting"])
-        XCTAssertEqual(groups.map(\.rows.count), [12, 12, 11, 11, 5, 5])
+        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus", "Waiting", "Management"])
+        XCTAssertEqual(groups.map(\.rows.count), [10, 13, 16, 12, 5, 6, 7])
         XCTAssertEqual(groups[0].rows.map(\.keys),
-                       ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "?"])
+                       ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "? / ⌘/"])
+        XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])
         XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[3].rows[4], ShortcutRow(keys: "1–4", action: "priority"))
-        XCTAssertEqual(groups[5].rows[3], ShortcutRow(keys: "p", action: "chase +2 working days"))
+        XCTAssertEqual(groups[3].rows[0], ShortcutRow(keys: "↵", action: "keep"))
+        XCTAssertEqual(groups[4].rows[0], ShortcutRow(keys: "j / k", action: "move"))
+        XCTAssertEqual(groups[5].rows[2], ShortcutRow(keys: "p", action: "chase +2 working days"))
     }
 }
 

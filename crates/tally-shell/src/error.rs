@@ -51,7 +51,7 @@ impl StartupError {
                 crate::i18n::t_in(language, "Tally is already running for this database."),
                 crate::i18n::t_in(
                     language,
-                    "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+                    "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file.",
                 ),
             ),
             StoreError::KeyMissing => Self::new(
@@ -324,10 +324,10 @@ pub fn template_failure_in(
     error: &tally_core::DomainError,
 ) -> (String, String) {
     (
-        format!("could not create today's template blocks: {error}"),
+        format!("Could not create today's template blocks. {error}"),
         crate::i18n::tf_in(
             language,
-            "could not create today's template blocks: {}",
+            "Could not create today's template blocks. {}",
             &[&crate::i18n::localized_error_in(language, error)],
         ),
     )

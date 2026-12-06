@@ -9,8 +9,8 @@
 //!   They never navigate; the window applies the outcome (`shell_show(Day)`
 //!   without clearing the notice is `focus_open_day`, leaving is
 //!   `shell_show(List)`).
-//! - [`focus_show_for`](TallySession::focus_show_for) is Overview's ↵
-//!   (`Shell::show_focus_for`); `shell_show(Focus)` is ⌘4 (`show_focus`: the
+//! - [`focus_show_for`](TallySession::focus_show_for) is the Focus picker's choice
+//!   (`Shell::show_focus_for`); `shell_show(Focus)` is ⌘3 (`show_focus`: the
 //!   list's project filter wins over the last picker choice).
 //!
 //! Explanations arrive translated (`planning_explanation`).
@@ -20,7 +20,7 @@ use tally_shell::screens::focus::focus_explanation;
 use tally_viewmodel::view_model::{FocusAction, FocusBlock, FocusItem, FocusKey};
 
 use crate::common::{BridgeSpan, bridge_spans};
-use crate::screens::calendar::{PlanningBlockKind, PlanningFlexibility};
+use crate::common::{PlanningBlockKind, PlanningFlexibility};
 use crate::session::{SessionState, TallySession};
 
 /// One task in the next list or a section card.
@@ -34,6 +34,14 @@ pub struct FocusTask {
     pub title_spans: Vec<BridgeSpan>,
     /// The planner's explanation in the app language; empty for planned work.
     pub explanation: String,
+    /// The task has a hard deadline inside the planner's window (drawn with a flag).
+    pub hard_deadline: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started (the ring's half-fill).
+    pub started: bool,
+    /// Relative due wording ("due Fri"); empty when the task has no due date.
+    pub due_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -69,6 +77,10 @@ pub struct FocusPickerRow {
     pub id: String,
     /// The project's name.
     pub name: String,
+    /// Open tasks in the project.
+    pub open_count: u32,
+    /// Open tasks of the project planned into today's blocks.
+    pub planned_today: u32,
 }
 
 /// The open picker's filter and highlight.
@@ -87,6 +99,10 @@ pub struct FocusViewSnapshot {
     pub project: Option<String>,
     /// Its name.
     pub project_name: Option<String>,
+    /// Open tasks in the focused project.
+    pub open_count: u32,
+    /// Open tasks of the focused project planned into today's blocks.
+    pub planned_count: u32,
     /// The open picker.
     pub picker: Option<FocusPickerState>,
     /// The open picker's matches.
@@ -115,7 +131,7 @@ pub enum FocusCommand {
     PickerUp,
     /// p.
     OpenPicker,
-    /// ↵.
+    /// d (opens the Day), or ↵ in the picker.
     Confirm,
     /// esc.
     Escape,
@@ -160,6 +176,10 @@ fn task(item: &FocusItem) -> FocusTask {
         title: item.title.clone(),
         title_spans: bridge_spans(&item.title_spans),
         explanation: focus_explanation(item),
+        hard_deadline: item.hard_deadline,
+        priority: item.priority,
+        started: item.started,
+        due_label: item.due_label.clone(),
     }
 }
 
@@ -180,6 +200,8 @@ pub fn focus_snapshot(state: &SessionState) -> FocusViewSnapshot {
     FocusViewSnapshot {
         project: focus.project.map(|id| id.to_string()),
         project_name: focus.project_name.clone(),
+        open_count: focus.open_count,
+        planned_count: focus.planned_count,
         picker: focus.picker.as_ref().map(|picker| FocusPickerState {
             query: picker.query.clone(),
             selected: u32::try_from(picker.selected).unwrap_or(u32::MAX),
@@ -190,6 +212,8 @@ pub fn focus_snapshot(state: &SessionState) -> FocusViewSnapshot {
             .map(|row| FocusPickerRow {
                 id: row.id.to_string(),
                 name: row.name.clone(),
+                open_count: row.open_count,
+                planned_today: row.planned_today,
             })
             .collect(),
         current_block: focus.current_block.as_ref().map(now_block),
@@ -213,6 +237,8 @@ const fn empty_snapshot() -> FocusViewSnapshot {
     FocusViewSnapshot {
         project: None,
         project_name: None,
+        open_count: 0,
+        planned_count: 0,
         picker: None,
         picker_rows: Vec::new(),
         current_block: None,
@@ -277,7 +303,7 @@ impl TallySession {
     }
 
     /// Shows Focus for `project` (a ULID), or the prompt for `None` or an
-    /// unknown id (`Shell::show_focus_for`). Overview's ↵.
+    /// unknown id (`Shell::show_focus_for`): the picker's choice.
     pub fn focus_show_for(&self, project: Option<String>) {
         let _ = self.run(move |state| {
             let project = project.and_then(|id| id.parse::<ProjectId>().ok());

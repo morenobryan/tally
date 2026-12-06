@@ -18,10 +18,12 @@ struct TriageWaitingKeystroke: Equatable {
     var command: Bool
     var control: Bool
     var alt: Bool
+    var shift: Bool
     /// Auto-repeat.
     var isRepeat: Bool
 
-    init(key: String, keyChar: String? = nil, command: Bool = false, control: Bool = false, alt: Bool = false, isRepeat: Bool = false) {
+    init(key: String, keyChar: String? = nil, command: Bool = false, control: Bool = false, alt: Bool = false, shift: Bool = false, isRepeat: Bool = false) {
+        self.shift = shift
         self.key = key
         self.keyChar = keyChar
         self.command = command
@@ -49,6 +51,7 @@ struct TriageWaitingKeystroke: Equatable {
             command: press.modifiers.contains(.command),
             control: press.modifiers.contains(.control),
             alt: press.modifiers.contains(.option),
+            shift: press.modifiers.contains(.shift),
             isRepeat: press.phase == .repeat
         )
     }
@@ -114,6 +117,50 @@ public struct TriageWaitingDay: Hashable, Comparable, Sendable {
             if result.isWorkingDay { added += 1 }
         }
         return result
+    }
+
+    /// The short weekday name in the interface language ("Fri").
+    var weekdayShort: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
+        formatter.timeZone = Self.calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEE")
+        return formatter.string(from: date)
+    }
+
+    /// The day relative to `today`, without a prefix (Rust `relative_date`).
+    func relative(to today: TriageWaitingDay) -> String {
+        switch days(since: today) {
+        case -1: return L("yesterday")
+        case 0: return L("today")
+        case 1: return L("tomorrow")
+        case 2...6: return weekdayShort
+        default:
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
+            formatter.timeZone = Self.calendar.timeZone
+            formatter.setLocalizedDateFormatFromTemplate("dMMM")
+            return formatter.string(from: date)
+        }
+    }
+
+    /// "due Fri" (Rust `due_label`).
+    func dueLabel(today: TriageWaitingDay) -> String {
+        LF("due {}", relative(to: today))
+    }
+
+    /// "hard due Fri" (Rust `hard_due_label`).
+    func hardDueLabel(today: TriageWaitingDay) -> String {
+        LF("hard due {}", relative(to: today))
+    }
+
+    /// "chase Fri" / "chase 2 days overdue" (Rust `chase_label`).
+    func chaseLabel(today: TriageWaitingDay) -> String {
+        let days = days(since: today)
+        if days < 0 { return LN(-days, "chase {} day overdue", "chase {} days overdue") }
+        if days == 0 { return L("chase today") }
+        if days == 1 { return L("chase tomorrow") }
+        return LF("chase {}", relative(to: today))
     }
 
     /// tally-core `default_chase_date`: two working days ahead.

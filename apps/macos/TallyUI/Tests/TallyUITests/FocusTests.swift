@@ -5,6 +5,11 @@ import XCTest
 final class FocusTests: XCTestCase {
     private typealias Key = CalendarChrome.KeyInput
 
+    func testChromeFormatting() {
+        XCTAssertEqual(CalendarChrome.minutes(540), "09:00")
+        XCTAssertEqual(CalendarChrome.minutes(605), "10:05")
+    }
+
     private func world() -> MockFocusBackend {
         MockFocusBackend(
             projects: [
@@ -33,6 +38,26 @@ final class FocusTests: XCTestCase {
             wipStarted: 1,
             wipCap: 3
         )
+    }
+
+    func testFocusRowsCarryPriorityAndStarted() {
+        let backend = MockFocusBackend(
+            projects: [.init(id: "A", name: "Alpha")],
+            tasks: [.init(id: "a1", title: "one", projectId: "A", priority: 2, started: true, dueLabel: "due Fri", hardDeadline: true),
+                    .init(id: "a2", title: "two", projectId: "A")],
+            blocks: [.init(id: "B1", startMin: 540, endMin: 660, kind: .deep, taskIds: ["a1", "a2"])],
+            proposal: [.init("a1")]
+        )
+        backend.show(project: "A")
+        let rows = backend.snapshot.next + backend.snapshot.sections.flatMap(\.tasks)
+        XCTAssertEqual(rows.first { $0.taskId == "a1" }?.priority, 2)
+        XCTAssertEqual(rows.first { $0.taskId == "a1" }?.started, true)
+        let sectionRow = backend.snapshot.sections.flatMap(\.tasks).first { $0.taskId == "a1" }
+        XCTAssertEqual(sectionRow?.dueLabel, "due Fri")
+        XCTAssertEqual(sectionRow?.hardDeadline, true)
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.dueLabel, "")
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.priority, 4)
+        XCTAssertEqual(rows.first { $0.taskId == "a2" }?.started, false)
     }
 
     func testNeverListsOtherWork() {
@@ -69,6 +94,34 @@ final class FocusTests: XCTestCase {
         backend.nowMinute = 900
         backend.refresh()
         XCTAssertNil(backend.snapshot.currentBlock)
+    }
+
+    func test_sectionsColumnNeverRepeatsATaskTheNextCardShows() {
+        let backend = world()
+        backend.show(project: "A")
+        let snapshot = backend.snapshot
+        XCTAssertEqual(snapshot.next.map(\.taskId), ["a1", "a2", "a3"])
+        XCTAssertEqual(snapshot.sections.flatMap { $0.tasks.map(\.taskId) }.sorted(), ["a1", "a2", "a3"])
+        // Everything planned is already in the priorities card: no section card repeats it.
+        XCTAssertTrue(snapshot.remainingSections.isEmpty)
+
+        // With work beyond the top three, only that work is left, under its section.
+        func item(_ id: String) -> FocusItem { snapshot.next.first { $0.taskId == id } ?? snapshot.next[0] }
+        var extra = item("a1"); extra.taskId = "x9"
+        var partial = snapshot
+        partial.sections = [
+            FocusSection(section: "S1", name: "First", tasks: [item("a2"), extra]),
+            FocusSection(section: "S2", name: "Second", tasks: [item("a1")]),
+        ]
+        XCTAssertEqual(partial.remainingSections.map(\.name), ["First"])
+        XCTAssertEqual(partial.remainingSections.flatMap { $0.tasks.map(\.taskId) }, ["x9"])
+        let listed = partial.next.map(\.taskId) + partial.remainingSections.flatMap { $0.tasks.map(\.taskId) }
+        XCTAssertEqual(listed.count, Set(listed).count, "no task appears twice")
+    }
+
+    func test_blockSummaryMergesNowAndNextIntoTheHeader() {
+        let block = FocusBlock(id: "B", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed)
+        XCTAssertEqual(block.summary, "09:00–11:00 · Deep · Committed")
     }
 
     func testWithoutAProjectPromptsAndClears() {
@@ -121,8 +174,8 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(intents.isEmpty, "escape closes only the picker")
         model.press(Key(key: "escape", characters: "\u{1B}"))
         XCTAssertEqual(intents, [.leave])
-        model.press(Key(key: "enter", characters: "\r"))
-        XCTAssertEqual(intents, [.leave, .openDay])
+        model.press(Key(key: "d"))
+        XCTAssertEqual(intents, [.leave, .openDay], "d opens the day; ↵ opens a task's Details")
     }
 
     func testPickerOwnsLettersAndIgnoresChords() {

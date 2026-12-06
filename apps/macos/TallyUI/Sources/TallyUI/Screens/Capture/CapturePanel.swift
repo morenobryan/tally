@@ -66,8 +66,8 @@ final class AppKitCaptureEnvironment: CaptureEnvironment {
 enum CaptureMetrics {
     // The original Rust app's CAPTURE_WIDTH / CAPTURE_HEIGHT.
     static let width: CGFloat = 560
-    static let height: CGFloat = 112
-    static let cornerRadius: CGFloat = 12
+    static let height: CGFloat = 132
+    static let cornerRadius: CGFloat = TallyRadius.panel
     /// The original Rust app's default text size, which the field inherits.
     static let fieldSize: CGFloat = 16
     static let fieldHeight: CGFloat = 22
@@ -77,9 +77,73 @@ enum CaptureMetrics {
 @MainActor
 final class CaptureModel: ObservableObject {
     @Published var notice: String?
+    @Published var info: String?
+    /// "P2 · due Fri · Work": what the parser recognised in the typed line.
+    @Published var preview = ""
+    /// Where the preview comes from; the controller sets it to the backend's parser.
+    var previewSource: @Sendable (String) -> String = { _ in "" }
     /// The AppKit field, once the hosting view has built it.
     weak var field: NSTextField?
     var onKey: (CaptureKey) -> Bool = { _ in false }
+
+    /// How long the line must rest before its preview is asked for.
+    static let previewDelay: Duration = .milliseconds(80)
+    /// Waits out the delay; tests replace it so no real clock runs.
+    var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// How many times the source was asked (tests).
+    private(set) var previewRequests = 0
+    private var pendingText: String?
+    /// The text the preview must still match when a result arrives.
+    private var currentText: String?
+    /// The worker call in flight; the next one waits for it (single flight).
+    private var flight: Task<String, Never>?
+    private var previewTask: Task<Void, Never>?
+
+    /// The line changed. The preview is coalesced: it is asked for once, for
+    /// the latest text, after the line rests for `previewDelay`; a newer edit
+    /// replaces a waiting one, and a call never overlaps another. An empty
+    /// line has none and is not parsed.
+    func textChanged(_ text: String) {
+        previewTask?.cancel()
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+            pendingText = nil
+            currentText = nil
+            if !preview.isEmpty { preview = "" }
+            return
+        }
+        pendingText = text
+        currentText = text
+        let sleep = sleep
+        previewTask = Task { [weak self] in
+            await sleep(Self.previewDelay)
+            guard !Task.isCancelled, let self, let latest = pendingText else { return }
+            pendingText = nil
+            previewRequests += 1
+            // The parser runs off the main actor, one call at a time; the
+            // result applies only if the line has not moved on or been filed.
+            let source = previewSource
+            let previous = flight
+            let call = Task.detached { () -> String in
+                _ = await previous?.value
+                return source(latest)
+            }
+            flight = call
+            let next = await call.value
+            guard !Task.isCancelled, currentText == latest else { return }
+            if next != preview { preview = next }
+        }
+    }
+
+    /// Waits for the coalesced preview (tests).
+    func settlePreview() async { await previewTask?.value }
+
+    /// Drops any waiting preview and clears the line's (a fresh panel).
+    func resetPreview() {
+        previewTask?.cancel()
+        pendingText = nil
+        currentText = nil
+        preview = ""
+    }
 }
 
 final class CapturePanel: NSPanel, CaptureSurface {
@@ -157,11 +221,20 @@ final class CapturePanel: NSPanel, CaptureSurface {
         set { model.notice = newValue }
     }
 
+    var info: String? {
+        get { model.info }
+        set { model.info = newValue }
+    }
+
     /// The field editor when it is editing the capture field.
     private var activeEditor: NSTextView? {
         guard let field = model.field, let editor = firstResponder as? NSTextView,
               editor.isFieldEditor, editor.delegate === field else { return nil }
         return editor
+    }
+
+    func setPreviewSource(_ source: @escaping @Sendable (String) -> String) {
+        model.previewSource = source
     }
 
     func warm() {
@@ -222,6 +295,8 @@ final class CapturePanel: NSPanel, CaptureSurface {
 
     func reset() {
         model.notice = nil
+        model.info = nil
+        model.resetPreview()
         model.field?.stringValue = ""
         if let activeEditor {
             activeEditor.string = ""

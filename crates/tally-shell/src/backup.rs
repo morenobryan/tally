@@ -17,7 +17,7 @@ pub fn backups_directory() -> Result<PathBuf, String> {
         .ok_or_else(|| t("Tally could not find your home folder").to_owned())?;
     let directory = tally_platform::backup_directory(Path::new(&home));
     ensure_private_directory(&directory)
-        .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
+        .map_err(|error| tf("Could not create {}. {}", &[&directory.display(), &error]))?;
     Ok(directory)
 }
 
@@ -81,7 +81,10 @@ pub(crate) fn sweep_stale_backup_temps(directory: &Path) {
 /// The one notice both backup outcomes post.
 pub fn backup_notice(result: Result<PathBuf, String>) -> String {
     match result {
-        Ok(path) => tf("backed up to {}", &[&path.display()]),
-        Err(error) => tf("could not back up: {}", &[&error]),
+        Ok(path) => tf("Backed up to {}", &[&path.display()]),
+        Err(error) => tf(
+            "Could not back up: {}. Check the folder and try again.",
+            &[&error],
+        ),
     }
 }

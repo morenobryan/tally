@@ -124,6 +124,19 @@ impl Shell {
         self.after_day_action(action)
     }
 
+    /// The WIP meter's `+` and `−` on the Day screen: moves the cap by
+    /// `delta` through the same write as the list's meter and brings the
+    /// Day meter along. A refusal becomes the Day notice. `Changed` when the
+    /// cap moved.
+    pub fn day_adjust_wip_cap(&mut self, delta: i8) -> Option<DayAction> {
+        let changed = self.list_adjust_wip_cap(delta);
+        self.day.wip = self.view_model.wip;
+        if let Some(error) = self.view_model.error() {
+            self.day.notice = Some(error.to_owned());
+        }
+        changed.then_some(DayAction::Changed)
+    }
+
     /// Replaces the Day banner's own notice (the startup template notice).
     pub fn set_day_notice(&mut self, notice: Option<String>) {
         self.day.notice = notice;
@@ -282,10 +295,33 @@ mod tests {
         assert_eq!(app.handle_day(DayKey::NewBlock), None);
         assert_eq!(
             app.day_banner(),
-            Some("past dates are read-only; nothing was changed")
+            Some("Past days are read-only. Nothing was changed.")
         );
         assert_eq!(app.day.timeline.blocks, []);
         assert_eq!(app.handle_day(DayKey::NextBlock), None, "navigation works");
+    }
+
+    #[test]
+    fn the_wip_cap_moves_from_the_day_screen_and_the_meter_follows() {
+        let (mut app, _dir) = day_app(Vec::new());
+        app.open_day_at(friday()).unwrap();
+        let (_, cap) = app.day.wip;
+        assert_eq!(app.day_adjust_wip_cap(1), Some(DayAction::Changed));
+        assert_eq!(app.day.wip.1, cap + 1, "the Day meter reads the new cap");
+        assert_eq!(app.view_model.wip.1, cap + 1, "so does the list's");
+        assert_eq!(app.day_adjust_wip_cap(-1), Some(DayAction::Changed));
+        assert_eq!(app.day.wip.1, cap);
+        assert_eq!(app.mode, AppMode::Day, "the screen does not change");
+    }
+
+    #[test]
+    fn clamping_the_wip_cap_from_day_shows_no_stale_notice() {
+        let (mut app, _dir) = day_app(Vec::new());
+        app.open_day_at(friday()).unwrap();
+        while app.day_adjust_wip_cap(1).is_some() {}
+        assert_eq!(app.day.wip.1, 32);
+        assert_eq!(app.day_adjust_wip_cap(1), None, "clamped at the ceiling");
+        assert_eq!(app.day.notice, None, "no stale List error on Day");
     }
 
     #[test]

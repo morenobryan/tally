@@ -22,7 +22,10 @@ private struct FocusGalleryHost: View {
 
     var body: some View {
         FocusScreen(model: model)
+            .padding(.top, PaperInk.titleStrip)
+            .background(PaperInk.background)
             .overlay(alignment: .bottomTrailing) {
+                if ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS_DEBUG"] == "1" {
                 VStack(alignment: .trailing, spacing: 0) {
                     CalendarChromeIntentBadge(text: lastIntent)
                     Button {
@@ -36,16 +39,44 @@ private struct FocusGalleryHost: View {
                     .padding(.horizontal, 10)
                 }
                 .padding(.bottom, 44)
+                }
             }
             .onAppear {
                 model.onIntent = { intent in
                     switch intent {
                     case .openDay: lastIntent = "intent: open today's Day"
+                    case .openDetails(let id): lastIntent = "intent: open details \(id)"
                     case .leave: lastIntent = "intent: leave to list"
                     }
                 }
                 let prompt = ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "prompt"
                 model.show(project: prompt ? nil : "P1")
+                model.enter()
+                // TALLY_GALLERY_FOCUS=cursor starts with the j/k cursor on the second task.
+                if ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "cursor" {
+                    _ = model.press(.init(key: "j"))
+                    _ = model.press(.init(key: "j"))
+                }
             }
+    }
+}
+
+/// A gallery-only readout of the last intent a screen raised (not localized:
+/// it never ships).
+struct CalendarChromeIntentBadge: View {
+    let text: String
+
+    var body: some View {
+        if !text.isEmpty {
+            Text(verbatim: text)
+                .font(TallyType.sans(11))
+                .foregroundStyle(PaperInk.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(PaperInk.panel, in: Capsule())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("gallery-intent")
+        }
     }
 }

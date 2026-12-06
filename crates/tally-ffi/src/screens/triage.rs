@@ -12,14 +12,14 @@
 //!   entering is `shell_show(Triage)` / `shell_toggle_triage`.
 //!
 //! The snapshot carries everything `triage_screen` looked up while drawing:
-//! project and section names, dates in the locale's short format
-//! (`i18n::numeric_date`), the picker's matches and the default chase date.
+//! project and section names, dates as relative labels
+//! (`i18n::due_label`), the picker's matches and the default chase date.
 //! Its `error` is the screen's notice (`TaskListView::notice` while
 //! triaging): the last refusal, including a snooze refusal.
 
 use tally_core::{Priority, Task, default_chase_date};
 use tally_shell::Shell;
-use tally_viewmodel::i18n::numeric_date;
+use tally_viewmodel::i18n::{due_label, hard_due_label, lang, relative_date};
 use tally_viewmodel::markdown::parse_title;
 use tally_viewmodel::view_model::{Picker, TriageKey};
 
@@ -42,10 +42,27 @@ pub struct TriageBridgeTask {
     pub project: Option<String>,
     /// The section's name, when the task has one.
     pub section: Option<String>,
-    /// The due date in the locale's short format.
-    pub due_on: Option<String>,
-    /// The deadline in the locale's short format.
-    pub deadline_on: Option<String>,
+    /// The due date relative to today: "due Fri".
+    pub due_label: Option<String>,
+    /// The hard deadline relative to today, worded "hard due Mon".
+    pub deadline_label: Option<String>,
+    /// The task has a hard deadline (marked with a glyph).
+    pub hard_deadline: bool,
+    /// The first non-blank line of the notes, trimmed and cut to
+    /// [`NOTES_LINE_MAX`] characters; `None` without notes.
+    pub notes_line: Option<String>,
+}
+
+/// The longest notes preview the card carries, in characters.
+pub const NOTES_LINE_MAX: usize = 160;
+
+/// The first non-blank line of `notes`, trimmed and cut to [`NOTES_LINE_MAX`].
+fn first_notes_line(notes: Option<&str>) -> Option<String> {
+    let line = notes?
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(NOTES_LINE_MAX).collect())
 }
 
 /// Which list an open picker chooses from.
@@ -94,6 +111,10 @@ pub struct TriageBridgeSnapshot {
     pub picker: Option<TriageBridgePicker>,
     /// The screen's notice: the last refusal.
     pub error: Option<String>,
+    /// Started tasks (accepting or resuming work consumes a slot).
+    pub wip_started: u32,
+    /// The WIP cap.
+    pub wip_cap: u8,
 }
 
 /// A triage keystroke (`TriageKey`).
@@ -202,7 +223,11 @@ impl TriageBridge {
                         .into_iter()
                         .map(|person| match_row(person.id.to_string(), &person.name))
                         .collect(),
-                    Some(numeric_date(default_chase_date(controller.today()))),
+                    Some(relative_date(
+                        lang(),
+                        default_chase_date(controller.today()),
+                        controller.today(),
+                    )),
                 ),
             };
             TriageBridgePicker {
@@ -218,6 +243,8 @@ impl TriageBridge {
             remaining: triage.remaining,
             picker,
             error: self.notice.clone(),
+            wip_started: controller.wip().0,
+            wip_cap: controller.wip().1.get(),
         }
     }
 
@@ -248,6 +275,7 @@ fn match_row(id: String, name: &str) -> TriageBridgeMatch {
 /// `context_line` and `date_line`'s lookups for one task.
 fn bridge_task(task: &Task, shell: &Shell) -> TriageBridgeTask {
     let controller = shell.controller.as_ref();
+    let today = shell.today();
     let project = task.project_id.and_then(|id| {
         controller?
             .projects()
@@ -274,8 +302,12 @@ fn bridge_task(task: &Task, shell: &Shell) -> TriageBridgeTask {
         },
         project,
         section,
-        due_on: task.due_on.map(numeric_date),
-        deadline_on: task.deadline_on.map(numeric_date),
+        due_label: task.due_on.map(|date| due_label(lang(), date, today)),
+        deadline_label: task
+            .deadline_on
+            .map(|date| hard_due_label(lang(), date, today)),
+        hard_deadline: task.deadline_on.is_some(),
+        notes_line: first_notes_line(task.notes.as_deref()),
     }
 }
 
@@ -286,6 +318,8 @@ fn stopped_snapshot() -> TriageBridgeSnapshot {
         remaining: 0,
         picker: None,
         error: Some(STOPPED.to_owned()),
+        wip_started: 0,
+        wip_cap: tally_core::WIP_CAP_DEFAULT,
     }
 }
 
@@ -348,16 +382,12 @@ impl TallySession {
     ///
     /// # Errors
     ///
-    /// [`BridgeError::Refused`] with exactly "waiting tasks keep their chase
-    /// date" for a waiting task, else "could not snooze the task: {reason}".
+    /// [`BridgeError::Refused`] with the localized refusal sentence.
     pub fn triage_snooze(&self, id: String) -> Result<TriageBridgeSnapshot, BridgeError> {
         self.run(move |state| {
             let result = match parse_task_id(&id) {
                 Some(id) => state.shell.snooze_from_triage(id),
-                None => Err(tally_viewmodel::i18n::tf(
-                    "could not snooze the task: {}",
-                    &[&id],
-                )),
+                None => Err(tally_viewmodel::i18n::tf("no task with id {}", &[&id])),
             };
             state.screens.triage.notice = result.as_ref().err().cloned();
             result.map(|()| state.screens.triage.build(&state.shell))

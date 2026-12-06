@@ -92,9 +92,7 @@ final class TallyCore {
         let built: AnyView = switch mode {
         case .list: ListIntegration.makeScreen(core: self)
         case .day: DayIntegration.makeScreen(core: self)
-        case .calendar: CalendarIntegration.makeScreen(core: self)
         case .focus: FocusIntegration.makeScreen(core: self)
-        case .overview: OverviewIntegration.makeScreen(core: self)
         case .waiting: WaitingIntegration.makeScreen(core: self)
         case .triage: TriageIntegration.makeScreen(core: self)
         }
@@ -200,7 +198,7 @@ final class TallyCore {
         if mode == .list {
             listModel?.focus = .list
         } else {
-            // Day, Calendar, Focus, Overview, Waiting (the sidebar's
+            // Day, Focus, Waiting (the sidebar's
             // management actions open the panel over any of them).
             ScreenFocus.reclaim()
         }
@@ -226,7 +224,7 @@ final class TallyCore {
 
     // MARK: - Window intents
 
-    /// Switches screens with the shell's notice rule (⌘1–⌘6, menu, Day row).
+    /// Switches screens with the shell's notice rule (⌘1–⌘4, menu, Day, Focus and Waiting rows).
     /// Animating completions commit first, so leaving the list never loses
     /// one with its timer; the delegate picker and any overlay close.
     func show(_ mode: AppMode) {
@@ -262,6 +260,12 @@ final class TallyCore {
         dataChanged()
     }
 
+    /// The sidebar header's toggle: manual order or Needs attention.
+    func setSidebarSort(_ sort: SidebarSort) {
+        shell = session.shellSetSidebarSort(sort: BridgeSidebarSort(sort))
+        dataChanged()
+    }
+
     /// Collapses or expands a folder.
     func toggleFolder(_ id: String) {
         shell = session.shellToggleFolder(id: id)
@@ -283,6 +287,12 @@ final class TallyCore {
     func clearNotice() {
         guard shell.notice != nil else { return }
         session.shellClearNotice()
+        dataChanged()
+    }
+
+    /// Shows `text` as the app notice (a modal's closing message).
+    func postNotice(_ text: String) {
+        session.shellPostNotice(text: text)
         dataChanged()
     }
 
@@ -374,11 +384,19 @@ extension AppMode {
         switch mode {
         case .list: self = .list
         case .day: self = .day
-        case .calendar: self = .calendar
         case .focus: self = .focus
-        case .overview: self = .overview
         case .waiting: self = .waiting
         case .triage: self = .triage
+        }
+    }
+}
+
+extension NoticeStyle {
+    /// The kind the core attached to an app notice.
+    init(_ kind: BridgeNoticeKind) {
+        switch kind {
+        case .info: self = .info
+        case .error: self = .error
         }
     }
 }
@@ -388,9 +406,7 @@ extension BridgeAppMode {
         switch mode {
         case .list: self = .list
         case .day: self = .day
-        case .calendar: self = .calendar
         case .focus: self = .focus
-        case .overview: self = .overview
         case .waiting: self = .waiting
         case .triage: self = .triage
         }
@@ -402,6 +418,24 @@ extension ManagementIconTarget {
         switch target {
         case let .project(id): self = .project(id)
         case let .section(id): self = .section(id)
+        }
+    }
+}
+
+extension SidebarSort {
+    init(_ sort: BridgeSidebarSort) {
+        switch sort {
+        case .manual: self = .manual
+        case .needsAttention: self = .needsAttention
+        }
+    }
+}
+
+extension BridgeSidebarSort {
+    init(_ sort: SidebarSort) {
+        switch sort {
+        case .manual: self = .manual
+        case .needsAttention: self = .needsAttention
         }
     }
 }

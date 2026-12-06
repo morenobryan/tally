@@ -33,8 +33,8 @@ use crate::i18n::{localized_error, t, tf};
 use crate::startup::StartupTrace;
 use crate::theme::{ThemeMode, appearance_path, load_theme_mode, save_theme_mode};
 use crate::view_model::{
-    CalendarViewModel, DayViewModel, FocusViewModel, ManagementViewModel, OverviewViewModel,
-    TaskListViewModel, TriageViewModel, ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
+    DayViewModel, FocusViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
+    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
 };
 
 #[cfg(test)]
@@ -49,12 +49,8 @@ pub enum AppMode {
     List,
     /// The day plan.
     Day,
-    /// The read-only week calendar.
-    Calendar,
     /// One project's current focus.
     Focus,
-    /// The big-picture project overview.
-    Overview,
     /// Tasks delegated to people, grouped by person.
     Waiting,
     /// The one-task-at-a-time triage queue.
@@ -79,12 +75,8 @@ pub struct Shell {
     pub view_model: TaskListViewModel,
     /// The day plan.
     pub day: DayViewModel,
-    /// The week calendar.
-    pub calendar: CalendarViewModel,
     /// One project's focus.
     pub focus: FocusViewModel,
-    /// The project overview.
-    pub overview: OverviewViewModel,
     /// Waiting work grouped by person.
     pub waiting: WaitingViewModel,
     /// The triage queue.
@@ -108,8 +100,23 @@ pub struct Shell {
     /// This is app-wide because the shortcut works from every screen. The
     /// visible screen prefers it to its own stale notice.
     pub notice: Option<String>,
+    /// Whether [`notice`](Self::notice) confirms something that happened or
+    /// refuses something. Set with the text, so a screen never has to guess it
+    /// from the wording.
+    pub notice_kind: NoticeKind,
     /// Shared by the first render and the window setup code on the app thread.
     pub trace: Rc<RefCell<StartupTrace>>,
+}
+
+/// What an app notice says: a confirmation that dismisses itself, or a refusal
+/// that stays until the next key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoticeKind {
+    /// "Undid: complete task", "Backed up to …", "Removed from Work; …".
+    Info,
+    /// A refusal or failure.
+    #[default]
+    Error,
 }
 
 impl Shell {
@@ -125,9 +132,7 @@ impl Shell {
             controller,
             view_model: TaskListViewModel::showing(ViewFilter::All),
             day: DayViewModel::new(),
-            calendar: CalendarViewModel::new(last_date),
             focus: FocusViewModel::new(),
-            overview: OverviewViewModel::new(),
             waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
             management: ManagementViewModel::new(),
@@ -137,6 +142,7 @@ impl Shell {
             last_date,
             template_notice: None,
             notice: None,
+            notice_kind: NoticeKind::Error,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         }
     }
@@ -330,14 +336,21 @@ impl Shell {
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
         controller
             .dispatch(capture_command(text, project))
-            .map_err(|error| {
-                tf(
-                    "could not capture the task: {}",
-                    &[&localized_error(&error)],
-                )
-            })?;
+            .map_err(|error| localized_error(&error))?;
         self.refresh_after_write();
         Ok(())
+    }
+
+    /// The one-line preview of what `text` would file ("P2 · due Fri · Work"),
+    /// from the capture parser; empty when it names nothing, or when the vault
+    /// is closed. Files nothing.
+    #[must_use]
+    pub fn capture_preview(&self, text: &str) -> String {
+        self.controller
+            .as_ref()
+            .map_or_else(String::new, |controller| {
+                tally_viewmodel::view_model::capture_preview(controller, text)
+            })
     }
 
     /// The project the list composer files into: the viewed project, if any.
@@ -392,6 +405,18 @@ impl Shell {
             || (self.mode == AppMode::Focus && self.focus.picker.is_some())
     }
 
+    /// Shows `text` as the app notice, for a message a native modal raises as
+    /// it closes (the details modal's "Changes discarded").
+    pub fn post_notice(&mut self, text: String) {
+        self.set_notice(text, NoticeKind::Info);
+    }
+
+    /// Posts `text` as the app notice, with its kind.
+    pub fn set_notice(&mut self, text: String, kind: NoticeKind) {
+        self.notice = Some(text);
+        self.notice_kind = kind;
+    }
+
     /// Drops undo/redo feedback before a new, unrelated message can be shown.
     pub fn clear_notice(&mut self) {
         self.notice = None;
@@ -399,8 +424,8 @@ impl Shell {
 
     /// Returns the app-wide banner a named screen paints above its content.
     ///
-    /// Calendar, Focus, and Overview share the undo/redo notice with the list,
-    /// Day, and triage screens; it is app state, not per-screen state. The
+    /// Focus shares the undo/redo notice with the list, Day, and triage
+    /// screens; it is app state, not per-screen state. The
     /// Waiting screen also paints its own refusal from the waiting model.
     pub fn named_screen_notice(&self) -> Option<&str> {
         self.notice.as_deref().or_else(|| {
@@ -410,6 +435,17 @@ impl Shell {
                 None
             }
         })
+    }
+
+    /// The kind of [`named_screen_notice`](Self::named_screen_notice): the app
+    /// notice's own kind, or an error for Waiting's refusal.
+    #[must_use]
+    pub const fn named_screen_notice_kind(&self) -> NoticeKind {
+        if self.notice.is_some() {
+            self.notice_kind
+        } else {
+            NoticeKind::Error
+        }
     }
 
     /// Switches the window scheme and remembers the choice.
@@ -432,12 +468,18 @@ impl Shell {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("undid: {}", &outcome.label));
+                self.set_notice(
+                    crate::i18n::journal_notice("Undid: {}", &outcome.label),
+                    NoticeKind::Info,
+                );
                 self.refresh_after_write();
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("could not undo: {}", &[&localized_error(&error)]));
+                self.set_notice(
+                    tf("Could not undo. {}", &[&localized_error(&error)]),
+                    NoticeKind::Error,
+                );
                 false
             }
         }
@@ -453,12 +495,18 @@ impl Shell {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("redid: {}", &outcome.label));
+                self.set_notice(
+                    crate::i18n::journal_notice("Redid: {}", &outcome.label),
+                    NoticeKind::Info,
+                );
                 self.refresh_after_write();
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("could not redo: {}", &[&localized_error(&error)]));
+                self.set_notice(
+                    tf("Could not redo. {}", &[&localized_error(&error)]),
+                    NoticeKind::Error,
+                );
                 false
             }
         }
@@ -489,7 +537,7 @@ impl Shell {
         self.refresh_after_write();
         result.err().map(|error| {
             tf(
-                "could not complete the task: {}",
+                "Could not complete the task. {}",
                 &[&localized_error(&error)],
             )
         })
@@ -558,7 +606,7 @@ impl Shell {
             .as_ref()
             .ok_or_else(|| t("Tally is quitting").to_owned())?;
         ensure_private_directory(directory)
-            .map_err(|error| tf("could not create {}: {}", &[&directory.display(), &error]))?;
+            .map_err(|error| tf("Could not create {}. {}", &[&directory.display(), &error]))?;
         sweep_stale_backup_temps(directory);
         let destination = next_backup_path(directory, now);
         controller
@@ -573,21 +621,25 @@ impl Shell {
     /// An auto-repeated or held key press is ignored, like undo and redo, so
     /// one physical press writes at most one backup. `directory` overrides the
     /// default `Application Support/Tally/Backups` folder. The notice is
-    /// `backed up to <path>` or `could not back up: <reason>`. Returns whether
+    /// `Backed up to <path>` or `could not back up: <reason>`. Returns whether
     /// the notice changed.
     pub fn back_up_vault(&mut self, directory: Option<&Path>, repeat: bool) -> bool {
         if repeat {
             return false;
         }
         let directory = directory.map_or_else(backups_directory, |path| Ok(path.to_owned()));
-        self.notice = Some(backup_notice(
-            directory.and_then(|path| self.back_up(&path)),
-        ));
+        let result = directory.and_then(|path| self.back_up(&path));
+        let kind = if result.is_ok() {
+            NoticeKind::Info
+        } else {
+            NoticeKind::Error
+        };
+        self.set_notice(backup_notice(result), kind);
         true
     }
 
-    /// Rebuilds the list, sidebar, triage queue, Day timeline, calendar, focus,
-    /// overview and Waiting.
+    /// Rebuilds the list, sidebar, triage queue, Day timeline, focus and
+    /// Waiting.
     ///
     /// Writes use [`refresh_after_write`](Self::refresh_after_write), which
     /// rebuilds only what is visible; this remains for callers that need
@@ -599,9 +651,7 @@ impl Shell {
         self.view_model.refresh(controller, controller.now());
         self.triage.refresh(controller);
         self.day.refresh(controller);
-        self.calendar.refresh(controller, controller.today());
         self.focus.refresh(controller, controller.today());
-        self.overview.refresh(controller, controller.today());
         self.waiting.refresh(controller, controller.today());
     }
 
@@ -618,14 +668,18 @@ impl Shell {
         let Some(controller) = &self.controller else {
             return;
         };
-        self.view_model.refresh(controller, controller.now());
+        // Undo or redo of an archive can leave the list on an archived project.
+        if !self
+            .view_model
+            .clear_filter_if_project_unavailable(controller)
+        {
+            self.view_model.refresh(controller, controller.now());
+        }
         let today = controller.today();
         match self.mode {
             AppMode::List => {}
             AppMode::Day => self.day.refresh(controller),
-            AppMode::Calendar => self.calendar.refresh(controller, today),
             AppMode::Focus => self.focus.refresh(controller, today),
-            AppMode::Overview => self.overview.refresh(controller, today),
             AppMode::Waiting => self.waiting.refresh(controller, today),
             AppMode::Triage => self.triage.refresh(controller),
         }
@@ -654,7 +708,7 @@ impl Shell {
 
     /// Opens the Day view at `date`.
     ///
-    /// Used by the calendar's Enter key. The view model materialises only that
+    /// Used by the Day week strip's cells and ↵. The view model materialises only that
     /// date's template and pins the view when `date` is not today.
     pub fn show_day_at(&mut self, date: LocalDate) {
         self.management.close();
@@ -672,26 +726,10 @@ impl Shell {
         self.mode = AppMode::Day;
     }
 
-    /// Shows the read-only week calendar, anchored to today's week.
-    pub fn show_calendar(&mut self) {
-        self.management.close();
-        self.view_model.close_delegate_picker();
-        let today = self.today();
-        self.calendar.follow_today(today);
-        self.refresh_calendar();
-        self.mode = AppMode::Calendar;
-    }
-
-    fn refresh_calendar(&mut self) {
-        if let Some(controller) = &self.controller {
-            self.calendar.refresh(controller, controller.today());
-        }
-    }
-
     /// Shows one project's focus view.
     ///
     /// A project selected in the list takes precedence. With no project filter,
-    /// the last picker selection is kept so `⌘4` and Escape do not throw it
+    /// the last picker selection is kept so `⌘3` and Escape do not throw it
     /// away; a brand-new Focus view still shows the prompt.
     pub fn show_focus(&mut self) {
         self.management.close();
@@ -717,20 +755,6 @@ impl Shell {
     fn refresh_focus(&mut self) {
         if let Some(controller) = &self.controller {
             self.focus.refresh(controller, controller.today());
-        }
-    }
-
-    /// Shows the big-picture overview, refreshing its counts first.
-    pub fn show_overview(&mut self) {
-        self.management.close();
-        self.view_model.close_delegate_picker();
-        self.refresh_overview();
-        self.mode = AppMode::Overview;
-    }
-
-    fn refresh_overview(&mut self) {
-        if let Some(controller) = &self.controller {
-            self.overview.refresh(controller, controller.today());
         }
     }
 
@@ -767,7 +791,11 @@ impl Shell {
         }
         // R16: a successful resume or push changes the Waiting counts and the
         // due badge, so rebuild the list/sidebar cache with the screen.
-        if matches!(key, WaitingKey::Resume | WaitingKey::Push) && self.waiting.error().is_none() {
+        if matches!(
+            key,
+            WaitingKey::Resume | WaitingKey::Push | WaitingKey::PushWeek
+        ) && self.waiting.error().is_none()
+        {
             self.refresh_rows();
         }
     }
@@ -851,7 +879,7 @@ impl Shell {
             // Day view still does not move to today.
             if let Err(error) = controller.materialise_day(today) {
                 self.template_notice = Some(tf(
-                    "could not create today's template blocks: {}",
+                    "Could not create today's template blocks. {}",
                     &[&localized_error(&error)],
                 ));
             }
@@ -890,14 +918,8 @@ impl Shell {
                 self.day.refresh(controller);
                 self.day.notice = template_notice;
             }
-            if self.mode == AppMode::Calendar {
-                self.calendar.refresh(controller, today);
-            }
             if self.mode == AppMode::Focus {
                 self.focus.refresh(controller, today);
-            }
-            if self.mode == AppMode::Overview {
-                self.overview.refresh(controller, today);
             }
             // Hidden, Waiting catches up in `show_waiting`, as after a write.
             if self.mode == AppMode::Waiting {

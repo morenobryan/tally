@@ -102,9 +102,7 @@ pub fn tn_in(lang: Lang, count: u64, one: &str, other: &str) -> String {
         Lang::En => count == 1,
         Lang::PtBr => count <= 1,
     };
-    let template = if lang == Lang::PtBr && singular && one == other && one == "{} open" {
-        "{} open (singular)"
-    } else if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
+    let template = if lang == Lang::PtBr && singular && one == other && one == "· {} snoozed" {
         "· {} snoozed (singular)"
     } else if singular {
         one
@@ -234,6 +232,43 @@ pub fn due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) 
     tf_in(lang, "due {}", &[&relative_date(lang, date, today)])
 }
 
+/// "hard due yesterday" / "hard due Fri": a hard deadline's label.
+pub fn hard_due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    tf_in(lang, "hard due {}", &[&relative_date(lang, date, today)])
+}
+
+/// "chase today" / "chase tomorrow" / "chase Fri" / "chase 12 Dec" / "chase 2 days overdue":
+/// the Waiting and Triage chase label.
+pub fn chase_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    let days = (date - today).get_days();
+    match days {
+        ..=-1 => tn_in(
+            lang,
+            u64::from(days.unsigned_abs()),
+            "chase {} day overdue",
+            "chase {} days overdue",
+        ),
+        0 => t_in(lang, "chase today").to_owned(),
+        1 => t_in(lang, "chase tomorrow").to_owned(),
+        _ => tf_in(lang, "chase {}", &[&relative_date(lang, date, today)]),
+    }
+}
+
+/// "1 day" / "10 days": how long a task has waited.
+pub fn waited_label(lang: Lang, days: u32) -> String {
+    tn_in(lang, u64::from(days), "waiting {} day", "waiting {} days")
+}
+
+/// "Friday" / "sexta-feira".
+pub fn weekday_long(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str {
+    let names = match lang {
+        Lang::En => &EN_WEEKDAYS,
+        Lang::PtBr => &PT_WEEKDAYS,
+    };
+    let index = usize::try_from(weekday.to_monday_zero_offset()).unwrap_or_default();
+    name(names, index)
+}
+
 const EN_WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PT_WEEKDAYS_SHORT: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
 
@@ -247,16 +282,33 @@ pub fn weekday_short(lang: Lang, weekday: jiff::civil::Weekday) -> &'static str 
     name(names, index)
 }
 
-/// "Dec 3" / "3 dez": the calendar column heading.
-pub fn month_day_short(lang: Lang, date: jiff::civil::Date) -> String {
-    match lang {
-        Lang::En => format!(
-            "{} {}",
-            name(&EN_MONTHS_SHORT, month_index(date)),
-            date.day()
-        ),
-        Lang::PtBr => short_date(lang, date),
+/// "5 h" / "2.5 h" / "2,5 h": minutes as hours, one decimal at most.
+pub fn hours_label(lang: Lang, minutes: u32) -> String {
+    // Tenths of an hour, rounded half up.
+    let tenths = (minutes * 10 + 30) / 60;
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    let separator = match lang {
+        Lang::En => '.',
+        Lang::PtBr => ',',
+    };
+    if tenth == 0 {
+        format!("{whole} h")
+    } else {
+        format!("{whole}{separator}{tenth} h")
     }
+}
+
+/// "Week: 5 h committed · 2.5 h flexible": the week strip's totals, this
+/// week's block hours only.
+pub fn week_totals_label(lang: Lang, committed_min: u32, flexible_min: u32) -> String {
+    tf_in(
+        lang,
+        "Week: {} committed · {} flexible",
+        &[
+            &hours_label(lang, committed_min),
+            &hours_label(lang, flexible_min),
+        ],
+    )
 }
 
 /// The pt-BR table: (English, Portuguese) pairs.
@@ -267,54 +319,117 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (" · chase overdue", " · cobrança atrasada"),
     (" · chase today", " · cobrar hoje"),
     (
-        "\"{}\" is not a #RRGGBB colour",
-        "\"{}\" não é uma cor #RRGGBB",
+        "\"{}\" is not a valid colour. Use a #RRGGBB value such as #3366CC.",
+        "\"{}\" não é uma cor válida. Use um valor #RRGGBB, como #3366CC.",
     ),
     (
-        "\"{}\" is not a tabler:<slug> icon",
-        "\"{}\" não é um ícone tabler:<slug>",
+        "\"{}\" is not a valid icon. Use the form tabler:<slug>, for example tabler:star.",
+        "\"{}\" não é um ícone válido. Use o formato tabler:<slug>, por exemplo tabler:star.",
     ),
     ("+ Folder", "+ Pasta"),
     ("+ Project", "+ Projeto"),
-    ("+ Section", "+ Seção"),
     ("1–4 priority", "1–4 prioridade"),
+    ("? keys", "? teclas"),
     ("? or esc to close", "? ou esc para fechar"),
+    (
+        "A WIP cap of {} is out of range. Choose a number from 1 to 32.",
+        "Um limite de WIP de {} está fora do intervalo. Escolha um número de 1 a 32.",
+    ),
     (
         "A backup was asked to overwrite the live database or one of its files.",
         "Um backup foi solicitado para sobrescrever o banco de dados em uso ou um dos arquivos dele.",
+    ),
+    (
+        "A block must start before it ends and finish by midnight. Adjust its times.",
+        "Um bloco deve começar antes de terminar e acabar até a meia-noite. Ajuste os horários.",
     ),
     (
         "A database key exists, but the database file is missing.",
         "Existe uma chave de banco de dados, mas o arquivo do banco não foi encontrado.",
     ),
     (
+        "A section needs a project. Pick a project first.",
+        "Uma seção precisa de um projeto. Escolha um projeto primeiro.",
+    ),
+    (
+        "A started task cannot be snoozed. Complete or drop it first.",
+        "Uma tarefa iniciada não pode ser adiada. Conclua ou descarte primeiro.",
+    ),
+    (
         "A task row contains a value this version cannot read ({}).",
         "Uma linha de tarefa contém um valor que esta versão não consegue ler ({}).",
     ),
+    (
+        "A {} with that name already exists. Pick another name.",
+        "Já existe {} com esse nome. Escolha outro nome.",
+    ),
+    ("Accepted {} task · ⌘Z", "{} tarefa aceita · ⌘Z"),
+    ("Accepted {} tasks · ⌘Z", "{} tarefas aceitas · ⌘Z"),
     ("Active", "Ativa"),
+    ("Add a block", "Adicionar um bloco"),
+    (
+        "Add a name, then try again.",
+        "Adicione um nome e tente de novo.",
+    ),
+    (
+        "Add a title, then try again.",
+        "Adicione um título e tente de novo.",
+    ),
     ("Add notes…", "Adicionar notas…"),
+    ("Add section", "Adicionar seção"),
     ("Add section…", "Adicionar seção…"),
+    ("Added to Inbox", "Adicionada à Entrada"),
     ("Admin", "Administrativo"),
     ("All", "Todas"),
-    ("All projects", "Todos os projetos"),
     ("All tasks", "Todas as tarefas"),
+    ("Also planned", "Também planejado"),
     ("Animals", "Animais"),
+    (
+        "Another person is named {}. Rename them, then undo again.",
+        "Outra pessoa se chama {}. Renomeie-a e desfaça de novo.",
+    ),
+    (
+        "Another project is named {}. Rename it, then undo again.",
+        "Outro projeto se chama {}. Renomeie-o e desfaça de novo.",
+    ),
+    (
+        "Another section in this project is named {}. Rename it, then undo again.",
+        "Outra seção deste projeto se chama {}. Renomeie-a e desfaça de novo.",
+    ),
     ("Appearance", "Aparência"),
     ("Archive", "Arquivar"),
     ("Archive {}?", "Arquivar {}?"),
     ("Archive…", "Arquivar…"),
     ("Arrows", "Setas"),
-    ("Assignment", "Atribuição"),
+    (
+        "At the limit: finish or drop one first.",
+        "No limite: conclua ou descarte uma antes.",
+    ),
     ("Back Up Vault", "Fazer backup do cofre"),
+    ("Back to projects", "Voltar aos projetos"),
+    ("Backed up to {}", "Backup salvo em {}"),
     ("Badges", "Distintivos"),
+    (
+        "Blocks on the same day cannot overlap. Move or shorten one.",
+        "Blocos no mesmo dia não podem se sobrepor. Mova ou encurte um.",
+    ),
     ("Brand", "Marcas"),
     ("Buildings", "Edifícios"),
     ("CAPTURE", "CAPTURAR"),
-    ("Calendar", "Calendário"),
     ("Cancel", "Cancelar"),
+    (
+        "Cannot {} a task in the {} state. Choose another task or action.",
+        "Não é possível {} uma tarefa no estado {}. Escolha outra tarefa ou ação.",
+    ),
+    (
+        "Captured tasks wait here until you triage them.",
+        "As tarefas capturadas esperam aqui até você fazer a triagem.",
+    ),
     ("Capture…", "Capturar…"),
     ("Change icon…", "Alterar ícone…"),
+    ("Changes discarded", "Alterações descartadas"),
     ("Charts", "Gráficos"),
+    ("Chase {}", "Cobrar {}"),
     (
         "Check that your home folder is writable and has room for the database.",
         "Verifique se a sua pasta pessoal permite gravação e tem espaço para o banco de dados.",
@@ -322,6 +437,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Check that ~/Library/Application Support/Tally is readable and writable, then relaunch Tally.",
         "Verifique se ~/Library/Application Support/Tally pode ser lida e gravada e abra o Tally de novo.",
+    ),
+    (
+        "Choose a Not planned task, then ↵ to put it in the first block it fits.",
+        "Escolha uma tarefa não planejada e use ↵ para colocá-la no primeiro bloco em que couber.",
     ),
     (
         "Choose a different backup folder and try again.",
@@ -332,6 +451,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Escolha outro nome e tente de novo.",
     ),
     (
+        "Choose a project for the section.",
+        "Escolha um projeto para a seção.",
+    ),
+    (
         "Choose a project to focus on",
         "Escolha um projeto para focar",
     ),
@@ -339,25 +462,195 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Close", "Fechar"),
     ("Colour", "Cor"),
     ("Committed", "Comprometido"),
+    (
+        "Committed time: the filled part of the bar.",
+        "Tempo comprometido: a parte preenchida da barra.",
+    ),
     ("Communication", "Comunicação"),
     ("Complete", "Concluir"),
     ("Computers", "Computadores"),
+    (
+        "Could not accept the block.",
+        "Não foi possível aceitar o bloco..",
+    ),
+    (
+        "Could not accept the plan.",
+        "Não foi possível aceitar o plano..",
+    ),
+    (
+        "Could not archive the project. {}",
+        "Não foi possível arquivar o projeto. {}",
+    ),
+    (
+        "Could not assign the project. {}",
+        "Não foi possível atribuir o projeto. {}",
+    ),
+    (
+        "Could not assign the section. {}",
+        "Não foi possível atribuir a seção. {}",
+    ),
+    (
+        "Could not back up: {}. Check the folder and try again.",
+        "Não foi possível fazer o backup: {}. Verifique a pasta e tente de novo.",
+    ),
+    (
+        "Could not change the WIP cap. {}",
+        "Não foi possível alterar o limite de tarefas em andamento. {}",
+    ),
+    (
+        "Could not change the block flexibility.",
+        "Não foi possível alterar a flexibilidade do bloco..",
+    ),
+    (
+        "Could not change the block kind.",
+        "Não foi possível alterar o tipo do bloco..",
+    ),
+    (
+        "Could not change the priority. {}",
+        "Não foi possível mudar a prioridade. {}",
+    ),
+    (
+        "Could not complete the task. {}",
+        "Não foi possível concluir a tarefa. {}",
+    ),
+    (
+        "Could not create the block. {}",
+        "Não foi possível criar o bloco. {}",
+    ),
+    (
+        "Could not create the folder. {}",
+        "Não foi possível criar a pasta. {}",
+    ),
+    (
+        "Could not create the person. {}",
+        "Não foi possível criar a pessoa. {}",
+    ),
+    (
+        "Could not create the project. {}",
+        "Não foi possível criar o projeto. {}",
+    ),
+    (
+        "Could not create the section. {}",
+        "Não foi possível criar a seção. {}",
+    ),
+    (
+        "Could not create today's template blocks. {}",
+        "Não foi possível criar os blocos do modelo de hoje. {}",
+    ),
+    (
+        "Could not create {}'s template blocks. {}",
+        "Não foi possível criar os blocos do modelo de {}. {}",
+    ),
+    ("Could not create {}. {}", "Não foi possível criar {}. {}"),
+    (
+        "Could not delegate the task. {}",
+        "Não foi possível delegar a tarefa. {}",
+    ),
+    (
+        "Could not delete the block.",
+        "Não foi possível excluir o bloco..",
+    ),
+    (
+        "Could not drop the task.",
+        "Não foi possível descartar a tarefa..",
+    ),
+    (
+        "Could not drop the task. {}",
+        "Não foi possível descartar a tarefa. {}",
+    ),
+    (
+        "Could not keep the task.",
+        "Não foi possível manter a tarefa.",
+    ),
+    (
+        "Could not place the task.",
+        "Não foi possível posicionar a tarefa.",
+    ),
+    (
+        "Could not push the chase. {}",
+        "Não foi possível adiar a cobrança. {}",
+    ),
+    ("Could not redo. {}", "Não foi possível refazer. {}"),
+    (
+        "Could not rename the folder. {}",
+        "Não foi possível renomear a pasta. {}",
+    ),
+    (
+        "Could not rename the person. {}",
+        "Não foi possível renomear a pessoa. {}",
+    ),
+    (
+        "Could not rename the project. {}",
+        "Não foi possível renomear o projeto. {}",
+    ),
+    (
+        "Could not rename the section. {}",
+        "Não foi possível renomear a seção. {}",
+    ),
+    (
+        "Could not resolve the held item. {}",
+        "Não foi possível resolver o item urgente. {}",
+    ),
+    (
+        "Could not restart Tally. {}",
+        "Não foi possível reiniciar o Tally. {}",
+    ),
+    (
+        "Could not resume the task. {}",
+        "Não foi possível retomar a tarefa. {}",
+    ),
+    (
+        "Could not save the change: {}. Try again.",
+        "Não foi possível salvar a alteração: {}. Tente de novo.",
+    ),
+    (
+        "Could not set the due date.",
+        "Não foi possível definir a data..",
+    ),
+    (
+        "Could not set the priority.",
+        "Não foi possível definir a prioridade..",
+    ),
+    (
+        "Could not start the task. {}",
+        "Não foi possível iniciar a tarefa. {}",
+    ),
+    ("Could not undo. {}", "Não foi possível desfazer. {}"),
+    (
+        "Could not unplan the task.",
+        "Não foi possível remover a tarefa do plano..",
+    ),
+    (
+        "Could not wake the task. {}",
+        "Não foi possível reativar a tarefa. {}",
+    ),
+    (
+        "Could not work out tomorrow's snooze time. Try again, or pick a date yourself.",
+        "Não foi possível calcular o horário de adiamento de amanhã. Tente de novo ou escolha uma data.",
+    ),
     ("Create", "Criar"),
+    (
+        "Create a project first, then add sections to it to split it into parts.",
+        "Crie um projeto primeiro e depois adicione seções a ele para dividi-lo em partes.",
+    ),
+    ("Created {}", "Criado: {}"),
     ("Currencies", "Moedas"),
+    ("Current", "Atual"),
     ("Dark", "Escuro"),
     ("Database", "Banco de dados"),
-    ("Dates", "Datas"),
     ("Day", "Dia"),
-    ("Deadline", "Prazo"),
     ("Deep", "Foco profundo"),
+    (
+        "Delegate from Triage (press d on a task), or set a task's Person in Details.",
+        "Delegue pela Triagem (pressione d em uma tarefa) ou defina a Pessoa da tarefa em Detalhes.",
+    ),
     ("Delegate to", "Delegar para"),
-    ("Delegated", "Delegadas"),
+    ("Delegated · ⌘Z", "Delegada · ⌘Z"),
     ("Delegate…", "Delegar…"),
     ("Delete", "Excluir"),
-    (
-        "Delete this folder? Its projects move to unfiled.",
-        "Excluir esta pasta? Os projetos dela ficam sem pasta.",
-    ),
+    ("Delete this folder?", "Excluir esta pasta?"),
+    ("Delete {}?", "Excluir {}?"),
+    ("Deleted {}", "Excluído: {}"),
     ("Delete…", "Excluir…"),
     ("Design", "Design gráfico"),
     ("Development", "Desenvolvimento"),
@@ -366,37 +659,75 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Done", "Concluída"),
     ("Drop", "Descartar"),
     ("Dropped", "Descartada"),
+    ("Dropped · ⌘Z", "Descartada · ⌘Z"),
     ("Due", "Data"),
+    (
+        "Due is when you plan to work on it.",
+        "O vencimento é quando você pretende trabalhar nela.",
+    ),
     ("Due today", "Vence hoje"),
     (
-        "Every candidate fits today.",
-        "Todas as candidatas cabem hoje.",
+        "Everything fits {}'s blocks.",
+        "Tudo cabe nos blocos de {}.",
     ),
-    ("File under", "Guardar em"),
+    ("Filter people…", "Filtrar pessoas…"),
+    ("Filter projects…", "Filtrar projetos…"),
+    ("Filter sections…", "Filtrar seções…"),
+    (
+        "Finish or cancel the rename to switch tabs",
+        "Conclua ou cancele a renomeação para trocar de aba",
+    ),
     ("Flexible", "Flexível"),
     ("Focus", "Foco"),
-    ("Focus, Overview, Waiting", "Foco, Visão geral, Aguardando"),
     ("Folders", "Pastas"),
     ("Follow System", "Seguir o sistema"),
     ("Frees {} min", "Libera {} min"),
     ("Global", "Global"),
+    ("Graphite", "Grafite"),
+    ("Hard due", "Vencimento fixo"),
+    (
+        "Hard due is the date it must be finished by.",
+        "O vencimento fixo é a data limite para concluir.",
+    ),
     ("Held", "Urgentes"),
-    ("Held {}", "Urgentes {}"),
+    (
+        "Hours of this week's blocks, Monday to Sunday.",
+        "Horas dos blocos desta semana, de segunda a domingo.",
+    ),
+    ("Icon for {}", "Ícone de {}"),
+    ("In block {}", "No bloco {}"),
     ("Inbox", "Entrada"),
     ("Inbox empty", "Entrada vazia"),
+    ("Inbox is empty", "A entrada está vazia"),
     (
         "Install a Tally build that links SQLCipher. Tally refuses to store tasks in plaintext.",
         "Instale uma versão do Tally com SQLCipher. O Tally se recusa a guardar tarefas em texto simples.",
     ),
     (
-        "Its tasks stay visible under All. You cannot unarchive it.",
-        "As tarefas continuam visíveis em Todas. Não é possível desarquivar.",
+        "It has no tasks. Close this panel and press ⌘Z to undo.",
+        "Ela não tem tarefas. Feche este painel e pressione ⌘Z para desfazer.",
     ),
+    (
+        "Its projects move to No folder.",
+        "Os projetos dela passam para Sem pasta.",
+    ),
+    (
+        "Its {} task moves to no section. Close this panel and press ⌘Z to undo.",
+        "Sua {} tarefa fica sem seção. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
+    (
+        "Its {} tasks move to no section. Close this panel and press ⌘Z to undo.",
+        "Suas {} tarefas ficam sem seção. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
+    ("Jump to the running block", "Ir para o bloco em andamento"),
+    ("Kept · ⌘Z", "Mantida · ⌘Z"),
     ("Keyboard", "Teclado"),
     ("Keyboard Shortcuts", "Atalhos de teclado"),
     ("Light", "Claro"),
     ("List", "Lista"),
     ("Lower the WIP cap", "Diminuir o limite de WIP"),
+    ("Manage sections", "Gerenciar seções"),
+    ("Management", "Gerenciamento"),
     ("Missing task", "Tarefa não encontrada"),
     ("Move down", "Mover para baixo"),
     (
@@ -407,10 +738,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Move the plaintext file aside and restore the encrypted vault and its matching key from a backup, or relaunch Tally to create a new vault.",
         "Mova o arquivo em texto simples para outro lugar e restaure o cofre criptografado e a chave correspondente a partir de um backup, ou abra o Tally de novo para criar um cofre novo.",
     ),
+    ("Move to folder", "Mover para a pasta"),
     ("Move up", "Mover para cima"),
     ("New folder name", "Nome da nova pasta"),
     ("New person name", "Nome da nova pessoa"),
+    ("New project in folder…", "Novo projeto na pasta…"),
+    ("New project in {}", "Novo projeto em {}"),
     ("New project name", "Nome do novo projeto"),
+    ("New section in {}", "Nova seção em {}"),
     ("New task…", "Nova tarefa…"),
     ("Next month", "Próximo mês"),
     ("Next priorities", "Próximas prioridades"),
@@ -418,38 +753,81 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "No active project matches.",
         "Nenhum projeto ativo corresponde.",
     ),
-    ("No active projects.", "Nenhum projeto ativo."),
-    ("No block left today.", "Nenhum bloco restante hoje."),
-    ("No blocks", "Sem blocos"),
     (
-        "No blocks today. Press n to add the afternoon block.",
-        "Nenhum bloco hoje. Pressione n para adicionar o bloco da tarde.",
+        "No block has room for this task. Make a block longer or add one.",
+        "Nenhum bloco tem espaço para esta tarefa. Alargue um bloco ou adicione outro.",
+    ),
+    ("No block left today.", "Nenhum bloco restante hoje."),
+    (
+        "No block today can take this task.",
+        "Nenhum bloco de hoje comporta esta tarefa.",
+    ),
+    (
+        "No compatible block today or tomorrow. Left unplanned.",
+        "Nenhum bloco compatível hoje ou amanhã. Ficou fora do plano.",
     ),
     ("No folder", "Sem pasta"),
     (
-        "No folders yet. Type a name above.",
-        "Nenhuma pasta ainda. Digite um nome acima.",
+        "No folders yet. Folders group projects in the sidebar: type a name above and press return.",
+        "Nenhuma pasta ainda. As pastas agrupam projetos na barra lateral: digite um nome acima e pressione return.",
+    ),
+    (
+        "No free 60-minute slot left today.",
+        "Não há horário livre de 60 minutos hoje.",
     ),
     ("No icon", "Sem ícone"),
     ("No icons match.", "Nenhum ícone encontrado."),
+    (
+        "No management panel is open. Open one first.",
+        "Nenhum painel de gerenciamento está aberto. Abra um primeiro.",
+    ),
     ("No matches.", "Nenhum resultado."),
+    (
+        "No one here yet. Add the people you delegate to, then press d in Triage to hand them a task.",
+        "Ninguém aqui ainda. Adicione as pessoas a quem você delega e pressione d no Triage para passar uma tarefa.",
+    ),
     ("No open tasks", "Nenhuma tarefa aberta"),
+    (
+        "No open tasks in this project",
+        "Nenhuma tarefa aberta neste projeto",
+    ),
     ("No planned work yet.", "Nenhum trabalho planejado ainda."),
     ("No project", "Sem projeto"),
-    ("No project selected", "Nenhum projeto selecionado"),
+    (
+        "No project is waiting to be archived.",
+        "Nenhum projeto aguarda arquivamento.",
+    ),
+    (
+        "No projects yet. Type a name above and press return to create your first one.",
+        "Nenhum projeto ainda. Digite um nome acima e pressione return para criar o primeiro.",
+    ),
     ("No section", "Sem seção"),
-    ("No waiting work.", "Nada aguardando."),
+    (
+        "No sections yet. Sections split a project into parts: on the Projects tab, hover a project and choose Add section (+), or select it with ↑ ↓ and press s.",
+        "Ainda não há seções. As seções dividem um projeto em partes: na aba Projetos, passe o mouse sobre um projeto e escolha Adicionar seção (+), ou selecione-o com ↑ ↓ e pressione s.",
+    ),
+    (
+        "No swap fits today. Defer instead.",
+        "Nenhuma troca cabe hoje. Adie em vez disso.",
+    ),
     ("Not planned", "Não planejadas"),
+    (
+        "Notes are too long: {} characters, limit {}. Shorten them and try again.",
+        "As notas estão longas demais: {} caracteres, limite de {}. Encurte-as e tente de novo.",
+    ),
+    ("Nothing due today", "Nada para hoje"),
+    ("Nothing else planned.", "Nada mais planejado."),
     (
         "Nothing held. Urgent arrivals wait here.",
         "Nada na faixa de urgentes. As tarefas urgentes aguardam aqui.",
     ),
     (
-        "Nothing left to triage. Press tab to return to the list.",
-        "Nada mais para triar. Pressione tab para voltar à lista.",
+        "Nothing left to triage. Press return to see what's due today.",
+        "Nada mais para triar. Pressione return para ver o que vence hoje.",
     ),
     ("Nothing matches", "Nada encontrado"),
     ("Nothing open", "Nada em aberto"),
+    ("Nothing planned for {}.", "Nada planejado para {}."),
     (
         "Nothing planned or proposed.",
         "Nada planejado nem proposto.",
@@ -458,16 +836,57 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Nothing proposed for this project today.",
         "Nada proposto para este projeto hoje.",
     ),
-    ("Now / next", "Agora / em seguida"),
-    ("One at a time", "Um de cada vez"),
-    ("Open", "Abertas"),
+    ("Nothing waiting", "Nada em espera"),
+    ("Nothing was planned for {}.", "Nada foi planejado para {}."),
+    ("Now", "Agora"),
+    ("Ochre", "Ocre"),
+    ("Olive", "Oliva"),
+    (
+        "Only active tasks that are not held can be placed. Pick another task.",
+        "Só tarefas ativas e não retidas podem ser posicionadas. Escolha outra tarefa.",
+    ),
+    (
+        "Only unplanned, unfinished tasks can be held. Pick another task.",
+        "Só tarefas não planejadas e não concluídas podem ser retidas. Escolha outra tarefa.",
+    ),
     ("Open details…", "Abrir detalhes…"),
-    ("Organization", "Organização"),
-    ("Overdue", "Atrasadas"),
-    ("Overview", "Visão geral"),
+    (
+        "Past days are read-only. Nothing was changed.",
+        "Dias passados são somente leitura. Nada foi alterado.",
+    ),
     ("People", "Pessoas"),
     ("Person", "Pessoa"),
+    ("Person name", "Nome da pessoa"),
     ("Person: {} · chase {}", "Pessoa: {} · cobrar em {}"),
+    (
+        "Pick a project first, then press return.",
+        "Escolha um projeto primeiro e pressione return.",
+    ),
+    (
+        "Placed '{}' in {}. '{}' and {} more moved to Not planned. ⌘Z undoes.",
+        "'{}' posicionada em {}. '{}' e mais {} foram para Não planejadas. ⌘Z desfaz.",
+    ),
+    (
+        "Placed '{}' in {}. '{}' moved to Not planned. ⌘Z undoes.",
+        "'{}' posicionada em {}. '{}' foi para Não planejadas. ⌘Z desfaz.",
+    ),
+    (
+        "Placed '{}' in {}. ⌘Z undoes.",
+        "'{}' posicionada em {}. ⌘Z desfaz.",
+    ),
+    ("Plum", "Ameixa"),
+    (
+        "Press d on a task to hand it to someone and track it here.",
+        "Pressione d em uma tarefa para delegá-la a alguém e acompanhá-la aqui.",
+    ),
+    (
+        "Press e to open Details",
+        "Pressione e para abrir os Detalhes",
+    ),
+    (
+        "Press esc for the List: started tasks have a half-filled ring.",
+        "Pressione esc para a lista: tarefas iniciadas têm um anel meio preenchido.",
+    ),
     (
         "Press p, or select a project in the list first.",
         "Pressione p ou selecione antes um projeto na lista.",
@@ -479,15 +898,21 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Previous month", "Mês anterior"),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
+    (
+        "Project and section names cannot contain spaces. Use a dash instead.",
+        "Nomes de projetos e seções não podem ter espaços. Use um hífen.",
+    ),
     ("Project name", "Nome do projeto"),
     ("Project: {}", "Projeto: {}"),
     ("Projects", "Projetos"),
+    ("Quit Tally", "Encerrar o Tally"),
     (
         "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
         "Feche e abra o Tally de novo para abrir o cofre para gravação e tente o backup outra vez.",
     ),
     ("Raise the WIP cap", "Aumentar o limite de WIP"),
     ("Reactive", "Reativo"),
+    ("Redid: {}", "Refeito: {}"),
     ("Redo", "Refazer"),
     (
         "Relaunch Tally to finish updating the database.",
@@ -507,7 +932,9 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Rename", "Renomear"),
     ("Rename folder", "Renomear pasta"),
+    ("Rename person", "Renomear pessoa"),
     ("Rename project", "Renomear projeto"),
+    ("Rename section", "Renomear seção"),
     ("Rename…", "Renomear…"),
     (
         "Restore the database from a backup and relaunch Tally.",
@@ -533,33 +960,45 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
         "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
     ),
-    (
-        "Right-click to change the limit",
-        "Clique com o botão direito para mudar o limite",
-    ),
-    ("Save", "Salvar"),
+    ("Sage", "Sálvia"),
     ("Search icons…", "Buscar ícones…"),
     ("Search tasks…", "Buscar tarefas…"),
     ("Section", "Seção"),
+    ("Section name", "Nome da seção"),
     ("Section: {}", "Seção: {}"),
     ("Sections", "Seções"),
+    ("Sections ›", "Seções ›"),
+    ("Select a task first.", "Selecione uma tarefa primeiro."),
     (
         "Set the HOME environment variable and relaunch Tally.",
         "Defina a variável de ambiente HOME e abra o Tally de novo.",
     ),
-    ("Show Calendar", "Mostrar calendário"),
     ("Show Day", "Mostrar Dia"),
     ("Show Focus", "Mostrar Foco"),
     ("Show List", "Mostrar lista"),
-    ("Show Overview", "Mostrar visão geral"),
     ("Show Snoozed", "Mostrar adiadas"),
     ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
+    (
+        "Show or hide snoozed tasks (⇧⌘S)",
+        "Mostrar ou ocultar tarefas adiadas (⇧⌘S)",
+    ),
+    (
+        "Shows or hides snoozed tasks",
+        "Mostra ou oculta tarefas adiadas",
+    ),
+    ("Slate blue", "Azul-ardósia"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
+    ("Snoozed · ⌘Z", "Adiada · ⌘Z"),
+    ("Sort by needs attention", "Ordenar por atenção necessária"),
+    ("Sort manually", "Ordenar manualmente"),
+    ("Status: {}", "Situação: {}"),
+    ("Suggest: {}", "Sugestão: {}"),
+    ("Suggested", "Sugeridos"),
     ("Swap into {}", "Trocar com {}"),
     (
-        "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
-        "Mude para a cópia do Tally em execução ou feche-a com Command-Q antes de abrir outra. Não apague o arquivo de bloqueio do cofre.",
+        "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file.",
+        "Mude para a cópia do Tally em execução ou feche-a com Command-Q e escolha Tentar de novo. Não apague o arquivo de bloqueio do cofre.",
     ),
     (
         "Tally could not create {}: {}",
@@ -643,8 +1082,57 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Task title", "Título da tarefa"),
     ("Tasks", "Tarefas"),
     (
+        "Tasks due today, and work you have started, show here.",
+        "As tarefas com vencimento hoje e o trabalho que você iniciou aparecem aqui.",
+    ),
+    (
+        "Tasks no block could take.",
+        "Tarefas que nenhum bloco comportou.",
+    ),
+    (
+        "Tasks no block on {} could take. Press p, then ↵ to place one.",
+        "Tarefas que nenhum bloco de {} comportou. Use p e depois ↵ para posicionar uma.",
+    ),
+    (
+        "Tasks you have started count against your limit.",
+        "As tarefas que você iniciou contam para o seu limite.",
+    ),
+    (
+        "Tasks you have started count against your limit. Right-click to change the limit.",
+        "As tarefas que você iniciou contam para o seu limite. Clique com o botão direito para mudar o limite.",
+    ),
+    ("Teal", "Verde-azulado"),
+    (
+        "That name is too long: {} characters, limit {}. Shorten it and try again.",
+        "O nome está longo demais: {} caracteres, limite de {}. Encurte-o e tente de novo.",
+    ),
+    (
+        "That project is archived. Restore it first.",
+        "Esse projeto está arquivado. Restaure-o primeiro.",
+    ),
+    (
+        "That section belongs to another project. Pick one from this project.",
+        "Essa seção pertence a outro projeto. Escolha uma deste projeto.",
+    ),
+    (
+        "That task is already waiting on someone. Pick another task.",
+        "Essa tarefa já está aguardando alguém. Escolha outra tarefa.",
+    ),
+    (
+        "That task is not snoozed. Pick a snoozed task.",
+        "Essa tarefa não está adiada. Escolha uma tarefa adiada.",
+    ),
+    (
+        "That task is not waiting. Pick a task that is waiting.",
+        "Essa tarefa não está aguardando. Escolha uma tarefa aguardando.",
+    ),
+    (
         "The backup destination could not be resolved to a regular file.",
         "O destino do backup não pôde ser resolvido para um arquivo comum.",
+    ),
+    (
+        "The chase date {} is before today. Pick today or a later date.",
+        "A data de cobrança {} é anterior a hoje. Escolha hoje ou uma data posterior.",
     ),
     (
         "The database key does not unlock the task database.",
@@ -659,23 +1147,71 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "O banco de dados foi gravado por um Tally mais novo (esquema {}; esta versão aceita {}).",
     ),
     (
+        "The day plan changed. Recompute the proposal.",
+        "O plano do dia mudou. Recalcule a proposta.",
+    ),
+    (
+        "The due date is after the hard due date.",
+        "A data é posterior ao vencimento fixo.",
+    ),
+    (
+        "The due date {} is after the hard due date {}. Pick an earlier due date or move the hard due date.",
+        "A data {} é posterior ao vencimento fixo {}. Escolha uma data anterior ou mude o vencimento fixo.",
+    ),
+    (
+        "The held lane is full. Clear an item first.",
+        "A faixa de urgentes está cheia. Libere um item primeiro.",
+    ),
+    (
+        "The snooze time {} has already passed. Pick a later time.",
+        "O horário de adiamento {} já passou. Escolha um horário posterior.",
+    ),
+    (
         "The task database exists, but its key is missing from your keychain.",
         "O banco de dados de tarefas existe, mas a chave dele não está no seu chaveiro.",
     ),
+    (
+        "There is no one to delegate to. Add someone in People first.",
+        "Não há ninguém para delegar. Adicione alguém em Pessoas primeiro.",
+    ),
+    ("There is nothing to redo.", "Não há nada para refazer."),
+    ("There is nothing to undo.", "Não há nada para desfazer."),
     (
         "This Tally session opened the vault read-only, so it cannot back it up.",
         "Esta sessão do Tally abriu o cofre somente para leitura, então não consegue fazer backup dele.",
     ),
     (
+        "This block has planned tasks. Unplan them, then delete the block.",
+        "Este bloco tem tarefas planejadas. Desplaneje-as e exclua o bloco.",
+    ),
+    (
+        "This block is too small for the work planned in it. Unplan a task or keep the block longer.",
+        "Este bloco é pequeno demais para o trabalho planejado nele. Desplaneje uma tarefa ou mantenha o bloco maior.",
+    ),
+    (
+        "This block's kind would exclude work already planned in it. Unplan that work or keep the kind.",
+        "O tipo deste bloco excluiria trabalho já planejado nele. Desplaneje esse trabalho ou mantenha o tipo.",
+    ),
+    (
         "This copy of Tally cannot encrypt its database.",
         "Esta cópia do Tally não consegue criptografar o banco de dados.",
     ),
-    ("This week", "Esta semana"),
+    ("This project", "Este projeto"),
+    ("To triage", "Para triar"),
     ("Today", "Hoje"),
+    (
+        "Too long: {} characters, limit {}. Shorten it and press return.",
+        "Longo demais: {} caracteres, limite de {}. Encurte e pressione return.",
+    ),
     ("Triage", "Triagem"),
+    ("Try Again", "Tentar de novo"),
     (
         "Try Tally → Back Up Vault again.",
         "Tente Tally → Fazer backup do cofre de novo.",
+    ),
+    (
+        "Try a date like {}, tomorrow, fri or in 3 days.",
+        "Tente uma data (em inglês) como {}, tomorrow, fri ou in 3 days.",
     ),
     (
         "Try a shorter search, or clear it with esc.",
@@ -685,573 +1221,362 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Try the backup again once any reader, such as the MCP server, or writer has finished.",
         "Tente o backup de novo depois que qualquer leitor, como o servidor MCP, ou gravador terminar.",
     ),
+    (
+        "Type a task below to add the first one.",
+        "Digite uma tarefa abaixo para adicionar a primeira.",
+    ),
+    ("Undid: {}", "Desfeito: {}"),
     ("Undo", "Desfazer"),
+    (
+        "Unexpected change while creating a folder.",
+        "Alteração inesperada ao criar uma pasta.",
+    ),
+    (
+        "Unexpected change while creating a person.",
+        "Alteração inesperada ao criar uma pessoa.",
+    ),
+    (
+        "Unexpected change while creating a project.",
+        "Alteração inesperada ao criar um projeto.",
+    ),
+    (
+        "Unexpected change while creating a section.",
+        "Alteração inesperada ao criar uma seção.",
+    ),
+    ("Ungrouped", "Sem pasta"),
     (
         "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
         "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
     ),
-    ("Unscheduled", "Sem agenda"),
     (
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
     ),
-    (
-        "WIP cap {} is outside 1..=32",
-        "o limite de WIP {} está fora de 1..=32",
-    ),
-    ("WIP {} / {}", "WIP {} / {}"),
     ("Waiting", "Aguardando"),
-    ("What needs doing?", "O que precisa ser feito?"),
-    ("[ ] block", "[ ] bloco"),
+    (
+        "Waiting tasks keep their chase date. Change the chase date instead.",
+        "Tarefas aguardando mantêm a data de cobrança. Altere a data de cobrança.",
+    ),
+    (
+        "Week: {} committed · {} flexible",
+        "Semana: {} comprometidas · {} flexíveis",
+    ),
+    (
+        "What needs doing? Try !p1 ~fri @project",
+        "O que precisa ser feito? Tente !p1 ~fri @project",
+    ),
+    ("When", "Quando"),
+    ("Where", "Onde"),
+    ("Who", "Quem"),
+    (
+        "You already have {} started and the cap is {}. Finish or drop one first.",
+        "Você já tem {} iniciadas e o limite é {}. Conclua ou descarte uma primeiro.",
+    ),
     ("a accept all", "a aceitar tudo"),
-    (
-        "a block cannot be shrunk below the work already planned into it",
-        "um bloco não pode ficar menor que o trabalho já planejado nele",
-    ),
-    (
-        "a block must start before it ends and end by the end of the day",
-        "um bloco deve começar antes de terminar e acabar até o fim do dia",
-    ),
-    (
-        "a block with planned tasks cannot be deleted",
-        "um bloco com tarefas planejadas não pode ser excluído",
-    ),
-    (
-        "a block's kind cannot exclude work already planned into it",
-        "o tipo de um bloco não pode excluir o trabalho já planejado nele",
-    ),
-    ("a name is required", "o nome é obrigatório"),
-    (
-        "a section requires a project",
-        "uma seção precisa de um projeto",
-    ),
-    (
-        "a task title is required",
-        "o título da tarefa é obrigatório",
-    ),
-    (
-        "a {} with that name already exists",
-        "já existe {} com esse nome",
-    ),
-    ("accept", "aceitar"),
     ("accept all", "aceitar tudo"),
     ("accept block", "aceitar bloco"),
     ("accept plan", "aceitar plano"),
     ("accept task", "aceitar tarefa"),
-    ("add someone in People", "adicione alguém em Pessoas"),
+    ("add section (projects)", "adicionar seção (projetos)"),
     ("an open block", "um bloco livre"),
     ("archive project", "arquivar projeto"),
     ("assign project", "atribuir projeto"),
     ("assign section", "atribuir seção"),
-    ("back", "voltar"),
     ("back up vault", "fazer backup do cofre"),
-    ("backed up to {}", "backup salvo em {}"),
     ("block kind", "tipo de bloco"),
-    (
-        "blocks on the same date cannot overlap",
-        "blocos na mesma data não podem se sobrepor",
-    ),
-    ("by {}", "prazo {}"),
-    ("by…", "prazo…"),
-    ("c commit", "c confirmar"),
-    (
-        "cannot snooze a started task: complete or drop it first",
-        "não é possível adiar uma tarefa iniciada: conclua ou descarte primeiro",
-    ),
-    (
-        "cannot start another task: {} already started, cap is {}",
-        "não é possível iniciar outra tarefa: {} já iniciadas, limite de {}",
-    ),
-    (
-        "cannot {} a task in the {} state",
-        "não é possível {} uma tarefa no estado {}",
-    ),
     ("capture anywhere", "capturar em qualquer lugar"),
     ("capture task", "capturar tarefa"),
     ("capture window", "janela de captura"),
     ("change icon", "alterar ícone"),
     ("change project colour", "alterar cor do projeto"),
     ("chase +2 working days", "cobrar em +2 dias úteis"),
-    (
-        "chase date {} is before today",
-        "a data de cobrança {} é anterior a hoje",
-    ),
+    ("chase in 1 week", "cobrar em 1 semana"),
     ("chase today", "cobrar hoje"),
+    ("chase tomorrow", "cobrar amanhã"),
     ("chase {}", "cobrar em {}"),
-    ("chase {} · overdue", "cobrar em {} · atrasada"),
-    (
-        "choose a project for the section",
-        "escolha um projeto para a seção",
-    ),
+    ("chase {} day overdue", "cobrança atrasada há {} dia"),
+    ("chase {} days overdue", "cobrança atrasada há {} dias"),
+    ("checked", "marcada"),
     ("clear search", "limpar a busca"),
+    ("close", "fechar"),
     ("commit", "confirmar"),
     ("complete", "concluir"),
     ("complete task", "concluir tarefa"),
-    (
-        "could not accept the block",
-        "não foi possível aceitar o bloco",
-    ),
-    (
-        "could not accept the plan",
-        "não foi possível aceitar o plano",
-    ),
-    (
-        "could not accept the task",
-        "não foi possível aceitar a tarefa",
-    ),
-    (
-        "could not archive the project: {}",
-        "não foi possível arquivar o projeto: {}",
-    ),
-    (
-        "could not assign the project: {}",
-        "não foi possível atribuir o projeto: {}",
-    ),
-    (
-        "could not assign the section: {}",
-        "não foi possível atribuir a seção: {}",
-    ),
-    (
-        "could not back up: {}",
-        "não foi possível fazer o backup: {}",
-    ),
-    (
-        "could not capture the task: {}",
-        "não foi possível capturar a tarefa: {}",
-    ),
-    (
-        "could not change the WIP cap: {}",
-        "não foi possível alterar o limite de tarefas em andamento: {}",
-    ),
-    (
-        "could not change the block flexibility",
-        "não foi possível alterar a flexibilidade do bloco",
-    ),
-    (
-        "could not change the block kind",
-        "não foi possível alterar o tipo do bloco",
-    ),
-    (
-        "could not change the priority: {}",
-        "não foi possível mudar a prioridade: {}",
-    ),
-    (
-        "could not complete the task: {}",
-        "não foi possível concluir a tarefa: {}",
-    ),
-    (
-        "could not create the block: {}",
-        "não foi possível criar o bloco: {}",
-    ),
-    (
-        "could not create the folder: {}",
-        "não foi possível criar a pasta: {}",
-    ),
-    (
-        "could not create the person: {}",
-        "não foi possível criar a pessoa: {}",
-    ),
-    (
-        "could not create the project: {}",
-        "não foi possível criar o projeto: {}",
-    ),
-    (
-        "could not create the section: {}",
-        "não foi possível criar a seção: {}",
-    ),
-    (
-        "could not create today's template blocks: {}",
-        "não foi possível criar os blocos do modelo de hoje: {}",
-    ),
-    (
-        "could not create {}'s template blocks: {}",
-        "não foi possível criar os blocos do modelo de {}: {}",
-    ),
-    ("could not create {}: {}", "não foi possível criar {}: {}"),
-    (
-        "could not delegate the task: {}",
-        "não foi possível delegar a tarefa: {}",
-    ),
-    (
-        "could not delete the block",
-        "não foi possível excluir o bloco",
-    ),
-    (
-        "could not drop the task",
-        "não foi possível descartar a tarefa",
-    ),
-    (
-        "could not drop the task: {}",
-        "não foi possível descartar a tarefa: {}",
-    ),
-    (
-        "could not persist the change: {}",
-        "não foi possível salvar a alteração: {}",
-    ),
-    (
-        "could not push the chase: {}",
-        "não foi possível adiar a cobrança: {}",
-    ),
-    ("could not redo: {}", "não foi possível refazer: {}"),
-    (
-        "could not rename the folder: {}",
-        "não foi possível renomear a pasta: {}",
-    ),
-    (
-        "could not rename the project: {}",
-        "não foi possível renomear o projeto: {}",
-    ),
-    (
-        "could not resolve the held item: {}",
-        "não foi possível resolver o item urgente: {}",
-    ),
-    (
-        "could not resume the task: {}",
-        "não foi possível retomar a tarefa: {}",
-    ),
-    (
-        "could not set the due date",
-        "não foi possível definir a data",
-    ),
-    (
-        "could not set the priority",
-        "não foi possível definir a prioridade",
-    ),
-    (
-        "could not snooze the task: {}",
-        "não foi possível adiar a tarefa: {}",
-    ),
-    (
-        "could not start the task: {}",
-        "não foi possível iniciar a tarefa: {}",
-    ),
-    ("could not undo: {}", "não foi possível desfazer: {}"),
-    (
-        "could not unplan the task",
-        "não foi possível remover a tarefa do plano",
-    ),
-    (
-        "could not wake the task: {}",
-        "não foi possível reativar a tarefa: {}",
-    ),
-    (
-        "could not work out tomorrow's local snooze time",
-        "não foi possível calcular o horário local de adiamento para amanhã",
-    ),
     ("create block", "criar bloco"),
     ("create folder", "criar pasta"),
     ("create person", "criar pessoa"),
     ("create project", "criar projeto"),
     ("create section", "criar seção"),
+    ("d day", "d dia"),
     ("d delegate", "d delegar"),
     ("d delete", "d excluir"),
     ("day plan", "plano do dia"),
-    ("deadline overdue", "prazo atrasado"),
-    ("deadline today", "prazo hoje"),
     ("defer", "adiar"),
     ("delegate", "delegar"),
     ("delegate task", "delegar tarefa"),
     ("delete block", "excluir bloco"),
     ("delete folder", "excluir pasta"),
+    ("delete person", "excluir pessoa"),
+    ("delete section", "excluir seção"),
     ("displaces {} min", "desloca {} min"),
     ("drop", "descartar"),
     ("drop task", "descartar tarefa"),
     ("due date passed", "data vencida"),
-    (
-        "due date {} is after the deadline {}",
-        "o vencimento {} é posterior ao prazo final {}",
-    ),
     ("due today", "vence hoje"),
     ("due {}", "vence {}"),
-    ("due {} · by {}", "vence {} · prazo {}"),
     ("due…", "data…"),
     ("edit task", "editar tarefa"),
+    (
+        "edit the field to keep them",
+        "edite o campo para mantê-las",
+    ),
+    (
+        "esc again discards your changes",
+        "esc de novo descarta suas alterações",
+    ),
     ("esc back", "esc voltar"),
+    ("esc cancel", "esc cancelar"),
     ("esc clears", "esc limpa"),
     ("esc close", "esc fechar"),
+    ("esc done", "esc concluir"),
     ("esc list", "esc lista"),
     ("f defer", "f adiar"),
+    ("f folder", "f pasta"),
     ("file project", "mover projeto para pasta"),
     ("fits without displacing", "cabe sem deslocar nada"),
+    ("focused", "em foco"),
     ("folder", "pasta"),
+    ("g today", "g hoje"),
     ("h held", "h urgentes"),
     ("h l week", "h l semana"),
+    ("hard due date", "data de vencimento fixo"),
+    ("hard due date passed", "vencimento fixo já passou"),
+    ("hard due today", "vencimento fixo hoje"),
+    ("hard due {}", "vencimento fixo {}"),
+    ("hard due…", "vencimento fixo…"),
     ("held lane", "faixa de urgentes"),
+    ("hidden", "ocultas"),
     ("hold task", "suspender tarefa"),
     ("j / k move", "j / k mover"),
-    ("j k day", "j k dia"),
     ("j k move", "j k mover"),
-    ("j k project", "j k projeto"),
-    ("j k task", "j k tarefa"),
-    ("j k waiting work", "j k tarefas aguardando"),
+    ("jump to today", "ir para hoje"),
+    ("keep", "manter"),
     ("list", "lista"),
     ("move", "mover"),
     ("move block", "mover bloco"),
     ("move folder", "mover pasta"),
+    ("move section", "mover seção"),
     ("move task", "mover tarefa"),
+    ("move to folder (projects)", "mover para pasta (projetos)"),
     ("n new block", "n novo bloco"),
-    ("n snooze", "n adiar"),
-    (
-        "name is {} graphemes; the maximum is {}",
-        "o nome tem {} caracteres; o máximo é {}",
-    ),
+    ("n new task", "n nova tarefa"),
     ("new block", "novo bloco"),
     ("new task", "nova tarefa"),
+    ("next / previous tab", "aba seguinte / anterior"),
     ("next task", "próxima tarefa"),
-    (
-        "no block today can take this task",
-        "nenhum bloco de hoje comporta esta tarefa",
-    ),
     ("no block with id {}", "nenhum bloco com o id {}"),
     ("no chase date", "sem data de cobrança"),
-    (
-        "no compatible block today or tomorrow; left unplanned",
-        "nenhum bloco compatível hoje ou amanhã; ficou fora do plano",
-    ),
     ("no date", "sem data"),
     ("no fit", "sem encaixe"),
     ("no folder with id {}", "nenhuma pasta com o id {}"),
-    (
-        "no free 60-minute slot left today",
-        "não há horário livre de 60 minutos hoje",
-    ),
     ("no held item with id {}", "nenhum item retido com o id {}"),
-    (
-        "no management panel is open",
-        "nenhum painel de gerenciamento está aberto",
-    ),
     ("no person with id {}", "nenhuma pessoa com o id {}"),
-    (
-        "no project is waiting to be archived",
-        "nenhum projeto aguarda arquivamento",
-    ),
     ("no project with id {}", "nenhum projeto com o id {}"),
     ("no section with id {}", "nenhuma seção com o id {}"),
-    (
-        "no swap fits today; defer instead",
-        "nenhuma troca cabe hoje; adie",
-    ),
     ("no swap fits — defer", "nenhuma troca cabe — adie"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
     ("none", "nenhuma"),
     (
-        "notes are {} graphemes; the maximum is {}",
-        "as notas têm {} caracteres; o máximo é {}",
+        "not planned lane (↵ place)",
+        "lista não planejadas (↵ posicionar)",
     ),
-    (
-        "only unplanned, unfinished tasks can be held",
-        "só tarefas não planejadas e não concluídas podem ser retidas",
-    ),
-    ("open (focus / overview)", "abrir (foco / visão geral)"),
     ("open day", "abrir dia"),
-    ("overview", "visão geral"),
-    ("p chase +2wd", "p cobrar em +2 dias úteis"),
-    ("p project", "p projeto"),
+    ("open details", "abrir detalhes"),
+    ("p chase later", "p cobrar depois"),
     (
-        "past dates are read-only; nothing was changed",
-        "datas passadas são somente leitura; nada foi alterado",
+        "p chases in 2 working days. ⇧p chases in 1 week.",
+        "p cobra em 2 dias úteis. ⇧p cobra em 1 semana.",
     ),
+    ("p place", "p posicionar"),
+    ("p project", "p projeto"),
     ("person", "pessoa"),
-    ("pick a project first", "escolha um projeto primeiro"),
-    ("planned", "planejada"),
+    ("place task", "posicionar tarefa"),
     ("previous / next block", "bloco anterior / seguinte"),
     ("previous / next day", "dia anterior / seguinte"),
     ("previous / next week", "semana anterior / seguinte"),
     ("previous task", "tarefa anterior"),
     ("priority", "prioridade"),
     ("project", "projeto"),
-    (
-        "project and section names cannot contain spaces",
-        "nomes de projetos e seções não podem conter espaços",
-    ),
     ("project focus", "foco do projeto"),
-    ("project picker (focus)", "seletor de projeto (foco)"),
+    ("project picker", "seletor de projeto"),
     ("proposed", "proposta"),
+    ("proposed · ↵ accept", "proposta · ↵ aceitar"),
     ("push chase", "adiar cobrança"),
+    ("r rename", "r renomear"),
     ("r resume", "r retomar"),
-    ("read-only", "somente leitura"),
-    (
-        "read-only · move blocks in Day",
-        "somente leitura · mova blocos em Dia",
-    ),
-    ("redid: {}", "refeito: {}"),
+    ("raise / lower WIP cap", "aumentar / diminuir limite de WIP"),
     ("redo", "refazer"),
     ("reflow day", "reorganizar dia"),
+    ("rename", "renomear"),
     ("rename folder", "renomear pasta"),
+    ("rename person", "renomear pessoa"),
     ("rename project", "renomear projeto"),
+    ("rename section", "renomear seção"),
+    ("reorder (folders, sections)", "reordenar (pastas, seções)"),
     ("resolve held item", "resolver item suspenso"),
-    ("resume (waiting)", "retomar (aguardando)"),
+    ("resume", "retomar"),
     ("resume task", "retomar tarefa"),
+    ("s add section", "s adicionar seção"),
     (
         "s confirm swap · esc cancel",
         "s confirma a troca · esc cancela",
     ),
-    ("s section", "s seção"),
     ("s snooze", "s adiar"),
     ("s swap", "s trocar"),
+    ("s wake", "s despertar"),
     ("search", "buscar"),
     ("section", "seção"),
-    ("select a task first", "selecione uma tarefa primeiro"),
+    ("select a row", "selecionar uma linha"),
     ("set WIP cap", "definir limite de tarefas em andamento"),
     ("set block flexibility", "definir flexibilidade do bloco"),
     ("set block kind", "definir tipo de bloco"),
     ("set due date", "definir data de vencimento"),
     ("set priority", "definir prioridade"),
+    ("shown", "mostradas"),
     ("snooze", "adiar"),
     ("snooze task", "adiar tarefa"),
-    (
-        "snooze time {} is not in the future",
-        "o horário de adiamento {} não está no futuro",
-    ),
     ("snoozed less than a day ago", "adiada há menos de um dia"),
     ("snoozed over a day ago", "adiada há mais de um dia"),
     ("snoozed until {} {}", "adiada até {} {}"),
-    (
-        "space or ↓ to choose · type to filter",
-        "espaço ou ↓ para escolher · digite para filtrar",
-    ),
+    ("space or ↓ choose", "espaço ou ↓ escolher"),
     ("space start", "espaço iniciar"),
     ("start", "iniciar"),
     ("start task", "iniciar tarefa"),
     ("started", "iniciada"),
     ("swap", "trocar"),
-    ("t due today", "t vence hoje"),
-    ("t kind", "t tipo"),
-    ("t today", "t hoje"),
-    ("tab list", "tab lista"),
+    ("tab next field", "tab próximo campo"),
     ("tab triage", "tab triagem"),
     ("task list", "lista de tarefas"),
-    ("that project is archived", "esse projeto está arquivado"),
-    (
-        "that section belongs to another project",
-        "essa seção pertence a outro projeto",
-    ),
-    (
-        "that task is already waiting on someone",
-        "essa tarefa já está aguardando alguém",
-    ),
-    (
-        "that task is not waiting",
-        "essa tarefa não está aguardando",
-    ),
-    (
-        "the day plan changed; recompute the proposal",
-        "o plano do dia mudou; recalcule a proposta",
-    ),
-    (
-        "the due date is after the deadline",
-        "a data é posterior ao prazo",
-    ),
-    ("the held lane is full", "a faixa de urgentes está cheia"),
-    ("the task is not snoozed", "a tarefa não está adiada"),
-    ("there is nothing to redo", "não há nada para refazer"),
-    ("there is nothing to undo", "não há nada para desfazer"),
     ("this project", "este projeto"),
     ("this reference", "esta referência"),
-    (
-        "title is {} graphemes; the maximum is {}",
-        "o título tem {} caracteres; o máximo é {}",
-    ),
     ("today", "hoje"),
     ("tomorrow", "amanhã"),
     ("triage", "triagem"),
     ("type filter", "digitar para filtrar"),
     ("type to filter", "digite para filtrar"),
     (
-        "type to filter · arrows move · ↵ assign · esc close",
-        "digite para filtrar · setas movem · ↵ atribuir · esc fechar",
+        "type to filter · arrows move · ← no icon · ↵ assign · esc cancel",
+        "digite para filtrar · setas movem · ← sem ícone · ↵ atribuir · esc cancelar",
     ),
     ("u unplan", "u desplanejar"),
-    ("undid: {}", "desfeito: {}"),
+    ("unchecked", "desmarcada"),
     ("undo", "desfazer"),
-    (
-        "unexpected change while creating a folder",
-        "alteração inesperada ao criar uma pasta",
-    ),
-    (
-        "unexpected change while creating a person",
-        "alteração inesperada ao criar uma pessoa",
-    ),
-    (
-        "unexpected change while creating a project",
-        "alteração inesperada ao criar um projeto",
-    ),
-    (
-        "unexpected change while creating a section",
-        "alteração inesperada ao criar uma seção",
-    ),
     ("unplan", "desplanejar"),
     ("unplan task", "desplanejar tarefa"),
     ("waiting", "aguardando"),
-    (
-        "waiting tasks keep their chase date",
-        "tarefas aguardando mantêm a data de cobrança",
-    ),
+    ("waiting {} day", "aguardando há {} dia"),
+    ("waiting {} days", "aguardando há {} dias"),
     ("wake task", "reativar tarefa"),
-    ("week calendar", "calendário da semana"),
     ("x dismiss", "x dispensar"),
     ("x drop", "x descartar"),
     ("yesterday", "ontem"),
     ("{} block", "{} bloco"),
     ("{} blocks", "{} blocos"),
+    ("{} committed", "{} comprometidas"),
     ("{} day active", "ativa há {} dia"),
     ("{} day project idle", "projeto parado há {} dia"),
-    ("{} day until deadline", "prazo em {} dia"),
     ("{} day until due", "vence em {} dia"),
+    ("{} day until hard due", "vencimento fixo em {} dia"),
     ("{} days active", "ativa há {} dias"),
     ("{} days project idle", "projeto parado há {} dias"),
-    ("{} days until deadline", "prazo em {} dias"),
     ("{} days until due", "vence em {} dias"),
+    ("{} days until hard due", "vencimento fixo em {} dias"),
+    (
+        "{} delegated · {} to chase",
+        "{} delegadas · {} para cobrar",
+    ),
     ("{} due", "{} a cobrar"),
-    ("{} icons", "{} ícones"),
     (
-        "{} min committed · {} min flexible · {} block",
-        "{} min comprometidos · {} min flexíveis · {} bloco",
+        "{} has 1 open task. It stays in All.",
+        "{} tem 1 tarefa aberta. Ela continua em Todas.",
     ),
     (
-        "{} min committed · {} min flexible · {} blocks",
-        "{} min comprometidos · {} min flexíveis · {} blocos",
+        "{} has 1 waiting task. Reassign it first.",
+        "{} tem 1 tarefa aguardando. Reatribua-a primeiro.",
     ),
-    ("{} of {} in progress", "{} de {} em andamento"),
+    ("{} has no open tasks.", "{} não tem tarefas abertas."),
+    (
+        "{} has {} open tasks. They stay in All.",
+        "{} tem {} tarefas abertas. Elas continuam em Todas.",
+    ),
+    (
+        "{} has {} waiting tasks. Reassign them first.",
+        "{} tem {} tarefas aguardando. Reatribua-as primeiro.",
+    ),
+    (
+        "{} leaves your people list. Close this panel and press ⌘Z to undo.",
+        "{} sai da sua lista de pessoas. Feche este painel e pressione ⌘Z para desfazer.",
+    ),
+    ("{} of {}", "{} de {}"),
+    (
+        "{} of {} open tasks planned today",
+        "{} de {} tarefas abertas planejadas hoje",
+    ),
     ("{} open", "{} abertas"),
-    ("{} open (singular)", "{} aberta"),
     ("{} open task", "{} tarefa aberta"),
     ("{} open tasks", "{} tarefas abertas"),
+    ("{} overdue", "{} atrasadas"),
     ("{} remaining", "{} para triar"),
+    ("{} started · limit {}", "{} em andamento · limite {}"),
     ("{} task", "{} tarefa"),
+    ("{} task due", "{} vence"),
     ("{} task remaining", "{} tarefa para triar"),
     ("{} tasks", "{} tarefas"),
+    ("{} tasks due", "{} vencem"),
     ("{} tasks remaining", "{} tarefas para triar"),
     ("{} waiting", "{} aguardando"),
-    ("{} waiting · {} due", "{} aguardando · {} para cobrar"),
     ("{} · by {}", "{} · prazo {}"),
-    ("{}d waiting", "{}d aguardando"),
+    ("{} · {} planned today", "{} · {} planejadas hoje"),
     ("· {} snoozed", "· {} adiadas"),
     ("· {} snoozed (singular)", "· {} adiada"),
     ("“{}” is not a date", "“{}” não é uma data"),
-    ("↑↓ move", "↑↓ mover"),
-    ("↵ accept", "↵ aceitar"),
+    ("‹ Projects", "‹ Projetos"),
+    ("← → day", "← → dia"),
+    ("↑ Now", "↑ Agora"),
+    ("↑ ↓ choose", "↑ ↓ escolher"),
+    ("↑ ↓ rows", "↑ ↓ linhas"),
+    ("→ Inbox", "→ Entrada"),
+    ("↓ Now", "↓ Agora"),
     ("↵ accept block", "↵ aceitar bloco"),
+    ("↵ add section", "↵ adicionar seção"),
     ("↵ add · esc cancel", "↵ adicionar · esc cancelar"),
     ("↵ complete", "↵ concluir"),
-    ("↵ create · esc close", "↵ criar · esc fechar"),
-    ("↵ day", "↵ dia"),
-    ("↵ focus", "↵ foco"),
-    ("↵ open day", "↵ abrir dia"),
-    ("↵ rename · esc cancel", "↵ renomear · esc cancelar"),
-    ("↵ select", "↵ selecionar"),
-    ("⌘1 list", "⌘1 lista"),
+    ("↵ create", "↵ criar"),
+    ("↵ details", "↵ detalhes"),
+    ("↵ go to Today", "↵ ir para Hoje"),
+    ("↵ keep", "↵ manter"),
+    ("↵ move here", "↵ mover para cá"),
     (
-        "⌘↵ to save · esc to close",
-        "⌘↵ para salvar · esc para fechar",
+        "↵ or esc cancels · click Archive to confirm",
+        "↵ ou esc cancela · clique em Arquivar para confirmar",
     ),
+    ("↵ place", "↵ posicionar"),
+    ("↵ rename", "↵ renomear"),
+    ("↵ select", "↵ selecionar"),
+    ("⌃Tab and ⌃⇧Tab switch tabs", "⌃Tab e ⌃⇧Tab trocam de aba"),
+    ("⌃Tab next tab", "⌃Tab próxima aba"),
+    ("⌘/ keys", "⌘/ atalhos"),
+    ("⌘K search", "⌘K buscar"),
+    ("⌘Z restores it.", "⌘Z restaura."),
+    ("⌘Z undo", "⌘Z desfazer"),
+    ("⌥← ⌥→ week", "⌥← ⌥→ semana"),
+    ("⌥↑ ⌥↓ reorder", "⌥↑ ⌥↓ reordenar"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Lang, PT_BR, journal_notice_in, lang_for, long_date, month_day_short, short_date, t_in,
-        tn_in, weekday_short,
+        Lang, PT_BR, journal_notice_in, lang_for, long_date, short_date, t_in, tn_in, weekday_short,
     };
     use jiff::civil::date;
     use std::collections::BTreeSet;
@@ -1296,6 +1621,7 @@ mod tests {
         "accept plan",
         "accept block",
         "unplan task",
+        "place task",
         "create block",
         "move block",
         "set block kind",
@@ -1314,6 +1640,11 @@ mod tests {
         "archive project",
         "create section",
         "create person",
+        "rename person",
+        "delete person",
+        "rename section",
+        "move section",
+        "delete section",
         "set WIP cap",
     ];
 
@@ -1326,7 +1657,7 @@ mod tests {
                 "missing journal label: {label}"
             );
             assert_eq!(t_in(Lang::En, label), label);
-            for template in ["undid: {}", "redid: {}"] {
+            for template in ["Undid: {}", "Redid: {}"] {
                 assert!(!journal_notice_in(Lang::PtBr, template, label).contains(label));
                 assert_eq!(
                     journal_notice_in(Lang::En, template, label),
@@ -1339,8 +1670,8 @@ mod tests {
             "unknown historic label"
         );
         assert_eq!(
-            journal_notice_in(Lang::PtBr, "undid: {}", "unknown historic label"),
-            "desfeito: unknown historic label"
+            journal_notice_in(Lang::PtBr, "Undid: {}", "unknown historic label"),
+            "Desfeito: unknown historic label"
         );
     }
 
@@ -1390,20 +1721,90 @@ mod tests {
     }
 
     #[test]
-    fn calendar_open_counts_follow_language_plural_rules() {
-        assert_eq!(t_in(Lang::PtBr, "{} open (singular)"), "{} aberta");
-        let open = |language, count| tn_in(language, count, "{} open", "{} open");
+    fn chase_label_relative_en() {
+        use super::{chase_label, waited_label};
+
+        let today = date(2026, 12, 2);
+        let chase = |day| chase_label(Lang::En, date(2026, 12, day), today);
+        assert_eq!(chase(2), "chase today");
+        assert_eq!(chase(3), "chase tomorrow");
+        assert_eq!(chase(4), "chase Fri");
+        assert_eq!(chase(12), "chase 12 Dec");
+        assert_eq!(chase(1), "chase 1 day overdue");
         assert_eq!(
-            [open(Lang::En, 0), open(Lang::En, 1), open(Lang::En, 2)],
-            ["0 open", "1 open", "2 open"]
+            chase_label(Lang::En, date(2026, 11, 30), today),
+            "chase 2 days overdue"
+        );
+        assert_eq!(waited_label(Lang::En, 10), "waiting 10 days");
+        assert_eq!(waited_label(Lang::En, 1), "waiting 1 day");
+    }
+
+    #[test]
+    fn relative_date_names_a_far_date_in_both_languages() {
+        use super::relative_date;
+
+        let today = date(2026, 12, 4);
+        let far = date(2026, 9, 12);
+        assert_eq!(relative_date(Lang::En, far, today), "12 Sep");
+        assert_eq!(relative_date(Lang::PtBr, far, today), "12 set");
+        assert_eq!(relative_date(Lang::En, date(2026, 12, 8), today), "Tue");
+        assert_eq!(relative_date(Lang::PtBr, date(2026, 12, 8), today), "ter");
+    }
+
+    #[test]
+    fn chase_label_pt_br() {
+        use super::{chase_label, waited_label};
+
+        let today = date(2026, 12, 2);
+        let chase = |day| chase_label(Lang::PtBr, date(2026, 12, day), today);
+        assert_eq!(chase(2), "cobrar hoje");
+        assert_eq!(chase(3), "cobrar amanhã");
+        assert_eq!(chase(4), "cobrar em sex");
+        assert_eq!(chase(12), "cobrar em 12 dez");
+        assert_eq!(chase(1), "cobrança atrasada há 1 dia");
+        assert_eq!(
+            chase_label(Lang::PtBr, date(2026, 11, 30), today),
+            "cobrança atrasada há 2 dias"
+        );
+        assert_eq!(waited_label(Lang::PtBr, 10), "aguardando há 10 dias");
+        assert_eq!(waited_label(Lang::PtBr, 1), "aguardando há 1 dia");
+    }
+
+    #[test]
+    fn weekday_names_are_public_and_localised() {
+        use super::{weekday_long, weekday_short};
+        use jiff::civil::Weekday;
+
+        assert_eq!(weekday_long(Lang::En, Weekday::Friday), "Friday");
+        assert_eq!(weekday_long(Lang::PtBr, Weekday::Friday), "sexta-feira");
+        assert_eq!(weekday_short(Lang::PtBr, Weekday::Friday), "sex");
+    }
+
+    #[test]
+    fn hours_read_as_whole_or_one_decimal_hours() {
+        use super::{hours_label, week_totals_label};
+
+        assert_eq!(hours_label(Lang::En, 300), "5 h");
+        assert_eq!(hours_label(Lang::En, 150), "2.5 h");
+        assert_eq!(hours_label(Lang::En, 0), "0 h");
+        assert_eq!(hours_label(Lang::En, 100), "1.7 h");
+        assert_eq!(
+            hours_label(Lang::En, 59),
+            "1 h",
+            "rounds to one decimal, then drops .0"
+        );
+        assert_eq!(hours_label(Lang::PtBr, 150), "2,5 h");
+        assert_eq!(
+            t_in(Lang::PtBr, "Week: {} committed · {} flexible"),
+            "Semana: {} comprometidas · {} flexíveis"
         );
         assert_eq!(
-            [
-                open(Lang::PtBr, 0),
-                open(Lang::PtBr, 1),
-                open(Lang::PtBr, 2)
-            ],
-            ["0 aberta", "1 aberta", "2 abertas"]
+            week_totals_label(Lang::En, 300, 150),
+            "Week: 5 h committed · 2.5 h flexible"
+        );
+        assert_eq!(
+            week_totals_label(Lang::PtBr, 300, 150),
+            "Semana: 5 h comprometidas · 2,5 h flexíveis"
         );
     }
 
@@ -1475,8 +1876,6 @@ mod tests {
             "sábado, 5 de dezembro"
         );
         assert_eq!(short_date(Lang::PtBr, date(2027, 1, 1)), "1 jan");
-        assert_eq!(month_day_short(Lang::En, date(2026, 12, 3)), "Dec 3");
-        assert_eq!(month_day_short(Lang::PtBr, date(2026, 12, 3)), "3 dez");
         let monday = date(2026, 11, 30).weekday();
         let sunday = date(2026, 12, 6).weekday();
         assert_eq!(weekday_short(Lang::En, monday), "Mon");
@@ -1767,6 +2166,106 @@ mod tests {
                         .map(|bad| format!("{shown}:{bad}")),
                 );
             }
+        }
+    }
+
+    /// The copy pass (goal 7): every new or reworded string is in both locales, and a
+    /// notice or info message starts with a capital in English and Portuguese alike.
+    #[test]
+    fn copy_pass_strings_are_translated_and_notices_are_sentence_case() {
+        let pairs = [
+            ("Undid: {}", "Desfeito: {}"),
+            ("Redid: {}", "Refeito: {}"),
+            ("Backed up to {}", "Backup salvo em {}"),
+            (
+                "Past days are read-only. Nothing was changed.",
+                "Dias passados são somente leitura. Nada foi alterado.",
+            ),
+            (
+                "No swap fits today. Defer instead.",
+                "Nenhuma troca cabe hoje. Adie em vez disso.",
+            ),
+            (
+                "No compatible block today or tomorrow. Left unplanned.",
+                "Nenhum bloco compatível hoje ou amanhã. Ficou fora do plano.",
+            ),
+            (
+                "No free 60-minute slot left today.",
+                "Não há horário livre de 60 minutos hoje.",
+            ),
+            (
+                "No block today can take this task.",
+                "Nenhum bloco de hoje comporta esta tarefa.",
+            ),
+            ("Select a task first.", "Selecione uma tarefa primeiro."),
+            ("↵ keep", "↵ manter"),
+            ("↵ details", "↵ detalhes"),
+            ("j / k move", "j / k mover"),
+            ("r resume", "r retomar"),
+            ("p chase later", "p cobrar depois"),
+            ("When", "Quando"),
+            ("Where", "Onde"),
+            ("Who", "Quem"),
+            (
+                "Due is when you plan to work on it.",
+                "O vencimento é quando você pretende trabalhar nela.",
+            ),
+            (
+                "Hard due is the date it must be finished by.",
+                "O vencimento fixo é a data limite para concluir.",
+            ),
+            ("Move to folder", "Mover para a pasta"),
+            (
+                "Its projects move to No folder.",
+                "Os projetos dela passam para Sem pasta.",
+            ),
+            ("Sage", "Sálvia"),
+            ("Teal", "Verde-azulado"),
+            ("Ochre", "Ocre"),
+            ("Slate blue", "Azul-ardósia"),
+            ("Plum", "Ameixa"),
+            ("Graphite", "Grafite"),
+            ("Olive", "Oliva"),
+            (
+                "type to filter · arrows move · ← no icon · ↵ assign · esc cancel",
+                "digite para filtrar · setas movem · ← sem ícone · ↵ atribuir · esc cancelar",
+            ),
+        ];
+        for (en, pt) in pairs {
+            assert_eq!(t_in(Lang::PtBr, en), pt, "{en}");
+            assert_eq!(t_in(Lang::En, en), en);
+        }
+        for en in [
+            "Undid: {}",
+            "Redid: {}",
+            "Backed up to {}",
+            "Past days are read-only. Nothing was changed.",
+            "No swap fits today. Defer instead.",
+            "No free 60-minute slot left today.",
+        ] {
+            assert!(en.chars().next().unwrap().is_uppercase(), "{en}");
+            let translated = t_in(Lang::PtBr, en);
+            assert!(
+                translated.chars().next().unwrap().is_uppercase(),
+                "{translated}"
+            );
+        }
+        for old in [
+            "undid: {}",
+            "redid: {}",
+            "backed up to {}",
+            "past dates are read-only; nothing was changed",
+            "no swap fits today; defer instead",
+            "↵ accept",
+            "File under",
+            "Dates",
+            "Organization",
+            "Assignment",
+        ] {
+            assert!(
+                !PT_BR.iter().any(|&(key, _)| key == old),
+                "stale key {old:?} still in the catalog"
+            );
         }
     }
 

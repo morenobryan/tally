@@ -58,6 +58,24 @@ final class DayMockTests: XCTestCase {
         return backend
     }
 
+    func testDayItemsCarryPriorityStartedAndTheBlockKind() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60, started: true, priority: 1),
+            .init(id: "b", title: "B", kind: .reactive, estimate: 15),
+        ])
+        backend.open(date: "2026-12-04")
+        let items = backend.snapshot.timeline.blocks.flatMap(\.items) + backend.snapshot.timeline.unplanned
+        XCTAssertEqual(items.first { $0.taskId == "a" }?.priority, 1)
+        XCTAssertEqual(items.first { $0.taskId == "a" }?.started, true)
+        XCTAssertEqual(items.first { $0.taskId == "b" }?.priority, 4)
+        XCTAssertEqual(items.first { $0.taskId == "b" }?.started, false)
+        let kinds = backend.snapshot.timeline.blocks.map(\.kind)
+        XCTAssertEqual(kinds, backend.blocksOn("2026-12-04").map { MockDayBackend.calendarKind($0.kind) })
+        XCTAssertGreaterThan(Set(kinds).count, 1, "the Friday template mixes kinds")
+        XCTAssertEqual(dayTitleColor(proposed: true), PaperInk.muted)
+        XCTAssertEqual(dayTitleColor(proposed: false), PaperInk.text)
+    }
+
     func testOpeningMaterialisesTheWeekdayTemplateOnceAndFollowsToday() {
         let backend = backend()
         let day = backend.snapshot
@@ -84,7 +102,7 @@ final class DayMockTests: XCTestCase {
         let backend = MockDayBackend(today: today)
         backend.failTemplate = "disk full"
         XCTAssertEqual(backend.open(date: today),
-                       .failure(BackendError(message: "could not create 2026-12-04's template blocks: disk full")))
+                       .failure(BackendError(message: "Could not create 2026-12-04's template blocks. disk full")))
     }
 
     func testAcceptAllMovesEveryProposedTaskIntoItsBlock() {
@@ -123,7 +141,7 @@ final class DayMockTests: XCTestCase {
         ])
         backend.open(date: today)
         XCTAssertNil(backend.handle(.newBlock))
-        XCTAssertEqual(backend.snapshot.notice, "no free 60-minute slot left today")
+        XCTAssertEqual(backend.snapshot.notice, "No free 60-minute slot left today.")
     }
 
     func testKindCyclesAndFlexibilityToggles() {
@@ -141,7 +159,7 @@ final class DayMockTests: XCTestCase {
         let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 60)])
         backend.handle(.acceptAll)
         XCTAssertNil(backend.handle(.deleteBlock))
-        XCTAssertEqual(backend.snapshot.notice, "could not delete the block: a block with planned tasks cannot be deleted")
+        XCTAssertEqual(backend.snapshot.notice, "Could not delete the block. This block has planned tasks. Unplan them, then delete the block.")
         backend.handle(.nextBlock)
         let third = backend.snapshot.timeline.blocks[2].id
         XCTAssertEqual(backend.handle(.deleteBlock), .changed)
@@ -187,7 +205,7 @@ final class DayMockTests: XCTestCase {
         backend.open(date: "2026-12-01")
         for key in [DayKey.acceptAll, .newBlock, .deleteBlock, .cycleKind, .resolveDismiss] {
             XCTAssertNil(backend.handle(key))
-            XCTAssertEqual(backend.snapshot.notice, "past dates are read-only; nothing was changed")
+            XCTAssertEqual(backend.snapshot.notice, "Past days are read-only. Nothing was changed.")
         }
         XCTAssertNil(backend.handle(.nextBlock))
         XCTAssertNil(backend.snapshot.notice)
@@ -198,7 +216,7 @@ final class DayMockTests: XCTestCase {
         let backend = backend(tasks: [T(id: "a", title: "A", kind: .deep, estimate: 30)])
         backend.failNextWrite = "the vault is locked"
         XCTAssertNil(backend.handle(.acceptAll))
-        XCTAssertEqual(backend.snapshot.notice, "could not accept the plan: the vault is locked")
+        XCTAssertEqual(backend.snapshot.notice, "Could not accept the plan. the vault is locked")
         XCTAssertEqual(backend.snapshot.timeline.blocks[0].plannedTaskIds, [])
     }
 
@@ -297,7 +315,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.holdSelected)
         backend.handle(.nextHeld)
         XCTAssertNil(backend.handle(.resolveSwap))
-        XCTAssertEqual(backend.snapshot.notice, "no swap fits today; defer instead")
+        XCTAssertEqual(backend.snapshot.notice, "No swap fits today. Defer instead.")
     }
 
     func testDeferWithNoFitLeavesTheTaskUnplannedWithANotice() {
@@ -305,7 +323,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.holdSelected)
         backend.handle(.nextHeld)
         XCTAssertEqual(backend.handle(.resolveDefer), .changed)
-        XCTAssertEqual(backend.snapshot.notice, "no compatible block today or tomorrow; left unplanned")
+        XCTAssertEqual(backend.snapshot.notice, "No compatible block today or tomorrow. Left unplanned.")
         XCTAssertEqual(backend.snapshot.held.map(\.id), ["H1", "H3"])
         XCTAssertTrue(backend.snapshot.timeline.unplanned.contains { $0.taskId == "big" })
     }
@@ -327,7 +345,7 @@ final class DayMockTests: XCTestCase {
         backend.handle(.resolveSwap)
         backend.failNextWrite = "write failed"
         XCTAssertNil(backend.handle(.resolveSwap))
-        XCTAssertEqual(backend.snapshot.notice, "could not resolve the held item: write failed")
+        XCTAssertEqual(backend.snapshot.notice, "Could not resolve the held item. write failed")
         XCTAssertEqual(backend.snapshot.selectedHeld, "H1")
         XCTAssertEqual(backend.snapshot.held.count, 3)
         XCTAssertNil(backend.snapshot.heldPreview)
@@ -358,6 +376,24 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertTrue(left)
     }
 
+    func testTodayKeyIsSwallowedWhileASwapPreviewIsOpen() {
+        typealias T = MockDayBackend.Task
+        let backend = MockDayBackend(
+            today: "2026-12-04", nowMin: 600,
+            tasks: [T(id: "p1", title: "Planned 1", kind: .reactive, estimate: 30),
+                    T(id: "h", title: "Urgent", kind: .reactive, estimate: 40)],
+            held: [MockDayBackend.Held(id: "H1", taskId: "h", action: .swap)])
+        _ = backend.open(date: "2026-12-04")
+        backend.handle(.acceptAll)
+        let model = DayScreenModel(backend: backend, onLeave: {})
+        XCTAssertTrue(model.press(key: KeyEquivalent("h"), characters: "h", modifiers: [], isRepeat: false))
+        XCTAssertTrue(model.press(key: KeyEquivalent("s"), characters: "s", modifiers: [], isRepeat: false))
+        XCTAssertNotNil(model.snapshot.heldPreview, "the swap preview is open")
+        XCTAssertTrue(model.press(key: KeyEquivalent("g"), characters: "g", modifiers: [], isRepeat: false),
+                      "g is consumed, like the arrows, while a preview is open")
+        XCTAssertNotNil(model.snapshot.heldPreview, "g must not discard the open preview")
+    }
+
     func testAppNoticeWinsAndAKeyClearsIt() {
         let backend = DayGallery.fixture()
         let model = DayScreenModel(backend: backend)
@@ -370,11 +406,84 @@ final class DayScreenModelTests: XCTestCase {
         XCTAssertNil(model.bannerText)
     }
 
+    func test_dayAcceptAll_postsInfoNotice() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60),
+            .init(id: "b", title: "B", kind: .reactive, estimate: 15),
+        ])
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        let proposed = model.snapshot.timeline.blocks.flatMap(\.items).filter(\.proposed).count
+        XCTAssertEqual(proposed, 2)
+        model.send(.acceptAll)
+        XCTAssertEqual(model.notice, Notice("Accepted 2 tasks · ⌘Z", style: .info))
+        model.send(.nextBlock)
+        XCTAssertNil(model.notice, "the next key drops the confirmation")
+    }
+
+    func testAcceptedCountUsesTheSingularForOne() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600, tasks: [
+            .init(id: "a", title: "A", kind: .deep, estimate: 60),
+        ])
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        model.send(.acceptAll)
+        XCTAssertEqual(model.notice, Notice("Accepted 1 task · ⌘Z", style: .info))
+    }
+
+    func testAcceptWithNothingProposedStaysQuiet() {
+        let backend = MockDayBackend(today: "2026-12-04", nowMin: 600)
+        backend.open(date: "2026-12-04")
+        let model = DayScreenModel(backend: backend)
+        model.send(.acceptAll)
+        XCTAssertNil(model.notice)
+    }
+
+    func test_undoFeedback_isInfoNotError() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        model.appNoticeStyle = .info
+        model.appNotice = "Undid: accept plan"
+        XCTAssertEqual(model.notice, Notice("Undid: accept plan", style: .info))
+        model.appNotice = "Redid: accept plan"
+        XCTAssertEqual(model.notice?.style, .info)
+        model.appNoticeStyle = .error
+        model.appNotice = "Could not back up: disk full. Check the folder and try again."
+        XCTAssertEqual(model.notice?.style, .error)
+    }
+
+    func testViewRefusalsAreErrorsAndATimedOutInfoNoticeHides() {
+        let backend = DayGallery.fixture()
+        let model = DayScreenModel(backend: backend)
+        backend.setNotice("No swap fits today. Defer instead.")
+        model.reload()
+        XCTAssertEqual(model.notice, Notice("No swap fits today. Defer instead.", style: .error))
+        backend.setNotice(nil)
+        model.reload()
+        model.appNotice = "Undid: accept plan"
+        model.dismissNotice()
+        XCTAssertNil(model.notice)
+        model.appNotice = nil
+        model.appNotice = "Undid: accept plan"
+        XCTAssertNotNil(model.notice, "a later identical notice shows again")
+    }
+
+    func testTwoIdenticalUndoNoticesThreeSecondsApartBothShow() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        // The shell drops its notice when told one timed out.
+        model.onDismissAppNotice = { model.appNotice = nil }
+        model.appNotice = "Undid: accept plan"
+        XCTAssertNotNil(model.notice)
+        model.dismissNotice()  // the 3 s timer
+        XCTAssertNil(model.notice)
+        model.appNotice = "Undid: accept plan"
+        XCTAssertNotNil(model.notice, "the second identical undo shows")
+    }
+
     func testGalleryScenariosBuild() {
         XCTAssertTrue(DayGallery.fixture(scenario: "held").snapshot.heldFocused)
         XCTAssertNotNil(DayGallery.fixture(scenario: "preview").snapshot.heldPreview)
         XCTAssertTrue(DayGallery.fixture(scenario: "empty").snapshot.timeline.blocks.isEmpty)
-        XCTAssertEqual(DayGallery.fixture(scenario: "past").snapshot.notice, "past dates are read-only; nothing was changed")
+        XCTAssertEqual(DayGallery.fixture(scenario: "past").snapshot.notice, "Past days are read-only. Nothing was changed.")
         XCTAssertFalse(DayGallery.fixture(scenario: "pinned").snapshot.followsToday)
     }
 }
@@ -402,5 +511,159 @@ final class DayIntegrationShapeTests: XCTestCase {
         let preview = DayGallery.fixture(scenario: "preview").snapshot.heldPreview
         XCTAssertEqual(preview?.targetLabel.isEmpty, false)
         XCTAssertEqual(preview?.costLabel.isEmpty, false)
+    }
+}
+
+// MARK: - Week strip
+
+@MainActor
+final class DayWeekStripTests: XCTestCase {
+    func testArrowsMoveDaysAndOptionArrowsMoveWeeks() {
+        for held in [false, true] {
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "left"), .prevDay)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "right"), .nextDay)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "alt-left"), .prevWeek)
+            XCTAssertEqual(DayKeyRouting.dayKey(heldFocused: held, key: "alt-right"), .nextWeek)
+        }
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [], isRepeat: false, heldFocused: false),
+                       .run(.prevDay))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: [], isRepeat: true, heldFocused: false),
+                       .swallow, "a held arrow must not open (and template) a run of days")
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [], isRepeat: true, heldFocused: true),
+                       .swallow)
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: .option, isRepeat: false, heldFocused: false),
+                       .run(.prevWeek))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: .option, isRepeat: false, heldFocused: true),
+                       .run(.nextWeek))
+        XCTAssertEqual(DayKeyRouting.route(key: .rightArrow, characters: "", modifiers: .option, isRepeat: true, heldFocused: false),
+                       .swallow, "a held week jump fires once")
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: .command, isRepeat: false, heldFocused: false),
+                       .pass)
+        XCTAssertEqual(DayKeyRouting.route(key: .leftArrow, characters: "", modifiers: [.option, .command], isRepeat: false, heldFocused: false),
+                       .pass)
+        XCTAssertEqual(DayKeyRouting.route(key: KeyEquivalent("a"), characters: "a", modifiers: .option, isRepeat: false, heldFocused: false),
+                       .pass, "other ⌥ chords still belong to the system")
+        XCTAssertEqual(DayKeyRouting.route(key: .return, characters: "\r", modifiers: [], isRepeat: false, heldFocused: false),
+                       .run(.acceptBlock), "↵ keeps accepting the block")
+        for key in [DayKey.prevDay, .nextDay, .prevWeek, .nextWeek] {
+            XCTAssertFalse(key.acceptsRepeat, "\(key)")
+        }
+    }
+
+    func testTheStripTooltipReadsInHoursLikeTheTotals() {
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(240, locale: en), "4 h")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(150, locale: en), "2.5 h")
+        XCTAssertEqual(WeekStripView.hoursLabelForTesting(150, locale: Locale(identifier: "pt_BR")), "2,5 h")
+    }
+
+    func testTheGalleryWeekHasSevenCellsWithTodayAndShownApart() {
+        let backend = DayGallery.fixture()
+        var week = backend.snapshot.week
+        XCTAssertEqual(week.days.map(\.weekdayLabel), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        XCTAssertEqual(week.days.map(\.dayLabel), ["30", "1 Dec", "2", "3", "4", "5", "6"],
+                       "the first of a month names its month")
+        XCTAssertEqual(week.days.filter(\.isToday).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.days.filter(\.isShown).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.totalsLabel, "Week: 15 h committed · 11 h flexible")
+
+        backend.open(date: "2026-12-03")
+        week = backend.snapshot.week
+        XCTAssertEqual(week.days.filter(\.isToday).map(\.date), ["2026-12-04"])
+        XCTAssertEqual(week.days.filter(\.isShown).map(\.date), ["2026-12-03"])
+    }
+
+    func testDayAndWeekKeysOpenTheNeighbourAtOnce() {
+        let backend = DayGallery.fixture()
+        let model = DayScreenModel(backend: backend)
+        XCTAssertNil(model.send(.nextDay))
+        XCTAssertEqual(model.snapshot.date, "2026-12-05")
+        XCTAssertFalse(model.snapshot.followsToday)
+        XCTAssertEqual(model.snapshot.week.days.filter(\.isShown).map(\.date), ["2026-12-05"])
+        // Sat → Sun, then Sun → Mon crosses into the next week.
+        model.send(.nextDay)
+        model.send(.nextDay)
+        XCTAssertEqual(model.snapshot.date, "2026-12-07")
+        XCTAssertEqual(model.snapshot.week.days.first?.date, "2026-12-07")
+        XCTAssertEqual(model.snapshot.week.days.first?.isShown, true)
+        model.send(.prevWeek)
+        XCTAssertEqual(model.snapshot.date, "2026-11-30")
+        model.send(.nextWeek)
+        XCTAssertEqual(model.snapshot.date, "2026-12-07")
+        // Back on today, the view follows the clock again.
+        model.send(.prevWeek)
+        model.send(.nextWeek)
+        model.send(.prevDay)
+        model.send(.prevDay)
+        model.send(.prevDay)
+        XCTAssertEqual(model.snapshot.date, "2026-12-04")
+        XCTAssertTrue(model.snapshot.followsToday)
+    }
+
+    func testHeaderDateDropsTheYearOnlyInTheCurrentYear() {
+        let backend = DayGallery.fixture()
+        XCTAssertEqual(backend.snapshot.dateLabel, "Friday, December 4")
+        backend.open(date: "2027-01-04")
+        XCTAssertEqual(backend.snapshot.dateLabel, "Monday, January 4, 2027")
+    }
+
+    func testDayHopsWaitWhileASwapPreviewIsOpen() {
+        let backend = DayGallery.fixture(scenario: "preview")
+        XCTAssertNotNil(backend.snapshot.heldPreview)
+        for key in [DayKey.nextDay, .prevDay, .nextWeek, .prevWeek] {
+            XCTAssertNil(backend.handle(key))
+            XCTAssertEqual(backend.snapshot.date, "2026-12-04", "\(key)")
+            XCTAssertNotNil(backend.snapshot.heldPreview, "\(key) kept the preview")
+        }
+        backend.handle(.escape)
+        backend.handle(.nextDay)
+        XCTAssertEqual(backend.snapshot.date, "2026-12-05")
+    }
+
+    func testClickingACellOpensThatDay() {
+        let model = DayScreenModel(backend: DayGallery.fixture())
+        model.appNotice = "Undid: complete"
+        model.openDay("2026-12-02")
+        XCTAssertEqual(model.snapshot.date, "2026-12-02")
+        XCTAssertNil(model.appNotice)
+        XCTAssertEqual(model.snapshot.week.days.filter(\.isShown).map(\.date), ["2026-12-02"])
+    }
+
+    func testClickFailureSurfacesTheTemplateNotice() {
+        let backend = DayGallery.fixture()
+        backend.failTemplate = "disk full"
+        let model = DayScreenModel(backend: backend)
+        model.openDay("2026-12-08")
+        XCTAssertEqual(model.snapshot.notice, "Could not create 2026-12-08's template blocks. disk full")
+    }
+
+    func testTodayAndShownNeverShareACue() {
+        let plain = StripDay(date: "2026-12-01", weekdayLabel: "Tue", dayLabel: "1", committedMin: 0, capacityMin: 0, openCount: 0, isToday: false, isShown: false)
+        var today = plain
+        today.isToday = true
+        var shown = plain
+        shown.isShown = true
+        var both = today
+        both.isShown = true
+
+        XCTAssertFalse(StripCellLook(plain).showsTodayCaption)
+        XCTAssertFalse(StripCellLook(plain).fillsSelection)
+        XCTAssertEqual(StripCellLook(plain).barFraction, 0)
+        XCTAssertTrue(StripCellLook(today).showsTodayCaption)
+        XCTAssertFalse(StripCellLook(today).fillsSelection, "today alone is not the selection")
+        XCTAssertTrue(StripCellLook(shown).fillsSelection)
+        XCTAssertFalse(StripCellLook(shown).showsTodayCaption, "the shown day alone is not today")
+        XCTAssertTrue(StripCellLook(both).showsTodayCaption && StripCellLook(both).fillsSelection)
+    }
+
+    func testTheCommittedBarIsTheRatioToCapacityAndEmptyWithoutBlocks() {
+        func look(_ committed: Int, _ capacity: Int) -> StripCellLook {
+            StripCellLook(StripDay(date: "d", weekdayLabel: "", dayLabel: "", committedMin: committed, capacityMin: capacity,
+                                   openCount: 0, isToday: false, isShown: false))
+        }
+        XCTAssertEqual(look(240, 420).barFraction, 240.0 / 420.0, accuracy: 0.0001)
+        XCTAssertEqual(look(0, 300).barFraction, 0)
+        XCTAssertEqual(look(300, 300).barFraction, 1)
+        XCTAssertEqual(look(0, 0).barFraction, 0, "no blocks: nothing to divide by")
     }
 }

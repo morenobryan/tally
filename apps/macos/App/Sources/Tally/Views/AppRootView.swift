@@ -2,8 +2,8 @@
 // mode's screen from its Integration, and the details / management overlay
 // above everything.
 //
-// Dev hook: TALLY_DEV_SCREEN=<mode> (list, day, calendar, focus, overview,
-// waiting, triage) opens the window on that screen inside the real shell;
+// Dev hook: TALLY_DEV_SCREEN=<mode> (list, day, focus, waiting,
+// triage) opens the window on that screen inside the real shell;
 // add TALLY_DEV_SCREEN_ALONE=1 to show the screen alone, without the shell.
 
 import SwiftUI
@@ -27,9 +27,12 @@ struct AppRootView: View {
                     projectMenu: { id in projectMenu(id) },
                     folderMenu: { id in folderMenu(id) }
                 )
+                .environment(\.shortcutSheetHostedByApp, true)
                 if core.overlay != nil, let view = core.overlayView {
                     view
                 }
+                // The keyboard reference is topmost, so ⌘/ shows it above Details.
+                ShortcutSheetLayer()
             }
         }
     }

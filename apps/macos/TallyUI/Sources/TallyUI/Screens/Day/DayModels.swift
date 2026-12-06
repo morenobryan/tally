@@ -22,16 +22,28 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
     public var explanation: String
     /// Whether this row is a proposal rather than accepted work.
     public var proposed: Bool
+    /// The explanation cites a hard deadline (drawn with a flag).
+    public var hardDeadline: Bool
+    /// The hard deadline is before today (danger tone, with words).
+    public var overdue: Bool
+    /// Priority 1 (P1) through 4 (P4): the ring's colour.
+    public var priority: Int
+    /// Active and started: the ring's half-fill.
+    public var started: Bool
 
     public var id: String { (proposed ? "p:" : "t:") + taskId }
 
-    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool) {
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, overdue: Bool = false, priority: Int = 4, started: Bool = false) {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
         self.minutes = minutes
         self.explanation = explanation
         self.proposed = proposed
+        self.hardDeadline = hardDeadline
+        self.overdue = overdue
+        self.priority = priority
+        self.started = started
     }
 }
 
@@ -44,6 +56,8 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var endMin: Int
     /// Display label such as `09:00–11:00 · Deep · Committed`.
     public var label: String
+    /// What kind of work the block holds: the items' stripe colour.
+    public var kind: CalendarBlockKind
     /// Minutes already committed to the block.
     public var usedMin: Int
     /// The block's whole length in minutes.
@@ -51,11 +65,12 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     /// Planned work followed by the proposal's items, in plan order.
     public var items: [DayItemRow]
 
-    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
         self.id = id
         self.startMin = startMin
         self.endMin = endMin
         self.label = label
+        self.kind = kind
         self.usedMin = usedMin
         self.capacityMin = capacityMin
         self.items = items
@@ -162,6 +177,73 @@ public struct DayHeldPreview: Hashable, Sendable {
     }
 }
 
+/// One cell of the week strip (`StripDay`).
+public struct StripDay: Hashable, Sendable, Identifiable {
+    /// ISO `YYYY-MM-DD`.
+    public var date: String
+    /// Short weekday in the app language, sentence case ("Mon").
+    public var weekdayLabel: String
+    /// The day of the month ("25").
+    public var dayLabel: String
+    /// Minutes in the date's committed blocks.
+    public var committedMin: Int
+    /// Minutes in all of the date's blocks.
+    public var capacityMin: Int
+    /// Open tasks due on the date.
+    public var openCount: Int
+    /// The date is today.
+    public var isToday: Bool
+    /// Day is showing this date.
+    public var isShown: Bool
+
+    public var id: String { date }
+
+    public init(date: String, weekdayLabel: String, dayLabel: String, committedMin: Int, capacityMin: Int, openCount: Int, isToday: Bool, isShown: Bool) {
+        self.date = date
+        self.weekdayLabel = weekdayLabel
+        self.dayLabel = dayLabel
+        self.committedMin = committedMin
+        self.capacityMin = capacityMin
+        self.openCount = openCount
+        self.isToday = isToday
+        self.isShown = isShown
+    }
+}
+
+/// The week around the shown day (`WeekStrip`).
+public struct WeekStrip: Hashable, Sendable {
+    /// Monday through Sunday.
+    public var days: [StripDay]
+    /// "Week: 5 h committed · 2.5 h flexible · 7 not planned overall", built by Rust.
+    public var totalsLabel: String
+
+    public init(days: [StripDay] = [], totalsLabel: String = "") {
+        self.days = days
+        self.totalsLabel = totalsLabel
+    }
+
+    /// "Nov 30 – Dec 6": the dates the strip spans, so paging by week says
+    /// where it landed. Nil for an empty strip.
+    public var rangeLabel: String? {
+        guard let first = days.first?.date, let last = days.last?.date,
+              let from = Self.shortDate(first), let to = Self.shortDate(last) else { return nil }
+        return "\(from) – \(to)"
+    }
+
+    private static func shortDate(_ iso: String) -> String? {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("dMMM")
+        return formatter.string(from: date)
+    }
+}
+
 /// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
 public struct DaySnapshot: Hashable, Sendable {
     /// Open date, ISO `YYYY-MM-DD`.
@@ -173,6 +255,10 @@ public struct DaySnapshot: Hashable, Sendable {
     public var selectedBlock: DayBlockID?
     /// Planned task the cursor is on inside `selectedBlock`.
     public var selectedTask: DayTaskID?
+    /// Whether the Not planned lane owns the navigation keys.
+    public var unplannedFocused: Bool
+    /// The Not planned row the cursor is on while the lane owns the keys.
+    public var selectedUnplanned: DayTaskID?
     public var heldCount: Int
     /// Held rows, oldest arrival first.
     public var held: [DayHeldRow]
@@ -186,13 +272,22 @@ public struct DaySnapshot: Hashable, Sendable {
     /// Started task count and cap, for the header meter.
     public var wipStarted: Int
     public var wipCap: Int
+    /// The week strip between the header and the blocks.
+    public var week: WeekStrip
+    /// The current local minute while the shown day is today; nil on any
+    /// other day. Drives the "Now" tag and the dimmed past blocks.
+    public var nowMinute: Int?
+    /// The shown date is before today: the day is read-only.
+    public var isPast: Bool
 
-    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3) {
+    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, unplannedFocused: Bool = false, selectedUnplanned: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip(), nowMinute: Int? = nil, isPast: Bool = false) {
         self.date = date
         self.dateLabel = dateLabel
         self.followsToday = followsToday
         self.selectedBlock = selectedBlock
         self.selectedTask = selectedTask
+        self.unplannedFocused = unplannedFocused
+        self.selectedUnplanned = selectedUnplanned
         self.heldCount = heldCount
         self.held = held
         self.heldFocused = heldFocused
@@ -202,7 +297,30 @@ public struct DaySnapshot: Hashable, Sendable {
         self.timeline = timeline
         self.wipStarted = wipStarted
         self.wipCap = wipCap
+        self.week = week
+        self.nowMinute = nowMinute
+        self.isPast = isPast
     }
+}
+
+/// Where a block sits against the clock: today's running block is tagged and
+/// the ones already over are dimmed. Other days have no clock.
+public enum DayBlockTiming: Equatable, Sendable {
+    case past, current, upcoming
+
+    public static func status(of block: DayBlockRow, nowMinute: Int?) -> DayBlockTiming {
+        guard let now = nowMinute else { return .upcoming }
+        if now >= block.endMin { return .past }
+        return now >= block.startMin ? .current : .upcoming
+    }
+}
+
+/// The right-hand column's two lanes, drawn as a visible tab pair: the work no
+/// block could take, and the held interruptions.
+public enum DaySideTab: Equatable, Sendable, CaseIterable {
+    case notPlanned, held
+
+    public static func active(in day: DaySnapshot) -> DaySideTab { day.heldFocused ? .held : .notPlanned }
 }
 
 /// One keystroke the Day view understands (`DayKey`).
@@ -219,11 +337,18 @@ public enum DayKey: String, CaseIterable, Hashable, Sendable {
     case nextHeld, prevHeld
     case resolveSwap, resolveDefer, resolveDismiss
     case escape
+    /// ← and → load the neighbouring day at once; ⌥← and ⌥→ jump a week.
+    /// None auto-repeats: a hop can write a weekday template, so one press
+    /// is one open, like a click.
+    case prevDay, nextDay, prevWeek, nextWeek
+    /// `p` gives the Not planned lane the keys; its cursor moves with j/k and
+    /// ↵ puts the row into the first block it fits (`PlaceTask`).
+    case focusUnplanned, nextUnplanned, prevUnplanned, placeTask
 
     /// `DayKey::accepts_repeat`: only navigation may auto-repeat.
     public var acceptsRepeat: Bool {
         switch self {
-        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld: true
+        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld, .nextUnplanned, .prevUnplanned: true
         default: false
         }
     }

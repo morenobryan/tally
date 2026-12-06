@@ -22,7 +22,7 @@ final class WaitingAdapter: WaitingBackend {
     func snapshot() -> WaitingSnapshot { Self.map(session.waitingSnapshot()) }
 
     /// Rebuilds the rows. A screen shown on its own (TALLY_DEV_SCREEN) enters
-    /// Waiting through the shell first, as ⌘6 does (`show_waiting`).
+    /// Waiting through the shell first, as ⌘4 does (`show_waiting`).
     func refresh() -> WaitingSnapshot {
         if core.mode != .waiting { core.show(.waiting) }
         return Self.map(session.waitingRefresh())
@@ -31,7 +31,7 @@ final class WaitingAdapter: WaitingBackend {
     func handle(_ key: WaitingKey) -> (action: WaitingAction, snapshot: WaitingSnapshot) {
         let step = session.waitingHandle(key: Self.bridgeKey(key))
         let snapshot = Self.map(step.snapshot)
-        if step.left || key == .resume || key == .push {
+        if step.left || key == .resume || key == .push || key == .pushWeek {
             core.refresh()
         }
         return (step.left ? .leave : .changed, snapshot)
@@ -47,6 +47,7 @@ final class WaitingAdapter: WaitingBackend {
         case .prev: .prev
         case .resume: .resume
         case .push: .push
+        case .pushWeek: .pushWeek
         case .escape: .escape
         }
     }
@@ -54,9 +55,9 @@ final class WaitingAdapter: WaitingBackend {
     static func chase(_ chase: WaitingBridgeChase) -> WaitingChase {
         switch chase {
         case .none: .none
-        case .overdue(let date): .overdue(date)
+        case .overdue: .overdue
         case .today: .today
-        case .upcoming(let date): .upcoming(date)
+        case .upcoming: .upcoming
         }
     }
 
@@ -69,16 +70,18 @@ final class WaitingAdapter: WaitingBackend {
                     titleSpans: triageWaitingSpans(row.titleSpans),
                     person: row.person,
                     daysWaiting: row.daysWaiting,
+                    waitedLabel: row.waitedLabel,
                     chase: chase(row.chase),
-                    due: row.due
+                    chaseLabel: row.chaseLabel,
+                    due: row.due,
+                    priority: Int(row.priority),
+                    started: row.started,
+                    projectName: row.projectName
                 )
             },
             selected: snapshot.selected,
-            counts: Dictionary(
-                snapshot.counts.map { ($0.person, WaitingPersonCount(total: $0.total, due: $0.due)) },
-                uniquingKeysWith: { first, _ in first }
-            ),
-            error: snapshot.error
+            error: snapshot.error,
+            wip: TaskList.Wip(started: snapshot.wipStarted, cap: snapshot.wipCap)
         )
     }
 }

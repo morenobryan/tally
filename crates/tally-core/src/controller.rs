@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::capture::{NameResolver, Resolved, parse_capture_in};
+use crate::capture::{CaptureDraft, NameResolver, Resolved, parse_capture_in};
 use crate::day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
 };
@@ -161,6 +161,14 @@ pub enum Command {
     AcceptBlock(BlockId),
     /// Remove a task from its block.
     UnplanTask(TaskId),
+    /// Put a task into the first block on `date` that has room for it, the
+    /// planner's next-fit. Refuses with [`DomainError::NoRoom`] when none does.
+    PlaceTask {
+        /// Task to place.
+        task: TaskId,
+        /// Day whose blocks are tried.
+        date: LocalDate,
+    },
     /// Create a time block.
     CreateBlock {
         /// Day the block belongs to.
@@ -275,6 +283,33 @@ pub enum Command {
         /// Optional handle, such as `@priya`.
         handle: Option<String>,
     },
+    /// Rename a person. Names are unique ignoring case; spaces are allowed.
+    RenamePerson {
+        /// Person to rename.
+        id: PersonId,
+        /// New display name.
+        name: String,
+    },
+    /// Delete a person. Refused while any task is waiting on them.
+    DeletePerson(PersonId),
+    /// Rename a section. Names remain capture tokens; spaces are refused.
+    RenameSection {
+        /// Section to rename.
+        id: SectionId,
+        /// New name.
+        name: String,
+    },
+    /// Move a section one place up or down within its project. At either end
+    /// the move does nothing.
+    MoveSection {
+        /// Section to move.
+        id: SectionId,
+        /// `true` to move toward the start, `false` toward the end.
+        up: bool,
+    },
+    /// Delete a section. Its tasks stay in the project with no section, and
+    /// one undo brings back the section and their placement together.
+    DeleteSection(SectionId),
     /// Change and persist the WIP cap.
     SetWipCap(u8),
 }
@@ -343,6 +378,11 @@ impl fmt::Debug for Command {
             Self::AcceptPlan { date } => f.debug_struct("AcceptPlan").field("date", date).finish(),
             Self::AcceptBlock(block) => f.debug_tuple("AcceptBlock").field(block).finish(),
             Self::UnplanTask(id) => f.debug_tuple("UnplanTask").field(id).finish(),
+            Self::PlaceTask { task, date } => f
+                .debug_struct("PlaceTask")
+                .field("task", task)
+                .field("date", date)
+                .finish(),
             Self::CreateBlock {
                 date,
                 start_min,
@@ -418,6 +458,21 @@ impl fmt::Debug for Command {
                 .field("project", project)
                 .finish_non_exhaustive(),
             Self::CreatePerson { .. } => f.write_str("CreatePerson(<redacted>)"),
+            Self::RenamePerson { id, .. } => f
+                .debug_struct("RenamePerson")
+                .field("id", id)
+                .finish_non_exhaustive(),
+            Self::DeletePerson(id) => f.debug_tuple("DeletePerson").field(id).finish(),
+            Self::RenameSection { id, .. } => f
+                .debug_struct("RenameSection")
+                .field("id", id)
+                .finish_non_exhaustive(),
+            Self::MoveSection { id, up } => f
+                .debug_struct("MoveSection")
+                .field("id", id)
+                .field("up", up)
+                .finish(),
+            Self::DeleteSection(id) => f.debug_tuple("DeleteSection").field(id).finish(),
             Self::SetWipCap(cap) => f.debug_tuple("SetWipCap").field(cap).finish(),
         }
     }
@@ -447,6 +502,7 @@ impl Command {
             Self::AcceptPlan { .. } => "accept plan",
             Self::AcceptBlock(_) => "accept block",
             Self::UnplanTask(_) => "unplan task",
+            Self::PlaceTask { .. } => "place task",
             Self::CreateBlock { .. } => "create block",
             Self::MoveBlock { .. } => "move block",
             Self::SetBlockKind { .. } => "set block kind",
@@ -465,6 +521,11 @@ impl Command {
             Self::ArchiveProject(_) => "archive project",
             Self::CreateSection { .. } => "create section",
             Self::CreatePerson { .. } => "create person",
+            Self::RenamePerson { .. } => "rename person",
+            Self::DeletePerson(_) => "delete person",
+            Self::RenameSection { .. } => "rename section",
+            Self::MoveSection { .. } => "move section",
+            Self::DeleteSection(_) => "delete section",
             Self::SetWipCap(_) => "set WIP cap",
         }
     }
@@ -511,6 +572,14 @@ pub enum Change {
     SectionCreated(SectionId),
     /// A new person exists.
     PersonCreated(PersonId),
+    /// A person was renamed.
+    PersonChanged(PersonId),
+    /// A person was deleted.
+    PersonDeleted(PersonId),
+    /// A section was renamed or moved.
+    SectionChanged(SectionId),
+    /// A section was deleted and its tasks left unsectioned.
+    SectionDeleted(SectionId),
     /// The WIP cap changed.
     WipCapSet(WipCap),
     /// A day's proposal was accepted.
@@ -670,6 +739,9 @@ pub struct Controller<S: TaskSink> {
     cap_persisted: bool,
     undo: Vec<UndoEntry>,
     templates: Vec<(Weekday, Vec<TemplateBlock>)>,
+    /// Entity operations the running command wants folded into the one journal
+    /// entry [`Self::record_undo`] writes for it, as (undo, redo).
+    pending_journal: (Vec<UndoOp>, Vec<UndoOp>),
     sink: S,
     clock: Box<dyn Clock>,
 }
@@ -729,6 +801,7 @@ impl<S: TaskSink> Controller<S> {
             cap_persisted,
             undo: undo_entries,
             templates,
+            pending_journal: (Vec::new(), Vec::new()),
             sink,
             clock,
         }
@@ -804,9 +877,14 @@ impl<S: TaskSink> Controller<S> {
     /// Every successful command that changed task, block, held-lane, or WIP cap
     /// state records one undo entry from the exact before and after rows.
     /// Project, section, and person creation write no journal entry because the
-    /// journal has no entity operation. [`Command::ArchiveProject`] is also not
-    /// undoable for the same reason. They still clear the redo side, because a
-    /// successful command invalidates redo even when it adds no entry.
+    /// journal has no entity operation for them. [`Command::ArchiveProject`] is
+    /// undoable: it journals the project's rows before and after. So are the
+    /// person and section commands: [`Command::RenamePerson`],
+    /// [`Command::DeletePerson`], [`Command::RenameSection`],
+    /// [`Command::MoveSection`] and [`Command::DeleteSection`], the last as one
+    /// entry that also restores the placement of the tasks it unsectioned. Commands
+    /// without an entry still clear the redo side, because a successful command
+    /// invalidates redo even when it adds no entry.
     /// Automatic rollover, held expiry, and template materialisation do not
     /// journal either.
     ///
@@ -830,6 +908,8 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
     /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
     /// [`DomainError::DuplicateName`] when it is already used,
+    /// [`DomainError::PersonHasWaiting`] when a person with waiting tasks is
+    /// deleted,
     /// [`DomainError::ProjectNotFound`], [`DomainError::SectionNotFound`], or
     /// [`DomainError::BlockNotFound`] when an assignment names an unknown
     /// entity, [`DomainError::ArchivedProject`] when a command targets an
@@ -853,6 +933,37 @@ impl<S: TaskSink> Controller<S> {
         // fail on a later write, and those moves must remain undoable.
         self.record_undo(label, now, &before, succeeded);
         result
+    }
+
+    /// Dispatches `commands` in order as one user action, recording a single
+    /// journal entry, so one undo reverses all of them.
+    ///
+    /// Stops at the first refusal and returns its error; whatever the earlier
+    /// commands already committed stays and remains undoable as one entry,
+    /// like a partial effect of [`Self::dispatch`]. The entry carries the last
+    /// command's label.
+    ///
+    /// # Errors
+    ///
+    /// The first command's refusal, as [`Self::dispatch`] returns it.
+    pub fn dispatch_group(&mut self, commands: Vec<Command>) -> Result<Vec<Change>, DomainError> {
+        let now = self.now();
+        let before = self.journal_snapshot(now);
+        let mut label = "edit task";
+        let mut changes = Vec::with_capacity(commands.len());
+        let mut failure = None;
+        for cmd in commands {
+            label = cmd.undo_label();
+            match self.dispatch_inner(cmd, now) {
+                Ok(change) => changes.push(change),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        self.record_undo(label, now, &before, failure.is_none());
+        failure.map_or(Ok(changes), Err)
     }
 
     /// Applies `cmd` at the already-sampled `now`.
@@ -944,6 +1055,7 @@ impl<S: TaskSink> Controller<S> {
             Command::AcceptPlan { date } => self.accept_plan(date, now),
             Command::AcceptBlock(block) => self.accept_block(block, now),
             Command::UnplanTask(id) => self.unplan_task(id, now),
+            Command::PlaceTask { task, date } => self.place_task(task, date, now),
             Command::CreateBlock {
                 date,
                 start_min,
@@ -997,6 +1109,11 @@ impl<S: TaskSink> Controller<S> {
             Command::ArchiveProject(id) => self.archive_project(id, now),
             Command::CreateSection { project, name } => self.create_section(project, &name, now),
             Command::CreatePerson { name, handle } => self.create_person(&name, handle, now),
+            Command::RenamePerson { id, name } => self.rename_person(id, &name, now),
+            Command::DeletePerson(id) => self.delete_person(id, now),
+            Command::RenameSection { id, name } => self.rename_section(id, &name, now),
+            Command::MoveSection { id, up } => self.move_section(id, up, now),
+            Command::DeleteSection(id) => self.delete_section(id, now),
             Command::SetWipCap(value) => self.set_wip_cap(value, now),
         }
     }
@@ -1055,6 +1172,46 @@ impl<S: TaskSink> Controller<S> {
         self.persons.iter().collect()
     }
 
+    /// Returns how many tasks are waiting on `person`.
+    #[must_use]
+    pub fn waiting_on(&self, person: PersonId) -> usize {
+        self.index
+            .iter()
+            .filter(|task| task.state == State::Waiting && task.assignee_id == Some(person))
+            .count()
+    }
+
+    /// Counts, in one pass over the tasks, how many sit in each section
+    /// (finished ones included) and how many wait on each person. Sections and
+    /// people with none are absent.
+    #[must_use]
+    pub fn section_and_waiting_counts(
+        &self,
+    ) -> (HashMap<SectionId, usize>, HashMap<PersonId, usize>) {
+        let mut sections: HashMap<SectionId, usize> = HashMap::new();
+        let mut waiting: HashMap<PersonId, usize> = HashMap::new();
+        for task in self.index.iter() {
+            if let Some(section) = task.section_id {
+                *sections.entry(section).or_default() += 1;
+            }
+            if task.state == State::Waiting
+                && let Some(person) = task.assignee_id
+            {
+                *waiting.entry(person).or_default() += 1;
+            }
+        }
+        (sections, waiting)
+    }
+
+    /// Returns how many tasks, finished ones included, sit in `section`.
+    #[must_use]
+    pub fn tasks_in_section(&self, section: SectionId) -> usize {
+        self.index
+            .iter()
+            .filter(|task| task.section_id == Some(section))
+            .count()
+    }
+
     /// Returns the stored default template for `weekday`, if one was seeded.
     #[must_use]
     pub fn template(&self, weekday: Weekday) -> Option<&[TemplateBlock]> {
@@ -1073,6 +1230,20 @@ impl<S: TaskSink> Controller<S> {
             .filter(|block| block.date == date)
             .collect();
         blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
+        blocks
+    }
+
+    /// Returns the blocks on `first` through `last` inclusive, ordered by
+    /// date, start, end, then id: one pass over the stored blocks, for a
+    /// screen that shows several days at once.
+    #[must_use]
+    pub fn blocks_between(&self, first: LocalDate, last: LocalDate) -> Vec<&Block> {
+        let mut blocks: Vec<&Block> = self
+            .blocks
+            .iter()
+            .filter(|block| block.date >= first && block.date <= last)
+            .collect();
+        blocks.sort_by_key(|block| (block.date, block.start_min, block.end_min, block.id));
         blocks
     }
 
@@ -1295,6 +1466,57 @@ impl<S: TaskSink> Controller<S> {
         self.apply_journal(entry, false)
     }
 
+    /// Refuses a restore that would put an active project back under a name
+    /// another active project now holds. Nothing has been written yet, so the
+    /// entry stays on its stack and memory and the journal are untouched.
+    ///
+    /// The same rule covers people and the sections of one project: a restore
+    /// that would collide with a name taken since is refused.
+    fn check_restore_names(&self, ops: &[UndoOp]) -> Result<(), DomainError> {
+        for op in ops {
+            match op {
+                UndoOp::RestoreProject(project) if !project.is_archived() => {
+                    let folded = project.name.to_lowercase();
+                    if self.projects.iter().any(|other| {
+                        other.id != project.id
+                            && !other.is_archived()
+                            && other.name.to_lowercase() == folded
+                    }) {
+                        return Err(DomainError::ProjectNameTaken {
+                            name: project.name.clone(),
+                        });
+                    }
+                }
+                UndoOp::RestorePerson(person) => {
+                    let folded = person.name.to_lowercase();
+                    if self
+                        .persons
+                        .iter()
+                        .any(|other| other.id != person.id && other.name.to_lowercase() == folded)
+                    {
+                        return Err(DomainError::PersonNameTaken {
+                            name: person.name.clone(),
+                        });
+                    }
+                }
+                UndoOp::RestoreSection { section, .. } => {
+                    let folded = section.name.to_lowercase();
+                    if self.sections.iter().any(|other| {
+                        other.id != section.id
+                            && other.project_id == section.project_id
+                            && other.name.to_lowercase() == folded
+                    }) {
+                        return Err(DomainError::SectionNameTaken {
+                            name: section.name.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Applies one journal entry in the requested direction.
     ///
     /// Once the row batch and the journal flag commit, the day is normalised:
@@ -1314,6 +1536,7 @@ impl<S: TaskSink> Controller<S> {
             entry.redo_ops.clone()
         };
         Self::normalize_restore_tasks(&mut ops);
+        self.check_restore_names(&ops)?;
         let kind = if undone {
             EventKind::Undone
         } else {
@@ -1366,11 +1589,102 @@ impl<S: TaskSink> Controller<S> {
         }
     }
 
+    /// Writes every `RestorePerson` and `RestoreSection` row into memory.
+    fn restore_people_and_sections(&mut self, ops: &[UndoOp]) {
+        for op in ops {
+            match op {
+                UndoOp::RestorePerson(person) => {
+                    if let Some(slot) = self.persons.iter_mut().find(|other| other.id == person.id)
+                    {
+                        *slot = person.as_ref().clone();
+                    } else {
+                        self.persons.push(person.as_ref().clone());
+                    }
+                }
+                UndoOp::RestoreSection { section, icon } => {
+                    if let Some(slot) = self
+                        .sections
+                        .iter_mut()
+                        .find(|other| other.id == section.id)
+                    {
+                        *slot = section.as_ref().clone();
+                    } else {
+                        self.sections.push(section.as_ref().clone());
+                    }
+                    if let Some(icon) = icon {
+                        self.section_icons.insert(section.id, icon.clone());
+                    } else {
+                        self.section_icons.remove(&section.id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Applies every `DeletePerson` and `DeleteSection` to memory. A deleted
+    /// section leaves no task or block naming it, as the store's delete does.
+    fn delete_people_and_sections(&mut self, ops: &[UndoOp]) {
+        for op in ops {
+            match op {
+                UndoOp::DeletePerson(id) => self.persons.retain(|person| person.id != *id),
+                UndoOp::DeleteSection(id) => self.forget_section(*id),
+                _ => {}
+            }
+        }
+    }
+
+    /// Removes a section from memory and clears it from every task and block.
+    fn forget_section(&mut self, id: SectionId) {
+        self.sections.retain(|section| section.id != id);
+        self.section_icons.remove(&id);
+        for block in &mut self.blocks {
+            if block.section_id == Some(id) {
+                block.section_id = None;
+            }
+        }
+        let now = self.now();
+        let named: Vec<Task> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|task| task.section_id == Some(id))
+            .cloned()
+            .collect();
+        for mut task in named {
+            task.section_id = None;
+            self.index.upsert(task);
+        }
+    }
+
+    /// Writes every `RestoreProject` row into the in-memory project list.
+    fn restore_projects(&mut self, ops: &[UndoOp]) {
+        for op in ops {
+            if let UndoOp::RestoreProject(project) = op {
+                if let Some(slot) = self
+                    .projects
+                    .iter_mut()
+                    .find(|other| other.id == project.id)
+                {
+                    *slot = project.as_ref().clone();
+                } else {
+                    self.projects.push(project.as_ref().clone());
+                }
+            }
+        }
+    }
+
     /// Applies journal operations to the in-memory state.
     ///
     /// The order mirrors the store's phases. Only the memory that a command can
     /// read is touched: the task index, blocks, the held lane, and the WIP cap.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass per operation kind mirrors the store's phases"
+    )]
     fn apply_memory_ops(&mut self, ops: &[UndoOp]) {
+        self.restore_projects(ops);
+        self.restore_people_and_sections(ops);
         for op in ops {
             if let UndoOp::RestoreBlock(block) = op {
                 if let Some(slot) = self.blocks.iter_mut().find(|other| other.id == block.id) {
@@ -1410,6 +1724,7 @@ impl<S: TaskSink> Controller<S> {
                 self.held.retain(|item| item.id != *id);
             }
         }
+        self.delete_people_and_sections(ops);
         for op in ops {
             if let UndoOp::RestoreFolder(folder) = op {
                 if let Some(slot) = self.folders.iter_mut().find(|other| other.id == folder.id) {
@@ -1510,7 +1825,10 @@ impl<S: TaskSink> Controller<S> {
         succeeded: bool,
     ) {
         let after = self.journal_snapshot(now);
-        let (undo_ops, redo_ops) = journal_ops(before, &after);
+        let (mut undo_ops, mut redo_ops) = journal_ops(before, &after);
+        let (pending_undo, pending_redo) = std::mem::take(&mut self.pending_journal);
+        undo_ops.extend(pending_undo);
+        redo_ops.extend(pending_redo);
         if undo_ops.is_empty() && redo_ops.is_empty() {
             if succeeded {
                 self.clear_redo_side(label);
@@ -1869,6 +2187,60 @@ impl<S: TaskSink> Controller<S> {
             None => Vec::new(),
         };
         self.commit_plan(date, &assignments, now)
+    }
+
+    /// Plans `id` into a block on `date` (the planner's next-fit, so kind,
+    /// flexibility and room all count). Free room comes first: a block whose
+    /// accepted work and proposal still leave space. Only when no block has
+    /// such room does it take the first block with room for accepted work,
+    /// which re-flows the proposal there. On today the clock applies: a block
+    /// that is already over is skipped.
+    fn place_task(
+        &mut self,
+        id: TaskId,
+        date: LocalDate,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        if task.is_terminal() || task.state == State::Waiting || self.is_held(id) {
+            return Err(DomainError::NotPlaceable);
+        }
+        let (today, zone) = self.clock.local_calendar(now);
+        if date < today {
+            return Err(DomainError::PlacePastDay);
+        }
+        let after_min = (date == today).then(|| held::minute_of_day(now, &zone));
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        // The task's own minutes leave its current block before the fit.
+        let mut accepted = self.planned_minutes();
+        if let Some(current) = task.block_id
+            && let Some(used) = accepted.get_mut(&current)
+        {
+            *used = used.saturating_sub(minutes);
+        }
+        let mut with_proposal = accepted.clone();
+        for block in self.proposal(date).blocks {
+            let proposed: u16 = block
+                .items
+                .iter()
+                .filter(|item| item.task_id != id)
+                .map(|item| item.minutes)
+                .fold(0, u16::saturating_add);
+            let entry = with_proposal.entry(block.block_id).or_insert(0);
+            *entry = entry.saturating_add(proposed);
+        }
+        let fit = planner::next_fit(&self.blocks, &task, date, &with_proposal, after_min)
+            .or_else(|| planner::next_fit(&self.blocks, &task, date, &accepted, after_min));
+        let Some((block, _)) = fit else {
+            return Err(DomainError::NoRoom);
+        };
+        let order = self.next_order(block, now, &[id]);
+        self.commit_plan(date, &[(id, block, order)], now)?;
+        Ok(Change::TaskPlanned(id))
     }
 
     fn unplan_task(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
@@ -2310,6 +2682,26 @@ impl<S: TaskSink> Controller<S> {
         self.sink.delete_block(id, &event).map_err(block_failure)?;
         self.blocks.retain(|block| block.id != id);
         Ok(Change::BlockDeleted(id))
+    }
+
+    /// Parses capture text against the live names without filing anything:
+    /// the draft a capture would file, for a preview while the line is typed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyTitle`] when nothing is left after
+    /// recognized tokens are removed.
+    pub fn capture_preview(
+        &self,
+        input: &str,
+        default_project: Option<ProjectId>,
+    ) -> Result<CaptureDraft, DomainError> {
+        let resolver = IndexResolver {
+            projects: &self.projects,
+            sections: &self.sections,
+            persons: &self.persons,
+        };
+        Ok(parse_capture_in(input, self.today(), &resolver, default_project)?.draft)
     }
 
     fn capture(
@@ -3059,6 +3451,7 @@ impl<S: TaskSink> Controller<S> {
             return Ok(Change::ProjectArchived(id));
         }
         let before = entity_snapshot(current);
+        let current_clone = current.clone();
         let mut archived = current.clone();
         archived.archive(now);
         let event = entity_event(
@@ -3069,8 +3462,14 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.commit_project(&archived, &event)?;
         if let Some(slot) = self.projects.iter_mut().find(|project| project.id == id) {
-            *slot = archived;
+            *slot = archived.clone();
         }
+        let before_project = current_clone;
+        self.record_entity_undo(
+            "archive project",
+            vec![UndoOp::RestoreProject(Box::new(before_project))],
+            vec![UndoOp::RestoreProject(Box::new(archived))],
+        );
         Ok(Change::ProjectArchived(id))
     }
 
@@ -3134,6 +3533,242 @@ impl<S: TaskSink> Controller<S> {
         let id = person.id;
         self.persons.push(person);
         Ok(Change::PersonCreated(id))
+    }
+
+    fn rename_person(
+        &mut self,
+        id: PersonId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.persons.iter().find(|person| person.id == id).cloned() else {
+            return Err(DomainError::PersonNotFound(id));
+        };
+        let mut renamed = current.clone();
+        renamed.rename(name, now)?;
+        let folded = renamed.name.to_lowercase();
+        if self
+            .persons
+            .iter()
+            .any(|other| other.id != id && other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "person" });
+        }
+        if renamed.name == current.name {
+            return Ok(Change::PersonChanged(id));
+        }
+        let event = entity_event(
+            EventKind::PersonRenamed,
+            now,
+            Some(entity_snapshot(&current)),
+            Some(entity_snapshot(&renamed)),
+        );
+        self.sink.commit_person(&renamed, &event)?;
+        if let Some(slot) = self.persons.iter_mut().find(|person| person.id == id) {
+            *slot = renamed.clone();
+        }
+        self.record_entity_undo(
+            "rename person",
+            vec![UndoOp::RestorePerson(Box::new(current))],
+            vec![UndoOp::RestorePerson(Box::new(renamed))],
+        );
+        Ok(Change::PersonChanged(id))
+    }
+
+    fn delete_person(&mut self, id: PersonId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(person) = self.persons.iter().find(|person| person.id == id).cloned() else {
+            return Err(DomainError::PersonNotFound(id));
+        };
+        let waiting = self.waiting_on(id);
+        if waiting > 0 {
+            return Err(DomainError::PersonHasWaiting {
+                name: person.name,
+                count: waiting,
+            });
+        }
+        let event = entity_event(
+            EventKind::PersonDeleted,
+            now,
+            Some(entity_snapshot(&person)),
+            None,
+        );
+        self.sink.delete_person(id, &event)?;
+        self.persons.retain(|known| known.id != id);
+        self.record_entity_undo(
+            "delete person",
+            vec![UndoOp::RestorePerson(Box::new(person))],
+            vec![UndoOp::DeletePerson(id)],
+        );
+        Ok(Change::PersonDeleted(id))
+    }
+
+    fn rename_section(
+        &mut self,
+        id: SectionId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self
+            .sections
+            .iter()
+            .find(|section| section.id == id)
+            .cloned()
+        else {
+            return Err(DomainError::SectionNotFound(id));
+        };
+        let mut renamed = current.clone();
+        renamed.rename(name)?;
+        let folded = renamed.name.to_lowercase();
+        if self.sections.iter().any(|other| {
+            other.id != id
+                && other.project_id == current.project_id
+                && other.name.to_lowercase() == folded
+        }) {
+            return Err(DomainError::DuplicateName { entity: "section" });
+        }
+        if renamed.name == current.name {
+            return Ok(Change::SectionChanged(id));
+        }
+        let event = entity_event(
+            EventKind::SectionRenamed,
+            now,
+            Some(entity_snapshot(&current)),
+            Some(entity_snapshot(&renamed)),
+        );
+        self.sink
+            .commit_sections(std::slice::from_ref(&renamed), &event)?;
+        if let Some(slot) = self.sections.iter_mut().find(|section| section.id == id) {
+            *slot = renamed.clone();
+        }
+        let icon = self.section_icons.get(&id).cloned();
+        self.record_entity_undo(
+            "rename section",
+            vec![UndoOp::RestoreSection {
+                section: Box::new(current),
+                icon: icon.clone(),
+            }],
+            vec![UndoOp::RestoreSection {
+                section: Box::new(renamed),
+                icon,
+            }],
+        );
+        Ok(Change::SectionChanged(id))
+    }
+
+    fn move_section(
+        &mut self,
+        id: SectionId,
+        up: bool,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(project) = self
+            .sections
+            .iter()
+            .find(|section| section.id == id)
+            .map(|section| section.project_id)
+        else {
+            return Err(DomainError::SectionNotFound(id));
+        };
+        let mut siblings: Vec<Section> = self
+            .sections
+            .iter()
+            .filter(|section| section.project_id == project)
+            .cloned()
+            .collect();
+        siblings.sort_by_key(|section| (section.position, section.id));
+        let Some(index) = siblings.iter().position(|section| section.id == id) else {
+            return Ok(Change::SectionChanged(id));
+        };
+        let target = if up {
+            index.checked_sub(1)
+        } else {
+            Some(index.saturating_add(1)).filter(|next| *next < siblings.len())
+        };
+        let Some(target) = target else {
+            return Ok(Change::SectionChanged(id));
+        };
+        let mut reordered = siblings.clone();
+        reordered.swap(index, target);
+        let mut changed = Vec::new();
+        let mut undo_ops = Vec::new();
+        let mut redo_ops = Vec::new();
+        for (position, section) in reordered.iter_mut().enumerate() {
+            let next = u32::try_from(position).unwrap_or(u32::MAX);
+            let Some(previous) = siblings.iter().find(|other| other.id == section.id) else {
+                continue;
+            };
+            if previous.position == next {
+                continue;
+            }
+            section.position = next;
+            let icon = self.section_icons.get(&section.id).cloned();
+            undo_ops.push(UndoOp::RestoreSection {
+                section: Box::new(previous.clone()),
+                icon: icon.clone(),
+            });
+            redo_ops.push(UndoOp::RestoreSection {
+                section: Box::new(section.clone()),
+                icon,
+            });
+            changed.push(section.clone());
+        }
+        if changed.is_empty() {
+            return Ok(Change::SectionChanged(id));
+        }
+        let event = entity_event(
+            EventKind::SectionMoved,
+            now,
+            Some(entity_snapshot(&siblings)),
+            Some(entity_snapshot(&reordered)),
+        );
+        self.sink.commit_sections(&changed, &event)?;
+        for section in changed {
+            if let Some(slot) = self
+                .sections
+                .iter_mut()
+                .find(|other| other.id == section.id)
+            {
+                *slot = section;
+            }
+        }
+        self.record_entity_undo("move section", undo_ops, redo_ops);
+        Ok(Change::SectionChanged(id))
+    }
+
+    fn delete_section(&mut self, id: SectionId, now: Timestamp) -> Result<Change, DomainError> {
+        let Some(section) = self
+            .sections
+            .iter()
+            .find(|section| section.id == id)
+            .cloned()
+        else {
+            return Err(DomainError::SectionNotFound(id));
+        };
+        let icon = self.section_icons.get(&id).cloned();
+        let affected = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|task| task.section_id == Some(id))
+            .map(|task| task.id.to_string())
+            .collect::<Vec<_>>();
+        let event = entity_event(
+            EventKind::SectionDeleted,
+            now,
+            Some(entity_snapshot(&section)),
+            Some(serde_json::json!({ "unsectioned": affected })),
+        );
+        self.sink.delete_section(id, &event)?;
+        self.forget_section(id);
+        // The tasks and blocks the section held are journalled by the task
+        // and block diff `record_undo` takes around this command, so one entry
+        // restores the section and their placement together.
+        self.pending_journal.0.push(UndoOp::RestoreSection {
+            section: Box::new(section),
+            icon,
+        });
+        self.pending_journal.1.push(UndoOp::DeleteSection(id));
+        Ok(Change::SectionDeleted(id))
     }
 
     fn create_folder(&mut self, name: &str, now: Timestamp) -> Result<Change, DomainError> {
@@ -3761,6 +4396,30 @@ mod tests {
             self.inner.commit_person(person, event)
         }
 
+        fn delete_person(
+            &mut self,
+            id: crate::entities::PersonId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_person(id, event)
+        }
+
+        fn commit_sections(
+            &mut self,
+            sections: &[Section],
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.commit_sections(sections, event)
+        }
+
+        fn delete_section(
+            &mut self,
+            id: crate::entities::SectionId,
+            event: &Event,
+        ) -> Result<(), SinkError> {
+            self.inner.delete_section(id, event)
+        }
+
         fn commit_folders(
             &mut self,
             folders: &[crate::entities::Folder],
@@ -4385,7 +5044,7 @@ mod tests {
         assert_eq!(c.sink().events().len(), events_before);
         assert_eq!(
             DomainError::SnoozeWaiting.to_string(),
-            "waiting tasks keep their chase date"
+            "Waiting tasks keep their chase date. Change the chase date instead."
         );
     }
 
@@ -5632,6 +6291,73 @@ mod tests {
     }
 
     #[test]
+    fn archive_project_is_undoable() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let Change::Captured(id) = c.dispatch(Command::Capture("plan".into())).unwrap() else {
+            unreachable!()
+        };
+        c.dispatch(Command::AssignProject {
+            id,
+            project: Some(project),
+        })
+        .unwrap();
+        c.dispatch(Command::ArchiveProject(project)).unwrap();
+        assert!(c.projects()[0].is_archived());
+
+        assert_eq!(c.undo().unwrap().label, "archive project");
+        assert!(!c.projects()[0].is_archived());
+        assert_eq!(c.get(id).unwrap().project_id, Some(project));
+        assert!(!c.sink().projects().last().unwrap().is_archived());
+
+        c.redo().unwrap();
+        assert!(c.projects()[0].is_archived());
+    }
+
+    #[test]
+    fn undoing_an_archive_after_the_name_was_reused_is_refused_then_succeeds() {
+        let mut c = empty_controller();
+        let work = add_project(&mut c, "Work");
+        c.dispatch(Command::ArchiveProject(work)).unwrap();
+        let other = add_project(&mut c, "work");
+        let journal_before = c.undo.clone();
+        let events_before = c.sink().events().len();
+
+        let error = c.undo().unwrap_err();
+        assert_eq!(
+            error,
+            DomainError::ProjectNameTaken {
+                name: "Work".into()
+            }
+        );
+        assert!(error.to_string().contains("Rename it, then undo again"));
+        // Nothing moved: the project stays archived, the entry stays undoable.
+        assert!(
+            c.projects()
+                .iter()
+                .find(|p| p.id == work)
+                .unwrap()
+                .is_archived()
+        );
+        assert_eq!(c.undo, journal_before);
+        assert_eq!(c.sink().events().len(), events_before);
+
+        c.dispatch(Command::RenameProject {
+            id: other,
+            name: "Home".into(),
+        })
+        .unwrap();
+        assert_eq!(c.undo().unwrap().label, "archive project");
+        assert!(
+            !c.projects()
+                .iter()
+                .find(|p| p.id == work)
+                .unwrap()
+                .is_archived()
+        );
+    }
+
+    #[test]
     fn archiving_an_unknown_or_already_archived_project_is_safe() {
         let mut c = empty_controller();
         let ghost = ProjectId::new();
@@ -6064,6 +6790,25 @@ mod tests {
     }
 
     #[test]
+    fn blocks_between_is_one_ordered_range() {
+        let day = date(2026, 11, 25);
+        let next = date(2026, 11, 26);
+        let late = block_on(day, 780, 840, BlockKind::Deep);
+        let early = block_on(day, 540, 600, BlockKind::Deep);
+        let tomorrow = block_on(next, 540, 600, BlockKind::Admin);
+        let outside = block_on(date(2026, 11, 30), 540, 600, BlockKind::Deep);
+        let c = controller_with_blocks(
+            Vec::new(),
+            vec![outside, tomorrow.clone(), late.clone(), early.clone()],
+        );
+
+        let ids: Vec<_> = c.blocks_between(day, next).iter().map(|b| b.id).collect();
+        assert_eq!(ids, [early.id, late.id, tomorrow.id]);
+        assert_eq!(c.blocks_between(day, day).len(), 2);
+        assert_eq!(c.blocks_between(next, day).len(), 0);
+    }
+
+    #[test]
     fn deleting_a_block_with_tasks_is_refused() {
         let day = date(2026, 11, 25);
         let deep = block_on(day, 540, 600, BlockKind::Deep);
@@ -6139,6 +6884,185 @@ mod tests {
             event.after.as_ref().unwrap()["block_id"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn place_task_puts_the_task_in_the_first_block_that_fits_and_undoes() {
+        let day = date(2026, 11, 25);
+        let reactive = block_on(day, 540, 600, BlockKind::Reactive);
+        let full = block_on(day, 600, 630, BlockKind::Deep);
+        let open = block_on(day, 660, 720, BlockKind::Deep);
+        let planned = active_candidate("fills the block", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P3, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![planned.clone(), task.clone()],
+            vec![reactive, full.clone(), open.clone()],
+        );
+        c.dispatch(Command::AcceptBlock(full.id)).unwrap();
+        assert_eq!(c.get(planned.id).unwrap().block_id, Some(full.id));
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+
+        assert_eq!(
+            c.dispatch(Command::PlaceTask {
+                task: task.id,
+                date: day
+            })
+            .unwrap(),
+            Change::TaskPlanned(task.id)
+        );
+        let placed = c.get(task.id).unwrap();
+        assert_eq!(
+            placed.block_id,
+            Some(open.id),
+            "skips the wrong kind and the full block"
+        );
+        assert_eq!(placed.planned_order, Some(0));
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "place task");
+        assert_eq!(
+            c.get(task.id).unwrap().block_id,
+            None,
+            "one undo reverses it"
+        );
+        assert_eq!(
+            c.get(planned.id).unwrap().block_id,
+            Some(full.id),
+            "earlier work stays planned"
+        );
+        c.redo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(open.id));
+    }
+
+    #[test]
+    fn place_task_with_no_room_refuses_and_records_nothing() {
+        let day = date(2026, 11, 25);
+        let reactive = block_on(day, 540, 600, BlockKind::Reactive);
+        let task = active_candidate("deep work", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![reactive]);
+        let error = c
+            .dispatch(Command::PlaceTask {
+                task: task.id,
+                date: day,
+            })
+            .unwrap_err();
+        assert!(matches!(error, DomainError::NoRoom), "{error:?}");
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+        assert!(!c.can_undo(), "a refusal leaves the journal alone");
+    }
+
+    #[test]
+    fn place_task_uses_free_room_before_evicting_a_proposal() {
+        let day = date(2026, 11, 25);
+        let roomy = block_on(day, 600, 660, BlockKind::Deep);
+        let proposed = active_candidate("proposed", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P4, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![proposed.clone(), task.clone()], vec![roomy.clone()]);
+        assert!(
+            c.proposal(day).blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id)
+        );
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: day,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(roomy.id));
+        let proposal = c.proposal(day);
+        assert!(
+            proposal.blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id),
+            "the proposal keeps its place"
+        );
+        assert_eq!(proposal.unplanned, []);
+    }
+
+    #[test]
+    fn place_task_evicts_only_when_nothing_has_free_room_and_undo_restores_it() {
+        let day = date(2026, 11, 25);
+        let tight = block_on(day, 600, 630, BlockKind::Deep);
+        let proposed = active_candidate("proposed", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P4, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![proposed.clone(), task.clone()], vec![tight.clone()]);
+        assert_eq!(c.proposal(day).unplanned.len(), 1, "place me is left out");
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: day,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(tight.id));
+        let after = c.proposal(day);
+        assert!(
+            after
+                .unplanned
+                .iter()
+                .any(|item| item.task_id == proposed.id)
+        );
+
+        c.undo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+        assert!(
+            c.proposal(day).blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id),
+            "the proposal returns"
+        );
+        c.redo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(tight.id));
+    }
+
+    #[test]
+    fn place_task_rejects_finished_waiting_and_held_tasks_and_past_days() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 600, 660, BlockKind::Deep);
+        let mut done = active_candidate("done", Priority::P2, Kind::Deep);
+        done.state = State::Done;
+        let mut waiting = active_candidate("waiting", Priority::P2, Kind::Deep);
+        waiting.state = State::Waiting;
+        let held = active_candidate("held", Priority::P2, Kind::Deep);
+        let fine = active_candidate("fine", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![done.clone(), waiting.clone(), held.clone(), fine.clone()],
+            vec![block],
+        );
+        c.dispatch(Command::Hold(held.id)).unwrap();
+        for id in [done.id, waiting.id, held.id] {
+            let error = c
+                .dispatch(Command::PlaceTask {
+                    task: id,
+                    date: day,
+                })
+                .unwrap_err();
+            assert!(matches!(error, DomainError::NotPlaceable), "{error:?}");
+        }
+        let error = c
+            .dispatch(Command::PlaceTask {
+                task: fine.id,
+                date: date(2026, 11, 24),
+            })
+            .unwrap_err();
+        assert!(matches!(error, DomainError::PlacePastDay), "{error:?}");
+    }
+
+    #[test]
+    fn place_task_on_a_future_day_ignores_the_clock() {
+        let tomorrow = date(2026, 11, 26);
+        let early = block_on(tomorrow, 420, 480, BlockKind::Deep);
+        let task = active_candidate("later", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![early.clone()]);
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: tomorrow,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(early.id));
     }
 
     #[test]
@@ -9171,6 +10095,10 @@ mod tests {
         assert_eq!(c.sink().inner().events().len(), events_before);
     }
 }
+
+#[cfg(test)]
+#[path = "controller_people_tests.rs"]
+mod people_sections_tests;
 
 #[cfg(test)]
 mod folder_tests {

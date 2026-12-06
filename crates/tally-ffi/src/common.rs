@@ -8,7 +8,7 @@
 //!   `"project:<ulid>"`, `"folder:<ulid>"`, `"heading:<n>"`;
 //! - dates: ISO `YYYY-MM-DD`.
 
-use tally_core::{FolderId, LocalDate, ProjectId, TaskId};
+use tally_core::{BlockKind, Flexibility, FolderId, LocalDate, ProjectId, TaskId};
 use tally_viewmodel::markdown::InlineSpan;
 use tally_viewmodel::view_model::{SidebarItem, SidebarKind, ViewFilter};
 
@@ -46,6 +46,47 @@ pub fn bridge_spans(spans: &[InlineSpan]) -> Vec<BridgeSpan> {
         .collect()
 }
 
+/// Kind of work a block holds (tally-core `BlockKind`). Day and Focus share
+/// it; it is named apart from Swift's own types so the generated module never
+/// collides with `TallyUI`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlanningBlockKind {
+    /// Focused, uninterrupted work.
+    Deep,
+    /// Messages, requests, interruptions.
+    Reactive,
+    /// Small chores.
+    Admin,
+}
+
+impl From<BlockKind> for PlanningBlockKind {
+    fn from(kind: BlockKind) -> Self {
+        match kind {
+            BlockKind::Deep => Self::Deep,
+            BlockKind::Reactive => Self::Reactive,
+            BlockKind::Admin => Self::Admin,
+        }
+    }
+}
+
+/// Whether the planner may move a block (tally-core `Flexibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlanningFlexibility {
+    /// Fixed.
+    Committed,
+    /// May move.
+    Flexible,
+}
+
+impl From<Flexibility> for PlanningFlexibility {
+    fn from(flexibility: Flexibility) -> Self {
+        match flexibility {
+            Flexibility::Committed => Self::Committed,
+            Flexibility::Flexible => Self::Flexible,
+        }
+    }
+}
+
 /// What a sidebar row is.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BridgeSidebarKind {
@@ -67,7 +108,8 @@ pub enum BridgeSidebarKind {
         /// The folder's ULID.
         id: String,
     },
-    /// A non-clickable heading above unfiled projects.
+    /// A non-clickable heading: "Projects" above the tree, "Ungrouped"
+    /// above the projects in no folder.
     Heading,
 }
 
@@ -84,6 +126,10 @@ pub struct BridgeSidebarItem {
     pub count: u32,
     /// Chases due today or earlier; only the Waiting row uses it.
     pub due: u32,
+    /// Open tasks past their due date or deadline; project rows only.
+    pub overdue: u32,
+    /// Open tasks waiting on someone; project rows only.
+    pub waiting: u32,
     /// Icon reference, or `None` for no glyph.
     pub icon: Option<String>,
     /// 0 for fixed rows and folders, 1 for projects.
@@ -125,6 +171,8 @@ pub fn bridge_sidebar(items: &[SidebarItem]) -> Vec<BridgeSidebarItem> {
                 label: item.label.clone(),
                 count: item.count,
                 due: item.due,
+                overdue: item.overdue,
+                waiting: item.waiting,
                 icon: item.icon.clone(),
                 depth: item.depth,
                 collapsed: item.collapsed,
@@ -193,6 +241,8 @@ mod tests {
                 label: String::new(),
                 count: 0,
                 due: 0,
+                overdue: 0,
+                waiting: 0,
                 icon: None,
                 depth: 0,
                 collapsed: false,

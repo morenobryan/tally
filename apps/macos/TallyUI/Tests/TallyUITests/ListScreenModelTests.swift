@@ -91,7 +91,7 @@ final class ListScreenModelTests: XCTestCase {
         press(ListKeyEvent(.returnKey))
         backend.failNextWrite = "disk full"
         commits.removeFirst()()
-        XCTAssertEqual(model.notice, "could not complete the task: disk full")
+        XCTAssertEqual(model.notice, "Could not complete the task. disk full")
         XCTAssertEqual(titles, ["a"], "a refused completion leaves the task visible")
     }
 
@@ -135,7 +135,8 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         press(ListKeyEvent(.down))
         press(ListKeyEvent(.space, characters: " "))
-        XCTAssertEqual(model.notice, "could not start the task: cannot start another task: 1 already started, cap is 1")
+        // The cap is known up front (L17): a plain info notice, nothing sent to the store.
+        XCTAssertEqual(model.displayedNotice, Notice("At the limit: finish or drop one first.", style: .info))
         // A held space does nothing.
         press(ListKeyEvent(.space, characters: " ", isRepeat: true))
         XCTAssertEqual(backend.log, [])
@@ -156,7 +157,8 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         XCTAssertEqual(titles, ["a", "b"])
         XCTAssertFalse(model.showSnoozed)
-        XCTAssertEqual(model.summary, "2 open tasks")
+        XCTAssertEqual(model.summary, "2 open tasks · 1 snoozed", "hidden snoozed tasks are still counted")
+        XCTAssertEqual(model.openSummary, "2 open tasks")
 
         model.toggleShowSnoozed()
         XCTAssertTrue(model.showSnoozed)
@@ -168,7 +170,7 @@ final class ListScreenModelTests: XCTestCase {
 
         model.toggleShowSnoozed()
         XCTAssertEqual(titles, ["a", "b"])
-        XCTAssertEqual(model.summary, "2 open tasks")
+        XCTAssertEqual(model.summary, "2 open tasks · 1 snoozed")
         XCTAssertNil(model.selected.flatMap { $0 == napping ? $0 : nil })
     }
 
@@ -201,12 +203,12 @@ final class ListScreenModelTests: XCTestCase {
         // Started work leads the list, so the started task is first.
         XCTAssertEqual(model.selected, started)
         press(.char("s"))
-        XCTAssertEqual(model.notice, "could not snooze the task: cannot snooze a started task: complete or drop it first")
+        XCTAssertEqual(model.notice, "A started task cannot be snoozed. Complete or drop it first.")
         press(ListKeyEvent(.down))
         XCTAssertNil(model.notice, "a key clears the old notice")
         XCTAssertEqual(model.selected, waiting)
         press(.char("s"))
-        XCTAssertEqual(model.notice, "waiting tasks keep their chase date")
+        XCTAssertEqual(model.notice, "Waiting tasks keep their chase date. Change the chase date instead.")
         press(ListKeyEvent(.down))
         XCTAssertEqual(model.selected, plain)
         press(.char("s"))
@@ -229,7 +231,7 @@ final class ListScreenModelTests: XCTestCase {
     func testPlainKeysClearTheAppNotice() {
         backend.addTask("a")
         makeModel()
-        model.appNotice = "undid: complete task"
+        model.appNotice = "Undid: complete task"
         press(ListKeyEvent(.down))
         XCTAssertNil(model.appNotice)
         XCTAssertTrue(intents.contains(.clearAppNotice))
@@ -330,7 +332,7 @@ final class ListScreenModelTests: XCTestCase {
         model.composerText = "x"
         model.submitComposer()
         XCTAssertEqual(model.composerText, "")
-        XCTAssertEqual(model.notice, "could not capture the task: disk full")
+        XCTAssertEqual(model.notice, "disk full")
     }
 
     func testEscapeInTheComposerClearsAndReturnsToTheList() {
@@ -381,7 +383,7 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.selected, waiting)
         press(.char("d"))
         XCTAssertNil(model.delegatePicker)
-        XCTAssertEqual(model.notice, "that task is already waiting on someone")
+        XCTAssertEqual(model.notice, "That task is already waiting on someone. Pick another task.")
 
         backend.persons = []
         backend.addTask("active", priority: 1)
@@ -389,12 +391,12 @@ final class ListScreenModelTests: XCTestCase {
         model.reload()
         press(ListKeyEvent(.up))
         press(.char("d"))
-        XCTAssertEqual(model.notice, "add someone in People")
+        XCTAssertEqual(model.notice, "There is no one to delegate to. Add someone in People first.")
 
         backend.persons = [TaskList.Person(id: "p", name: "P")]
         model.chooseFilter(.inbox)
         press(.char("d"))
-        XCTAssertEqual(model.notice, "select a task first")
+        XCTAssertEqual(model.notice, "Select a task first.")
     }
 
     func testEscapeCancelsThePickerAndTheShellCanCloseIt() {
@@ -423,7 +425,7 @@ final class ListScreenModelTests: XCTestCase {
         backend.failNextWrite = "store is read-only"
         model.adjustCap(-1)
         XCTAssertEqual(model.wip.cap, 32)
-        XCTAssertEqual(model.notice, "could not change the WIP cap: store is read-only")
+        XCTAssertEqual(model.notice, "Could not change the WIP cap. store is read-only")
         backend.cap = 1
         backend.reload()
         model.reload()
@@ -438,8 +440,9 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-planning")), .unchanged)
-        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("that project is archived"))
-        XCTAssertEqual(model.appNotice, "that project is archived")
+        XCTAssertEqual(model.drop(taskID: task, on: .project("pr-old")), .refused("That project is archived. Restore it first."))
+        XCTAssertEqual(model.displayedNotice?.style, .error, "a refused drop stays an error")
+        XCTAssertEqual(model.appNotice, "That project is archived. Restore it first.")
 
         XCTAssertEqual(model.drop(taskID: task, on: .project("pr-sync")), .moved(notice: nil))
         XCTAssertNil(model.appNotice)
@@ -448,6 +451,7 @@ final class ListScreenModelTests: XCTestCase {
 
         XCTAssertEqual(model.drop(taskID: task, on: .inbox), .moved(notice: "Removed from Sync; still open under All"))
         XCTAssertEqual(model.notice, "Removed from Sync; still open under All")
+        XCTAssertEqual(model.displayedNotice?.style, .info, "a successful drop is a confirmation, not an error")
         XCTAssertEqual(model.drop(taskID: task, on: .inbox), .unchanged)
         XCTAssertEqual(model.drop(taskID: "missing", on: .inbox), .unchanged)
     }
@@ -527,9 +531,22 @@ final class ListScreenModelTests: XCTestCase {
             .task(0),
             .heading(TaskList.HeadingRow(at: 1, section: "se-hiring", name: "Hiring", icon: nil)),
             .task(1),
+            .heading(TaskList.HeadingRow(at: 2, section: nil, name: "No section", icon: nil)),
             .task(2),
         ])
-        XCTAssertEqual(model.summary, "5 open tasks", "the header counts headings")
+        XCTAssertEqual(model.summary, "3 open tasks", "the header counts task rows, never headings")
+    }
+
+    func testProjectHeaderCountsOnlyTasksWithTwoSectionsAndAnUnsectionedTask() {
+        backend.addTask("a", project: "pr-planning", section: "se-roadmap")
+        backend.addTask("b", project: "pr-planning", section: "se-roadmap")
+        backend.addTask("c", project: "pr-planning", section: "se-hiring")
+        backend.addTask("d", project: "pr-planning", section: "se-hiring")
+        backend.addTask("loose", project: "pr-planning")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        XCTAssertEqual(model.slots.count, 8, "5 tasks and 3 headings (2 sections and No section)")
+        XCTAssertEqual(model.summary, "5 open tasks")
     }
 
     func testFilterTitlesAndSummary() {

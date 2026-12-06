@@ -5,7 +5,7 @@ use tally_core::DomainError;
 use tally_viewmodel::i18n::localized_error;
 
 use super::*;
-use crate::screens::shell::BridgeAppMode;
+use crate::screens::shell::{BridgeAppMode, BridgeNoticeKind};
 use crate::session::tests::open_seeded;
 
 /// Mirrors the Swift list adapter: keeps the row revision and the row table,
@@ -170,7 +170,7 @@ fn the_first_snapshot_shows_all_tasks_with_the_sidebar() {
         .collect();
     assert_eq!(
         ids.get(..4),
-        Some(&["inbox", "today", "waiting", "all"][..])
+        Some(&["today", "inbox", "all", "waiting"][..])
     );
     let projects = view
         .snap
@@ -261,7 +261,7 @@ fn undo_commits_an_animating_completion_first_then_reverses_it() {
     assert!(client.session.shell_undo(false));
     let view = client.snapshot();
     assert_eq!(view.rows, all, "the completion was committed, then undone");
-    assert!(view.snap.notice.as_deref().unwrap().starts_with("undid: "));
+    assert!(view.snap.notice.as_deref().unwrap().starts_with("Undid: "));
     // Finishing the animation afterwards is a no-op.
     assert_eq!(
         client.session.list_finish_completion(all[0].id.clone()),
@@ -329,11 +329,13 @@ fn sidebar_choices_filter_the_list_and_return_from_other_screens() {
     }
 
     // From another screen, a sidebar click returns to the list.
-    client.session.shell_show(BridgeAppMode::Calendar);
+    client.session.shell_show(BridgeAppMode::Waiting);
     let back = client.choose("all");
     assert_eq!(client.session.shell_snapshot().mode, BridgeAppMode::List);
     assert_eq!(back.rows, all.rows);
-    assert_eq!(back.added, 0);
+    // A project view drops the project from each row's meta, so only those rows
+    // come back with their fuller meta; every other row is reused.
+    assert_eq!(back.added, project.rows.len());
 }
 
 #[test]
@@ -418,7 +420,13 @@ fn show_snoozed_lists_snoozed_rows_last_and_s_wakes_one() {
     assert_eq!(all.snap.snoozed_count, 0);
     let napping = all.rows[1].id.clone();
     assert_eq!(client.session.list_snooze(napping.clone()), None);
-    let awake = client.snapshot().rows.len();
+    let hidden = client.snapshot();
+    assert!(!hidden.snap.show_snoozed);
+    assert_eq!(
+        hidden.snap.snoozed_count, 1,
+        "counted while the toggle is off"
+    );
+    let awake = hidden.rows.len();
 
     client.session.list_set_show_snoozed(true);
     let view = client.snapshot();
@@ -480,13 +488,12 @@ fn the_snapshot_carries_the_header_picker_and_completion_state() {
     let header = project.snap.project_header.clone().unwrap();
     assert_eq!(format!("project:{}", header.id), home);
     assert_eq!(header.name, "Home");
-    assert!(
-        project
-            .snap
-            .headings
-            .iter()
-            .all(|heading| heading.section_id.parse::<tally_core::SectionId>().is_ok())
-    );
+    assert!(project.snap.headings.iter().all(|heading| {
+        heading
+            .section_id
+            .as_ref()
+            .is_none_or(|id| id.parse::<tally_core::SectionId>().is_ok())
+    }));
 
     // The delegate picker, with its people and chase date.
     client.send(ListKey::Down);
@@ -520,7 +527,7 @@ fn the_snapshot_carries_the_header_picker_and_completion_state() {
     let refused = client.snapshot();
     assert_eq!(
         refused.snap.error.as_deref(),
-        Some("that task is already waiting on someone")
+        Some("That task is already waiting on someone. Pick another task.")
     );
     assert_eq!(refused.snap.notice, refused.snap.error);
     client.choose("inbox");
@@ -553,6 +560,14 @@ fn drops_set_the_app_notice_with_the_previous_project() {
         view.snap.app_notice.as_deref(),
         Some("Removed from Home; still open under All")
     );
+    assert_eq!(
+        view.snap.app_notice_kind,
+        BridgeNoticeKind::Info,
+        "the drop confirmation carries its kind, so it stays info on every screen"
+    );
+    let shell = client.session.shell_snapshot();
+    assert_eq!(shell.notice_kind, BridgeNoticeKind::Info);
+    assert_eq!(shell.named_screen_notice_kind, BridgeNoticeKind::Info);
     assert!(
         view.rows.iter().all(|row| row.id != id),
         "left the project view"

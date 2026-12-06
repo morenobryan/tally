@@ -22,14 +22,17 @@ use tally_shell::screens::day::{day_date_label, day_preview_text};
 use tally_viewmodel::explain::planning_explanation;
 use tally_viewmodel::view_model::{
     DayAction as ViewDayAction, DayBlockRow as ViewBlockRow, DayItemRow as ViewItemRow,
-    DayKey as ViewDayKey, HeldCost, HeldRow,
+    DayKey as ViewDayKey, HeldCost, HeldRow, WeekStrip as ViewWeekStrip,
 };
 
+use crate::common::PlanningBlockKind;
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
 use crate::error::BridgeError;
+use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, TallySession};
 
 /// One task row inside a block or the unplanned column (`DayItemRow`).
+#[allow(clippy::struct_excessive_bools, reason = "independent row flags")]
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DayItem {
     /// The task's ULID.
@@ -44,6 +47,14 @@ pub struct DayItem {
     pub explanation: String,
     /// A proposal rather than accepted work.
     pub proposed: bool,
+    /// The explanation cites a hard deadline (marked with a glyph).
+    pub hard_deadline: bool,
+    /// The hard deadline is before today (danger tone plus words).
+    pub overdue: bool,
+    /// Priority, 1 (P1) through 4 (P4), for the row's ring.
+    pub priority: u8,
+    /// The task is active and started (the ring's half-fill).
+    pub started: bool,
 }
 
 /// One block on the timeline (`DayBlockRow`).
@@ -57,6 +68,8 @@ pub struct DayBlock {
     pub end_min: u16,
     /// `09:00–11:00 · Deep · Committed`, translated.
     pub label: String,
+    /// What kind of work the block holds (the items' stripe colour).
+    pub kind: PlanningBlockKind,
     /// Minutes already committed.
     pub used_min: u16,
     /// The block's length in minutes.
@@ -143,6 +156,36 @@ pub struct DayPreview {
     pub rows: Vec<DayPreviewRow>,
 }
 
+/// One cell of the week strip (`StripDay`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayStripDay {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// Short weekday in the app language, sentence case ("Mon" / "seg").
+    pub weekday_label: String,
+    /// The day of the month ("25").
+    pub day_label: String,
+    /// Minutes in the date's committed blocks.
+    pub committed_min: u32,
+    /// Minutes in all of the date's blocks.
+    pub capacity_min: u32,
+    /// Open tasks due on the date.
+    pub open_count: u32,
+    /// The date is today.
+    pub is_today: bool,
+    /// Day is showing this date.
+    pub is_shown: bool,
+}
+
+/// The week around the shown day (`WeekStrip`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayWeekStrip {
+    /// Monday through Sunday.
+    pub days: Vec<DayStripDay>,
+    /// "Week: 5 h committed · 2.5 h flexible", translated.
+    pub totals_label: String,
+}
+
 /// Everything the Day screen paints: a copy of `DayViewModel`'s cache.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DaySnapshot {
@@ -156,6 +199,10 @@ pub struct DaySnapshot {
     pub selected_block: Option<String>,
     /// The planned task under the cursor.
     pub selected_task: Option<String>,
+    /// Whether the Not planned lane owns the keys.
+    pub unplanned_focused: bool,
+    /// The Not planned row under the cursor.
+    pub selected_unplanned: Option<String>,
     /// Held items.
     pub held_count: u32,
     /// Held rows, oldest first.
@@ -170,6 +217,8 @@ pub struct DaySnapshot {
     pub notice: Option<String>,
     /// The app notice (undo/redo feedback), which the banner prefers.
     pub app_notice: Option<String>,
+    /// Whether `app_notice` is a confirmation or a refusal.
+    pub app_notice_kind: BridgeNoticeKind,
     /// Blocks in start order.
     pub blocks: Vec<DayBlock>,
     /// Candidates no block could take.
@@ -178,6 +227,11 @@ pub struct DaySnapshot {
     pub wip_started: u32,
     /// The WIP cap.
     pub wip_cap: u8,
+    /// The week strip between the header and the blocks.
+    pub week: DayWeekStrip,
+    /// The current local minute while the open date is today, else `None`:
+    /// the screen tags the running block and dims the ones already over.
+    pub now_min: Option<u16>,
 }
 
 /// A Day key (`DayKey`).
@@ -219,6 +273,22 @@ pub enum DayKey {
     ResolveDismiss,
     /// `esc`.
     Escape,
+    /// `←`: the day before.
+    PrevDay,
+    /// `→`: the day after.
+    NextDay,
+    /// `⌥←`: the same weekday a week earlier.
+    PrevWeek,
+    /// `⌥→`: the same weekday a week later.
+    NextWeek,
+    /// `p`: the Not planned lane takes the keys (or gives them back).
+    FocusUnplanned,
+    /// `j` / `↓` in the Not planned lane.
+    NextUnplanned,
+    /// `k` / `↑` in the Not planned lane.
+    PrevUnplanned,
+    /// `↵` in the Not planned lane: put the task into the first block it fits.
+    PlaceTask,
 }
 
 impl From<DayKey> for ViewDayKey {
@@ -242,6 +312,14 @@ impl From<DayKey> for ViewDayKey {
             DayKey::ResolveDefer => Self::ResolveDefer,
             DayKey::ResolveDismiss => Self::ResolveDismiss,
             DayKey::Escape => Self::Escape,
+            DayKey::PrevDay => Self::PrevDay,
+            DayKey::NextDay => Self::NextDay,
+            DayKey::PrevWeek => Self::PrevWeek,
+            DayKey::NextWeek => Self::NextWeek,
+            DayKey::FocusUnplanned => Self::FocusUnplanned,
+            DayKey::NextUnplanned => Self::NextUnplanned,
+            DayKey::PrevUnplanned => Self::PrevUnplanned,
+            DayKey::PlaceTask => Self::PlaceTask,
         }
     }
 }
@@ -298,6 +376,10 @@ fn item(row: &ViewItemRow) -> DayItem {
         minutes: row.minutes,
         explanation: planning_explanation(&row.explanation),
         proposed: row.proposed,
+        hard_deadline: row.hard_deadline,
+        overdue: row.overdue,
+        priority: row.priority,
+        started: row.started,
     }
 }
 
@@ -307,6 +389,7 @@ fn block(row: &ViewBlockRow) -> DayBlock {
         start_min: row.start_min,
         end_min: row.end_min,
         label: row.label.clone(),
+        kind: row.kind.into(),
         used_min: row.used_min,
         capacity_min: row.capacity_min,
         items: row.items.iter().map(item).collect(),
@@ -330,6 +413,26 @@ fn held(row: &HeldRow) -> DayHeld {
         },
         action_label: row.action_label.to_owned(),
         detail_label: row.detail_label.clone(),
+    }
+}
+
+fn week(strip: &ViewWeekStrip) -> DayWeekStrip {
+    DayWeekStrip {
+        days: strip
+            .days
+            .iter()
+            .map(|day| DayStripDay {
+                date: iso_date(day.date),
+                weekday_label: day.weekday_label.clone(),
+                day_label: day.day_label.clone(),
+                committed_min: day.committed_min,
+                capacity_min: day.capacity_min,
+                open_count: day.open_count,
+                is_today: day.is_today,
+                is_shown: day.is_shown,
+            })
+            .collect(),
+        totals_label: strip.totals_label.clone(),
     }
 }
 
@@ -370,6 +473,8 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         follows_today: day.follows_today,
         selected_block: day.selected_block.map(|id| id.to_string()),
         selected_task: day.selected_task.map(|id| id.to_string()),
+        unplanned_focused: day.unplanned_focused,
+        selected_unplanned: day.selected_unplanned.map(|id| id.to_string()),
         held_count: day.held_count,
         held: day.held.iter().map(held).collect(),
         held_focused: day.held_focused,
@@ -377,10 +482,13 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         held_preview,
         notice: day.notice.clone(),
         app_notice: shell.notice.clone(),
+        app_notice_kind: shell.notice_kind.into(),
         blocks: day.timeline.blocks.iter().map(block).collect(),
         unplanned: day.timeline.unplanned.iter().map(item).collect(),
         wip_started: day.wip.0,
         wip_cap: day.wip.1,
+        week: week(&day.week),
+        now_min: day.now_min,
     }
 }
 
@@ -399,6 +507,8 @@ fn stopped_snapshot() -> DaySnapshot {
         follows_today: false,
         selected_block: None,
         selected_task: None,
+        unplanned_focused: false,
+        selected_unplanned: None,
         held_count: 0,
         held: Vec::new(),
         held_focused: false,
@@ -406,10 +516,16 @@ fn stopped_snapshot() -> DaySnapshot {
         held_preview: None,
         notice: Some(STOPPED.to_owned()),
         app_notice: None,
+        app_notice_kind: BridgeNoticeKind::Error,
         blocks: Vec::new(),
         unplanned: Vec::new(),
         wip_started: 0,
         wip_cap: 0,
+        week: DayWeekStrip {
+            days: Vec::new(),
+            totals_label: String::new(),
+        },
+        now_min: None,
     }
 }
 
@@ -478,6 +594,19 @@ impl TallySession {
                 .shell
                 .resolve_day_held(resolution.into())
                 .map(bridge_action);
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// The WIP meter's `+` (1) and `−` (-1) on the Day screen. `Changed`
+    /// when the cap moved; a refusal is the snapshot's `notice`.
+    pub fn day_adjust_wip_cap(&self, delta: i8) -> DayOutcome {
+        self.run(move |state| {
+            let action = state.shell.day_adjust_wip_cap(delta).map(bridge_action);
             DayOutcome {
                 action,
                 snapshot: snapshot(&state.shell),

@@ -65,7 +65,7 @@ fn opening_returns_the_task_and_clears_the_app_notice() {
     let (_temp, session) = open_seeded(30);
     let task = first_task(&session);
     session
-        .run(|state| state.shell.notice = Some("undid: x".into()))
+        .run(|state| state.shell.notice = Some("Undid: x".into()))
         .unwrap();
     let opened = session.details_open(task.id.clone()).unwrap();
     assert_eq!(opened, task);
@@ -158,7 +158,7 @@ fn an_empty_vault_refuses_the_person_picker() {
     let (_temp, session) = open_seeded(0);
     assert_eq!(
         session.details_person_picker_refusal().as_deref(),
-        Some("add someone in People")
+        Some("There is no one to delegate to. Add someone in People first.")
     );
 }
 
@@ -224,7 +224,7 @@ fn refusals_come_back_on_the_modal() {
     assert_eq!(
         session.details_save(draft),
         DetailsSaveOutcome::Refused {
-            message: "a task title is required".into()
+            message: "Add a title, then try again.".into()
         }
     );
 
@@ -243,7 +243,7 @@ fn refusals_come_back_on_the_modal() {
     assert_eq!(
         session.details_save(draft),
         DetailsSaveOutcome::Refused {
-            message: "the due date is after the deadline".into()
+            message: "The due date is after the hard due date.".into()
         }
     );
 
@@ -293,7 +293,7 @@ fn an_invalid_draft_never_delegates() {
     draft.title = String::new();
     assert_eq!(
         session.details_delegate(draft, person.id).as_deref(),
-        Some("a task title is required")
+        Some("Add a title, then try again.")
     );
     assert!(
         session
@@ -380,4 +380,34 @@ fn markdown_crosses_as_spans_and_a_flat_block_table() {
     };
     assert_eq!((header.len(), rows.len()), (2, 1));
     assert_eq!(roots[5], &DetailsBlock::Rule);
+}
+
+#[test]
+fn dates_carry_relative_tooltips_while_fields_stay_absolute() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let mut draft = draft_of_task(&task);
+    let today = session.details_today();
+    draft.original_due = Some(today.clone());
+    draft.due = details_format_date(today);
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+    let saved = session.details_task(task.id).unwrap();
+    assert_eq!(saved.due_relative.as_deref(), Some("due today"));
+    assert_eq!(saved.deadline_relative, None);
+}
+
+#[test]
+fn relative_dates_use_the_core_vocabulary() {
+    assert_eq!(
+        details_relative_date("2026-09-12".into(), "2026-12-04".into()),
+        "12 Sep"
+    );
+    assert_eq!(
+        details_relative_date("2026-12-05".into(), "2026-12-04".into()),
+        "tomorrow"
+    );
+    assert_eq!(
+        details_relative_date("2026-12-08".into(), "2026-12-04".into()),
+        "Tue"
+    );
 }

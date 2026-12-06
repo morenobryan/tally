@@ -18,12 +18,15 @@ final class DayAdapter: DayBackend {
     /// The app notice (undo/redo feedback) from the latest snapshot; the
     /// screen prefers it to its own notice.
     private(set) var appNotice: String?
+    /// The kind of `appNotice`, as the core posted it.
+    private(set) var appNoticeStyle: NoticeStyle = .error
 
     init(session: TallySession) {
         self.session = session
         let bridged = session.daySnapshot()
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
+        appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
     }
 
     /// Re-reads the Day cache without changing it (after the shell moved:
@@ -31,6 +34,14 @@ final class DayAdapter: DayBackend {
     func reload() { apply(session.daySnapshot()) }
 
     // MARK: DayBackend
+
+    /// Today in the local time zone, ISO `YYYY-MM-DD` (the jump-to-today key).
+    var todayDate: String { Self.iso(Date()) }
+
+    static func iso(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
+    }
 
     @discardableResult
     func open(date: String) -> Result<Bool, BackendError> {
@@ -54,6 +65,13 @@ final class DayAdapter: DayBackend {
     }
 
     @discardableResult
+    func adjustWipCap(_ delta: Int8) -> TallyUI.DayAction? {
+        let outcome = session.dayAdjustWipCap(delta: delta)
+        apply(outcome.snapshot)
+        return outcome.action.map(TallyUI.DayAction.init)
+    }
+
+    @discardableResult
     func resolveHeld(_ action: TallyUI.DayHeldResolution) -> TallyUI.DayAction? {
         let resolution: TallyFFI.DayHeldResolution = switch action {
         case .swap: .swap
@@ -72,6 +90,7 @@ final class DayAdapter: DayBackend {
     private func apply(_ bridged: TallyFFI.DaySnapshot) {
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
+        appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
     }
 
     static func map(_ day: TallyFFI.DaySnapshot) -> TallyUI.DaySnapshot {
@@ -81,6 +100,8 @@ final class DayAdapter: DayBackend {
             followsToday: day.followsToday,
             selectedBlock: day.selectedBlock,
             selectedTask: day.selectedTask,
+            unplannedFocused: day.unplannedFocused,
+            selectedUnplanned: day.selectedUnplanned,
             heldCount: Int(day.heldCount),
             held: day.held.map(held),
             heldFocused: day.heldFocused,
@@ -89,7 +110,22 @@ final class DayAdapter: DayBackend {
             notice: day.notice,
             timeline: DayTimeline(blocks: day.blocks.map(block), unplanned: day.unplanned.map(item)),
             wipStarted: Int(day.wipStarted),
-            wipCap: Int(day.wipCap)
+            wipCap: Int(day.wipCap),
+            week: week(day.week),
+            nowMinute: day.nowMin.map(Int.init),
+            // ISO dates compare as text; the shell's today is the local date.
+            isPast: day.date < iso(Date())
+        )
+    }
+
+    private static func week(_ strip: DayWeekStrip) -> WeekStrip {
+        WeekStrip(
+            days: strip.days.map {
+                StripDay(date: $0.date, weekdayLabel: $0.weekdayLabel, dayLabel: $0.dayLabel,
+                         committedMin: Int($0.committedMin), capacityMin: Int($0.capacityMin),
+                         openCount: Int($0.openCount), isToday: $0.isToday, isShown: $0.isShown)
+            },
+            totalsLabel: strip.totalsLabel
         )
     }
 
@@ -101,12 +137,13 @@ final class DayAdapter: DayBackend {
 
     private static func item(_ row: DayItem) -> DayItemRow {
         DayItemRow(taskId: row.taskId, title: row.title, titleSpans: spans(row.titleSpans),
-                   minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed)
+                   minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed,
+                   hardDeadline: row.hardDeadline, overdue: row.overdue, priority: Int(row.priority), started: row.started)
     }
 
     private static func block(_ row: DayBlock) -> DayBlockRow {
         DayBlockRow(id: row.id, startMin: Int(row.startMin), endMin: Int(row.endMin), label: row.label,
-                    usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
+                    kind: CalendarBlockKind(row.kind), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
     }
 
     private static func held(_ row: DayHeld) -> DayHeldRow {
@@ -153,6 +190,14 @@ extension TallyFFI.DayKey {
         case .resolveDefer: self = .resolveDefer
         case .resolveDismiss: self = .resolveDismiss
         case .escape: self = .escape
+        case .prevDay: self = .prevDay
+        case .nextDay: self = .nextDay
+        case .prevWeek: self = .prevWeek
+        case .nextWeek: self = .nextWeek
+        case .focusUnplanned: self = .focusUnplanned
+        case .nextUnplanned: self = .nextUnplanned
+        case .prevUnplanned: self = .prevUnplanned
+        case .placeTask: self = .placeTask
         }
     }
 }

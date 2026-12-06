@@ -12,7 +12,9 @@ use thiserror::Error;
 use ulid::Ulid;
 
 use crate::day::{Block, BlockId, HeldId, HeldItem};
-use crate::entities::{Folder, FolderId, IconTarget, Person, Project, ProjectId, Section};
+use crate::entities::{
+    Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, Section, SectionId,
+};
 use crate::ids::TaskId;
 use crate::task::Task;
 use crate::time::Timestamp;
@@ -26,11 +28,11 @@ pub enum SinkError {
     Backend(String),
 
     /// The block still holds planned tasks, so it was not deleted.
-    #[error("a block with planned tasks cannot be deleted")]
+    #[error("This block has planned tasks. Unplan them, then delete the block.")]
     BlockNotEmpty,
 
     /// The block would share a minute with another block on its date.
-    #[error("blocks on the same date cannot overlap")]
+    #[error("Blocks on the same day cannot overlap. Move or shorten one.")]
     BlockOverlap,
 }
 
@@ -129,6 +131,21 @@ pub enum EventKind {
     /// An icon was set or cleared.
     #[serde(rename = "icon_changed")]
     IconChanged,
+    /// A person was renamed.
+    #[serde(rename = "person_renamed")]
+    PersonRenamed,
+    /// A person was deleted.
+    #[serde(rename = "person_deleted")]
+    PersonDeleted,
+    /// A section was renamed.
+    #[serde(rename = "section_renamed")]
+    SectionRenamed,
+    /// A section moved within its project.
+    #[serde(rename = "section_moved")]
+    SectionMoved,
+    /// A section was deleted and its tasks left unsectioned.
+    #[serde(rename = "section_deleted")]
+    SectionDeleted,
 }
 
 /// One entry in the append-only audit log.
@@ -224,13 +241,46 @@ pub trait TaskSink {
     /// event; neither is kept in that case.
     fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError>;
 
-    /// Stores a new person together with its event.
+    /// Stores a person together with its event.
+    ///
+    /// The same method records a rename: the sink decides whether the row is
+    /// new or already exists and writes it accordingly, in one transaction
+    /// with the event.
     ///
     /// # Errors
     ///
     /// Returns [`SinkError`] when the backing store cannot write the row or the
     /// event; neither is kept in that case.
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError>;
+
+    /// Deletes a person together with its event.
+    ///
+    /// The controller refuses the command while waiting tasks name the person,
+    /// so no task row references them when this runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the person is missing or the write fails.
+    fn delete_person(&mut self, id: PersonId, event: &Event) -> Result<(), SinkError>;
+
+    /// Rewrites existing sections together with one event.
+    ///
+    /// Used by rename and reorder; a reorder writes every section whose
+    /// position changed in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot write a row or the
+    /// event; neither is kept in that case.
+    fn commit_sections(&mut self, sections: &[Section], event: &Event) -> Result<(), SinkError>;
+
+    /// Deletes a section and moves every task and block that named it to no
+    /// section, in one write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the section is missing or the write fails.
+    fn delete_section(&mut self, id: SectionId, event: &Event) -> Result<(), SinkError>;
 
     /// Stores one or more folders together with one event.
     ///

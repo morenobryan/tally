@@ -410,6 +410,49 @@ impl TaskSink for MemSink {
         Ok(())
     }
 
+    fn delete_person(&mut self, id: PersonId, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.persons.retain(|person| person.id != id);
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn commit_sections(&mut self, sections: &[Section], event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        for section in sections {
+            if let Some(existing) = self.sections.iter_mut().find(|s| s.id == section.id) {
+                *existing = section.clone();
+            } else {
+                self.sections.push(section.clone());
+            }
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn delete_section(&mut self, id: SectionId, event: &Event) -> Result<(), SinkError> {
+        if let Some(error) = self.take_entity_failure() {
+            return Err(error);
+        }
+        self.sections.retain(|section| section.id != id);
+        for task in self.inserted.iter_mut().chain(self.updated.iter_mut()) {
+            if task.section_id == Some(id) {
+                task.section_id = None;
+            }
+        }
+        for block in &mut self.blocks {
+            if block.section_id == Some(id) {
+                block.section_id = None;
+            }
+        }
+        self.events.push(event.clone());
+        Ok(())
+    }
+
     fn set_setting(&mut self, key: &str, value: &str, event: &Event) -> Result<(), SinkError> {
         if let Some(error) = self.take_entity_failure() {
             return Err(error);
@@ -607,6 +650,26 @@ impl TaskSink for MemSink {
 )]
 fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
     for op in ops {
+        if let UndoOp::RestorePerson(person) = op {
+            if let Some(slot) = sink.persons.iter_mut().find(|other| other.id == person.id) {
+                *slot = person.as_ref().clone();
+            } else {
+                sink.persons.push(person.as_ref().clone());
+            }
+        }
+        if let UndoOp::RestoreSection { section, .. } = op {
+            if let Some(slot) = sink
+                .sections
+                .iter_mut()
+                .find(|other| other.id == section.id)
+            {
+                *slot = section.as_ref().clone();
+            } else {
+                sink.sections.push(section.as_ref().clone());
+            }
+        }
+    }
+    for op in ops {
         if let UndoOp::RestoreBlock(block) = op {
             if let Some(slot) = sink.blocks.iter_mut().find(|other| other.id == block.id) {
                 *slot = block.clone();
@@ -636,12 +699,36 @@ fn apply_mem_ops(sink: &mut MemSink, ops: &[UndoOp]) -> Result<(), SinkError> {
         }
     }
     for op in ops {
+        if let UndoOp::DeletePerson(id) = op {
+            sink.persons.retain(|person| person.id != *id);
+        }
+        if let UndoOp::DeleteSection(id) = op {
+            sink.sections.retain(|section| section.id != *id);
+            for task in sink.inserted.iter_mut().chain(sink.updated.iter_mut()) {
+                if task.section_id == Some(*id) {
+                    task.section_id = None;
+                }
+            }
+            for block in &mut sink.blocks {
+                if block.section_id == Some(*id) {
+                    block.section_id = None;
+                }
+            }
+        }
+    }
+    for op in ops {
         if let UndoOp::RestoreHeld(item) = op {
             if let Some(slot) = sink.held.iter_mut().find(|other| other.id == item.id) {
                 *slot = item.clone();
             } else {
                 sink.held.push(item.clone());
             }
+        }
+    }
+    for op in ops {
+        if let UndoOp::RestoreProject(project) = op {
+            // Project writes are a history, newest last, like `commit_project`.
+            sink.projects.push(project.as_ref().clone());
         }
     }
     for op in ops {

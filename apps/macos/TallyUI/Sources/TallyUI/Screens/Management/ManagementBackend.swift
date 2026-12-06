@@ -8,6 +8,7 @@
 // snapshot and forwards intent. Ids are the Rust UUIDs as strings.
 
 import Foundation
+import SwiftUI
 
 // MARK: - State
 
@@ -46,10 +47,29 @@ public struct ManagementArchiveConfirm: Hashable, Sendable {
     public var project: String
     /// The project's name, or nil when it is unknown ("this project").
     public var name: String?
+    /// Open tasks the project holds; archiving leaves them visible under All.
+    public var openTasks: Int
 
-    public init(project: String, name: String?) {
+    public init(project: String, name: String?, openTasks: Int = 0) {
         self.project = project
         self.name = name
+        self.openTasks = openTasks
+    }
+
+    /// Archiving can be undone, and the confirm says so.
+    public static var undoHint: String { L("⌘Z restores it.") }
+
+    /// How the confirm's buttons answer the keys: return backs out.
+    public static var hint: String { L("↵ or esc cancels · click Archive to confirm") }
+
+    /// What archiving does to the project's tasks, as the confirm's second line.
+    public var consequence: String {
+        let who = name ?? L("this project")
+        switch openTasks {
+        case 0: return LF("{} has no open tasks.", who)
+        case 1: return LF("{} has 1 open task. It stays in All.", who)
+        default: return LF("{} has {} open tasks. They stay in All.", who, String(openTasks))
+        }
     }
 }
 
@@ -90,11 +110,24 @@ public struct ManagedSection: Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var icon: String?
+    /// Tasks in the section, finished ones included: what a delete moves to
+    /// no section.
+    public var tasks: Int
 
-    public init(id: String, name: String, icon: String? = nil) {
+    public init(id: String, name: String, icon: String? = nil, tasks: Int = 0) {
         self.id = id
         self.name = name
         self.icon = icon
+        self.tasks = tasks
+    }
+
+    /// What deleting the section does to its tasks, as the confirm's second line.
+    public var deleteConsequence: String {
+        switch tasks {
+        case 0: L("It has no tasks. Close this panel and press ⌘Z to undo.")
+        default: LN(tasks, "Its {} task moves to no section. Close this panel and press ⌘Z to undo.",
+                    "Its {} tasks move to no section. Close this panel and press ⌘Z to undo.")
+        }
     }
 }
 
@@ -116,11 +149,24 @@ public struct ManagedPerson: Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var handle: String?
+    /// Tasks waiting on them; a person with any cannot be deleted.
+    public var waiting: Int
 
-    public init(id: String, name: String, handle: String? = nil) {
+    public init(id: String, name: String, handle: String? = nil, waiting: Int = 0) {
         self.id = id
         self.name = name
         self.handle = handle
+        self.waiting = waiting
+    }
+
+    /// The trailing "N waiting" in meta type, or nil when nothing waits on them.
+    public var waitingLabel: String? {
+        waiting > 0 ? LF("{} waiting", String(waiting)) : nil
+    }
+
+    /// What deleting the person does, as the confirm's second line.
+    public var deleteConsequence: String {
+        LF("{} leaves your people list. Close this panel and press ⌘Z to undo.", name)
     }
 }
 
@@ -140,6 +186,14 @@ public struct ManagementSnapshot: Hashable, Sendable {
     public var renamingFolder: String?
     /// Project whose name is loaded into the input.
     public var renamingProject: String?
+    /// Person whose name is loaded into the input.
+    public var renamingPerson: String?
+    /// Section whose name is loaded into the input.
+    public var renamingSection: String?
+    /// Person waiting for a delete confirmation.
+    public var personConfirm: String?
+    /// Section waiting for a delete confirmation.
+    public var sectionConfirm: String?
     /// Project whose folder chooser is open.
     public var folderPicker: String?
     /// Project a section is being added to (`target`).
@@ -160,9 +214,9 @@ public struct ManagementSnapshot: Hashable, Sendable {
         confirm != nil || iconPicker != nil || mode != .closed
     }
 
-    /// Whether either rename is in progress (footer hint and button label).
+    /// Whether any rename is in progress (footer hint and button label).
     public var isRenaming: Bool {
-        renamingFolder != nil || renamingProject != nil
+        renamingFolder != nil || renamingProject != nil || renamingPerson != nil || renamingSection != nil
     }
 }
 
@@ -170,7 +224,12 @@ public struct ManagementSnapshot: Hashable, Sendable {
 
 /// One keystroke the panel understands, as `ManagementKey`.
 public enum ManagementKey: Sendable {
-    case enter, escape, backspace
+    /// Submit; cancels while a confirmation is open.
+    case enter
+    /// The confirm button: carries out the pending archive, person delete or
+    /// section delete. It is the only way to confirm one.
+    case confirm
+    case escape, backspace
 }
 
 /// An entity a successful submit created, as `ManagementCreated`.
@@ -213,6 +272,10 @@ public protocol ManagementBackend: AnyObject {
     // backend loads the current name into the input.
     func openProjectRename(project: String)
     func startRename(folder: String)
+    /// A person's name click: their name loaded for renaming.
+    func startRename(person: String)
+    /// A section's name click: its name loaded for renaming.
+    func startRename(section: String)
     func cancelRename()
 
     /// Replaces the name input (the field's edit) and drops a stale error.
@@ -246,6 +309,15 @@ public protocol ManagementBackend: AnyObject {
     /// Clears the confirmation and deletes; its projects become unfiled.
     func deleteFolder(_ folder: String)
 
+    // People and sections (`RenamePerson`, `DeletePerson`, `RenameSection`,
+    // `MoveSection`, `DeleteSection`). Both deletes are confirmed through
+    // `handleKey(.confirm)`; a person with waiting tasks is refused at the
+    // request, in `snapshot.error`, and no confirmation opens.
+    func requestPersonDelete(_ person: String)
+    func requestSectionDelete(_ section: String)
+    /// One place up (`up`) or down within the project; at an end nothing changes.
+    func moveSection(_ section: String, up: Bool)
+
     /// `SetProjectColor` from the project menu's colour row (nil clears).
     func setProjectColor(_ project: String, color: String?)
 }
@@ -253,6 +325,43 @@ public protocol ManagementBackend: AnyObject {
 /// The colours offered for a project (`PROJECT_COLOURS` in task_list.rs).
 public enum ManagementPalette {
     public static let projectColours = [
-        "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
+        "#6F8F72", "#3F7F7B", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#7D7F3A",
     ]
+
+    /// Red is for danger only. Projects saved with the old Rust and Brick swatches
+    /// keep their stored hex; they draw as these instead (never migrated).
+    static let retired: [String: String] = ["#B4552C": "#B4832F", "#A9483A": "#7A5C7E"]
+
+    /// Whether `swatch` is the colour a project's stored value is drawn as: the pickers
+    /// compare against the displayed colour, so a retired colour marks its stand-in.
+    /// Nothing is persisted until the person picks.
+    public static func isCurrent(stored: String?, swatch: String) -> Bool {
+        guard let stored else { return false }
+        return displayHex(stored).uppercased() == swatch.uppercased()
+    }
+
+    /// A lighter stand-in in dark appearance for swatches that fall under 3:1 on the
+    /// dark card; the rest draw unchanged. The stored hex is the same in both.
+    static let darkVariants: [String: String] = ["#42647F": "#7A9FB8", "#7A5C7E": "#9D7FA3", "#5F6B78": "#8E9BA8"]
+
+    /// The swatch as a colour that follows the appearance.
+    public static func color(forHex hex: String) -> Color? {
+        let shown = displayHex(hex).uppercased()
+        guard shown.hasPrefix("#"), shown.count == 7, let light = UInt32(shown.dropFirst(), radix: 16) else { return nil }
+        let dark = darkVariants[shown].flatMap { UInt32($0.dropFirst(), radix: 16) } ?? light
+        return Color(light: light, dark: dark)
+    }
+
+    /// The hex to draw for a stored project colour.
+    public static func displayHex(_ hex: String) -> String {
+        retired[hex.uppercased()] ?? hex
+    }
+
+    /// The palette's colour names, in the order of `projectColours`.
+    @MainActor
+    public static func name(forHex hex: String) -> String {
+        let names = [L("Sage"), L("Teal"), L("Ochre"), L("Slate blue"), L("Plum"), L("Graphite"), L("Olive")]
+        guard let index = projectColours.firstIndex(of: displayHex(hex).uppercased()) else { return hex }
+        return names[index]
+    }
 }
