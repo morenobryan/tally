@@ -149,24 +149,44 @@ struct WipStatus: View {
         self.adjust = adjust
     }
 
-    /// "2 of 3 in progress".
+    /// "2 started · limit 3".
     static func text(_ wip: TaskList.Wip) -> String {
-        LF("{} of {} in progress", String(wip.started), String(wip.cap))
+        LF("{} started · limit {}", String(wip.started), String(wip.cap))
     }
 
-    /// At or over the cap: drawn in the danger colour.
-    static func isFull(_ wip: TaskList.Wip) -> Bool { wip.started >= UInt32(wip.cap) }
+    enum Emphasis: Equatable { case muted, neutral, danger }
+
+    /// Muted under the limit, the text colour at it (full is not an error), danger
+    /// only above it.
+    static func emphasis(_ wip: TaskList.Wip) -> Emphasis {
+        wip.started > UInt32(wip.cap) ? .danger : wip.started == UInt32(wip.cap) ? .neutral : .muted
+    }
+
+    /// The tooltip that explains the limit.
+    static func help(adjustable: Bool) -> String {
+        adjustable
+            ? L("Tasks you have started count against your limit. Right-click to change the limit.")
+            : L("Tasks you have started count against your limit.")
+    }
+
+    static func color(_ emphasis: Emphasis) -> Color {
+        switch emphasis {
+        case .muted: PaperInk.muted
+        case .neutral: PaperInk.text
+        case .danger: PaperInk.danger
+        }
+    }
 
     var body: some View {
         let status = Self.text(wip)
         let label = Text(status)
             .font(TallyType.sans(12))
-            .foregroundStyle(Self.isFull(wip) ? PaperInk.danger : PaperInk.muted)
+            .foregroundStyle(Self.color(Self.emphasis(wip)))
             .monospacedDigit()
             .lineLimit(1)
         if let adjust {
             label
-                .help(L("Right-click to change the limit"))
+                .help(Self.help(adjustable: true))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status)
                 .accessibilityAction(named: L("Raise the WIP cap")) { adjust(1) }
@@ -177,6 +197,7 @@ struct WipStatus: View {
                 }
         } else {
             label
+                .help(Self.help(adjustable: false))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status)
         }

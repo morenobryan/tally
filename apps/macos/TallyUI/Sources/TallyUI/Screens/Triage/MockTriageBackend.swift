@@ -28,8 +28,10 @@ public final class MockTriageBackend: TriageBackend {
         public var startedAt: Int?
         public var assigneeID: String?
         public var chaseOn: TriageWaitingDay?
+        public var notes: String?
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4, projectID: String? = nil, sectionID: String? = nil, dueOn: TriageWaitingDay? = nil, deadlineOn: TriageWaitingDay? = nil, createdAt: Int, snoozedUntil: TriageWaitingDay? = nil) {
+        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4, projectID: String? = nil, sectionID: String? = nil, dueOn: TriageWaitingDay? = nil, deadlineOn: TriageWaitingDay? = nil, createdAt: Int, snoozedUntil: TriageWaitingDay? = nil, notes: String? = nil) {
+            self.notes = notes
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
@@ -113,7 +115,7 @@ public final class MockTriageBackend: TriageBackend {
         var picker = self.picker
         if picker != nil {
             picker!.matches = pickerMatches()
-            if picker!.kind == .person { picker!.defaultChaseOn = today.defaultChaseDate.formatted }
+            if picker!.kind == .person { picker!.defaultChaseOn = today.defaultChaseDate.relative(to: today) }
         }
         return TriageSnapshot(current: current.flatMap(taskModel), remaining: remaining, picker: picker, error: error,
                               wip: TaskList.Wip(started: UInt32(wipStarted), cap: UInt8(wipCap)))
@@ -188,7 +190,7 @@ public final class MockTriageBackend: TriageBackend {
         if picker != nil { return handlePicker(key) }
         switch key {
         case .accept:
-            return apply(L("Could not accept the task.")) { $0.state = .active; return nil }
+            return apply(L("Could not keep the task.")) { $0.state = .active; return nil }
         case .drop:
             return apply(L("Could not drop the task.")) { $0.state = .dropped; return nil }
         case .snooze:
@@ -340,7 +342,8 @@ public final class MockTriageBackend: TriageBackend {
             project: project, section: section,
             dueLabel: task.dueOn.map { $0.dueLabel(today: today) },
             deadlineLabel: task.deadlineOn.map { $0.hardDueLabel(today: today) },
-            hardDeadline: task.deadlineOn != nil
+            hardDeadline: task.deadlineOn != nil,
+            notesLine: task.notes?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
         )
     }
 }
@@ -351,7 +354,7 @@ public extension MockTriageBackend {
         MockTriageBackend(
             tasks: [
                 Task(id: "01T1", title: "Reply to the landlord about the boiler service", priority: 2, projectID: "home", sectionID: "home-admin", dueOn: today.adding(days: 3), createdAt: 1),
-                Task(id: "01T2", title: "Draft the Q1 roadmap one-pager", priority: 1, projectID: "work", deadlineOn: today.adding(days: -1), createdAt: 2),
+                Task(id: "01T2", title: "Draft the Q1 roadmap one-pager", priority: 1, projectID: "work", deadlineOn: today.adding(days: -1), createdAt: 2, notes: "Start from last quarter's outline; Priya has the metrics."),
                 Task(id: "01T3", title: "Book a dentist appointment", createdAt: 3),
                 Task(id: "01T4", title: "Read the Rust 2027 edition notes", priority: 3, createdAt: 4),
                 Task(id: "01T5", title: "Renew passport", createdAt: 5, snoozedUntil: today.adding(days: 2)),

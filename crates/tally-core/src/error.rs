@@ -198,6 +198,18 @@ pub enum DomainError {
     #[error("The day plan changed. Recompute the proposal.")]
     PlanStale,
 
+    /// No block on the chosen day has room for the task.
+    #[error("No block has room for this task. Make a block longer or add one.")]
+    NoRoom,
+
+    /// The task is finished, waiting on someone, or held, so it cannot be placed.
+    #[error("Only active tasks that are not held can be placed. Pick another task.")]
+    NotPlaceable,
+
+    /// A task cannot be placed on a day that is over.
+    #[error("Past days are read-only. Nothing was changed.")]
+    PlacePastDay,
+
     /// A command tried to use an archived project.
     #[error("That project is archived. Restore it first.")]
     ArchivedProject,

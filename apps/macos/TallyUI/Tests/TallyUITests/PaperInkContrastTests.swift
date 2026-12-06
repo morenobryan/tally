@@ -38,12 +38,19 @@ final class PaperInkContrastTests: XCTestCase {
             ("muted/selected", P.muted, P.selected), ("muted/hover", P.muted, P.hover),
             ("muted/panel", P.muted, P.panel), ("muted/background", P.muted, P.background),
             ("muted/surface", P.muted, P.surface),
+            ("date placeholder/surface", DetailsMetrics.placeholderInk, P.surface),
+            ("date placeholder/selected", DetailsMetrics.placeholderInk, P.selected),
             ("danger/selected", P.danger, P.selected), ("danger/panel", P.danger, P.panel),
             ("danger/background (footer)", P.danger, P.background), ("danger/surface", P.danger, P.surface),
             ("danger/dangerBackground", P.danger, P.dangerBackground),
             ("link/surface", P.link, P.surface), ("link/selected", P.link, P.selected),
             ("link/background (Focus numeral)", P.link, P.background), ("link/hover", P.link, P.hover),
             ("danger/hover", P.danger, P.hover),
+            ("muted/selectedBlock (dark selected block)", P.muted, P.selectedBlock),
+            ("text/selectedBlock", P.text, P.selectedBlock),
+            ("disabled Create/fill", ManagementPrimaryButtonStyle.disabledInk, ManagementPrimaryButtonStyle.disabledFill),
+            ("WIP at limit (text)/background", P.text, P.background),
+            ("due chase/surface", SidebarRowText.dueInk, P.surface), ("due chase/panel", SidebarRowText.dueInk, P.panel),
         ]
     }
     private var indicators: [(String, Color, Color)] {
@@ -53,13 +60,21 @@ final class PaperInkContrastTests: XCTestCase {
             ("P4 ring/background", P.priority(4), P.background), ("P4 ring/surface", P.priority(4), P.surface),
             ("P4 ring/selected", P.priority(4), P.selected), ("P4 ring/panel", P.priority(4), P.panel),
             ("accent/hover", P.accent, P.hover),
+            ("confirming row outline (danger)/surface", P.danger, P.surface),
+            ("confirming row outline (danger)/selected", P.danger, P.selected),
             ("P4 ring/hover", P.priority(4), P.hover),
             ("faint/background", P.faint, P.background), ("faint/surface", P.faint, P.surface),
-            ("admin stripe/surface", CalendarChrome.kindColor(.admin), P.surface),
-            ("admin stripe/selected", CalendarChrome.kindColor(.admin), P.selected),
-            ("deep stripe/surface", CalendarChrome.kindColor(.deep), P.surface),
-            ("reactive stripe/surface", CalendarChrome.kindColor(.reactive), P.surface),
         ]
+        for kind in [CalendarBlockKind.deep, .reactive, .admin] {
+            for (name, bg) in [("background", P.background), ("panel", P.panel), ("selected", P.selected),
+                               ("surface", P.surface), ("hover", P.hover), ("selectedBlock", P.selectedBlock)] {
+                rows.append(("\(kind) stripe/\(name)", CalendarChrome.kindColor(kind), bg))
+            }
+        }
+        rows.append(("accent/selectedBlock", P.accent, P.selectedBlock))
+        for hex in ManagementPalette.projectColours {
+            rows.append(("project colour \(hex)/surface", ManagementPalette.color(forHex: hex)!, P.surface))
+        }
         for level in 1...3 {
             for (name, bg) in [("background", P.background), ("panel", P.panel), ("selected", P.selected), ("surface", P.surface)] {
                 rows.append(("P\(level) ring/\(name)", P.priority(level), bg))
@@ -76,10 +91,10 @@ final class PaperInkContrastTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(r, 4.5, "\(name) \(dark ? "dark" : "light") \(r)")
             }
             let sel = resolve(P.selected, dark: dark)
-            let st = blend(resolve(P.selectedText, dark: dark), sel, 0.8)
+            let st = blend(resolve(P.selectedText, dark: dark), sel, Double(TaskRowCell.selectedMetaAlpha))
             let r = ratio(st, sel)
-            print(String(format: "CONTRAST %@ selectedText@0.8/selected %.2f", dark ? "dark " : "light", r))
-            XCTAssertGreaterThanOrEqual(r, 4.5, "selectedText@0.8 \(dark ? "dark" : "light")")
+            print(String(format: "CONTRAST %@ selectedText@selectedMetaAlpha/selected %.2f", dark ? "dark " : "light", r))
+            XCTAssertGreaterThanOrEqual(r, 4.5, "selected meta \(dark ? "dark" : "light")")
         }
     }
 
@@ -90,6 +105,15 @@ final class PaperInkContrastTests: XCTestCase {
                 print(String(format: "CONTRAST %@ %@ %.2f", dark ? "dark " : "light", name, r))
                 XCTAssertGreaterThanOrEqual(r, 3, "\(name) \(dark ? "dark" : "light") \(r)")
             }
+        }
+    }
+
+    /// PL-17: the selected Day block reads against a card, in dark as well as light.
+    func testSelectedBlockSeparatesFromTheCardInBothAppearances() {
+        for dark in [false, true] {
+            let r = ratio(resolve(P.selectedBlock, dark: dark), resolve(P.surface, dark: dark))
+            print(String(format: "CONTRAST %@ selectedBlock/surface %.2f", dark ? "dark " : "light", r))
+            XCTAssertGreaterThanOrEqual(r, dark ? 1.15 : 1.1, "selectedBlock vs surface \(dark ? "dark" : "light")")
         }
     }
 
@@ -139,10 +163,10 @@ final class PaperInkContrastTests: XCTestCase {
         for selected in [false, true] {
             for started in [false, true] {
                 let look = TaskRingLook(priority: 1, started: started, snoozed: false, selected: selected)
-                XCTAssertGreaterThanOrEqual(look.lineWidth, 2)
+                XCTAssertTrue(look.innerRing)
             }
         }
-        XCTAssertEqual(TaskRingLook(priority: 2, started: false, snoozed: false, selected: false).lineWidth, 1)
+        XCTAssertEqual(TaskRingLook(priority: 2, started: false, snoozed: false, selected: false).lineWidth, 2)
     }
 
     // MARK: Task 12 (structure)
@@ -180,6 +204,22 @@ final class PaperInkContrastTests: XCTestCase {
                 let r = ratio(outline, resolve(bg, dark: dark))
                 print(String(format: "CONTRAST %@ picker outline/%@ %.2f", dark ? "dark " : "light", name, r))
                 XCTAssertGreaterThanOrEqual(r, 3, "outline on \(name) \(dark ? "dark" : "light") \(r)")
+            }
+        }
+    }
+
+    /// The Day block's quiet selection (the Not planned lane owns the keys) is a
+    /// faint accent rule; it is the only cue for the block cursor, so it holds 3:1
+    /// against the page it is drawn against (the fill inside is a tint of the same
+    /// family, so the rule's edge is measured on the outside).
+    func testDayQuietBlockOutlineHolds3To1() {
+        for dark in [false, true] {
+            for (name, bg) in [("background", P.background), ("surface", P.surface)] {
+                let back = resolve(bg, dark: dark)
+                let outline = blend(resolve(P.accent, dark: dark), back, DayBlockCard.quietAccentOpacity)
+                let r = ratio(outline, back)
+                print(String(format: "CONTRAST %@ day quiet outline/%@ %.2f", dark ? "dark " : "light", name, r))
+                XCTAssertGreaterThanOrEqual(r, 3, "quiet outline on \(name) \(dark ? "dark" : "light") \(r)")
             }
         }
     }

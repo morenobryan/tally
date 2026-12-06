@@ -84,8 +84,7 @@ public extension View {
 public extension Color {
     /// Parses a stored `#RRGGBB` project colour.
     init?(hexString: String?) {
-        guard let hexString, hexString.hasPrefix("#"), hexString.count == 7,
-              let value = UInt32(hexString.dropFirst(), radix: 16) else { return nil }
-        self.init(nsColor: NSColor(hex: value))
+        guard let hexString, let color = ManagementPalette.color(forHex: hexString) else { return nil }
+        self = color
     }
 }

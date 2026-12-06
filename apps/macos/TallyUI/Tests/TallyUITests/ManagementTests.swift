@@ -222,14 +222,11 @@ final class ManagementTests: XCTestCase {
         XCTAssertEqual(ManagementModel.folderControlLabel(for: ManagedProject(id: "p", name: "Garden")), "No folder ▾")
     }
 
-    func test_heading_addsTheCountInsteadOfRepeatingTheSegment() {
+    func test_headingNamesARenameAndTheCountLivesInTheTab() {
         let (model, _) = makeModel()
         model.openTab(.projects)
-        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Projects · 4")
-        model.openTab(.folders)
-        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Folders · 2")
-        model.openTab(.people)
-        XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "People · 2")
+        XCTAssertNil(ManagementModel.heading(for: model.snapshot), "the strip already says Projects")
+        XCTAssertEqual(ManagementModel.tabTitle(.projects, snapshot: model.snapshot), "Projects 4")
         model.openTab(.folders)
         model.perform { $0.startRename(folder: "f-life") }
         XCTAssertEqual(ManagementModel.heading(for: model.snapshot), "Rename folder")
@@ -335,7 +332,7 @@ final class ManagementTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.error, "\"red\" is not a valid colour. Use a #RRGGBB value such as #3366CC.")
         backend.setProjectColor("p-garden", color: ManagementPalette.projectColours[1])
         XCTAssertNil(backend.snapshot.error)
-        XCTAssertEqual(backend.snapshot.projects.first { $0.id == "p-garden" }?.color, "#B4552C")
+        XCTAssertEqual(backend.snapshot.projects.first { $0.id == "p-garden" }?.color, ManagementPalette.projectColours[1])
     }
 
     // MARK: Model: key routing

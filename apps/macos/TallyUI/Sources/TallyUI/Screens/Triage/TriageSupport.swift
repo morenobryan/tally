@@ -18,10 +18,12 @@ struct TriageWaitingKeystroke: Equatable {
     var command: Bool
     var control: Bool
     var alt: Bool
+    var shift: Bool
     /// Auto-repeat.
     var isRepeat: Bool
 
-    init(key: String, keyChar: String? = nil, command: Bool = false, control: Bool = false, alt: Bool = false, isRepeat: Bool = false) {
+    init(key: String, keyChar: String? = nil, command: Bool = false, control: Bool = false, alt: Bool = false, shift: Bool = false, isRepeat: Bool = false) {
+        self.shift = shift
         self.key = key
         self.keyChar = keyChar
         self.command = command
@@ -49,6 +51,7 @@ struct TriageWaitingKeystroke: Equatable {
             command: press.modifiers.contains(.command),
             control: press.modifiers.contains(.control),
             alt: press.modifiers.contains(.option),
+            shift: press.modifiers.contains(.shift),
             isRepeat: press.phase == .repeat
         )
     }

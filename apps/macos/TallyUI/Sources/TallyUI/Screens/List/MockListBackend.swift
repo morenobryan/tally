@@ -635,7 +635,9 @@ public final class MockListBackend: ListBackend {
         } else {
             meta = label
         }
-        if let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
+        // A project view drops the project and the section (L4): the title and
+        // the section headings say them.
+        if !viewFilter.isProject, let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
             meta += " · " + project.name
             if let section = task.section.flatMap({ id in project.sections.first { $0.id == id } }) {
                 meta += " · " + section.name

@@ -31,11 +31,13 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
     public var deadlineLabel: String?
     /// The task has a hard deadline (drawn with a glyph).
     public var hardDeadline: Bool
+    /// The first non-blank line of the notes, shown muted under the title.
+    public var notesLine: String?
 
     public init(
         id: String, title: String, titleSpans: [InlineSpanModel]? = nil, priority: Int = 4,
         project: String? = nil, section: String? = nil, dueLabel: String? = nil, deadlineLabel: String? = nil,
-        hardDeadline: Bool? = nil
+        hardDeadline: Bool? = nil, notesLine: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -46,6 +48,7 @@ public struct TriageTaskModel: Identifiable, Hashable, Sendable {
         self.dueLabel = dueLabel
         self.deadlineLabel = deadlineLabel
         self.hardDeadline = hardDeadline ?? (deadlineLabel != nil)
+        self.notesLine = notesLine
     }
 }
 

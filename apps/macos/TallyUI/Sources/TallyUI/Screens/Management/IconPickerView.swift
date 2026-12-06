@@ -22,11 +22,14 @@ struct ManagementIconPickerView: View {
         let selected = model.selectedIconIndex(in: results)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                ManagementTitle(L("Choose an icon"))
+                ManagementTitle(model.iconPickerTitle)
                 Spacer()
-                Text(model.iconCountLabel)
-                    .font(TallyType.meta)
-                    .foregroundStyle(PaperInk.muted)
+                // The count says something only while the grid is filtered.
+                if model.showsIconCount {
+                    Text(model.iconCountLabel)
+                        .font(TallyType.meta)
+                        .foregroundStyle(PaperInk.muted)
+                }
             }
             searchField(query: picker?.query ?? "")
             chips(active: picker?.category)
@@ -40,7 +43,7 @@ struct ManagementIconPickerView: View {
                 Button(L("Close")) { model.perform { $0.closeIconPicker() } }.buttonStyle(ManagementQuietButtonStyle())
             }
         }
-        .managementCard(width: 620, gap: 12)
+        .managementCard(width: ManagementStyle.pickerWidth, gap: 12)
     }
 
     /// A real text field, focused on open. Text and backspace edit it; arrows
@@ -146,7 +149,7 @@ private struct NoIconCell: View {
         let shape = RoundedRectangle(cornerRadius: 5)
         Button(action: action) {
             Text(verbatim: "∅")
-                .font(TallyType.sans(15))
+                .font(TallyType.sans(13))
                 .foregroundStyle(PaperInk.muted)
                 .frame(width: 34, height: 34)
                 .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: shape)
@@ -273,13 +276,14 @@ struct ManagementArchiveConfirmView: View {
     var body: some View {
         DestructiveConfirm(
             title: LF("Archive {}?", confirm.name ?? L("this project")),
-            consequence: confirm.consequence,
+            consequence: confirm.consequence + " " + ManagementArchiveConfirm.undoHint,
             confirmLabel: L("Archive"),
+            hint: ManagementArchiveConfirm.hint,
             error: error,
             onCancel: { model.cancel() },
             onConfirm: { model.confirmArchive() }
         )
-        .managementCard(width: 440)
+        .managementCard(width: ManagementStyle.confirmWidth)
     }
 }
 
@@ -298,7 +302,7 @@ public struct ManagementProjectColourRow: View {
     public var body: some View {
         HStack(spacing: 4) {
             ForEach(ManagementPalette.projectColours, id: \.self) { hex in
-                Swatch(hex: hex, selected: current?.uppercased() == hex) { choose(hex) }
+                Swatch(hex: hex, selected: ManagementPalette.isCurrent(stored: current, swatch: hex)) { choose(hex) }
             }
             NoneChip { choose(nil) }
         }

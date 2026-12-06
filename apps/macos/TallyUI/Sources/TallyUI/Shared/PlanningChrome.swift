@@ -22,11 +22,19 @@ enum CalendarChrome {
         String(format: "%02d:%02d", minute / 60, minute % 60)
     }
 
+    /// "09:00–11:00": the one way a block's time range is written, in Day's
+    /// headings and in Focus's block summary.
+    static func timeRange(_ start: Int, _ end: Int) -> String {
+        "\(minutes(start))–\(minutes(end))"
+    }
+
     static func kindColor(_ kind: CalendarBlockKind) -> Color {
         switch kind {
-        case .deep: PaperInk.accent
-        case .reactive: PaperInk.priority(2)
-        case .admin: PaperInk.priority(4)
+        // Hues of their own, apart from the priority colours and from danger; 3:1
+        // or more on every surface. The kind is also written in each block's heading.
+        case .deep: Color(light: 0x257A55, dark: 0x5FC49B)
+        case .reactive: Color(light: 0x6B5FA8, dark: 0xB2A5E6)
+        case .admin: Color(light: 0x94487F, dark: 0xD98CC8)
         }
     }
 

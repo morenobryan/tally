@@ -56,6 +56,7 @@ use crate::common::{
     parse_sidebar_id, parse_task_id,
 };
 use crate::error::BridgeError;
+use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, SessionState, TallySession};
 
 /// One task row, already formatted by the view model.
@@ -253,6 +254,8 @@ pub struct ListSnapshot {
     pub notice: Option<String>,
     /// The app-wide notice alone (undo feedback, drop results).
     pub app_notice: Option<String>,
+    /// Whether `app_notice` is a confirmation or a refusal.
+    pub app_notice_kind: BridgeNoticeKind,
 }
 
 /// A key the list understands.
@@ -611,6 +614,7 @@ impl ListBridge {
             today_label: shell.list_today_label(),
             notice: shell.notice.clone().or_else(|| self.notice.clone()),
             app_notice: shell.notice.clone(),
+            app_notice_kind: shell.notice_kind.into(),
         }
     }
 
@@ -762,6 +766,7 @@ fn stopped_snapshot() -> ListSnapshot {
         today_label: String::new(),
         notice: Some(STOPPED.to_owned()),
         app_notice: Some(STOPPED.to_owned()),
+        app_notice_kind: BridgeNoticeKind::Error,
     }
 }
 

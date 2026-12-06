@@ -14,13 +14,17 @@ public enum FolderMenuAction: Hashable, Sendable, CaseIterable {
     case newProject
     case delete
 
-    /// Runs the action on the management backend for `folder`.
+    /// Runs the action on the management backend for `folder`. "New project in
+    /// folder…" also tells `model` the folder, so what the panel creates is
+    /// filed there.
     @MainActor
-    public func apply(to backend: any ManagementBackend, folder: String) {
+    public func apply(to backend: any ManagementBackend, folder: String, model: ManagementModel? = nil) {
         switch self {
         case .rename: backend.startRename(folder: folder)
         case .changeIcon: backend.openIconPicker(target: .folder(folder))
-        case .newProject: backend.openProjects()
+        case .newProject:
+            backend.openProjects()
+            model?.newProjectFolder = folder
         case .delete: backend.requestFolderDelete(folder)
         }
     }

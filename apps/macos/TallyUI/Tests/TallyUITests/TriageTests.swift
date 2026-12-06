@@ -96,7 +96,7 @@ final class TriageTests: XCTestCase {
         let snap = mock.snapshot()
         XCTAssertEqual(snap.current?.id, "A")
         XCTAssertEqual(snap.remaining, 2)
-        XCTAssertEqual(snap.error, "Could not accept the task. disk full")
+        XCTAssertEqual(snap.error, "Could not keep the task. disk full")
         XCTAssertNil(mock.handle(.drop).action)
         XCTAssertEqual(mock.snapshot().error, "Could not drop the task. disk full")
     }
@@ -176,7 +176,7 @@ final class TriageTests: XCTestCase {
         _ = mock.handle(.delegate)
         let picker = mock.snapshot().picker
         XCTAssertEqual(picker?.kind, .person)
-        XCTAssertEqual(picker?.defaultChaseOn, day.defaultChaseDate.formatted)
+        XCTAssertEqual(picker?.defaultChaseOn, day.defaultChaseDate.relative(to: day), "named, not numeric (T-12)")
         _ = mock.typeText("p")
         XCTAssertEqual(mock.snapshot().picker?.matches.map(\.name), ["Priya"])
         XCTAssertEqual(mock.handle(.accept).action, .changed)
@@ -307,11 +307,11 @@ final class TriageTests: XCTestCase {
     func testIdenticalUndoTextShowsAgainAfterTheFirstTimedOutAndWasCleared() {
         let model = TriageScreenModel(backend: backend())
         let text = "Undid: accept task"
-        XCTAssertEqual(model.displayedNotice(appNotice: text)?.style, .info)
+        XCTAssertEqual(model.displayedNotice(appNotice: text, appNoticeStyle: .info)?.style, .info)
         model.dismissNotice(appNotice: text)
-        XCTAssertNil(model.displayedNotice(appNotice: text), "dismissed while it stays posted")
+        XCTAssertNil(model.displayedNotice(appNotice: text, appNoticeStyle: .info), "dismissed while it stays posted")
         model.appNoticeChanged(nil)
-        XCTAssertEqual(model.displayedNotice(appNotice: text), Notice(text, style: .info))
+        XCTAssertEqual(model.displayedNotice(appNotice: text, appNoticeStyle: .info), Notice(text, style: .info))
     }
 
     func testTwoIdenticalUndoNoticesThreeSecondsApartBothShow() {

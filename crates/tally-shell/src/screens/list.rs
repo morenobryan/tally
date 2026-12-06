@@ -15,7 +15,7 @@ use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
 use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
 
 use crate::i18n::{localized_error, numeric_date, t};
-use crate::shell::{AppMode, Shell};
+use crate::shell::{AppMode, NoticeKind, Shell};
 
 /// What a drop of a dragged task onto a sidebar row did (`drop_task`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,7 +259,7 @@ impl Shell {
         self.clear_notice();
         let Some(controller) = self.controller.as_mut() else {
             let message = t("Tally is quitting").to_owned();
-            self.notice = Some(message.clone());
+            self.set_notice(message.clone(), NoticeKind::Error);
             return DropOutcome::Refused(message);
         };
         let previous = controller.get(id).and_then(|task| {
@@ -278,11 +278,12 @@ impl Shell {
                     DropTarget::Project(_) => None,
                 };
                 self.notice.clone_from(&notice);
+                self.notice_kind = NoticeKind::Info;
                 DropOutcome::Moved { notice }
             }
             Ok(false) => DropOutcome::Unchanged,
             Err(message) => {
-                self.notice = Some(message.clone());
+                self.set_notice(message.clone(), NoticeKind::Error);
                 DropOutcome::Refused(message)
             }
         }

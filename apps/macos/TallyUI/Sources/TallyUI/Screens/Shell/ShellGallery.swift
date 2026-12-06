@@ -22,7 +22,7 @@ enum ShellGallery {
         case "startup-error":
             return AnyView(StartupErrorView(error: StartupErrorModel(
                 message: "Another copy of Tally already has the vault open.",
-                recovery: "Quit the other copy, then relaunch Tally."
+                recovery: "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
             )))
         case "icons":
             return AnyView(IconSampler())

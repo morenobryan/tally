@@ -36,10 +36,13 @@ public struct FocusItem: Hashable, Sendable {
 
 /// The block containing now, or the next block today (`FocusBlock`).
 public struct FocusBlock: Hashable, Sendable {
-    /// "09:00 – 11:00 · Deep · Committed": where the day is now, for the
+    /// "09:00–11:00 · Deep · Committed": where the day is now, for the
     /// priorities card's header.
+    /// The summary with a label, so the stripe's kind is also words.
+    var heading: String { LF("In block {}", summary) }
+
     var summary: String {
-        "\(CalendarChrome.minutes(startMin)) – \(CalendarChrome.minutes(endMin)) · \(CalendarChrome.kindLabel(kind)) · \(CalendarChrome.flexLabel(flexibility))"
+        "\(CalendarChrome.timeRange(startMin, endMin)) · \(CalendarChrome.kindLabel(kind)) · \(CalendarChrome.flexLabel(flexibility))"
     }
 
     public var id: String
@@ -76,10 +79,16 @@ public struct FocusSection: Hashable, Sendable {
 public struct FocusProjectRow: Hashable, Sendable {
     public var id: String
     public var name: String
+    /// Open tasks in the project.
+    public var openCount: Int
+    /// Open tasks of the project planned into today's blocks.
+    public var plannedToday: Int
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, openCount: Int = 0, plannedToday: Int = 0) {
         self.id = id
         self.name = name
+        self.openCount = openCount
+        self.plannedToday = plannedToday
     }
 }
 
@@ -100,6 +109,10 @@ public struct FocusSnapshot: Hashable, Sendable {
     /// The focused project's ULID, or nil for the choose-a-project prompt.
     public var project: String?
     public var projectName: String?
+    /// Open tasks in the focused project.
+    public var openCount: Int
+    /// Open tasks of the focused project planned into today's blocks.
+    public var plannedCount: Int
     public var picker: FocusPicker?
     public var pickerRows: [FocusProjectRow]
     public var currentBlock: FocusBlock?
@@ -110,9 +123,11 @@ public struct FocusSnapshot: Hashable, Sendable {
     public var wipStarted: Int
     public var wipCap: Int
 
-    public init(project: String? = nil, projectName: String? = nil, picker: FocusPicker? = nil, pickerRows: [FocusProjectRow] = [], currentBlock: FocusBlock? = nil, next: [FocusItem] = [], sections: [FocusSection] = [], wipStarted: Int = 0, wipCap: Int = 3) {
+    public init(project: String? = nil, projectName: String? = nil, openCount: Int = 0, plannedCount: Int = 0, picker: FocusPicker? = nil, pickerRows: [FocusProjectRow] = [], currentBlock: FocusBlock? = nil, next: [FocusItem] = [], sections: [FocusSection] = [], wipStarted: Int = 0, wipCap: Int = 3) {
         self.project = project
         self.projectName = projectName
+        self.openCount = openCount
+        self.plannedCount = plannedCount
         self.picker = picker
         self.pickerRows = pickerRows
         self.currentBlock = currentBlock
@@ -131,6 +146,12 @@ public struct FocusSnapshot: Hashable, Sendable {
             kept.tasks = section.tasks.filter { !shown.contains($0.taskId) }
             return kept.tasks.isEmpty ? nil : kept
         }
+    }
+
+    /// Every task the cursor can visit, in the order the screen draws them:
+    /// the next priorities, then the remaining sections.
+    public var cursorOrder: [String] {
+        next.map(\.taskId) + remainingSections.flatMap { $0.tasks.map(\.taskId) }
     }
 
     /// The picker owns the keyboard; undo and redo must be ignored
@@ -187,6 +208,8 @@ public extension FocusBackend {
 public enum FocusIntent: Hashable, Sendable {
     /// Open today's Day view; the list filter stays as it is.
     case openDay
+    /// Open this task's Details (↵ on the cursor).
+    case openDetails(String)
     case leave
 }
 
@@ -206,7 +229,8 @@ enum FocusKeyRouting {
         }
         switch input.key {
         case "p": return .openPicker
-        case "enter": return .confirm
+        // d opens the day (the backend's `.confirm`); ↵ opens the cursor's Details.
+        case "d": return .confirm
         case "escape": return .escape
         default: return nil
         }
@@ -238,6 +262,8 @@ private extension Character {
 @Observable
 public final class FocusModel {
     public private(set) var snapshot: FocusSnapshot
+    /// The task the j/k cursor is on; nil until a key asks for one.
+    public private(set) var selectedTaskId: String?
     @ObservationIgnored public let backend: FocusBackend
     @ObservationIgnored public var onIntent: (FocusIntent) -> Void
 
@@ -250,6 +276,44 @@ public final class FocusModel {
     public func show(project: String?) {
         backend.show(project: project)
         snapshot = backend.snapshot
+        syncCursor()
+    }
+
+    /// The cursor never rests on a task that left the screen.
+    private func syncCursor() {
+        if let id = selectedTaskId, !snapshot.cursorOrder.contains(id) { selectedTaskId = nil }
+    }
+
+    /// j/k move the cursor, ↵ opens its Details. Only with a project showing
+    /// and no picker filtering (then these letters are text).
+    private func pressCursorKey(_ input: CalendarChrome.KeyInput) -> Bool {
+        guard snapshot.picker == nil, snapshot.project != nil,
+              !input.command, !input.control, !input.option else { return false }
+        let order = snapshot.cursorOrder
+        switch input.key {
+        case "j", "down":
+            guard !order.isEmpty else { return true }
+            let index = selectedTaskId.flatMap(order.firstIndex(of:))
+            selectedTaskId = order[index.map { min($0 + 1, order.count - 1) } ?? 0]
+            return true
+        case "k", "up":
+            guard !order.isEmpty else { return true }
+            let index = selectedTaskId.flatMap(order.firstIndex(of:))
+            selectedTaskId = order[index.map { max($0 - 1, 0) } ?? 0]
+            return true
+        case "enter":
+            guard !input.isRepeat else { return true }
+            if let id = selectedTaskId {
+                onIntent(.openDetails(id))
+            } else {
+                // The footer says "↵ details": with no cursor yet, the first
+                // ↵ puts it on the first task instead of being swallowed.
+                selectedTaskId = order.first
+            }
+            return true
+        default:
+            return false
+        }
     }
 
     /// The screen was entered (the shell already pointed Focus at a project,
@@ -268,16 +332,19 @@ public final class FocusModel {
     public func refresh() {
         backend.refresh()
         snapshot = backend.snapshot
+        syncCursor()
     }
 
     /// Re-reads the backend's snapshot without rebuilding it.
     public func reload() {
         backend.reload()
         snapshot = backend.snapshot
+        syncCursor()
     }
 
     @discardableResult
     func press(_ input: CalendarChrome.KeyInput) -> Bool {
+        if pressCursorKey(input) { return true }
         switch FocusKeyRouting.route(pickerOpen: snapshot.picker != nil, input) {
         case .pass: return false
         case .swallow: return true
@@ -290,6 +357,7 @@ public final class FocusModel {
     public func send(_ key: FocusKey) {
         let action = backend.handle(key)
         snapshot = backend.snapshot
+        syncCursor()
         switch action {
         case .changed: break
         case .openDay: onIntent(.openDay)

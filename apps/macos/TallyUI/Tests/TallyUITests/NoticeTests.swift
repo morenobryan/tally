@@ -26,11 +26,11 @@ final class NoticeTests: XCTestCase {
         XCTAssertEqual(dismissed, 0)
     }
 
-    func testOnlyShellConfirmationsAreInfo() {
-        XCTAssertEqual(NoticeStyle.forAppNotice("Undid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Redid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Backed up to ~/x"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("That project is archived. Restore it first."), .error)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Could not back up: disk full. Check the folder and try again."), .error)
+    func testNoticeKindIsExplicitNotGuessedFromWording() {
+        // No producer falls back to prefix sniffing: a screen with no kind says error.
+        XCTAssertEqual(MockShellBackend().snapshot.noticeStyle, .error)
+        let shell = MockShellBackend()
+        shell.post("Undid: looks like a confirmation")
+        XCTAssertEqual(shell.snapshot.noticeStyle, .error, "the wording decides nothing")
     }
 }

@@ -57,6 +57,66 @@ final class TypeScaleTests: XCTestCase {
         XCTAssertEqual(Self.subFloorSizes(in: "TallyIcon(icon, size: 9)").count, 0, "icon sizes are not type")
     }
 
+    // L14: UI text sits on the four steps.
+    //
+    // Scanned: `sans(N`, and on lines that set a font through `.custom(`,
+    // `ofSize:`, `NSFont(`, `.system(size`, the `size:` literal. A `sans(`
+    // size is always checked, even on a line that also names a serif face.
+    // Allowlist (not scanned, by design): serif display faces (`TallyType.serif(`,
+    // `PaperInk.serif`) on lines without `sans(`; sizes that are not literals
+    // (`CaptureMetrics.fieldSize`, `look.size * 0.92`); icon sizes (`TallyIcon`).
+    static func offScaleSizes(in source: String, scale: [Double] = [25, 13, 12, 11]) -> [(line: Int, size: Double, text: String)] {
+        let sans = try! NSRegularExpression(pattern: #"sans\(\s*([0-9]+(?:\.[0-9]+)?)"#)
+        let sized = try! NSRegularExpression(pattern: #"(?:size|ofSize):\s*([0-9]+(?:\.[0-9]+)?)"#)
+        let fontish = [".custom(", "ofSize:", "NSFont(", ".system(size"]
+        let serif = ["TallyType.serif(", "PaperInk.serif"]
+        var found: [(Int, Double, String)] = []
+        func scan(_ regex: NSRegularExpression, _ line: String, _ index: Int, _ trimmed: String) {
+            for match in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+                guard let r = Range(match.range(at: 1), in: line), let size = Double(line[r]) else { continue }
+                if !scale.contains(size) { found.append((index + 1, size, trimmed)) }
+            }
+        }
+        for (index, line) in source.components(separatedBy: "\n").enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("//") { continue }
+            scan(sans, line, index, trimmed)
+            if fontish.contains(where: line.contains), !serif.contains(where: line.contains) {
+                scan(sized, line, index, trimmed)
+            }
+        }
+        return found
+    }
+
+    func testTheOffScaleScannerSeesAStrayStep() {
+        XCTAssertEqual(Self.offScaleSizes(in: "Text(x).font(TallyType.sans(12.5))").count, 1)
+        XCTAssertEqual(Self.offScaleSizes(in: "Text(x).font(TallyType.sans(14, weight: .semibold))").count, 1)
+        XCTAssertEqual(Self.offScaleSizes(in: "Text(x).font(TallyType.sans(13))").count, 0)
+        XCTAssertEqual(Self.offScaleSizes(in: "Text(x).font(TallyType.serif(17))").count, 0)
+        XCTAssertEqual(Self.offScaleSizes(in: #"Text(x).font(.custom("X", size: 14))"#).count, 1)
+        XCTAssertEqual(Self.offScaleSizes(in: "let f = NSFont.systemFont(ofSize: 14)").count, 1)
+        XCTAssertEqual(Self.offScaleSizes(in: "let f = NSFont(name: PaperInk.sans, size: 15)").count, 1)
+        XCTAssertEqual(Self.offScaleSizes(in: "let f = NSFont(name: PaperInk.serif, size: 15)").count, 0, "serif display face")
+        XCTAssertEqual(Self.offScaleSizes(in: "a(TallyType.serif(17), TallyType.sans(14))").count, 1, "sans is checked on a serif line")
+        XCTAssertEqual(Self.offScaleSizes(in: "TallyIcon(icon, size: 14)").count, 0, "icon sizes are not type")
+    }
+
+    func testNoTextSitsBetweenTheSteps() throws {
+        let tests = URL(fileURLWithPath: #filePath)
+        let package = tests.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var offenders: [String] = []
+        for root in [package.appendingPathComponent("Sources"), package.deletingLastPathComponent().appendingPathComponent("App/Sources")] {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in walker where url.pathExtension == "swift" {
+                let source = try String(contentsOf: url, encoding: .utf8)
+                for hit in Self.offScaleSizes(in: source) {
+                    offenders.append("\(url.lastPathComponent):\(hit.line): \(hit.size) pt")
+                }
+            }
+        }
+        XCTAssertEqual(offenders, [], "text sizes belong to the 25 / 13 / 12 / 11 scale")
+    }
+
     func testNoSourceFileSetsATypeSizeBelowTheFloor() throws {
         let tests = URL(fileURLWithPath: #filePath)
         let package = tests.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

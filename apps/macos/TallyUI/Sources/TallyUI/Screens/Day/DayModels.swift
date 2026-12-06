@@ -24,6 +24,8 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
     public var proposed: Bool
     /// The explanation cites a hard deadline (drawn with a flag).
     public var hardDeadline: Bool
+    /// The hard deadline is before today (danger tone, with words).
+    public var overdue: Bool
     /// Priority 1 (P1) through 4 (P4): the ring's colour.
     public var priority: Int
     /// Active and started: the ring's half-fill.
@@ -31,7 +33,7 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
 
     public var id: String { (proposed ? "p:" : "t:") + taskId }
 
-    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, priority: Int = 4, started: Bool = false) {
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, overdue: Bool = false, priority: Int = 4, started: Bool = false) {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
@@ -39,6 +41,7 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
         self.explanation = explanation
         self.proposed = proposed
         self.hardDeadline = hardDeadline
+        self.overdue = overdue
         self.priority = priority
         self.started = started
     }
@@ -211,12 +214,33 @@ public struct StripDay: Hashable, Sendable, Identifiable {
 public struct WeekStrip: Hashable, Sendable {
     /// Monday through Sunday.
     public var days: [StripDay]
-    /// "5 h committed · 2.5 h flexible · 7 unscheduled", built by Rust.
+    /// "Week: 5 h committed · 2.5 h flexible · 7 not planned overall", built by Rust.
     public var totalsLabel: String
 
     public init(days: [StripDay] = [], totalsLabel: String = "") {
         self.days = days
         self.totalsLabel = totalsLabel
+    }
+
+    /// "Nov 30 – Dec 6": the dates the strip spans, so paging by week says
+    /// where it landed. Nil for an empty strip.
+    public var rangeLabel: String? {
+        guard let first = days.first?.date, let last = days.last?.date,
+              let from = Self.shortDate(first), let to = Self.shortDate(last) else { return nil }
+        return "\(from) – \(to)"
+    }
+
+    private static func shortDate(_ iso: String) -> String? {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("dMMM")
+        return formatter.string(from: date)
     }
 }
 
@@ -231,6 +255,10 @@ public struct DaySnapshot: Hashable, Sendable {
     public var selectedBlock: DayBlockID?
     /// Planned task the cursor is on inside `selectedBlock`.
     public var selectedTask: DayTaskID?
+    /// Whether the Not planned lane owns the navigation keys.
+    public var unplannedFocused: Bool
+    /// The Not planned row the cursor is on while the lane owns the keys.
+    public var selectedUnplanned: DayTaskID?
     public var heldCount: Int
     /// Held rows, oldest arrival first.
     public var held: [DayHeldRow]
@@ -249,13 +277,17 @@ public struct DaySnapshot: Hashable, Sendable {
     /// The current local minute while the shown day is today; nil on any
     /// other day. Drives the "Now" tag and the dimmed past blocks.
     public var nowMinute: Int?
+    /// The shown date is before today: the day is read-only.
+    public var isPast: Bool
 
-    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip(), nowMinute: Int? = nil) {
+    public init(date: String = "", dateLabel: String = "", followsToday: Bool = false, selectedBlock: DayBlockID? = nil, selectedTask: DayTaskID? = nil, unplannedFocused: Bool = false, selectedUnplanned: DayTaskID? = nil, heldCount: Int = 0, held: [DayHeldRow] = [], heldFocused: Bool = false, selectedHeld: DayHeldID? = nil, heldPreview: DayHeldPreview? = nil, notice: String? = nil, timeline: DayTimeline = DayTimeline(), wipStarted: Int = 0, wipCap: Int = 3, week: WeekStrip = WeekStrip(), nowMinute: Int? = nil, isPast: Bool = false) {
         self.date = date
         self.dateLabel = dateLabel
         self.followsToday = followsToday
         self.selectedBlock = selectedBlock
         self.selectedTask = selectedTask
+        self.unplannedFocused = unplannedFocused
+        self.selectedUnplanned = selectedUnplanned
         self.heldCount = heldCount
         self.held = held
         self.heldFocused = heldFocused
@@ -267,6 +299,7 @@ public struct DaySnapshot: Hashable, Sendable {
         self.wipCap = wipCap
         self.week = week
         self.nowMinute = nowMinute
+        self.isPast = isPast
     }
 }
 
@@ -308,11 +341,14 @@ public enum DayKey: String, CaseIterable, Hashable, Sendable {
     /// None auto-repeats: a hop can write a weekday template, so one press
     /// is one open, like a click.
     case prevDay, nextDay, prevWeek, nextWeek
+    /// `p` gives the Not planned lane the keys; its cursor moves with j/k and
+    /// ↵ puts the row into the first block it fits (`PlaceTask`).
+    case focusUnplanned, nextUnplanned, prevUnplanned, placeTask
 
     /// `DayKey::accepts_repeat`: only navigation may auto-repeat.
     public var acceptsRepeat: Bool {
         switch self {
-        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld: true
+        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld, .nextUnplanned, .prevUnplanned: true
         default: false
         }
     }

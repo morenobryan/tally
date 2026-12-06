@@ -395,3 +395,19 @@ fn dates_carry_relative_tooltips_while_fields_stay_absolute() {
     assert_eq!(saved.due_relative.as_deref(), Some("due today"));
     assert_eq!(saved.deadline_relative, None);
 }
+
+#[test]
+fn relative_dates_use_the_core_vocabulary() {
+    assert_eq!(
+        details_relative_date("2026-09-12".into(), "2026-12-04".into()),
+        "12 Sep"
+    );
+    assert_eq!(
+        details_relative_date("2026-12-05".into(), "2026-12-04".into()),
+        "tomorrow"
+    );
+    assert_eq!(
+        details_relative_date("2026-12-08".into(), "2026-12-04".into()),
+        "Tue"
+    );
+}

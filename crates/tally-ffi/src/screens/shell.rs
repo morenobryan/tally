@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use tally_shell::{AppMode, Shell, ThemeMode};
+use tally_shell::{AppMode, NoticeKind, Shell, ThemeMode};
 
 use tally_viewmodel::view_model::{SidebarKind, SidebarSort};
 
@@ -39,6 +39,25 @@ impl From<AppMode> for BridgeAppMode {
             AppMode::Focus => Self::Focus,
             AppMode::Waiting => Self::Waiting,
             AppMode::Triage => Self::Triage,
+        }
+    }
+}
+
+/// What an app notice says, carried with its text so no screen guesses it from
+/// the wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeNoticeKind {
+    /// A confirmation: neutral, dismisses itself.
+    Info,
+    /// A refusal or failure: stays until the next key.
+    Error,
+}
+
+impl From<NoticeKind> for BridgeNoticeKind {
+    fn from(kind: NoticeKind) -> Self {
+        match kind {
+            NoticeKind::Info => Self::Info,
+            NoticeKind::Error => Self::Error,
         }
     }
 }
@@ -82,9 +101,13 @@ pub struct ShellSnapshot {
     /// The app-wide notice (undo/redo feedback, backup result). The list,
     /// Day and triage prefer it to their own notice.
     pub notice: Option<String>,
+    /// Whether `notice` is a confirmation or a refusal.
+    pub notice_kind: BridgeNoticeKind,
     /// The banner Focus and Waiting paint
     /// (`Shell::named_screen_notice`).
     pub named_screen_notice: Option<String>,
+    /// Whether `named_screen_notice` is a confirmation or a refusal.
+    pub named_screen_notice_kind: BridgeNoticeKind,
     /// Whether Undo has an entry. Enable the menu item only when this holds
     /// and no text editor is focused.
     pub can_undo: bool,
@@ -125,7 +148,9 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
     ShellSnapshot {
         mode: shell.mode.into(),
         notice: shell.notice.clone(),
+        notice_kind: shell.notice_kind.into(),
         named_screen_notice: shell.named_screen_notice().map(str::to_owned),
+        named_screen_notice_kind: shell.named_screen_notice_kind().into(),
         can_undo: shell.can_undo(),
         can_redo: shell.can_redo(),
         app_text_editor_open: shell.app_text_editor_open(),
@@ -143,7 +168,9 @@ fn stopped_snapshot() -> ShellSnapshot {
     ShellSnapshot {
         mode: BridgeAppMode::List,
         notice: Some(STOPPED.to_owned()),
+        notice_kind: BridgeNoticeKind::Error,
         named_screen_notice: Some(STOPPED.to_owned()),
+        named_screen_notice_kind: BridgeNoticeKind::Error,
         can_undo: false,
         can_redo: false,
         app_text_editor_open: false,
@@ -354,6 +381,13 @@ impl TallySession {
                 state.quit_lock = Some(lock);
             }
         });
+    }
+
+    /// The one-line preview of what the capture line would file, for the
+    /// panel while it is typed. Empty when the line names nothing.
+    pub fn shell_capture_preview(&self, text: String) -> String {
+        self.run(move |state| state.shell.capture_preview(&text))
+            .unwrap_or_default()
     }
 
     /// Files one line from the global capture panel into the inbox.

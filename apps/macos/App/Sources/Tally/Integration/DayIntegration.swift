@@ -52,6 +52,7 @@ private struct DayIntegrationView: View {
         adapter.reload()
         model.reload()
         model.appNotice = adapter.appNotice
+        model.appNoticeStyle = adapter.appNoticeStyle
     }
 
     #if DEBUG

@@ -19,12 +19,12 @@ fn diagnostics_remain_english_while_user_messages_are_portuguese() {
     let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::AlreadyRunning);
     assert_eq!(
         error.diagnostic,
-        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
     assert_ne!(error.message, "Tally is already running for this database.");
     assert_ne!(
         error.recovery,
-        "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
     let error = StartupError::from_store_in(crate::i18n::Lang::PtBr, &StoreError::KeyMissing);
     assert_eq!(
@@ -1004,6 +1004,10 @@ fn resume_at_the_wip_cap_shows_on_waiting_and_does_not_leak_to_the_list() {
         "the Waiting screen paints the refusal: {notice}"
     );
     assert!(
+        notice.contains("Press esc for the List"),
+        "T-10: the refusal names a way to the started tasks: {notice}"
+    );
+    assert!(
         app.notice.is_none(),
         "the refusal is not an app-wide notice"
     );
@@ -1492,7 +1496,7 @@ fn load_from_opens_a_new_vault_and_refuses_a_second_owner() {
     let second = Shell::load_from(&path, &keys, None, Instant::now()).unwrap_err();
     assert_eq!(
         second.diagnostic,
-        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file."
+        "Tally is already running for this database.\nSwitch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file."
     );
 
     // An existing vault whose key is gone is refused, never replaced.

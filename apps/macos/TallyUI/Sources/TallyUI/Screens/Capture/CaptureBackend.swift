@@ -14,6 +14,11 @@ public protocol CaptureBackend: AnyObject {
     /// for the notice, e.g. `Too long: 612 characters, limit 500. Shorten it and press return.`.
     func capture(_ text: String) throws
 
+    /// The one-line preview of what `text` would file ("P2 · due Fri · Work"),
+    /// from the capture parser: only recognised tokens, nothing filed. Empty
+    /// when the line names nothing.
+    func preview(_ text: String) -> String
+
     /// Whether the journal has an entry that can be undone.
     var canUndo: Bool { get }
     /// Whether the journal has an undone entry that can be redone.
@@ -27,6 +32,10 @@ public protocol CaptureBackend: AnyObject {
     /// `redo_shortcut`, the mirror of `undoShortcut`.
     @discardableResult
     func redoShortcut(isRepeat: Bool) -> Bool
+}
+
+public extension CaptureBackend {
+    func preview(_ text: String) -> String { "" }
 }
 
 /// An in-memory stand-in for the Rust app: files titles into a list with a
@@ -72,6 +81,33 @@ public final class MockCaptureBackend: CaptureBackend, ObservableObject {
         }
         captured.append(text)
         redoStack.removeAll()
+    }
+
+    /// A small stand-in for the parser's preview: `!p1`..`!p3`, `/deep`,
+    /// `/reactive`, `~today|tomorrow|<weekday>` and `@project`; any other
+    /// sigil word stays in the title and is not previewed.
+    public func preview(_ text: String) -> String {
+        var parts: [String] = []
+        var project: String?
+        var titleWords = 0
+        let weekdays = ["mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"]
+        for token in text.split(whereSeparator: \.isWhitespace).map(String.init) {
+            let body = String(token.dropFirst()).lowercased()
+            switch token.first {
+            case "!" where ["p1", "p2", "p3"].contains(body): parts.append(body.uppercased())
+            case "!" where body == "p4": break
+            case "/" where body == "deep": parts.append(L("Deep"))
+            case "/" where body == "reactive": parts.append(L("Reactive"))
+            case "~" where body == "today": parts.append(LF("due {}", L("today")))
+            case "~" where body == "tomorrow": parts.append(LF("due {}", L("tomorrow")))
+            case "~" where weekdays[body] != nil: parts.append(LF("due {}", weekdays[body] ?? ""))
+            case "@" where !body.isEmpty: project = String(token.dropFirst()).capitalized
+            default: titleWords += 1
+            }
+        }
+        guard titleWords > 0, !parts.isEmpty || project != nil else { return "" }
+        parts.append(project ?? L("Inbox"))
+        return parts.joined(separator: " · ")
     }
 
     public var canUndo: Bool { !captured.isEmpty }

@@ -489,6 +489,9 @@ impl TaskListViewModel {
             .into_iter()
             .map(|person| (person.id, person.name.clone()))
             .collect();
+        // A project view already says the project and, in its headings, the
+        // section: meta repeats neither.
+        let in_project_view = matches!(self.view_filter, ViewFilter::Project(_));
         self.refreshed_at = Some(now);
         self.refreshed_on = Some(controller.today());
         self.next_wake = next_wake;
@@ -500,9 +503,11 @@ impl TaskListViewModel {
                     TaskListRow::from_task(
                         task,
                         task.project_id
+                            .filter(|_| !in_project_view)
                             .and_then(|project| project_names.get(&project))
                             .map(String::as_str),
                         task.section_id
+                            .filter(|_| !in_project_view)
                             .and_then(|section| section_names.get(&section))
                             .map(String::as_str),
                         task.assignee_id
@@ -729,19 +734,32 @@ impl TaskListViewModel {
                         .map_or(0, |health| health.open),
                 )
             });
+            let collapsed = self.collapsed.contains(&folder.id);
+            // A collapsed folder hides its projects' overdue: it carries it.
+            let overdue = if collapsed {
+                folder_projects.iter().fold(0_u32, |sum, project| {
+                    sum.saturating_add(
+                        project_counts
+                            .get(&project.id)
+                            .map_or(0, |health| health.overdue),
+                    )
+                })
+            } else {
+                0
+            };
             sidebar.push(SidebarItem {
                 kind: SidebarKind::Folder(folder.id),
                 label: folder.name.clone(),
                 count: total,
                 due: 0,
-                overdue: 0,
+                overdue,
                 waiting: 0,
                 icon: folder.icon.clone(),
                 depth: 0,
-                collapsed: self.collapsed.contains(&folder.id),
+                collapsed,
                 color: None,
             });
-            if self.collapsed.contains(&folder.id) {
+            if collapsed {
                 continue;
             }
             for project in folder_projects {
@@ -2483,7 +2501,7 @@ impl TriageViewModel {
         }
         match key {
             TriageKey::Accept => {
-                self.apply(controller, t("Could not accept the task."), Command::Accept)
+                self.apply(controller, t("Could not keep the task."), Command::Accept)
             }
             TriageKey::Drop => self.apply(controller, t("Could not drop the task."), Command::Drop),
             TriageKey::Snooze => self.current.map(TriageAction::Snooze),
@@ -2831,8 +2849,6 @@ fn week_blocks<S: TaskSink>(
 struct WeekRead {
     /// Seven days from the Monday, with block bars and open counts.
     days: Vec<WeekColumn>,
-    /// Active tasks in no block, hiding future snoozes (the global count).
-    unscheduled: u32,
 }
 
 /// Reads the seven days from `first` (a Monday).
@@ -2860,10 +2876,6 @@ fn read_week<S: TaskSink>(
             *count += 1;
         }
     }
-    let unscheduled = open
-        .iter()
-        .filter(|task| task.state == State::Active && task.block_id.is_none())
-        .count();
     let days = dates
         .into_iter()
         .zip(due)
@@ -2887,10 +2899,7 @@ fn read_week<S: TaskSink>(
             }
         })
         .collect();
-    WeekRead {
-        days,
-        unscheduled: count(unscheduled),
-    }
+    WeekRead { days }
 }
 
 /// One cell of the Day screen's week strip.
@@ -2920,7 +2929,7 @@ pub struct StripDay {
 pub struct WeekStrip {
     /// Monday through Sunday of the shown date's week.
     pub days: Vec<StripDay>,
-    /// "5 h committed · 2.5 h flexible · 7 unscheduled": the shown week's
+    /// "Week: 5 h committed · 2.5 h flexible": the shown week's
     /// block hours, and the global count of active tasks without a block.
     pub totals_label: String,
 }
@@ -2971,12 +2980,8 @@ impl WeekStrip {
             .collect();
         let committed: u32 = days.iter().map(|day| day.committed_min).sum();
         let capacity: u32 = days.iter().map(|day| day.capacity_min).sum();
-        let totals_label = crate::i18n::week_totals_label(
-            lang,
-            committed,
-            capacity.saturating_sub(committed),
-            week.unscheduled,
-        );
+        let totals_label =
+            crate::i18n::week_totals_label(lang, committed, capacity.saturating_sub(committed));
         Self { days, totals_label }
     }
 }
@@ -3035,6 +3040,10 @@ pub struct FocusProjectRow {
     pub id: ProjectId,
     /// Project name.
     pub name: String,
+    /// Open tasks in the project.
+    pub open_count: u32,
+    /// Open tasks of the project planned into today's blocks.
+    pub planned_today: u32,
 }
 
 /// A type-to-filter project picker.
@@ -3074,6 +3083,10 @@ pub struct FocusViewModel {
     pub project: Option<ProjectId>,
     /// Cached project name for the header.
     pub project_name: Option<String>,
+    /// Open tasks in the focused project.
+    pub open_count: u32,
+    /// Open tasks of the focused project planned into today's blocks.
+    pub planned_count: u32,
     /// Open project picker, if any.
     pub picker: Option<ProjectPicker>,
     /// Cached rows for the open picker.
@@ -3097,6 +3110,8 @@ impl Default for FocusViewModel {
         Self {
             project: None,
             project_name: None,
+            open_count: 0,
+            planned_count: 0,
             picker: None,
             picker_rows: Vec::new(),
             current_block: None,
@@ -3153,6 +3168,13 @@ impl FocusViewModel {
         } else {
             self.picker_rows.clear();
         }
+        let counts = project_counts(controller, today);
+        let (open, planned) = self
+            .project
+            .and_then(|id| counts.get(&id).copied())
+            .unwrap_or((0, 0));
+        self.open_count = open;
+        self.planned_count = planned;
 
         let Some(project) = self.project else {
             self.current_block = None;
@@ -3273,11 +3295,18 @@ impl FocusViewModel {
             .picker
             .as_ref()
             .map_or("", |picker| picker.query.as_str());
+        let counts = project_counts(controller, controller.today());
         self.picker_rows = filtered_projects(controller, query)
             .into_iter()
-            .map(|project| FocusProjectRow {
-                id: project.id,
-                name: project.name.clone(),
+            .map(|project| {
+                let (open_count, planned_today) =
+                    counts.get(&project.id).copied().unwrap_or((0, 0));
+                FocusProjectRow {
+                    id: project.id,
+                    name: project.name.clone(),
+                    open_count,
+                    planned_today,
+                }
             })
             .collect();
         if let Some(picker) = self.picker.as_mut() {
@@ -3286,6 +3315,34 @@ impl FocusViewModel {
                 .min(self.picker_rows.len().saturating_sub(1));
         }
     }
+}
+
+/// Per project: its open tasks, and how many of them sit in `today`'s blocks.
+fn project_counts<S: TaskSink>(
+    controller: &Controller<S>,
+    today: LocalDate,
+) -> HashMap<ProjectId, (u32, u32)> {
+    let todays: std::collections::HashSet<BlockId> = controller
+        .blocks(today)
+        .into_iter()
+        .map(|block| block.id)
+        .collect();
+    let mut counts: HashMap<ProjectId, (u32, u32)> = HashMap::new();
+    for task in controller.tasks(&Query {
+        states: OPEN_STATES.to_vec(),
+        include_snoozed: false,
+        ..Query::new(controller.now())
+    }) {
+        let Some(project) = task.project_id else {
+            continue;
+        };
+        let entry = counts.entry(project).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        if task.block_id.is_some_and(|block| todays.contains(&block)) {
+            entry.1 = entry.1.saturating_add(1);
+        }
+    }
+    counts
 }
 
 /// Returns the block containing `now_min`, else the next block today.
@@ -3685,19 +3742,28 @@ impl WaitingViewModel {
                 match controller.dispatch(Command::ResumeWaiting(id)) {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
-                        self.error = Some(tf(
-                            "Could not resume the task. {}",
-                            &[&localized_error(&error)],
-                        ));
+                        let mut message =
+                            tf("Could not resume the task. {}", &[&localized_error(&error)]);
+                        if matches!(error, DomainError::WipLimit { .. }) {
+                            // T-10: say where the started tasks are.
+                            message.push(' ');
+                            message.push_str(t(
+                                "Press esc for the List: started tasks have a half-filled ring.",
+                            ));
+                        }
+                        self.error = Some(message);
                     }
                 }
                 WaitingAction::Changed
             }
-            WaitingKey::Push => {
+            WaitingKey::Push | WaitingKey::PushWeek => {
                 let Some(id) = self.selected else {
                     return WaitingAction::Changed;
                 };
-                match controller.dispatch(Command::PushChase { id, chase_on: None }) {
+                // `p` takes the default (two working days); `⇧p` chases in a week.
+                let chase_on =
+                    (key == WaitingKey::PushWeek).then(|| today.saturating_add(7.days()));
+                match controller.dispatch(Command::PushChase { id, chase_on }) {
                     Ok(_) => self.refresh(controller, today),
                     Err(error) => {
                         self.error = Some(tf(
@@ -3812,6 +3878,8 @@ pub enum WaitingKey {
     Resume,
     /// Push the selected task's chase by the default two working days.
     Push,
+    /// Push the selected task's chase one week ahead (⇧p).
+    PushWeek,
     /// Return to the list.
     Escape,
 }
@@ -3841,6 +3909,7 @@ pub fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey
         "k" | "up" => Some(WaitingKey::Prev),
         "r" => Some(WaitingKey::Resume),
         "p" => Some(WaitingKey::Push),
+        "shift-p" => Some(WaitingKey::PushWeek),
         "escape" => Some(WaitingKey::Escape),
         _ => None,
     }
@@ -3849,8 +3918,8 @@ pub fn waiting_key_for(key: &str, control: bool, alt: bool) -> Option<WaitingKey
 /// Legend shown at the bottom of the Waiting screen.
 pub const WAITING_FOOTER_HINTS: [&str; 5] = [
     "j / k move",
-    "r take back",
-    "p chase in 2 working days",
+    "r resume",
+    "p chase later",
     "↵ details",
     "esc list",
 ];
@@ -3904,6 +3973,15 @@ pub enum DayKey {
     PrevWeek,
     /// Open the same weekday one week later (⌥→).
     NextWeek,
+    /// Give the Not planned lane the keys (`p`), or hand them back to the
+    /// timeline when it already has them.
+    FocusUnplanned,
+    /// Move the Not planned cursor down one row.
+    NextUnplanned,
+    /// Move the Not planned cursor up one row.
+    PrevUnplanned,
+    /// Put the highlighted Not planned task into the first block it fits (↵).
+    PlaceTask,
 }
 
 impl DayKey {
@@ -3927,6 +4005,8 @@ impl DayKey {
                 | Self::PrevTask
                 | Self::NextHeld
                 | Self::PrevHeld
+                | Self::NextUnplanned
+                | Self::PrevUnplanned
         )
     }
 }
@@ -3996,9 +4076,29 @@ pub fn day_key_for(held_focused: bool, key: &str) -> Option<DayKey> {
             "h" => Some(DayKey::HoldSelected),
             "n" => Some(DayKey::NewBlock),
             "d" => Some(DayKey::DeleteBlock),
+            "p" => Some(DayKey::FocusUnplanned),
             "escape" => Some(DayKey::Escape),
             _ => None,
         }
+    }
+}
+
+/// Maps a keystroke while the Not planned lane owns the keys: its cursor,
+/// `↵` place, `p` or `esc` back to the timeline, `h` for the held lane, and
+/// the day-hop keys. The timeline's editing keys stay off.
+pub fn day_key_for_unplanned(key: &str) -> Option<DayKey> {
+    match key {
+        "left" => Some(DayKey::PrevDay),
+        "right" => Some(DayKey::NextDay),
+        "alt-left" => Some(DayKey::PrevWeek),
+        "alt-right" => Some(DayKey::NextWeek),
+        "j" | "down" => Some(DayKey::NextUnplanned),
+        "k" | "up" => Some(DayKey::PrevUnplanned),
+        "enter" => Some(DayKey::PlaceTask),
+        "p" => Some(DayKey::FocusUnplanned),
+        "h" => Some(DayKey::HoldSelected),
+        "escape" => Some(DayKey::Escape),
+        _ => None,
     }
 }
 
@@ -4014,6 +4114,7 @@ pub enum DayAction {
 /// One task row inside a block or the unplanned column.
 ///
 /// Built once per [`DayViewModel::refresh`]; a frame only copies cached text.
+#[allow(clippy::struct_excessive_bools, reason = "independent row flags")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayItemRow {
     /// Task this row represents.
@@ -4030,6 +4131,8 @@ pub struct DayItemRow {
     pub proposed: bool,
     /// The task has a hard deadline inside the planner's window (drawn with a flag).
     pub hard_deadline: bool,
+    /// The hard deadline is before today (drawn in the danger tone, with words).
+    pub overdue: bool,
     /// Priority, 1 (P1) through 4 (P4), for the row's ring.
     pub priority: u8,
     /// The task is active and started, the same predicate the WIP meter counts.
@@ -4168,6 +4271,10 @@ pub struct DayViewModel {
     /// Only accepted work takes the task cursor; proposal rows are not
     /// planned yet and cannot be unplanned.
     pub selected_task: Option<TaskId>,
+    /// Whether the Not planned lane owns the navigation keys.
+    pub unplanned_focused: bool,
+    /// Not planned row the cursor is on while the lane owns the keys.
+    pub selected_unplanned: Option<TaskId>,
     /// Interruptions waiting in the held lane.
     pub held_count: u32,
     /// Cached held rows, oldest arrival first.
@@ -4208,6 +4315,8 @@ impl DayViewModel {
             },
             selected_block: None,
             selected_task: None,
+            unplanned_focused: false,
+            selected_unplanned: None,
             held_count: 0,
             held: Vec::new(),
             held_focused: false,
@@ -4248,6 +4357,10 @@ impl DayViewModel {
         self.date = date;
         let today = controller.today();
         self.follows_today = date == today;
+        if date < today {
+            // A past day is read-only: nothing there can be placed.
+            self.unplanned_focused = false;
+        }
         let outcome = if date < today || !controller.blocks(date).is_empty() {
             Ok(false)
         } else {
@@ -4342,11 +4455,19 @@ impl DayViewModel {
             self.selected_block,
             &rows,
         );
+        let previous_unplanned = self.selected_unplanned;
+        let previous_unplanned_index = previous_unplanned.and_then(|id| {
+            self.timeline
+                .unplanned
+                .iter()
+                .position(|row| row.task_id == id)
+        });
         self.proposal = proposal;
         self.timeline = DayTimeline {
             blocks: rows,
             unplanned,
         };
+        self.reconcile_unplanned(previous_unplanned, previous_unplanned_index);
         self.date = day;
         let previous_held = self.selected_held;
         self.held = controller
@@ -4379,6 +4500,25 @@ impl DayViewModel {
         self.notice = None;
     }
 
+    /// Keeps the Not planned cursor on its task, or on the row that took its
+    /// place; an empty lane hands the keys back to the timeline.
+    fn reconcile_unplanned(&mut self, previous: Option<TaskId>, previous_index: Option<usize>) {
+        let rows = &self.timeline.unplanned;
+        self.selected_unplanned = if rows.is_empty() {
+            None
+        } else if let Some(id) = previous.filter(|id| rows.iter().any(|row| row.task_id == *id)) {
+            Some(id)
+        } else {
+            let index = previous_index
+                .unwrap_or(0)
+                .min(rows.len().saturating_sub(1));
+            rows.get(index).map(|row| row.task_id)
+        };
+        if self.selected_unplanned.is_none() {
+            self.unplanned_focused = false;
+        }
+    }
+
     /// Opens the date `days` away from the shown one, as the strip's keys do.
     /// A failed template write becomes the notice, as it does on any open.
     fn step_day<S: TaskSink>(&mut self, days: i64, controller: &mut Controller<S>) {
@@ -4398,6 +4538,10 @@ impl DayViewModel {
     /// Successful writes refresh the cached timeline here. A refusal leaves the
     /// controller untouched and records the message in
     /// [`notice`](Self::notice).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the match is the Day key table; splitting it would hide the surface"
+    )]
     pub fn handle<S: TaskSink>(
         &mut self,
         key: DayKey,
@@ -4411,6 +4555,8 @@ impl DayViewModel {
                     | DayKey::AcceptBlock
                     | DayKey::NewBlock
                     | DayKey::UnplanTask
+                    | DayKey::PlaceTask
+                    | DayKey::FocusUnplanned
                     | DayKey::CycleKind
                     | DayKey::ToggleFlexibility
                     | DayKey::DeleteBlock
@@ -4455,6 +4601,19 @@ impl DayViewModel {
                 self.toggle_held();
                 None
             }
+            DayKey::FocusUnplanned => {
+                self.toggle_unplanned_focus();
+                None
+            }
+            DayKey::NextUnplanned => {
+                self.move_unplanned(1);
+                None
+            }
+            DayKey::PrevUnplanned => {
+                self.move_unplanned(-1);
+                None
+            }
+            DayKey::PlaceTask => self.place_selected(controller),
             DayKey::NextHeld => {
                 self.move_held(1);
                 None
@@ -4573,9 +4732,80 @@ impl DayViewModel {
         )
     }
 
+    /// Gives the Not planned lane the keys, or hands them back. An empty lane
+    /// has nothing to place, so the keys stay where they are.
+    fn toggle_unplanned_focus(&mut self) {
+        if self.held_focused {
+            return;
+        }
+        if self.unplanned_focused {
+            self.unplanned_focused = false;
+            return;
+        }
+        if self.timeline.unplanned.is_empty() {
+            return;
+        }
+        if self.selected_unplanned.is_none() {
+            self.selected_unplanned = self.timeline.unplanned.first().map(|row| row.task_id);
+        }
+        self.unplanned_focused = true;
+    }
+
+    /// Moves the Not planned cursor by `delta`, clamped to the lane.
+    fn move_unplanned(&mut self, delta: isize) {
+        if !self.unplanned_focused || self.timeline.unplanned.is_empty() {
+            return;
+        }
+        let rows = &self.timeline.unplanned;
+        let last = rows.len().saturating_sub(1);
+        let next = match self
+            .selected_unplanned
+            .and_then(|id| rows.iter().position(|row| row.task_id == id))
+        {
+            Some(current) => current.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        self.selected_unplanned = rows.get(next).map(|row| row.task_id);
+    }
+
+    /// Puts the highlighted Not planned task into the first block it fits.
+    /// One command, so one undo reverses it; a refusal says why.
+    fn place_selected<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<DayAction> {
+        if !self.unplanned_focused {
+            return None;
+        }
+        let task = self.selected_unplanned?;
+        // The cursor moves to the row after the placed one (or the one before
+        // it at the end of the lane).
+        let rows = &self.timeline.unplanned;
+        let index = rows.iter().position(|row| row.task_id == task);
+        let neighbour = index.and_then(|index| {
+            rows.get(index + 1)
+                .or_else(|| index.checked_sub(1).and_then(|before| rows.get(before)))
+                .map(|row| row.task_id)
+        });
+        let action = self.apply(
+            controller,
+            t("Could not place the task."),
+            Command::PlaceTask {
+                task,
+                date: self.date,
+            },
+        );
+        if action.is_some()
+            && let Some(next) =
+                neighbour.filter(|id| self.timeline.unplanned.iter().any(|row| row.task_id == *id))
+        {
+            self.selected_unplanned = Some(next);
+        }
+        action
+    }
+
     /// Reveals the held lane, or hides it when it already owns the keys.
     fn toggle_held(&mut self) {
         self.clear_held_preview();
+        self.unplanned_focused = false;
         if self.held_focused {
             self.held_focused = false;
             return;
@@ -4617,6 +4847,10 @@ impl DayViewModel {
         }
         if self.held_focused {
             self.held_focused = false;
+            return None;
+        }
+        if self.unplanned_focused {
+            self.unplanned_focused = false;
             return None;
         }
         Some(DayAction::Leave)
@@ -4904,7 +5138,7 @@ fn day_block_row<S: TaskSink>(
     let mut items: Vec<DayItemRow> = controller
         .tasks_in_block(block.id)
         .into_iter()
-        .map(item_from_task)
+        .map(|task| item_from_task(task, controller.today()))
         .collect();
     if let Some(proposed) = proposed {
         items.extend(
@@ -4926,7 +5160,7 @@ fn day_block_row<S: TaskSink>(
     }
 }
 
-fn item_from_task(task: &Task) -> DayItemRow {
+fn item_from_task(task: &Task, today: LocalDate) -> DayItemRow {
     DayItemRow {
         task_id: task.id,
         title_spans: parse_title(&task.title),
@@ -4937,6 +5171,7 @@ fn item_from_task(task: &Task) -> DayItemRow {
         explanation: String::new(),
         proposed: false,
         hard_deadline: false,
+        overdue: deadline_overdue(task.deadline_on, today),
         priority: task.priority as u8,
         started: is_started(task),
     }
@@ -4948,6 +5183,11 @@ fn in_deadline_window(deadline_on: Option<LocalDate>, today: LocalDate) -> bool 
     deadline_on.is_some_and(|deadline| (deadline - today).get_days() <= 6)
 }
 
+/// The hard deadline has passed (strictly before today).
+fn deadline_overdue(deadline_on: Option<LocalDate>, today: LocalDate) -> bool {
+    deadline_on.is_some_and(|deadline| deadline < today)
+}
+
 fn item_from_proposal<S: TaskSink>(
     item: &tally_core::ProposalItem,
     controller: &Controller<S>,
@@ -4956,6 +5196,9 @@ fn item_from_proposal<S: TaskSink>(
     let hard_deadline = task
         .as_ref()
         .is_some_and(|task| in_deadline_window(task.deadline_on, controller.today()));
+    let overdue = task
+        .as_ref()
+        .is_some_and(|task| deadline_overdue(task.deadline_on, controller.today()));
     let priority = task.as_ref().map_or(4, |task| task.priority as u8);
     let started = task.as_ref().is_some_and(is_started);
     let title = task.map_or_else(|| t("Missing task").to_owned(), |task| task.title);
@@ -4967,6 +5210,7 @@ fn item_from_proposal<S: TaskSink>(
         explanation: item.explanation.clone(),
         proposed: true,
         hard_deadline,
+        overdue,
         priority,
         started,
     }
@@ -5074,6 +5318,56 @@ pub const fn priority_label(priority: Priority) -> &'static str {
         Priority::P3 => "P3",
         Priority::P4 => "P4",
     }
+}
+
+/// The one-line preview of what a capture line would file.
+///
+/// Built from the capture parser: "P2 · due Fri · Work". Only what the parser recognised is
+/// named (default priority and kind are not), a line that names a project says
+/// which, and any other recognised token says it files to the Inbox. Tokens
+/// the parser leaves in the title are not previewed. Empty when nothing was
+/// recognised, or while the line has no title yet.
+pub fn capture_preview<S: TaskSink>(controller: &Controller<S>, input: &str) -> String {
+    let Ok(draft) = controller.capture_preview(input, None) else {
+        return String::new();
+    };
+    let today = controller.today();
+    let lang = crate::i18n::lang();
+    let mut parts: Vec<String> = Vec::new();
+    if draft.priority != Priority::P4 {
+        parts.push(priority_label(draft.priority).to_owned());
+    }
+    match draft.kind {
+        tally_core::Kind::Admin => {}
+        tally_core::Kind::Deep => parts.push(t("Deep").to_owned()),
+        tally_core::Kind::Reactive => parts.push(t("Reactive").to_owned()),
+    }
+    if let Some(due) = draft.due_on {
+        parts.push(crate::i18n::due_label(lang, due, today));
+    }
+    if let Some(deadline) = draft.deadline_on {
+        parts.push(crate::i18n::hard_due_label(lang, deadline, today));
+    }
+    if let Some(person) = draft
+        .assignee_id
+        .and_then(|id| controller.persons().into_iter().find(|p| p.id == id))
+    {
+        parts.push(format!("→ {}", person.name));
+    }
+    let project = draft
+        .project_id
+        .and_then(|id| controller.projects().into_iter().find(|p| p.id == id));
+    let section = draft
+        .section_id
+        .and_then(|id| controller.sections().into_iter().find(|s| s.id == id));
+    if parts.is_empty() && project.is_none() && section.is_none() {
+        return String::new();
+    }
+    parts.push(project.map_or_else(|| t("Inbox").to_owned(), |p| p.name.clone()));
+    if let Some(section) = section {
+        parts.push(section.name.clone());
+    }
+    parts.join(" · ")
 }
 
 /// Whether the WIP meter counts the task as started.
@@ -5450,6 +5744,15 @@ mod tests {
             );
         }
         assert!(!in_deadline_window(None, today));
+    }
+
+    #[test]
+    fn deadline_overdue_is_strictly_before_today() {
+        let today = date(2026, 11, 25);
+        assert!(deadline_overdue(Some(date(2026, 11, 24)), today));
+        assert!(!deadline_overdue(Some(today), today));
+        assert!(!deadline_overdue(Some(date(2026, 11, 26)), today));
+        assert!(!deadline_overdue(None, today));
     }
 
     fn controller() -> Controller<MemSink> {
@@ -6098,9 +6401,12 @@ mod tests {
                 .map(|row| row.meta.clone())
                 .unwrap()
         };
-        assert_eq!(meta(SECOND), "P4 · Work · Now");
-        assert_eq!(meta(FIRST), "P4 · Work · Later");
-        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4 · Work");
+        // The project view drops the project and the section: the title and the
+        // headings say them.
+        assert_eq!(meta(SECOND), "P4");
+        assert_eq!(meta(FIRST), "P4");
+        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4");
+        assert_eq!(vm.headings.len(), 2, "the sections are named by headings");
     }
 
     #[test]
@@ -7516,7 +7822,7 @@ mod tests {
         assert_eq!(controller.get(first).unwrap().state, State::Inbox);
         let message = triage.error().unwrap();
         assert!(
-            message.contains("Could not accept"),
+            message.contains("Could not keep the task"),
             "unexpected: {message}"
         );
     }
@@ -8921,14 +9227,14 @@ mod tests {
         // 120 + 180 committed minutes, 150 flexible, two unplaced active tasks.
         assert_eq!(
             day.week.totals_label,
-            "5 h committed · 2.5 h flexible · 2 unscheduled"
+            "Week: 5 h committed · 2.5 h flexible"
         );
         // The totals follow the shown week, not today's.
         day.handle(DayKey::NextWeek, &mut controller);
         assert!(
             day.week
                 .totals_label
-                .starts_with("0 h committed · 0 h flexible"),
+                .starts_with("Week: 0 h committed · 0 h flexible"),
             "{}",
             day.week.totals_label
         );
@@ -10167,6 +10473,177 @@ mod tests {
         assert!(day_view.notice.is_none());
     }
 
+    /// A deep block that one proposal fills, so the second deep task is left
+    /// in the Not planned lane although the block still has room for accepted
+    /// work.
+    fn crowded_day() -> (Controller<MemSink>, TaskId, TaskId, BlockId) {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 600, 660, BlockKind::Deep);
+        let block_id = block.id;
+        let mut first = active_day_task(FIRST, "first", Kind::Deep, 60);
+        first.priority = Priority::P1;
+        let mut second = active_day_task(SECOND, "second", Kind::Deep, 30);
+        second.priority = Priority::P4;
+        let (first_id, second_id) = (first.id, second.id);
+        (
+            day_controller(vec![first, second], vec![block]),
+            first_id,
+            second_id,
+            block_id,
+        )
+    }
+
+    #[test]
+    fn place_puts_the_unplanned_row_in_the_first_block_it_fits_and_one_undo_reverses_it() {
+        let (mut controller, first_id, second_id, block_id) = crowded_day();
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        assert_eq!(
+            day_view
+                .timeline
+                .unplanned
+                .iter()
+                .map(|row| row.task_id)
+                .collect::<Vec<_>>(),
+            vec![second_id]
+        );
+
+        assert_eq!(
+            day_view.handle(DayKey::FocusUnplanned, &mut controller),
+            None
+        );
+        assert!(day_view.unplanned_focused);
+        assert_eq!(day_view.selected_unplanned, Some(second_id));
+
+        assert_eq!(
+            day_view.handle(DayKey::PlaceTask, &mut controller),
+            Some(DayAction::Changed)
+        );
+        assert_eq!(controller.get(second_id).unwrap().block_id, Some(block_id));
+        // The block now holds accepted work, so the proposal that sat there is
+        // left out: the cursor lands on the row that took its place.
+        assert!(day_view.unplanned_focused);
+        assert_eq!(day_view.selected_unplanned, Some(first_id));
+
+        controller.undo().unwrap();
+        day_view.refresh(&controller);
+        assert_eq!(controller.get(second_id).unwrap().block_id, None);
+        assert_eq!(day_view.timeline.unplanned.len(), 1, "back in the lane");
+    }
+
+    #[test]
+    fn the_unplanned_cursor_moves_and_escape_returns_to_the_timeline_first() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 600, 630, BlockKind::Deep);
+        let mut a = active_day_task(FIRST, "a", Kind::Deep, 30);
+        a.priority = Priority::P1;
+        let b = active_day_task(SECOND, "b", Kind::Deep, 30);
+        let c = active_day_task(THIRD, "c", Kind::Deep, 30);
+        let mut controller = day_controller(vec![a, b, c], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        let lane: Vec<TaskId> = day_view
+            .timeline
+            .unplanned
+            .iter()
+            .map(|r| r.task_id)
+            .collect();
+        assert_eq!(lane.len(), 2);
+
+        day_view.handle(DayKey::FocusUnplanned, &mut controller);
+        assert_eq!(day_view.selected_unplanned, Some(lane[0]));
+        day_view.handle(DayKey::NextUnplanned, &mut controller);
+        assert_eq!(day_view.selected_unplanned, Some(lane[1]));
+        day_view.handle(DayKey::NextUnplanned, &mut controller);
+        assert_eq!(day_view.selected_unplanned, Some(lane[1]), "clamped");
+        day_view.handle(DayKey::PrevUnplanned, &mut controller);
+        assert_eq!(day_view.selected_unplanned, Some(lane[0]));
+
+        assert_eq!(day_view.handle(DayKey::Escape, &mut controller), None);
+        assert!(
+            !day_view.unplanned_focused,
+            "esc returns focus, not to the list"
+        );
+        assert_eq!(
+            day_view.handle(DayKey::Escape, &mut controller),
+            Some(DayAction::Leave)
+        );
+    }
+
+    #[test]
+    fn focusing_an_empty_lane_does_nothing_and_the_held_lane_takes_the_keys() {
+        let day = date(2026, 11, 25);
+        let block = day_block(day, 600, 660, BlockKind::Deep);
+        let mut controller = day_controller(Vec::new(), vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::FocusUnplanned, &mut controller);
+        assert!(!day_view.unplanned_focused);
+
+        let (mut controller, ..) = crowded_day();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::FocusUnplanned, &mut controller);
+        assert!(day_view.unplanned_focused);
+        day_view.handle(DayKey::HoldSelected, &mut controller);
+        assert!(day_view.held_focused);
+        assert!(
+            !day_view.unplanned_focused,
+            "one lane owns the keys at a time"
+        );
+    }
+
+    #[test]
+    fn place_with_no_block_that_takes_the_task_says_why_and_changes_nothing() {
+        let day = date(2026, 11, 25);
+        let reactive = day_block(day, 600, 660, BlockKind::Reactive);
+        let task = active_day_task(FIRST, "deep work", Kind::Deep, 30);
+        let id = task.id;
+        let mut controller = day_controller(vec![task], vec![reactive]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        day_view.handle(DayKey::FocusUnplanned, &mut controller);
+        assert_eq!(day_view.handle(DayKey::PlaceTask, &mut controller), None);
+        assert_eq!(
+            day_view.notice.as_deref(),
+            Some(
+                "Could not place the task. No block has room for this task. Make a block longer or add one."
+            )
+        );
+        assert_eq!(controller.get(id).unwrap().block_id, None);
+        assert!(!controller.can_undo());
+    }
+
+    #[test]
+    fn a_past_day_refuses_place_as_read_only() {
+        let (mut controller, ..) = crowded_day();
+        let mut day_view = DayViewModel::new();
+        day_view.date = date(2026, 11, 24);
+        day_view.refresh(&controller);
+        assert_eq!(day_view.handle(DayKey::PlaceTask, &mut controller), None);
+        assert_eq!(
+            day_view.notice.as_deref(),
+            Some("Past days are read-only. Nothing was changed.")
+        );
+    }
+
+    #[test]
+    fn the_unplanned_lane_keys_are_named() {
+        assert_eq!(day_key_for(false, "p"), Some(DayKey::FocusUnplanned));
+        assert_eq!(day_key_for(true, "p"), None);
+        assert_eq!(day_key_for_unplanned("enter"), Some(DayKey::PlaceTask));
+        assert_eq!(day_key_for_unplanned("j"), Some(DayKey::NextUnplanned));
+        assert_eq!(day_key_for_unplanned("down"), Some(DayKey::NextUnplanned));
+        assert_eq!(day_key_for_unplanned("k"), Some(DayKey::PrevUnplanned));
+        assert_eq!(day_key_for_unplanned("p"), Some(DayKey::FocusUnplanned));
+        assert_eq!(day_key_for_unplanned("escape"), Some(DayKey::Escape));
+        assert_eq!(day_key_for_unplanned("h"), Some(DayKey::HoldSelected));
+        assert_eq!(day_key_for_unplanned("left"), Some(DayKey::PrevDay));
+        assert_eq!(day_key_for_unplanned("a"), None, "timeline keys stay off");
+        assert_eq!(day_key_for_unplanned("d"), None);
+        assert!(DayKey::NextUnplanned.accepts_repeat());
+        assert!(!DayKey::PlaceTask.accepts_repeat());
+    }
+
     // Calendar, focus, and overview.
 
     fn project_fixture(name: &str, created: i64) -> Project {
@@ -10392,6 +10869,51 @@ mod tests {
             "a project missing from the vault must not stay focused"
         );
         assert!(focus.project_name.is_none());
+    }
+
+    #[test]
+    fn focus_counts_open_and_planned_work_per_project() {
+        let day = date(2026, 11, 25);
+        let (controller, alpha, beta) = focus_controller();
+        let mut focus = FocusViewModel::new();
+        focus.show(None);
+        focus.refresh(&controller, day);
+        focus.handle(FocusKey::OpenPicker, &controller, day);
+        let by_id = |id: ProjectId| {
+            focus
+                .picker_rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| (row.open_count, row.planned_today))
+                .unwrap()
+        };
+        let (alpha_open, alpha_planned) = by_id(alpha);
+        assert!(alpha_open > 0 && alpha_planned <= alpha_open);
+        let (beta_open, _) = by_id(beta);
+        assert!(beta_open > 0);
+        focus.show(Some(alpha));
+        focus.refresh(&controller, day);
+        assert_eq!(focus.open_count, alpha_open);
+        assert_eq!(focus.planned_count, alpha_planned);
+    }
+
+    #[test]
+    fn the_lane_keys_stay_off_a_past_day() {
+        let (mut controller, ..) = crowded_day();
+        let mut day_view = DayViewModel::new();
+        day_view.date = date(2026, 11, 24);
+        day_view.refresh(&controller);
+        assert_eq!(
+            day_view.handle(DayKey::FocusUnplanned, &mut controller),
+            None
+        );
+        assert!(!day_view.unplanned_focused);
+        // A hop that lands on a past day gives the keys back.
+        day_view.open(date(2026, 11, 25), &mut controller).unwrap();
+        day_view.handle(DayKey::FocusUnplanned, &mut controller);
+        assert!(day_view.unplanned_focused);
+        day_view.handle(DayKey::PrevDay, &mut controller);
+        assert!(!day_view.unplanned_focused, "a past day is read-only");
     }
 
     #[test]
@@ -10796,6 +11318,39 @@ mod tests {
             waiting.person_count("Priya"),
             WaitingPersonCount { total: 2, due: 1 }
         );
+    }
+
+    #[test]
+    fn push_week_chases_in_one_week_and_keeps_the_selection() {
+        let day = date(2026, 11, 25);
+        let (mut controller, ids) = waiting_controller(day);
+        let mut waiting = WaitingViewModel::new();
+        waiting.refresh(&controller, day);
+        waiting.selected = Some(ids[2]);
+
+        let action = waiting.handle(WaitingKey::PushWeek, &mut controller, day);
+        assert_eq!(action, WaitingAction::Changed);
+        assert_eq!(
+            controller.get(ids[2]).unwrap().chase_on,
+            Some(date(2026, 12, 2)),
+            "⇧p chases in seven calendar days"
+        );
+        assert_eq!(
+            waiting.selected,
+            Some(ids[2]),
+            "the pushed task stays selected"
+        );
+        assert!(waiting.error().is_none());
+    }
+
+    #[test]
+    fn push_week_key_mapping_and_repeat() {
+        assert_eq!(
+            waiting_key_for("shift-p", false, false),
+            Some(WaitingKey::PushWeek)
+        );
+        assert_eq!(waiting_key_for("shift-p", true, false), None);
+        assert!(!WaitingKey::PushWeek.accepts_repeat());
     }
 
     #[test]
@@ -11549,5 +12104,151 @@ mod heading_tests {
         let mut vm = TaskListViewModel::on_all();
         vm.refresh(&controller, ts(100));
         assert_eq!(vm.headings, []);
+    }
+}
+
+#[cfg(test)]
+mod round2_layout_tests {
+    use super::*;
+    use tally_core::test_support::*;
+    use tally_core::{Command, Controller, ControllerSeed, Person, Project, Section, WipCap};
+
+    struct Fixture {
+        controller: Controller<MemSink>,
+        work: ProjectId,
+        folder: FolderId,
+    }
+
+    /// Work (in the folder Life, with an overdue and a due-today task), the
+    /// section Ops, and a person named Priya.
+    fn fixture() -> Fixture {
+        let work = Project::new("Work", ts(1)).unwrap();
+        let ops = Section::new(work.id, "Ops", 0).unwrap();
+        let priya = Person::new("Priya", None, ts(3)).unwrap();
+        let mut overdue = Task::new("late report", ts(10)).unwrap();
+        overdue
+            .assign_section(Some(ops.id), Some(work.id), ts(10))
+            .unwrap();
+        overdue.due_on = Some(date(2026, 11, 20));
+        let mut loose = Task::new("loose task", ts(11)).unwrap();
+        loose.assign_section(None, Some(work.id), ts(11)).unwrap();
+        let mut controller = Controller::new(
+            ControllerSeed {
+                tasks: vec![overdue, loose],
+                projects: vec![work.clone()],
+                sections: vec![ops],
+                persons: vec![priya],
+                blocks: Vec::new(),
+                held: Vec::new(),
+                cap: WipCap::default(),
+                cap_persisted: false,
+                undo_entries: Vec::new(),
+                templates: Vec::new(),
+            },
+            MemSink::default(),
+            Box::new(FixedClock::at(date(2026, 11, 25))),
+        );
+        controller
+            .dispatch(Command::CreateFolder {
+                name: "Life".into(),
+            })
+            .unwrap();
+        let folder = controller.folders()[0].id;
+        controller
+            .dispatch(Command::SetProjectFolder {
+                project: work.id,
+                folder: Some(folder),
+            })
+            .unwrap();
+        Fixture {
+            controller,
+            work: work.id,
+            folder,
+        }
+    }
+
+    fn metas(vm: &TaskListViewModel) -> Vec<String> {
+        vm.display_rows.iter().map(|row| row.meta.clone()).collect()
+    }
+
+    // L4
+    #[test]
+    fn a_project_view_drops_the_project_and_section_from_meta() {
+        let f = fixture();
+        let mut vm = TaskListViewModel::showing(ViewFilter::Project(f.work));
+        vm.refresh(&f.controller, f.controller.now());
+        assert_eq!(
+            metas(&vm),
+            ["P4", "P4"],
+            "the view and its headings say them"
+        );
+    }
+
+    #[test]
+    fn other_views_keep_the_project_and_section_in_meta() {
+        let f = fixture();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&f.controller, f.controller.now());
+        let metas = metas(&vm);
+        assert!(metas.contains(&"P4 · Work · Ops".to_owned()), "{metas:?}");
+        assert!(metas.contains(&"P4 · Work".to_owned()), "{metas:?}");
+    }
+
+    // L7
+    #[test]
+    fn a_collapsed_folder_rolls_its_projects_overdue_up() {
+        let f = fixture();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&f.controller, f.controller.now());
+        let overdue = |vm: &TaskListViewModel| {
+            vm.sidebar
+                .iter()
+                .find(|item| item.kind == SidebarKind::Folder(f.folder))
+                .unwrap()
+                .overdue
+        };
+        assert_eq!(overdue(&vm), 0, "open: the project row below says it");
+        vm.toggle_folder(f.folder);
+        vm.refresh(&f.controller, f.controller.now());
+        assert_eq!(overdue(&vm), 1, "collapsed: the folder row says it");
+    }
+
+    // L11
+    fn preview(f: &Fixture, text: &str) -> String {
+        capture_preview(&f.controller, text)
+    }
+
+    #[test]
+    fn the_capture_preview_names_what_the_parser_recognised() {
+        let f = fixture();
+        assert_eq!(
+            preview(&f, "Call Sam !p2 ~fri @work"),
+            "P2 · due Fri · Work"
+        );
+        assert_eq!(
+            preview(&f, "Call Sam !p1 ~tomorrow @work #ops /deep"),
+            "P1 · Deep · due tomorrow · Work · Ops"
+        );
+        assert_eq!(preview(&f, "Chase it /to:priya"), "→ Priya · Inbox");
+    }
+
+    #[test]
+    fn the_capture_preview_is_empty_without_tokens() {
+        let f = fixture();
+        assert_eq!(preview(&f, "Plain words"), "");
+        assert_eq!(preview(&f, ""), "");
+    }
+
+    #[test]
+    fn unrecognised_tokens_stay_in_the_title_and_are_not_previewed() {
+        let f = fixture();
+        assert_eq!(preview(&f, "Call Sam @nobody ~someday"), "");
+        assert_eq!(preview(&f, "Call Sam !p3 @nobody"), "P3 · Inbox");
+    }
+
+    #[test]
+    fn a_line_with_only_tokens_has_no_preview_yet() {
+        let f = fixture();
+        assert_eq!(preview(&f, "!p1 ~fri"), "");
     }
 }

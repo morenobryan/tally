@@ -270,7 +270,7 @@ private struct ModeRow: View {
                     TallyIcon(icon, size: 14, color: active ? PaperInk.selectedText : PaperInk.muted)
                         .frame(width: glyphSlot, height: glyphSlot)
                     Text(title)
-                        .font(TallyType.sans(12.5, weight: active ? .medium : .regular))
+                        .font(TallyType.sans(13, weight: active ? .medium : .regular))
                         .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
                 }
                 Spacer(minLength: 0)
@@ -310,8 +310,8 @@ private struct SidebarHeading: View {
     var body: some View {
         let attention = sort == .needsAttention
         HStack(spacing: 6) {
-            Text(label.uppercased())
-                .font(TallyType.sans(11, weight: .semibold))
+            Text(SidebarHeadingStyle.text(label))
+                .font(SidebarHeadingStyle.font)
                 .foregroundStyle(PaperInk.muted)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -326,8 +326,8 @@ private struct SidebarHeading: View {
             }
             .buttonStyle(.plain)
             .onHover { hovered = $0 }
-            .help(attention ? L("Sort by name") : L("Sort by needs attention"))
-            .accessibilityLabel(L("Sort by needs attention"))
+            .help(SidebarSortText.help(for: sort))
+            .accessibilityLabel(SidebarSortText.help(for: sort))
             .accessibilityAddTraits(attention ? .isSelected : [])
         }
         .padding(.leading, 18)
@@ -337,18 +337,36 @@ private struct SidebarHeading: View {
     }
 }
 
-/// "Ungrouped": the label over projects that sit in no folder.
+/// "Ungrouped": the label over projects that sit in no folder. It is drawn
+/// exactly like the "Projects" heading above the tree.
 private struct SidebarGroupLabel: View {
     let label: String
 
     var body: some View {
-        Text(label)
-            .font(TallyType.sans(11, weight: .medium))
+        Text(SidebarHeadingStyle.text(label))
+            .font(SidebarHeadingStyle.font)
             .foregroundStyle(PaperInk.muted)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
+            .padding(.leading, 18)
+            .padding(.trailing, 12)
+            .padding(.top, 12)
             .padding(.bottom, 3)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// One style for every sidebar heading ("Projects", "Ungrouped"): the
+/// uppercase 11 pt semibold label.
+enum SidebarHeadingStyle {
+    static let size = TallyType.captionSize
+    static var font: Font { TallyType.sans(size, weight: .semibold) }
+    static func text(_ label: String) -> String { label.uppercased() }
+}
+
+/// The sort toggle's words: what pressing it does next, named by the state it
+/// is in.
+enum SidebarSortText {
+    static func help(for sort: SidebarSort) -> String {
+        sort == .manual ? L("Sort by needs attention") : L("Sort manually")
     }
 }
 
@@ -432,18 +450,18 @@ private struct SidebarRow: View {
                     // One size for every row. Projects stay in the regular weight,
                     // like folders (user request, fa10826; GPUI had them
                     // semibold); the active row goes medium so the eye lands on it.
-                    .font(TallyType.sans(12.5, weight: active ? .medium : .regular))
+                    .font(TallyType.sans(13, weight: active ? .medium : .regular))
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .layoutPriority(1)
             }
             Spacer(minLength: 0)
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 if item.due > 0 {
                     Text(LF("{} due", String(item.due)))
                         .font(TallyType.sans(TallyType.captionSize, weight: .medium))
-                        .foregroundStyle(PaperInk.danger)
+                        .foregroundStyle(SidebarRowText.dueInk)
                 }
                 // Overdue is text as well as colour: only above zero, never
                 // colour alone. Waiting lives in the tooltip and the label.
@@ -458,10 +476,12 @@ private struct SidebarRow: View {
                             .foregroundStyle(PaperInk.danger)
                     }
                 }
-                Text(verbatim: String(item.count))
+                // Zero says nothing: hidden, in a slot so the column stays aligned.
+                Text(verbatim: SidebarRowText.countLabel(item) ?? "")
                     .font(TallyType.sans(11))
                     .monospacedDigit()
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
+                    .frame(minWidth: SidebarRowText.countSlot, alignment: .trailing)
             }
             .fixedSize()
             if isFixed { DigitSlot(digit: digit, active: active) }
@@ -469,13 +489,25 @@ private struct SidebarRow: View {
         .padding(.leading, 8 + CGFloat(item.depth) * indent)
         .padding(.trailing, 10)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(item.kind.isProject ? SidebarRowText.accessibilityLabel(item) : item.label)
+        .accessibilityLabel(item.kind.isProject ? SidebarRowText.accessibilityLabel(item) : (isFolder ? SidebarRowText.folderLabel(item) : item.label))
         .help(SidebarRowText.tooltip(item, digit: digit))
     }
 }
 
 /// The words a sidebar row speaks and shows on hover.
 enum SidebarRowText {
+    /// "2 due" is a chase, not a failure: the text colour. Danger is the overdue glyph's.
+    static let dueInk = PaperInk.text
+
+    /// Room for a two-digit count at 11 pt, right-aligned (a third digit widens
+    /// it), so counts line up whether or not a row shows one.
+    static let countSlot: CGFloat = 16
+
+    /// The open count, or nil at zero: an empty row does not need a "0".
+    static func countLabel(_ item: SidebarItem) -> String? {
+        item.count > 0 ? String(item.count) : nil
+    }
+
     /// "3 overdue", only when above zero.
     static func overdue(_ item: SidebarItem) -> String? {
         item.overdue > 0 ? LF("{} overdue", String(item.overdue)) : nil
@@ -491,10 +523,16 @@ enum SidebarRowText {
         return parts.joined(separator: ", ")
     }
 
+    /// A collapsed folder carries its projects' overdue: "Life, 2 overdue".
+    static func folderLabel(_ item: SidebarItem) -> String {
+        overdue(item).map { item.label + ", " + $0 } ?? item.label
+    }
+
     /// The hover text: the same as the spoken label for a project, the name and
     /// digit for a fixed row.
     static func tooltip(_ item: SidebarItem, digit: String? = nil) -> String {
         if item.kind.isProject { return accessibilityLabel(item) }
+        if case .folder = item.kind { return folderLabel(item) }
         return digit.map { item.label + "  " + $0 } ?? item.label
     }
 }

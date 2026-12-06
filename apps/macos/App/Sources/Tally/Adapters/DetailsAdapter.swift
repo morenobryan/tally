@@ -48,6 +48,10 @@ final class DetailsAdapter: DetailsBackend {
 
     func formatDate(_ date: DetailsDate) -> String { detailsFormatDate(date: date.description) }
 
+    func relativeDate(_ date: DetailsDate, today: DetailsDate) -> String {
+        detailsRelativeDate(date: date.description, today: today.description)
+    }
+
     func formatMonthYear(_ date: DetailsDate) -> String { detailsFormatMonthYear(date: date.description) }
 
     func defaultChaseDate(today: DetailsDate) -> DetailsDate {

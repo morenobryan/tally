@@ -13,12 +13,15 @@ public enum DayKeyRoute: Equatable, Sendable {
     /// + or −: raise or lower the WIP cap (not a `DayKey`: the cap is a
     /// setting, not a plan edit).
     case adjustWip(Int8)
+    /// g: open today (a Day-screen jump, not a plan edit; `t` is the block
+    /// kind, so today has its own key).
+    case today
 }
 
 public enum DayKeyRouting {
     /// `day_key_for(held_focused, key)` with Rust key names
     /// (`"enter"`, `"escape"`, `"up"`, `"down"`, single characters).
-    public static func dayKey(heldFocused: Bool, key: String) -> DayKey? {
+    public static func dayKey(heldFocused: Bool, unplannedFocused: Bool = false, key: String) -> DayKey? {
         // The week strip's keys work in both modes: they change the day, never
         // the focus. `alt-left` / `alt-right` are the ⌥ chords.
         switch key {
@@ -40,6 +43,19 @@ public enum DayKeyRouting {
             default: return nil
             }
         }
+        if unplannedFocused {
+            // `day_key_for_unplanned`: the lane's cursor, ↵ place, p or esc back,
+            // h for the held lane. The timeline's editing keys stay off.
+            switch key {
+            case "j", "down": return .nextUnplanned
+            case "k", "up": return .prevUnplanned
+            case "enter": return .placeTask
+            case "p": return .focusUnplanned
+            case "h": return .holdSelected
+            case "escape": return .escape
+            default: return nil
+            }
+        }
         switch key {
         case "a": return .acceptAll
         case "enter": return .acceptBlock
@@ -53,6 +69,7 @@ public enum DayKeyRouting {
         case "h": return .holdSelected
         case "n": return .newBlock
         case "d": return .deleteBlock
+        case "p": return .focusUnplanned
         case "escape": return .escape
         default: return nil
         }
@@ -66,18 +83,20 @@ public enum DayKeyRouting {
         characters: String,
         modifiers: EventModifiers,
         isRepeat: Bool,
-        heldFocused: Bool
+        heldFocused: Bool,
+        unplannedFocused: Bool = false
     ) -> DayKeyRoute {
         if modifiers.contains(.command) || modifiers.contains(.control) { return .pass }
         if !modifiers.contains(.option), let delta = WipKeys.delta(characters) {
             return isRepeat ? .swallow : .adjustWip(delta)
         }
         guard var name = keyName(key: key, characters: characters) else { return .pass }
+        if name == "g", !modifiers.contains(.option) { return isRepeat ? .swallow : .today }
         if modifiers.contains(.option) {
             guard name == "left" || name == "right" else { return .pass }
             name = "alt-" + name
         }
-        guard let dayKey = dayKey(heldFocused: heldFocused, key: name) else { return .pass }
+        guard let dayKey = dayKey(heldFocused: heldFocused, unplannedFocused: unplannedFocused, key: name) else { return .pass }
         if isRepeat && !dayKey.acceptsRepeat { return .swallow }
         return .run(dayKey)
     }

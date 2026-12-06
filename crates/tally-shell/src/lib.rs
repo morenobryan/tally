@@ -39,6 +39,6 @@ pub mod theme;
 
 pub use backup::{backup_notice, backups_directory};
 pub use error::{StartupError, template_failure_in};
-pub use shell::{AppMode, Shell, WakeOutcome, database_path};
+pub use shell::{AppMode, NoticeKind, Shell, WakeOutcome, database_path};
 pub use startup::StartupTrace;
 pub use theme::ThemeMode;

@@ -50,7 +50,7 @@ final class EmptyStateTests: XCTestCase {
 
     // T26
     func testWaitingEmptyTeaches() {
-        XCTAssertEqual(WaitingList.emptyText, "Delegate from Triage with d, or from a task's Person field.")
+        XCTAssertEqual(WaitingList.emptyText, "Delegate from Triage (press d on a task), or set a task's Person in Details.")
         let hints = FooterHints.waiting(hasRows: false).map(\.text)
         XCTAssertEqual(hints, ["esc list", "? keys"], "no row hints over an empty list")
     }
@@ -96,9 +96,8 @@ final class EmptyStateTests: XCTestCase {
         XCTAssertNotEqual(ManagementModel.emptyCopy(for: .folders), ManagementModel.emptyCopy(for: .people))
     }
 
-    func testNoIconIsADashedSquareNotADiamond() {
-        XCTAssertFalse(ManagementEntityIconButton.placeholderDash.isEmpty)
-        XCTAssertNil(ManagementEntityIconButton.placeholderGlyph)
+    func testNoIconIsAFaintGlyphNotADashedSquare() {
+        XCTAssertNotNil(ManagementEntityIconButton.placeholderGlyph)
     }
 }
 
@@ -176,7 +175,7 @@ final class CapturePolishTests: XCTestCase {
     // T12, L19: frames that render the real view
     func testCaptureGalleryFramesCoverIdleTextAndNotice() {
         XCTAssertEqual(CaptureGalleryFrame.state(for: "idle"), CaptureGalleryFrame(text: "", notice: nil, info: nil))
-        XCTAssertEqual(CaptureGalleryFrame.state(for: "text")?.text, "Call the dentist about Friday ~fri !p2")
+        XCTAssertEqual(CaptureGalleryFrame.state(for: "text")?.text, "Call the dentist about Friday !p2 ~fri @work")
         XCTAssertNil(CaptureGalleryFrame.state(for: "text")?.notice)
         XCTAssertNotNil(CaptureGalleryFrame.state(for: "notice")?.notice)
         XCTAssertNotNil(CaptureGalleryFrame.state(for: "info")?.info)
@@ -199,8 +198,8 @@ final class DetailsPolishTests: XCTestCase {
     }
 
     // T24
-    func testIdleTitleWrapsToTwoLines() {
-        XCTAssertEqual(DetailsMetrics.titleLineLimit, 2)
+    func testIdleTitleWrapsToThreeLines() {
+        XCTAssertEqual(DetailsMetrics.titleLineLimit, 3)
         let long = MockDetailsBackend.sampleTasks(today: DetailsDate(year: 2026, month: 12, day: 4))
             .first { $0.id == "long" }!.title
         func height(_ lines: Int?) -> CGFloat {
@@ -209,9 +208,9 @@ final class DetailsPolishTests: XCTestCase {
             return view.fittingSize.height
         }
         let one = height(1), limited = height(DetailsMetrics.titleLineLimit), unlimited = height(nil)
-        XCTAssertGreaterThan(limited, one * 1.7, "the idle title takes a second line")
-        XCTAssertLessThan(limited, one * 2.3, "and no more than two")
-        XCTAssertGreaterThan(unlimited, limited, "the long title really needs more than two at this width")
+        XCTAssertGreaterThan(limited, one * 2.5, "the idle title takes a second and a third line")
+        XCTAssertLessThan(limited, one * 3.3, "and no more than three")
+        XCTAssertGreaterThan(unlimited, limited, "the long title really needs more than three at this width")
         XCTAssertNotNil(DetailsGallery.makeEditor(state: "longtitle", task: "long"))
     }
 

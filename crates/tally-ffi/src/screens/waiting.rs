@@ -106,6 +106,8 @@ pub enum WaitingBridgeKey {
     Resume,
     /// p: push the chase two working days.
     Push,
+    /// ⇧p: push the chase one week.
+    PushWeek,
     /// Escape: back to the list.
     Escape,
 }
@@ -117,6 +119,7 @@ impl From<WaitingBridgeKey> for WaitingKey {
             WaitingBridgeKey::Prev => Self::Prev,
             WaitingBridgeKey::Resume => Self::Resume,
             WaitingBridgeKey::Push => Self::Push,
+            WaitingBridgeKey::PushWeek => Self::PushWeek,
             WaitingBridgeKey::Escape => Self::Escape,
         }
     }

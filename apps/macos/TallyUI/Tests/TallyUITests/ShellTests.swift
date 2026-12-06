@@ -162,7 +162,7 @@ final class ShellTests: XCTestCase {
     func testEveryScreenDrawsTheAppNoticeAboveItsOwnFooter() {
         // The shell no longer floats a banner over the whole content, where it
         // could sit on Focus's footer: Focus draws its own, above the footer.
-        XCTAssertEqual(FocusScreen.banner("Undid: assign project"), Notice("Undid: assign project", style: .info))
+        XCTAssertEqual(FocusScreen.banner("Undid: assign project", style: .info), Notice("Undid: assign project", style: .info))
         XCTAssertEqual(FocusScreen.banner("store is read-only")?.style, .error)
         XCTAssertNil(FocusScreen.banner(nil))
     }
@@ -268,16 +268,16 @@ final class ShellTests: XCTestCase {
 
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
-        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus, Waiting", "Management"])
-        XCTAssertEqual(groups.map(\.rows.count), [10, 13, 14, 11, 7, 2])
+        XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus", "Waiting", "Management"])
+        XCTAssertEqual(groups.map(\.rows.count), [10, 13, 16, 12, 5, 6, 7])
         XCTAssertEqual(groups[0].rows.map(\.keys),
                        ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "?"])
         XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])
         XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[3].rows[4], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[3].rows[0], ShortcutRow(keys: "↵", action: "keep"))
-        XCTAssertEqual(groups[4].rows[2], ShortcutRow(keys: "j / k", action: "move (waiting)"))
-        XCTAssertEqual(groups[4].rows[4], ShortcutRow(keys: "p", action: "chase +2 working days"))
+        XCTAssertEqual(groups[4].rows[0], ShortcutRow(keys: "j / k", action: "move"))
+        XCTAssertEqual(groups[5].rows[2], ShortcutRow(keys: "p", action: "chase +2 working days"))
     }
 }
 

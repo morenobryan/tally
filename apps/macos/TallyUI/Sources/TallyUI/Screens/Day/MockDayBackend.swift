@@ -111,6 +111,8 @@ public final class MockDayBackend: DayBackend {
 
     // MARK: View-model state
 
+    public var todayDate: String { today }
+
     public private(set) var snapshot = DaySnapshot()
     /// Sentinel matching `LocalDate::MAX`: the first refresh adopts today.
     private var opened = false
@@ -129,6 +131,7 @@ public final class MockDayBackend: DayBackend {
     @discardableResult
     public func open(date: String) -> Result<Bool, BackendError> {
         snapshot.date = date
+        if date < today { snapshot.unplannedFocused = false }
         opened = true
         snapshot.followsToday = date == today
         let outcome: Result<Bool, BackendError>
@@ -160,6 +163,7 @@ public final class MockDayBackend: DayBackend {
 
     public func refresh() {
         let day = opened ? snapshot.date : today
+        snapshot.isPast = day < today
         if !opened {
             snapshot.followsToday = true
             opened = true
@@ -181,7 +185,7 @@ public final class MockDayBackend: DayBackend {
                 DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: "", proposed: false, priority: task.priority, started: task.started)
             }
             items += proposed.map { task in
-                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, priority: task.priority, started: task.started)
+                DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: task.explanation, proposed: true, hardDeadline: task.hardDeadline, overdue: task.hardDeadline && (task.dueOn ?? "9") < today, priority: task.priority, started: task.started)
             }
             rows.append(DayBlockRow(
                 id: block.id, startMin: block.start, endMin: block.end, label: label(block),
@@ -190,7 +194,7 @@ public final class MockDayBackend: DayBackend {
             ))
         }
         let unplanned = proposal.unplanned.map {
-            DayItemRow(taskId: $0.id, title: $0.title, titleSpans: MockInlineParser.parse($0.title), minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, priority: $0.priority, started: $0.started)
+            DayItemRow(taskId: $0.id, title: $0.title, titleSpans: MockInlineParser.parse($0.title), minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, overdue: $0.hardDeadline && ($0.dueOn ?? "9") < today, priority: $0.priority, started: $0.started)
         }
         let selectedBlock = Self.selectionAfterRefresh(previous: previous, previousIndex: previousIndex, rows: rows)
         snapshot.selectedTask = Self.taskSelectionAfterRefresh(
@@ -198,7 +202,17 @@ public final class MockDayBackend: DayBackend {
             selectedBlock: selectedBlock, rows: rows
         )
         snapshot.selectedBlock = selectedBlock
+        let previousUnplanned = snapshot.selectedUnplanned
+        let previousUnplannedIndex = previousUnplanned.flatMap { id in snapshot.timeline.unplanned.firstIndex { $0.taskId == id } }
         snapshot.timeline = DayTimeline(blocks: rows, unplanned: unplanned)
+        if unplanned.isEmpty {
+            snapshot.selectedUnplanned = nil
+            snapshot.unplannedFocused = false
+        } else if let previousUnplanned, unplanned.contains(where: { $0.taskId == previousUnplanned }) {
+            snapshot.selectedUnplanned = previousUnplanned
+        } else {
+            snapshot.selectedUnplanned = unplanned[min(previousUnplannedIndex ?? 0, unplanned.count - 1)].taskId
+        }
         snapshot.date = day
         snapshot.dateLabel = Self.longDate(day, today: today)
 
@@ -244,7 +258,7 @@ public final class MockDayBackend: DayBackend {
     public func handle(_ key: DayKey) -> DayAction? {
         snapshot.notice = nil
         let writes: Set<DayKey> = [.acceptAll, .acceptBlock, .newBlock, .unplanTask, .cycleKind, .toggleFlexibility,
-                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss]
+                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss, .placeTask, .focusUnplanned]
         if snapshot.date < today && writes.contains(key) {
             snapshot.notice = L("Past days are read-only. Nothing was changed.")
             return nil
@@ -263,6 +277,10 @@ public final class MockDayBackend: DayBackend {
         case .prevWeek: stepDay(-7); return nil
         case .nextWeek: stepDay(7); return nil
         case .holdSelected: toggleHeld(); return nil
+        case .focusUnplanned: toggleUnplannedFocus(); return nil
+        case .nextUnplanned: moveUnplanned(1); return nil
+        case .prevUnplanned: moveUnplanned(-1); return nil
+        case .placeTask: return placeSelected()
         case .nextHeld: moveHeld(1); return nil
         case .prevHeld: moveHeld(-1); return nil
         case .resolveSwap: return resolveSwap()
@@ -376,8 +394,67 @@ public final class MockDayBackend: DayBackend {
         snapshot.selectedTask = ids[next]
     }
 
+    /// `DayViewModel::toggle_unplanned_focus`: an empty lane has nothing to place.
+    private func toggleUnplannedFocus() {
+        if snapshot.heldFocused { return }
+        if snapshot.unplannedFocused {
+            snapshot.unplannedFocused = false
+            return
+        }
+        guard !snapshot.timeline.unplanned.isEmpty else { return }
+        if snapshot.selectedUnplanned == nil { snapshot.selectedUnplanned = snapshot.timeline.unplanned.first?.taskId }
+        snapshot.unplannedFocused = true
+    }
+
+    private func moveUnplanned(_ delta: Int) {
+        let rows = snapshot.timeline.unplanned
+        guard snapshot.unplannedFocused, !rows.isEmpty else { return }
+        guard let current = snapshot.selectedUnplanned.flatMap({ id in rows.firstIndex { $0.taskId == id } }) else {
+            snapshot.selectedUnplanned = rows[delta < 0 ? rows.count - 1 : 0].taskId
+            return
+        }
+        snapshot.selectedUnplanned = rows[min(max(current + delta, 0), rows.count - 1)].taskId
+    }
+
+    /// `Command::PlaceTask`: the first block on the shown day that takes the
+    /// task (kind, room in accepted work, and on today a block not yet over).
+    private func placeSelected() -> DayAction? {
+        guard snapshot.unplannedFocused, let id = snapshot.selectedUnplanned, let task = task(id) else { return nil }
+        let date = snapshot.date
+        let rows = snapshot.timeline.unplanned
+        let index = rows.firstIndex { $0.taskId == id }
+        let neighbour = index.flatMap { i in
+            i + 1 < rows.count ? rows[i + 1].taskId : (i > 0 ? rows[i - 1].taskId : nil)
+        }
+        defer {
+            if let neighbour, snapshot.timeline.unplanned.contains(where: { $0.taskId == neighbour }) {
+                snapshot.selectedUnplanned = neighbour
+            }
+        }
+        return apply(L("Could not place the task."), "PlaceTask(\(id))") {
+            // Free room first (accepted work plus the proposal); only without it, the
+            // first block with room for accepted work (which re-flows the proposal there).
+            let proposed = self.propose(date).blocks
+            let ordered = self.blocksOn(date)
+            let target = ordered.first { self.placeFits(task, $0, date: date, proposed: proposed) }
+                ?? ordered.first { self.placeFits(task, $0, date: date, proposed: nil) }
+            guard let target else {
+                throw BackendError(message: L("No block has room for this task. Make a block longer or add one."))
+            }
+            self.setBlock(of: id, to: target.id)
+        }
+    }
+
+    /// Room for `task` in `block`: accepted work, plus the proposal when given.
+    private func placeFits(_ task: Task, _ block: Block, date: String, proposed: [DayBlockID: [Task]]?) -> Bool {
+        let extra = (proposed?[block.id] ?? []).filter { $0.id != task.id }.reduce(0) { $0 + $1.minutes }
+        return (date != today || block.end > nowMin) && fits(task, block)
+            && plannedMinutes(block.id) + extra + task.minutes <= block.duration
+    }
+
     private func toggleHeld() {
         clearPreview()
+        snapshot.unplannedFocused = false
         if snapshot.heldFocused {
             snapshot.heldFocused = false
             return
@@ -433,10 +510,9 @@ public final class MockDayBackend: DayBackend {
         }
         let committed = days.reduce(0) { $0 + $1.committedMin }
         let capacity = days.reduce(0) { $0 + $1.capacityMin }
-        let unscheduled = unscheduledOverride ?? tasks.filter { $0.blockId == nil }.count
         return WeekStrip(days: days, totalsLabel: LF(
-            "{} committed · {} flexible · {} unscheduled",
-            Self.hours(committed), Self.hours(capacity - committed), String(unscheduled)
+            "Week: {} committed · {} flexible",
+            Self.hours(committed), Self.hours(capacity - committed)
         ))
     }
 
@@ -470,6 +546,10 @@ public final class MockDayBackend: DayBackend {
         }
         if snapshot.heldFocused {
             snapshot.heldFocused = false
+            return nil
+        }
+        if snapshot.unplannedFocused {
+            snapshot.unplannedFocused = false
             return nil
         }
         return .leave

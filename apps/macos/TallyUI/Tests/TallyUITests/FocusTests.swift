@@ -121,7 +121,7 @@ final class FocusTests: XCTestCase {
 
     func test_blockSummaryMergesNowAndNextIntoTheHeader() {
         let block = FocusBlock(id: "B", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed)
-        XCTAssertEqual(block.summary, "09:00 – 11:00 · Deep · Committed")
+        XCTAssertEqual(block.summary, "09:00–11:00 · Deep · Committed")
     }
 
     func testWithoutAProjectPromptsAndClears() {
@@ -174,8 +174,8 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(intents.isEmpty, "escape closes only the picker")
         model.press(Key(key: "escape", characters: "\u{1B}"))
         XCTAssertEqual(intents, [.leave])
-        model.press(Key(key: "enter", characters: "\r"))
-        XCTAssertEqual(intents, [.leave, .openDay])
+        model.press(Key(key: "d"))
+        XCTAssertEqual(intents, [.leave, .openDay], "d opens the day; ↵ opens a task's Details")
     }
 
     func testPickerOwnsLettersAndIgnoresChords() {

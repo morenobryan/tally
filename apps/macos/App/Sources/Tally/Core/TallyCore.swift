@@ -391,6 +391,16 @@ extension AppMode {
     }
 }
 
+extension NoticeStyle {
+    /// The kind the core attached to an app notice.
+    init(_ kind: BridgeNoticeKind) {
+        switch kind {
+        case .info: self = .info
+        case .error: self = .error
+        }
+    }
+}
+
 extension BridgeAppMode {
     init(_ mode: AppMode) {
         switch mode {

@@ -162,6 +162,9 @@ public struct ShellSnapshot: Hashable, Sendable {
     /// The app notice (`TallyApp::notice`, plus the Waiting refusal while
     /// Waiting shows, as `named_screen_notice` does).
     public var notice: String?
+    /// Whether `notice` is a confirmation or a refusal, as the core posted it.
+    /// Nil when the producer gives no kind (screens then guess from the text).
+    public var noticeStyle: NoticeStyle
     /// Whether the journal can undo / redo (`TallyApp::can_undo` / `can_redo`).
     public var canUndo: Bool
     public var canRedo: Bool
@@ -171,13 +174,14 @@ public struct ShellSnapshot: Hashable, Sendable {
     public var showSnoozed: Bool
 
     public init(sidebar: [SidebarItem] = [], sidebarSort: SidebarSort = .manual, viewFilter: ViewFilter = .today,
-                mode: AppMode = .list, notice: String? = nil, canUndo: Bool = false, canRedo: Bool = false,
+                mode: AppMode = .list, notice: String? = nil, noticeStyle: NoticeStyle = .error, canUndo: Bool = false, canRedo: Bool = false,
                 themeMode: ThemeMode = .system, showSnoozed: Bool = false) {
         self.sidebar = sidebar
         self.sidebarSort = sidebarSort
         self.viewFilter = viewFilter
         self.mode = mode
         self.notice = notice
+        self.noticeStyle = noticeStyle
         self.canUndo = canUndo
         self.canRedo = canRedo
         self.themeMode = themeMode

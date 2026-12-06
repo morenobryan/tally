@@ -10,6 +10,8 @@ public struct DestructiveConfirm: View {
     let title: String
     let consequence: String
     let confirmLabel: String
+    /// A line under the buttons naming the keys, when the surface has no footer.
+    let hint: String?
     let error: String?
     let onCancel: () -> Void
     let onConfirm: () -> Void
@@ -19,6 +21,7 @@ public struct DestructiveConfirm: View {
         title: String,
         consequence: String,
         confirmLabel: String,
+        hint: String? = nil,
         error: String? = nil,
         onCancel: @escaping () -> Void,
         onConfirm: @escaping () -> Void
@@ -26,6 +29,7 @@ public struct DestructiveConfirm: View {
         self.title = title
         self.consequence = consequence
         self.confirmLabel = confirmLabel
+        self.hint = hint
         self.error = error
         self.onCancel = onCancel
         self.onConfirm = onConfirm
@@ -34,7 +38,7 @@ public struct DestructiveConfirm: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: title)
-                .font(TallyType.sans(14, weight: .semibold))
+                .font(TallyType.serif(18, weight: TallyType.titleWeight))
                 .foregroundStyle(PaperInk.text)
             Text(verbatim: consequence)
                 .font(TallyType.meta)
@@ -53,6 +57,12 @@ public struct DestructiveConfirm: View {
                     .focused($cancelFocused)
                 Button(confirmLabel, action: onConfirm)
                     .buttonStyle(DestructiveConfirmButtonStyle())
+            }
+            if let hint {
+                Text(verbatim: hint)
+                    .font(TallyType.caption)
+                    .foregroundStyle(PaperInk.muted)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .onAppear { cancelFocused = true }

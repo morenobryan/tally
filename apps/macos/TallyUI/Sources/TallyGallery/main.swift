@@ -27,11 +27,22 @@ struct TallyGalleryApp: App {
         named: ProcessInfo.processInfo.environment["TALLY_GALLERY"] ?? "shell"
     )
 
+    /// TALLY_GALLERY_SIZE=760x560 opens at that size (the window minimum).
+    private static var windowSize: CGSize {
+        let parts = (ProcessInfo.processInfo.environment["TALLY_GALLERY_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : CGSize(width: 1040, height: 720)
+    }
+
     var body: some Scene {
         Window("Tally Gallery", id: "gallery") {
             Self.content
                 .frame(minWidth: 760, minHeight: 560)
                 .onAppear {
+                    // A restored window frame wins over `defaultSize`: when a size
+                    // was asked for, set the content size outright (screenshots).
+                    if ProcessInfo.processInfo.environment["TALLY_GALLERY_SIZE"] != nil {
+                        DispatchQueue.main.async { NSApplication.shared.windows.first?.setContentSize(Self.windowSize) }
+                    }
                     // TALLY_GALLERY_QUIET=1 (screenshots) never takes focus, so
                     // nothing the person types elsewhere lands in the frame.
                     if ProcessInfo.processInfo.environment["TALLY_GALLERY_QUIET"] != "1" {
@@ -40,7 +51,7 @@ struct TallyGalleryApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1040, height: 720)
+        .defaultSize(width: Self.windowSize.width, height: Self.windowSize.height)
         .commands { ShellCommands() }
     }
 }

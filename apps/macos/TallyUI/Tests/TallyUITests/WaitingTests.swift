@@ -68,9 +68,9 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(snap.rows[1].chase, .today)
         XCTAssertEqual(snap.rows[3].chase, .upcoming)
         // Relative wording only: no absolute dates reach the rows.
-        XCTAssertEqual(snap.rows[0].waitedLabel, "10 days")
+        XCTAssertEqual(snap.rows[0].waitedLabel, "waiting 10 days")
         XCTAssertEqual(snap.rows[0].chaseLabel, "chase 2 days overdue")
-        XCTAssertEqual(snap.rows[1].waitedLabel, "1 day")
+        XCTAssertEqual(snap.rows[1].waitedLabel, "waiting 1 day")
         XCTAssertEqual(snap.rows[1].chaseLabel, "chase today")
         XCTAssertEqual(snap.rows[3].chaseLabel, "chase \(day.adding(days: 2).weekdayShort)")
         for row in snap.rows {
@@ -138,7 +138,7 @@ final class WaitingTests: XCTestCase {
         let mock = MockWaitingBackend(tasks: [.init(id: "A", title: "started", person: "Priya", delegatedOn: day, chaseOn: day, started: true)], today: day, startedElsewhere: 3, wipCap: 3)
         _ = mock.handle(.resume)
         XCTAssertEqual(mock.snapshot().rows.count, 1)
-        XCTAssertEqual(mock.snapshot().error, "Could not resume the task. You already have 3 started and the cap is 3. Finish or drop one first.")
+        XCTAssertEqual(mock.snapshot().error, "Could not resume the task. You already have 3 started and the cap is 3. Finish or drop one first. Press esc for the List: started tasks have a half-filled ring.")
         _ = mock.handle(.next)
         XCTAssertNil(mock.snapshot().error, "any key clears the refusal")
     }

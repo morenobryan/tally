@@ -100,8 +100,23 @@ pub struct Shell {
     /// This is app-wide because the shortcut works from every screen. The
     /// visible screen prefers it to its own stale notice.
     pub notice: Option<String>,
+    /// Whether [`notice`](Self::notice) confirms something that happened or
+    /// refuses something. Set with the text, so a screen never has to guess it
+    /// from the wording.
+    pub notice_kind: NoticeKind,
     /// Shared by the first render and the window setup code on the app thread.
     pub trace: Rc<RefCell<StartupTrace>>,
+}
+
+/// What an app notice says: a confirmation that dismisses itself, or a refusal
+/// that stays until the next key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoticeKind {
+    /// "Undid: complete task", "Backed up to …", "Removed from Work; …".
+    Info,
+    /// A refusal or failure.
+    #[default]
+    Error,
 }
 
 impl Shell {
@@ -127,6 +142,7 @@ impl Shell {
             last_date,
             template_notice: None,
             notice: None,
+            notice_kind: NoticeKind::Error,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
         }
     }
@@ -325,6 +341,18 @@ impl Shell {
         Ok(())
     }
 
+    /// The one-line preview of what `text` would file ("P2 · due Fri · Work"),
+    /// from the capture parser; empty when it names nothing, or when the vault
+    /// is closed. Files nothing.
+    #[must_use]
+    pub fn capture_preview(&self, text: &str) -> String {
+        self.controller
+            .as_ref()
+            .map_or_else(String::new, |controller| {
+                tally_viewmodel::view_model::capture_preview(controller, text)
+            })
+    }
+
     /// The project the list composer files into: the viewed project, if any.
     ///
     /// The global capture overlay ignores this and always files to the inbox.
@@ -380,7 +408,13 @@ impl Shell {
     /// Shows `text` as the app notice, for a message a native modal raises as
     /// it closes (the details modal's "Changes discarded").
     pub fn post_notice(&mut self, text: String) {
+        self.set_notice(text, NoticeKind::Info);
+    }
+
+    /// Posts `text` as the app notice, with its kind.
+    pub fn set_notice(&mut self, text: String, kind: NoticeKind) {
         self.notice = Some(text);
+        self.notice_kind = kind;
     }
 
     /// Drops undo/redo feedback before a new, unrelated message can be shown.
@@ -403,6 +437,17 @@ impl Shell {
         })
     }
 
+    /// The kind of [`named_screen_notice`](Self::named_screen_notice): the app
+    /// notice's own kind, or an error for Waiting's refusal.
+    #[must_use]
+    pub const fn named_screen_notice_kind(&self) -> NoticeKind {
+        if self.notice.is_some() {
+            self.notice_kind
+        } else {
+            NoticeKind::Error
+        }
+    }
+
     /// Switches the window scheme and remembers the choice.
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
@@ -423,12 +468,18 @@ impl Shell {
         };
         match controller.undo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("Undid: {}", &outcome.label));
+                self.set_notice(
+                    crate::i18n::journal_notice("Undid: {}", &outcome.label),
+                    NoticeKind::Info,
+                );
                 self.refresh_after_write();
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("Could not undo. {}", &[&localized_error(&error)]));
+                self.set_notice(
+                    tf("Could not undo. {}", &[&localized_error(&error)]),
+                    NoticeKind::Error,
+                );
                 false
             }
         }
@@ -444,12 +495,18 @@ impl Shell {
         };
         match controller.redo() {
             Ok(outcome) => {
-                self.notice = Some(crate::i18n::journal_notice("Redid: {}", &outcome.label));
+                self.set_notice(
+                    crate::i18n::journal_notice("Redid: {}", &outcome.label),
+                    NoticeKind::Info,
+                );
                 self.refresh_after_write();
                 true
             }
             Err(error) => {
-                self.notice = Some(tf("Could not redo. {}", &[&localized_error(&error)]));
+                self.set_notice(
+                    tf("Could not redo. {}", &[&localized_error(&error)]),
+                    NoticeKind::Error,
+                );
                 false
             }
         }
@@ -571,9 +628,13 @@ impl Shell {
             return false;
         }
         let directory = directory.map_or_else(backups_directory, |path| Ok(path.to_owned()));
-        self.notice = Some(backup_notice(
-            directory.and_then(|path| self.back_up(&path)),
-        ));
+        let result = directory.and_then(|path| self.back_up(&path));
+        let kind = if result.is_ok() {
+            NoticeKind::Info
+        } else {
+            NoticeKind::Error
+        };
+        self.set_notice(backup_notice(result), kind);
         true
     }
 
@@ -730,7 +791,11 @@ impl Shell {
         }
         // R16: a successful resume or push changes the Waiting counts and the
         // due badge, so rebuild the list/sidebar cache with the screen.
-        if matches!(key, WaitingKey::Resume | WaitingKey::Push) && self.waiting.error().is_none() {
+        if matches!(
+            key,
+            WaitingKey::Resume | WaitingKey::Push | WaitingKey::PushWeek
+        ) && self.waiting.error().is_none()
+        {
             self.refresh_rows();
         }
     }

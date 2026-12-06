@@ -98,6 +98,8 @@ public enum TaskList {
             if case let .project(id) = self { return id }
             return nil
         }
+
+        public var isProject: Bool { projectID != nil }
     }
 
     /// `ViewKey`: one keystroke the list understands.

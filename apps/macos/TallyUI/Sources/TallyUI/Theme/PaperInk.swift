@@ -47,6 +47,9 @@ public enum PaperInk {
     public static let faint = Color(light: 0x877F72, dark: 0x786F63)
     public static let selected = Color(light: 0xE0D7C2, dark: 0x2E2B24)
     public static let selectedText = Color(light: 0x26311F, dark: 0xF4EFE6)
+    /// The selected Day block: `selected` in light; in dark a step lighter, so the card
+    /// separates from `surface` (1.20:1) while `muted` still reads 4.57:1 on it.
+    public static let selectedBlock = Color(light: 0xE0D7C2, dark: 0x37332C)
     public static let hover = Color(light: 0xF7F3EA, dark: 0x221F1B)
     public static let pressed = Color(light: 0xE7DFCF, dark: 0x2A2620)
     /// Indicators (rings, bars, borders), 3:1 or more: light 3.47 on `selected`, 3.83 on

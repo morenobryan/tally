@@ -20,6 +20,8 @@ private final class FakeSurface: CaptureSurface {
     var notice: String?
     var info: String?
     var warmed = 0, presented: [CaptureRequest] = [], dismissed = 0, resets = 0
+    var previewSource: ((String) -> String)?
+    func setPreviewSource(_ source: @escaping (String) -> String) { previewSource = source }
     let onKey: (CaptureKey, CaptureSurface) -> Bool
     init(onKey: @escaping (CaptureKey, CaptureSurface) -> Bool) { self.onKey = onKey }
 
@@ -75,6 +77,14 @@ final class CaptureControllerTests: XCTestCase {
         XCTAssertNil(controller.ready)
         controller.prewarm()
         XCTAssertEqual(environment.surfaces.count, 1, "no prewarm while a panel is visible")
+    }
+
+    // L11
+    func testEveryPanelPreviewsThroughTheBackendsParser() {
+        controller.prewarm()
+        let source = environment.surfaces[0].previewSource
+        XCTAssertEqual(source?("Call Sam !p2 ~fri"), "P2 · due Fri · Inbox")
+        XCTAssertEqual(source?("Plain words"), "")
     }
 
     func testPressWithoutPrewarmBuildsOnDemand() {

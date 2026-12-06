@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::capture::{NameResolver, Resolved, parse_capture_in};
+use crate::capture::{CaptureDraft, NameResolver, Resolved, parse_capture_in};
 use crate::day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
 };
@@ -161,6 +161,14 @@ pub enum Command {
     AcceptBlock(BlockId),
     /// Remove a task from its block.
     UnplanTask(TaskId),
+    /// Put a task into the first block on `date` that has room for it, the
+    /// planner's next-fit. Refuses with [`DomainError::NoRoom`] when none does.
+    PlaceTask {
+        /// Task to place.
+        task: TaskId,
+        /// Day whose blocks are tried.
+        date: LocalDate,
+    },
     /// Create a time block.
     CreateBlock {
         /// Day the block belongs to.
@@ -370,6 +378,11 @@ impl fmt::Debug for Command {
             Self::AcceptPlan { date } => f.debug_struct("AcceptPlan").field("date", date).finish(),
             Self::AcceptBlock(block) => f.debug_tuple("AcceptBlock").field(block).finish(),
             Self::UnplanTask(id) => f.debug_tuple("UnplanTask").field(id).finish(),
+            Self::PlaceTask { task, date } => f
+                .debug_struct("PlaceTask")
+                .field("task", task)
+                .field("date", date)
+                .finish(),
             Self::CreateBlock {
                 date,
                 start_min,
@@ -489,6 +502,7 @@ impl Command {
             Self::AcceptPlan { .. } => "accept plan",
             Self::AcceptBlock(_) => "accept block",
             Self::UnplanTask(_) => "unplan task",
+            Self::PlaceTask { .. } => "place task",
             Self::CreateBlock { .. } => "create block",
             Self::MoveBlock { .. } => "move block",
             Self::SetBlockKind { .. } => "set block kind",
@@ -1041,6 +1055,7 @@ impl<S: TaskSink> Controller<S> {
             Command::AcceptPlan { date } => self.accept_plan(date, now),
             Command::AcceptBlock(block) => self.accept_block(block, now),
             Command::UnplanTask(id) => self.unplan_task(id, now),
+            Command::PlaceTask { task, date } => self.place_task(task, date, now),
             Command::CreateBlock {
                 date,
                 start_min,
@@ -2174,6 +2189,60 @@ impl<S: TaskSink> Controller<S> {
         self.commit_plan(date, &assignments, now)
     }
 
+    /// Plans `id` into a block on `date` (the planner's next-fit, so kind,
+    /// flexibility and room all count). Free room comes first: a block whose
+    /// accepted work and proposal still leave space. Only when no block has
+    /// such room does it take the first block with room for accepted work,
+    /// which re-flows the proposal there. On today the clock applies: a block
+    /// that is already over is skipped.
+    fn place_task(
+        &mut self,
+        id: TaskId,
+        date: LocalDate,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        if task.is_terminal() || task.state == State::Waiting || self.is_held(id) {
+            return Err(DomainError::NotPlaceable);
+        }
+        let (today, zone) = self.clock.local_calendar(now);
+        if date < today {
+            return Err(DomainError::PlacePastDay);
+        }
+        let after_min = (date == today).then(|| held::minute_of_day(now, &zone));
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        // The task's own minutes leave its current block before the fit.
+        let mut accepted = self.planned_minutes();
+        if let Some(current) = task.block_id
+            && let Some(used) = accepted.get_mut(&current)
+        {
+            *used = used.saturating_sub(minutes);
+        }
+        let mut with_proposal = accepted.clone();
+        for block in self.proposal(date).blocks {
+            let proposed: u16 = block
+                .items
+                .iter()
+                .filter(|item| item.task_id != id)
+                .map(|item| item.minutes)
+                .fold(0, u16::saturating_add);
+            let entry = with_proposal.entry(block.block_id).or_insert(0);
+            *entry = entry.saturating_add(proposed);
+        }
+        let fit = planner::next_fit(&self.blocks, &task, date, &with_proposal, after_min)
+            .or_else(|| planner::next_fit(&self.blocks, &task, date, &accepted, after_min));
+        let Some((block, _)) = fit else {
+            return Err(DomainError::NoRoom);
+        };
+        let order = self.next_order(block, now, &[id]);
+        self.commit_plan(date, &[(id, block, order)], now)?;
+        Ok(Change::TaskPlanned(id))
+    }
+
     fn unplan_task(&mut self, id: TaskId, now: Timestamp) -> Result<Change, DomainError> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
@@ -2613,6 +2682,26 @@ impl<S: TaskSink> Controller<S> {
         self.sink.delete_block(id, &event).map_err(block_failure)?;
         self.blocks.retain(|block| block.id != id);
         Ok(Change::BlockDeleted(id))
+    }
+
+    /// Parses capture text against the live names without filing anything:
+    /// the draft a capture would file, for a preview while the line is typed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyTitle`] when nothing is left after
+    /// recognized tokens are removed.
+    pub fn capture_preview(
+        &self,
+        input: &str,
+        default_project: Option<ProjectId>,
+    ) -> Result<CaptureDraft, DomainError> {
+        let resolver = IndexResolver {
+            projects: &self.projects,
+            sections: &self.sections,
+            persons: &self.persons,
+        };
+        Ok(parse_capture_in(input, self.today(), &resolver, default_project)?.draft)
     }
 
     fn capture(
@@ -6795,6 +6884,185 @@ mod tests {
             event.after.as_ref().unwrap()["block_id"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn place_task_puts_the_task_in_the_first_block_that_fits_and_undoes() {
+        let day = date(2026, 11, 25);
+        let reactive = block_on(day, 540, 600, BlockKind::Reactive);
+        let full = block_on(day, 600, 630, BlockKind::Deep);
+        let open = block_on(day, 660, 720, BlockKind::Deep);
+        let planned = active_candidate("fills the block", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P3, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![planned.clone(), task.clone()],
+            vec![reactive, full.clone(), open.clone()],
+        );
+        c.dispatch(Command::AcceptBlock(full.id)).unwrap();
+        assert_eq!(c.get(planned.id).unwrap().block_id, Some(full.id));
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+
+        assert_eq!(
+            c.dispatch(Command::PlaceTask {
+                task: task.id,
+                date: day
+            })
+            .unwrap(),
+            Change::TaskPlanned(task.id)
+        );
+        let placed = c.get(task.id).unwrap();
+        assert_eq!(
+            placed.block_id,
+            Some(open.id),
+            "skips the wrong kind and the full block"
+        );
+        assert_eq!(placed.planned_order, Some(0));
+
+        let outcome = c.undo().unwrap();
+        assert_eq!(outcome.label, "place task");
+        assert_eq!(
+            c.get(task.id).unwrap().block_id,
+            None,
+            "one undo reverses it"
+        );
+        assert_eq!(
+            c.get(planned.id).unwrap().block_id,
+            Some(full.id),
+            "earlier work stays planned"
+        );
+        c.redo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(open.id));
+    }
+
+    #[test]
+    fn place_task_with_no_room_refuses_and_records_nothing() {
+        let day = date(2026, 11, 25);
+        let reactive = block_on(day, 540, 600, BlockKind::Reactive);
+        let task = active_candidate("deep work", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![reactive]);
+        let error = c
+            .dispatch(Command::PlaceTask {
+                task: task.id,
+                date: day,
+            })
+            .unwrap_err();
+        assert!(matches!(error, DomainError::NoRoom), "{error:?}");
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+        assert!(!c.can_undo(), "a refusal leaves the journal alone");
+    }
+
+    #[test]
+    fn place_task_uses_free_room_before_evicting_a_proposal() {
+        let day = date(2026, 11, 25);
+        let roomy = block_on(day, 600, 660, BlockKind::Deep);
+        let proposed = active_candidate("proposed", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P4, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![proposed.clone(), task.clone()], vec![roomy.clone()]);
+        assert!(
+            c.proposal(day).blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id)
+        );
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: day,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(roomy.id));
+        let proposal = c.proposal(day);
+        assert!(
+            proposal.blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id),
+            "the proposal keeps its place"
+        );
+        assert_eq!(proposal.unplanned, []);
+    }
+
+    #[test]
+    fn place_task_evicts_only_when_nothing_has_free_room_and_undo_restores_it() {
+        let day = date(2026, 11, 25);
+        let tight = block_on(day, 600, 630, BlockKind::Deep);
+        let proposed = active_candidate("proposed", Priority::P1, Kind::Deep);
+        let task = active_candidate("place me", Priority::P4, Kind::Deep);
+        let mut c =
+            controller_with_blocks(vec![proposed.clone(), task.clone()], vec![tight.clone()]);
+        assert_eq!(c.proposal(day).unplanned.len(), 1, "place me is left out");
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: day,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(tight.id));
+        let after = c.proposal(day);
+        assert!(
+            after
+                .unplanned
+                .iter()
+                .any(|item| item.task_id == proposed.id)
+        );
+
+        c.undo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+        assert!(
+            c.proposal(day).blocks[0]
+                .items
+                .iter()
+                .any(|item| item.task_id == proposed.id),
+            "the proposal returns"
+        );
+        c.redo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(tight.id));
+    }
+
+    #[test]
+    fn place_task_rejects_finished_waiting_and_held_tasks_and_past_days() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 600, 660, BlockKind::Deep);
+        let mut done = active_candidate("done", Priority::P2, Kind::Deep);
+        done.state = State::Done;
+        let mut waiting = active_candidate("waiting", Priority::P2, Kind::Deep);
+        waiting.state = State::Waiting;
+        let held = active_candidate("held", Priority::P2, Kind::Deep);
+        let fine = active_candidate("fine", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![done.clone(), waiting.clone(), held.clone(), fine.clone()],
+            vec![block],
+        );
+        c.dispatch(Command::Hold(held.id)).unwrap();
+        for id in [done.id, waiting.id, held.id] {
+            let error = c
+                .dispatch(Command::PlaceTask {
+                    task: id,
+                    date: day,
+                })
+                .unwrap_err();
+            assert!(matches!(error, DomainError::NotPlaceable), "{error:?}");
+        }
+        let error = c
+            .dispatch(Command::PlaceTask {
+                task: fine.id,
+                date: date(2026, 11, 24),
+            })
+            .unwrap_err();
+        assert!(matches!(error, DomainError::PlacePastDay), "{error:?}");
+    }
+
+    #[test]
+    fn place_task_on_a_future_day_ignores_the_clock() {
+        let tomorrow = date(2026, 11, 26);
+        let early = block_on(tomorrow, 420, 480, BlockKind::Deep);
+        let task = active_candidate("later", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![early.clone()]);
+        c.dispatch(Command::PlaceTask {
+            task: task.id,
+            date: tomorrow,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(early.id));
     }
 
     #[test]

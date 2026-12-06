@@ -39,6 +39,7 @@ public final class MockShellBackend: ShellBackend {
     private var mode: AppMode = .list
     private var filter: ViewFilter = .today
     private var notice: String?
+    private var noticeStyle: NoticeStyle = .error
     private var theme: ThemeMode = .system
     private var undoStack: [(label: String, revert: () -> Void, apply: () -> Void)] = []
     private var redoStack: [(label: String, revert: () -> Void, apply: () -> Void)] = []
@@ -131,6 +132,7 @@ public final class MockShellBackend: ShellBackend {
         entry.revert()
         redoStack.append(entry)
         notice = LF("Undid: {}", entry.label)
+        noticeStyle = .info
         refresh()
     }
 
@@ -139,6 +141,7 @@ public final class MockShellBackend: ShellBackend {
         entry.apply()
         undoStack.append(entry)
         notice = LF("Redid: {}", entry.label)
+        noticeStyle = .info
         refresh()
     }
 
@@ -146,10 +149,12 @@ public final class MockShellBackend: ShellBackend {
         guard !isRepeat else { return }
         if let backupFailure {
             notice = LF("Could not back up: {}. Check the folder and try again.", backupFailure)
+            noticeStyle = .error
         } else {
             backups += 1
             let name = backups == 1 ? "tally-20261204-091500.db" : "tally-20261204-091500-\(backups - 1).db"
             notice = LF("Backed up to {}", "~/Library/Application Support/Tally/Backups/" + name)
+            noticeStyle = .info
         }
         refresh()
     }
@@ -187,6 +192,7 @@ public final class MockShellBackend: ShellBackend {
         redoStack.removeAll()
         if target == .inbox, let name = projects.first(where: { $0.id == previous })?.name {
             notice = LF("Removed from {}; still open under All", name)
+            noticeStyle = .info
         }
         refresh()
     }
@@ -212,6 +218,7 @@ public final class MockShellBackend: ShellBackend {
     /// Posts a notice, as a refusal elsewhere in the app would.
     public func post(_ message: String) {
         notice = message
+        noticeStyle = .error
         refresh()
     }
 
@@ -259,8 +266,10 @@ public final class MockShellBackend: ShellBackend {
         }
         for folder in folders {
             let inside = sorted.filter { $0.folder == folder.id }
+            // A collapsed folder carries its projects' overdue (L7).
+            let rolledUp = collapsed.contains(folder.id) ? inside.reduce(0) { $0 + overdue($1.id) } : 0
             rows.append(SidebarItem(kind: .folder(folder.id), label: folder.name,
-                                    count: inside.reduce(0) { $0 + count($1.id) }, icon: folder.icon,
+                                    count: inside.reduce(0) { $0 + count($1.id) }, overdue: rolledUp, icon: folder.icon,
                                     collapsed: collapsed.contains(folder.id)))
             if !collapsed.contains(folder.id) { rows += inside.map(row) }
         }
@@ -269,7 +278,7 @@ public final class MockShellBackend: ShellBackend {
             if !folders.isEmpty { rows.append(SidebarItem(kind: .heading, label: L("Ungrouped"))) }
             rows += unfiled.map(row)
         }
-        snapshot = ShellSnapshot(sidebar: rows, sidebarSort: sidebarSort, viewFilter: filter, mode: mode, notice: notice,
+        snapshot = ShellSnapshot(sidebar: rows, sidebarSort: sidebarSort, viewFilter: filter, mode: mode, notice: notice, noticeStyle: noticeStyle,
                                  canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
                                  showSnoozed: showSnoozed)
     }

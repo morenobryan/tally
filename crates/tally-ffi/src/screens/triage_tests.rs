@@ -90,7 +90,11 @@ fn the_person_picker_filters_and_shows_the_default_chase() {
         .picker
         .unwrap();
     assert_eq!(picker.kind, TriageBridgePickerKind::Person);
-    assert!(picker.default_chase_on.is_some());
+    let chase = picker.default_chase_on.clone().unwrap();
+    assert!(
+        !chase.chars().any(|c| c.is_ascii_digit() || c == '/'),
+        "T-12: the default chase date is named, not numeric: {chase}"
+    );
     let name = picker.matches[1].name.clone();
     let prefix: String = name.chars().take(3).collect();
     let picker = session.triage_type_text(prefix.clone()).picker.unwrap();
@@ -156,4 +160,23 @@ fn escape_leaves_through_the_shell() {
     // Leaving again is harmless.
     session.triage_leave();
     assert_eq!(session.shell_snapshot().mode, BridgeAppMode::List);
+}
+
+#[test]
+fn the_card_previews_the_first_non_blank_notes_line() {
+    assert_eq!(first_notes_line(None), None);
+    assert_eq!(first_notes_line(Some("")), None);
+    assert_eq!(first_notes_line(Some("  \n\n")), None);
+    assert_eq!(
+        first_notes_line(Some("\n  Call Sam first  \nthen the rest")),
+        Some("Call Sam first".to_owned())
+    );
+    let long = "x".repeat(400);
+    assert_eq!(
+        first_notes_line(Some(&long)).map(|line| line.chars().count()),
+        Some(NOTES_LINE_MAX)
+    );
+    let (_temp, _session, snap) = open_triage();
+    let current = snap.current.unwrap();
+    assert!(current.notes_line.is_none_or(|line| !line.contains('\n')));
 }

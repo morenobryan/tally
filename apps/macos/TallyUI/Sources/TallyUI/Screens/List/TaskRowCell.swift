@@ -41,6 +41,8 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let checkWash = CALayer()
     private let circle = CAShapeLayer()
     private let startedHalf = CAShapeLayer()
+    /// P1's inner ring.
+    private let innerRing = CAShapeLayer()
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
@@ -55,6 +57,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// `snoozedSelectedAlpha` (5.67:1 light, 8.46:1 dark).
     static let snoozedMarkOpacity: Float = TaskRingLook.snoozedOpacity
     static let snoozedSelectedAlpha: CGFloat = 0.8
+    /// Meta on the selected pill: 0.7 measured 4.36:1; 0.8 clears 4.5:1.
+    static let selectedMetaAlpha: CGFloat = 0.8
+    /// Meta never takes more than this share of the row, so a long project or
+    /// person name truncates (tail) instead of cutting the title.
+    static let metaShare: CGFloat = 0.4
+
+    /// The width meta gets: its text, capped at `metaShare` of the row.
+    static func metaWidth(natural: CGFloat, rowWidth: CGFloat) -> CGFloat {
+        min(natural, rowWidth * metaShare)
+    }
+
     private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
 
     // Geometry from `row_element`, in points.
@@ -73,9 +86,11 @@ final class TaskRowCell: NSView, NSDraggingSource {
         marker.cornerRadius = 1
         checkWash.cornerRadius = 12
         circle.lineWidth = 1
+        innerRing.fillColor = nil
+        innerRing.lineWidth = TaskRingLook.innerRingWidth
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, startedHalf] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, marker, checkWash, circle, innerRing, startedHalf] { layer.addSublayer(sublayer) }
         metaField.font = Self.metaFont
         metaField.alignment = .right
         dueField.font = Self.metaFont
@@ -148,13 +163,15 @@ final class TaskRowCell: NSView, NSDraggingSource {
         checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
         circle.path = TaskRingLook.circlePath
+        innerRing.frame = checkWash.frame
+        innerRing.path = TaskRingLook.innerPath
         // The started look: the circle's left half, filled.
         startedHalf.frame = checkWash.frame
         startedHalf.path = TaskRingLook.halfPath
         checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
         x += 24 + Self.spacing
         let right = pillFrame.maxX - Self.trailing
-        let metaWidth = Self.textWidth(metaField)
+        let metaWidth = Self.metaWidth(natural: Self.textWidth(metaField), rowWidth: pillFrame.width)
         metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
         let dueWidth = Self.textWidth(dueField)
         // Meta's text starts 4pt inside its frame; the due text ends flush with it.
@@ -211,7 +228,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// Secondary text on this row: `muted`, or `selectedText` on the pill.
     private func secondaryColor(_ model: Model) -> NSColor {
         if model.selected {
-            let alpha = model.row.snoozedLabel.isEmpty ? 0.7 : Self.snoozedSelectedAlpha
+            let alpha = model.row.snoozedLabel.isEmpty ? Self.selectedMetaAlpha : Self.snoozedSelectedAlpha
             return NSColor(PaperInk.selectedText).withAlphaComponent(alpha)
         }
         return NSColor(PaperInk.muted)
@@ -279,6 +296,9 @@ final class TaskRowCell: NSView, NSDraggingSource {
             circle.strokeColor = cg(look.stroke)
             circle.lineWidth = look.lineWidth
             circle.opacity = look.opacity
+            innerRing.strokeColor = cg(look.stroke)
+            innerRing.opacity = look.opacity
+            innerRing.isHidden = !look.innerRing
             circle.lineDashPattern = look.dash.map { $0.map { NSNumber(value: Double($0)) } }
             startedHalf.fillColor = cg(look.halfFill ?? look.tint)
             startedHalf.isHidden = look.halfFill == nil

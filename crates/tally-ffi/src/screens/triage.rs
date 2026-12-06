@@ -19,7 +19,7 @@
 
 use tally_core::{Priority, Task, default_chase_date};
 use tally_shell::Shell;
-use tally_viewmodel::i18n::{due_label, hard_due_label, lang, numeric_date};
+use tally_viewmodel::i18n::{due_label, hard_due_label, lang, relative_date};
 use tally_viewmodel::markdown::parse_title;
 use tally_viewmodel::view_model::{Picker, TriageKey};
 
@@ -48,6 +48,21 @@ pub struct TriageBridgeTask {
     pub deadline_label: Option<String>,
     /// The task has a hard deadline (marked with a glyph).
     pub hard_deadline: bool,
+    /// The first non-blank line of the notes, trimmed and cut to
+    /// [`NOTES_LINE_MAX`] characters; `None` without notes.
+    pub notes_line: Option<String>,
+}
+
+/// The longest notes preview the card carries, in characters.
+pub const NOTES_LINE_MAX: usize = 160;
+
+/// The first non-blank line of `notes`, trimmed and cut to [`NOTES_LINE_MAX`].
+fn first_notes_line(notes: Option<&str>) -> Option<String> {
+    let line = notes?
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(NOTES_LINE_MAX).collect())
 }
 
 /// Which list an open picker chooses from.
@@ -208,7 +223,11 @@ impl TriageBridge {
                         .into_iter()
                         .map(|person| match_row(person.id.to_string(), &person.name))
                         .collect(),
-                    Some(numeric_date(default_chase_date(controller.today()))),
+                    Some(relative_date(
+                        lang(),
+                        default_chase_date(controller.today()),
+                        controller.today(),
+                    )),
                 ),
             };
             TriageBridgePicker {
@@ -288,6 +307,7 @@ fn bridge_task(task: &Task, shell: &Shell) -> TriageBridgeTask {
             .deadline_on
             .map(|date| hard_due_label(lang(), date, today)),
         hard_deadline: task.deadline_on.is_some(),
+        notes_line: first_notes_line(task.notes.as_deref()),
     }
 }
 

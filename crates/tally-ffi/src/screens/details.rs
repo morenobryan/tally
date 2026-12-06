@@ -525,6 +525,17 @@ pub fn details_format_date(date: String) -> String {
     parse_iso(&date).map_or(date, numeric_date)
 }
 
+/// A date as every other label names it ("tomorrow", "Fri", "12 Sep"), from
+/// ISO dates; malformed input comes back unchanged.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn details_relative_date(date: String, today: String) -> String {
+    match (parse_iso(&date), parse_iso(&today)) {
+        (Some(d), Some(t)) => tally_viewmodel::i18n::relative_date(lang(), d, t),
+        _ => date,
+    }
+}
+
 /// The calendar's month title, from ISO.
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]

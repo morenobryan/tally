@@ -48,9 +48,9 @@ public final class WaitingScreenModel {
 
     /// The notice to float over the list: the shell's undo and redo feedback
     /// wins over this screen's refusal (`named_screen_notice`).
-    func displayedNotice(appNotice: String? = nil) -> Notice? {
+    func displayedNotice(appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error) -> Notice? {
         if let appNotice, appNotice != dismissedAppNotice {
-            return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice))
+            return Notice(appNotice, style: appNoticeStyle)
         }
         if let error = snapshot.error { return Notice(error, style: .error) }
         return nil
@@ -75,7 +75,7 @@ public final class WaitingScreenModel {
             if !keystroke.isRepeat, let selected = snapshot.selected { onOpenDetails(selected) }
             return true
         }
-        guard let key = waitingKey(for: keystroke.key, control: keystroke.control, alt: keystroke.alt) else {
+        guard let key = waitingKey(for: keystroke.key, control: keystroke.control, alt: keystroke.alt, shift: keystroke.shift) else {
             return false
         }
         if !key.acceptsRepeat && keystroke.isRepeat { return true }
@@ -104,6 +104,7 @@ public struct WaitingScreen: View {
     @State private var model: WaitingScreenModel
     @FocusState private var focused: Bool
     private let appNotice: String?
+    private let appNoticeStyle: NoticeStyle
     private var revision = 0
     private var afterAppear: (WaitingScreenModel) -> Void = { _ in }
 
@@ -114,7 +115,7 @@ public struct WaitingScreen: View {
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
     ///   - onLeave: return to the list (the Shell switches mode).
     ///   - onOpenDetails: Return on the selected row opens that task's details.
-    public init(backend: WaitingBackend, appNotice: String? = nil, revision: Int = 0, onLeave: @escaping () -> Void = {},
+    public init(backend: WaitingBackend, appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error, revision: Int = 0, onLeave: @escaping () -> Void = {},
                 onOpenDetails: @escaping (String) -> Void = { _ in },
                 onDismissAppNotice: @escaping () -> Void = {}) {
         let model = WaitingScreenModel(backend: backend)
@@ -123,6 +124,7 @@ public struct WaitingScreen: View {
         model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
+        self.appNoticeStyle = appNoticeStyle
         self.revision = revision
     }
 
@@ -131,6 +133,7 @@ public struct WaitingScreen: View {
     init(model: WaitingScreenModel, afterAppear: @escaping (WaitingScreenModel) -> Void) {
         _model = State(initialValue: model)
         appNotice = nil
+        appNoticeStyle = .error
         self.afterAppear = afterAppear
     }
 
@@ -155,7 +158,7 @@ public struct WaitingScreen: View {
                     }
                 }
             }
-            .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+            .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
                            onDismiss: { model.dismissNotice(appNotice: appNotice) })
             KeyFooter(hints: FooterHints.waiting(hasRows: !snapshot.rows.isEmpty))
         }
@@ -187,8 +190,13 @@ struct WaitingHeader: View {
     let due: Int
     var wip: TaskList.Wip?
 
+    /// Blank when nothing is delegated: "0 delegated · 0 to chase" is noise.
+    static func meta(total: Int, due: Int) -> String {
+        total == 0 ? "" : LF("{} delegated · {} to chase", String(total), String(due))
+    }
+
     var body: some View {
-        ScreenHeader(title: L("Waiting"), meta: LF("{} delegated · {} to chase", String(total), String(due)), wip: wip)
+        ScreenHeader(title: L("Waiting"), meta: Self.meta(total: total, due: due), wip: wip)
     }
 }
 
@@ -196,7 +204,7 @@ struct WaitingList: View {
     let snapshot: WaitingSnapshot
 
     /// The empty state teaches how work gets here.
-    static var emptyText: String { L("Delegate from Triage with d, or from a task's Person field.") }
+    static var emptyText: String { L("Delegate from Triage (press d on a task), or set a task's Person in Details.") }
 
     var body: some View {
         if snapshot.rows.isEmpty {
@@ -215,17 +223,13 @@ struct WaitingList: View {
     }
 }
 
-/// Centred in the screen: one line that teaches how work gets here.
+/// The shared empty state: it teaches how work gets here.
 struct WaitingEmptyState: View {
-    var body: some View {
-        Text(WaitingList.emptyText)
-            .font(TallyType.serif(20))
-            .foregroundStyle(PaperInk.muted)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 440)
-            .padding(.bottom, 48)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    static var content: EmptyStateContent {
+        EmptyStateContent(title: L("Nothing waiting"), message: WaitingList.emptyText)
     }
+
+    var body: some View { ScreenEmptyState(content: Self.content) }
 }
 
 struct WaitingPersonHeader: View {
@@ -247,6 +251,9 @@ struct WaitingPersonHeader: View {
 }
 
 struct WaitingRowView: View {
+    /// The shared row height token (T-17), so Waiting rows match the List.
+    static let rowHeight = PaperInk.rowHeight
+
     let row: WaitingRowModel
     let selected: Bool
     @State private var hovered = false
@@ -274,14 +281,14 @@ struct WaitingRowView: View {
                 .font(TallyType.sans(11))
                 .foregroundStyle(PaperInk.muted)
                 .lineLimit(1)
-                .frame(width: 90, alignment: .leading)
+                .frame(width: 110, alignment: .leading)
             Text(chase.text)
                 .font(TallyType.sans(11))
                 .foregroundStyle(chase.color)
                 .lineLimit(1)
                 .frame(width: 190, alignment: .leading)
         }
-        .frame(height: 40)
+        .frame(height: Self.rowHeight)
         .padding(.leading, 8)
         .padding(.trailing, 2)
         .background(

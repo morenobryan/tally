@@ -2,7 +2,8 @@
 // them as CALayers (`TaskRowCell`); Day, Focus, Triage and Waiting draw the
 // SwiftUI `TaskRing`. Both read one `TaskRingLook`, so they cannot drift.
 //
-// The ring carries the priority: P1 to P3 in their colour, P4 neutral (accent
+// The ring carries the priority twice: by weight (P1 heaviest to P4 thinnest)
+// and by colour. P1 to P3 in their colour, P4 neutral (accent
 // when the row is selected: P4 clears 3:1 on the pill too, but the accent
 // keeps a selected row's state visible, as the accent bar does). Started
 // adds a half-fill in the same colour; snoozed dims the ring and dashes it.
@@ -21,6 +22,18 @@ struct TaskRingLook: Equatable {
     static let size: CGFloat = 24
     static let circleRect = CGRect(x: 4.5, y: 4.5, width: 15, height: 15)
 
+    /// Stroke weight by level, P1 to P4, in points.
+    /// P1 is a double ring (1.5 pt outer plus a thin concentric inner ring), P2 a
+    /// single heavy ring, P3 a normal one, P4 a thin one: a shape per level, not a
+    /// weight too fine to tell apart.
+    static let weights: [CGFloat] = [1.5, 2, 1.25, 0.75]
+    static let innerRingWidth: CGFloat = 1
+    static let innerRingRect = CGRect(x: 8, y: 8, width: 8, height: 8)
+    static var innerPath: CGPath { CGPath(ellipseIn: innerRingRect, transform: nil) }
+
+    /// "P1" through "P4", for the tooltip and VoiceOver.
+    static func accessibilityName(priority: Int) -> String { "P\(min(max(priority, 1), 4))" }
+
     /// The ring outline's base colour, and the half-fill's.
     let tint: Color
     /// The stroke colour: `tint`, accent for a started P4, accent when highlighted.
@@ -32,6 +45,8 @@ struct TaskRingLook: Equatable {
     let dash: [CGFloat]?
     /// The left half-fill; nil unless the task is started and not highlighted.
     let halfFill: Color?
+    /// P1's concentric inner ring (not while highlighted: that is the filled look).
+    let innerRing: Bool
 
     /// - Parameters:
     ///   - priority: 1 through 4 (anything else reads as P4).
@@ -42,11 +57,13 @@ struct TaskRingLook: Equatable {
         tint = level < 4 || !selected ? PaperInk.priority(level) : accent
         stroke = highlighted ? accent : started && level == 4 ? accent : tint
         fill = highlighted ? accent : nil
-        // P1 strokes at 2 pt so the darkest ring also reads by weight.
-        lineWidth = level == 1 ? 2 : started && !highlighted ? 1.5 : 1
+        // The weight is the non-colour cue for the level (P1 heaviest, P4 thinnest);
+        // started is the half fill and snoozed the dash, so neither changes it.
+        lineWidth = Self.weights[level - 1]
         let dimmed = snoozed && !highlighted
         opacity = dimmed ? Self.snoozedOpacity : 1
         dash = dimmed ? Self.snoozedDash : nil
+        innerRing = level == 1 && !highlighted
         halfFill = started && !highlighted ? (level < 4 ? tint : accent) : nil
     }
 
@@ -86,10 +103,28 @@ struct TaskRing: View {
             }
             Path(TaskRingLook.circlePath)
                 .stroke(look.stroke, style: StrokeStyle(lineWidth: look.lineWidth, dash: look.dash ?? []))
+            if look.innerRing {
+                Path(TaskRingLook.innerPath)
+                    .stroke(look.stroke, style: StrokeStyle(lineWidth: TaskRingLook.innerRingWidth))
+            }
         }
         .frame(width: TaskRingLook.size, height: TaskRingLook.size)
         .opacity(Double(look.opacity))
-        .accessibilityHidden(true)
+        .modifier(RingLabel(filled: filled, name: TaskRingLook.accessibilityName(priority: priority)))
+    }
+}
+
+/// The level in words: a tooltip and a VoiceOver label (not for the notes checkbox).
+private struct RingLabel: ViewModifier {
+    let filled: Bool
+    let name: String
+
+    func body(content: Content) -> some View {
+        if filled {
+            content.accessibilityHidden(true)
+        } else {
+            content.help(name).accessibilityElement(children: .ignore).accessibilityLabel(name)
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 // snapshot and forwards intent. Ids are the Rust UUIDs as strings.
 
 import Foundation
+import SwiftUI
 
 // MARK: - State
 
@@ -54,6 +55,12 @@ public struct ManagementArchiveConfirm: Hashable, Sendable {
         self.name = name
         self.openTasks = openTasks
     }
+
+    /// Archiving can be undone, and the confirm says so.
+    public static var undoHint: String { L("⌘Z restores it.") }
+
+    /// How the confirm's buttons answer the keys: return backs out.
+    public static var hint: String { L("↵ or esc cancels · click Archive to confirm") }
 
     /// What archiving does to the project's tasks, as the confirm's second line.
     public var consequence: String {
@@ -318,14 +325,43 @@ public protocol ManagementBackend: AnyObject {
 /// The colours offered for a project (`PROJECT_COLOURS` in task_list.rs).
 public enum ManagementPalette {
     public static let projectColours = [
-        "#6F8F72", "#B4552C", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#A9483A",
+        "#6F8F72", "#3F7F7B", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#7D7F3A",
     ]
+
+    /// Red is for danger only. Projects saved with the old Rust and Brick swatches
+    /// keep their stored hex; they draw as these instead (never migrated).
+    static let retired: [String: String] = ["#B4552C": "#B4832F", "#A9483A": "#7A5C7E"]
+
+    /// Whether `swatch` is the colour a project's stored value is drawn as: the pickers
+    /// compare against the displayed colour, so a retired colour marks its stand-in.
+    /// Nothing is persisted until the person picks.
+    public static func isCurrent(stored: String?, swatch: String) -> Bool {
+        guard let stored else { return false }
+        return displayHex(stored).uppercased() == swatch.uppercased()
+    }
+
+    /// A lighter stand-in in dark appearance for swatches that fall under 3:1 on the
+    /// dark card; the rest draw unchanged. The stored hex is the same in both.
+    static let darkVariants: [String: String] = ["#42647F": "#7A9FB8", "#7A5C7E": "#9D7FA3", "#5F6B78": "#8E9BA8"]
+
+    /// The swatch as a colour that follows the appearance.
+    public static func color(forHex hex: String) -> Color? {
+        let shown = displayHex(hex).uppercased()
+        guard shown.hasPrefix("#"), shown.count == 7, let light = UInt32(shown.dropFirst(), radix: 16) else { return nil }
+        let dark = darkVariants[shown].flatMap { UInt32($0.dropFirst(), radix: 16) } ?? light
+        return Color(light: light, dark: dark)
+    }
+
+    /// The hex to draw for a stored project colour.
+    public static func displayHex(_ hex: String) -> String {
+        retired[hex.uppercased()] ?? hex
+    }
 
     /// The palette's colour names, in the order of `projectColours`.
     @MainActor
     public static func name(forHex hex: String) -> String {
-        let names = [L("Sage"), L("Rust"), L("Ochre"), L("Slate blue"), L("Plum"), L("Graphite"), L("Brick")]
-        guard let index = projectColours.firstIndex(of: hex.uppercased()) else { return hex }
+        let names = [L("Sage"), L("Teal"), L("Ochre"), L("Slate blue"), L("Plum"), L("Graphite"), L("Olive")]
+        guard let index = projectColours.firstIndex(of: displayHex(hex).uppercased()) else { return hex }
         return names[index]
     }
 }

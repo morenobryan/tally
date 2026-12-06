@@ -394,10 +394,10 @@ final class DetailsEditorTests: XCTestCase {
     func testPersonPickerHeaderShowsTheChaseDate() {
         let (backend, editor) = make(draftTask())
         editor.openPersonPicker()
-        // Friday 4 December 2026: two working days on is Tuesday the 8th.
-        let chase = backend.formatDate(DetailsDate(year: 2026, month: 12, day: 8))
+        // Friday 4 December 2026: two working days on is Tuesday the 8th, named (T-12).
+        _ = backend
         XCTAssertEqual(editor.pickerHeader.prefix, "Person: ")
-        XCTAssertEqual(editor.pickerHeader.suffix, " · chase \(chase)")
+        XCTAssertEqual(editor.pickerHeader.suffix, " · chase Tue")
         XCTAssertEqual(editor.pickerRows.map(\.label), ["Ana Souza", "Kenji Watanabe", "Léa Martin", "Sam Okafor"])
     }
 

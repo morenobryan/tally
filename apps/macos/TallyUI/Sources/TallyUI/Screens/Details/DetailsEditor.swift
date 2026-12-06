@@ -495,8 +495,53 @@ public final class DetailsEditor {
         switch backend.save(draft) {
         case .saved: outcome = .saved
         case .unchanged: outcome = .closed
-        case .refused(let message): error = message
+        case .refused(let message): error = shown(message)
         }
+    }
+
+    /// Whether the next esc would discard the draft: an invalid draft showed
+    /// its error and the person has not edited since.
+    var discardPending: Bool {
+        guard let refusal = dismissRefusal else { return false }
+        return error == refusal
+    }
+
+    /// The field an error is about, for marking it (see `DetailsRefusal`).
+    var errorField: DetailsField? {
+        error == nil ? nil : DetailsRefusal.field(of: draft, backend: backend)
+    }
+
+    /// A refusal as shown: when it is about a date, it also names the forms
+    /// that work, since the backend only says what it could not read.
+    private func shown(_ refusal: String) -> String {
+        guard let field = DetailsRefusal.field(of: draft, backend: backend), field.isDate else { return refusal }
+        var sentence = refusal.trimmingCharacters(in: .whitespaces)
+        while sentence.hasSuffix(".") { sentence.removeLast() }
+        return "\(sentence). \(LF("Try a date like {}, tomorrow, fri or in 3 days.", backend.formatDate(today)))"
+    }
+
+    /// The footer's hints: the picker's keys while one is open, the way to
+    /// work a focused drop-down, a warning while esc would discard, else how
+    /// to move, save and close.
+    var footerHints: [FooterHint] {
+        if picker != nil { return FooterHints.pickerHints() }
+        if discardPending {
+            return [
+                FooterHint(L("esc again discards your changes"), destructive: true),
+                FooterHint(L("edit the field to keep them"), drop: 1),
+                FooterHints.detailsKeys,
+            ]
+        }
+        if focus.pickerKind != nil {
+            return [
+                FooterHint(L("space or ↓ choose"), drop: 1), FooterHint(L("type to filter"), drop: 3),
+                FooterHint(L("esc done"), drop: 2), FooterHints.detailsKeys,
+            ]
+        }
+        return [
+            FooterHint(L("esc done"), drop: 1), FooterHint(L("tab next field"), drop: 2),
+            FooterHint(L("⌘Z undo"), drop: 3), FooterHints.detailsKeys,
+        ]
     }
 
     private func delegate(to person: String) {
@@ -529,8 +574,9 @@ public final class DetailsEditor {
         case .saved: outcome = .saved
         case .unchanged: outcome = .closed
         case .refused(let message):
-            error = message
-            dismissRefusal = message
+            let shownMessage = shown(message)
+            error = shownMessage
+            dismissRefusal = shownMessage
         }
     }
 
@@ -682,6 +728,10 @@ public final class DetailsEditor {
     /// The task's status, drawn as a tag beside the breadcrumb.
     var statusTag: String { task.state.label }
 
+    /// A finished or dropped task shows its title muted, so the state reads
+    /// from the title as well as the tag.
+    var titleIsMuted: Bool { task.state == .done || task.state == .dropped }
+
     /// The tooltip of a date row: what the field means, then the relative date.
     /// Due is the planned day; hard due is the date it must be finished by.
     func dateHelp(_ field: DetailsField) -> String? {
@@ -698,7 +748,8 @@ public final class DetailsEditor {
         let full: String
         switch picker?.kind {
         case .person:
-            let chase = backend.formatDate(backend.defaultChaseDate(today: today))
+            // T-12: "Tue", "tomorrow", "24 Dec", the way every other label names a date.
+            let chase = backend.relativeDate(backend.defaultChaseDate(today: today), today: today)
             full = LF("Person: {} · chase {}", marker, chase)
         case .section:
             full = LF("Section: {}", marker)

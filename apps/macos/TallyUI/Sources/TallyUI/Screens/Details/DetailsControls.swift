@@ -13,6 +13,9 @@ struct DetailsPropertyLine<Value: View>: View {
     let ring: Bool
     let wash: Color?
     var hoverable = true
+    /// The field an error is about: a danger outline and a ⚠ mark beside the
+    /// label, so the cue is not colour alone.
+    var invalid = false
     @ViewBuilder let value: () -> Value
     @State private var hovering = false
 
@@ -21,17 +24,18 @@ struct DetailsPropertyLine<Value: View>: View {
             HStack(spacing: 6) {
                 TallyIcon(icon, size: 12, color: PaperInk.muted)
                 Text(label).font(TallyType.sans(11))
+                if invalid { Text(verbatim: "⚠︎").font(TallyType.sans(11, weight: .semibold)).foregroundStyle(PaperInk.danger) }
             }
             .foregroundStyle(PaperInk.muted)
             HStack(spacing: 8) { value() }
-                .font(TallyType.sans(12.5))
+                .font(TallyType.sans(13))
                 .frame(minHeight: 20)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(wash ?? (hovering && hoverable ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ring ? PaperInk.accent : .clear, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(invalid ? PaperInk.danger : ring ? PaperInk.accent : .clear, lineWidth: 1))
         .onHover { hovering = $0 }
     }
 }
@@ -49,7 +53,7 @@ struct DetailsPriorityChip: View {
             // The row is labelled Priority, so the chip only needs the digit.
             Text("\(level)")
         }
-        .font(TallyType.sans(11.5, weight: active ? .semibold : .regular))
+        .font(TallyType.sans(12, weight: active ? .semibold : .regular))
         .foregroundStyle(active ? PaperInk.selectedText : hovering ? PaperInk.text : PaperInk.muted)
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
@@ -102,7 +106,7 @@ struct DetailsCalendarView: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { editor.shiftCalendar(1) }
             }
-            .font(TallyType.sans(12.5))
+            .font(TallyType.sans(13))
             HStack(spacing: 2) {
                 // Single-letter weekday initials.
                 ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, initial in
@@ -215,7 +219,7 @@ private struct DetailsPickerRowView: View {
 
     var body: some View {
         Text(label)
-            .font(TallyType.sans(12.5))
+            .font(TallyType.sans(13))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)

@@ -31,7 +31,7 @@ final class WaitingAdapter: WaitingBackend {
     func handle(_ key: WaitingKey) -> (action: WaitingAction, snapshot: WaitingSnapshot) {
         let step = session.waitingHandle(key: Self.bridgeKey(key))
         let snapshot = Self.map(step.snapshot)
-        if step.left || key == .resume || key == .push {
+        if step.left || key == .resume || key == .push || key == .pushWeek {
             core.refresh()
         }
         return (step.left ? .leave : .changed, snapshot)
@@ -47,6 +47,7 @@ final class WaitingAdapter: WaitingBackend {
         case .prev: .prev
         case .resume: .resume
         case .push: .push
+        case .pushWeek: .pushWeek
         case .escape: .escape
         }
     }

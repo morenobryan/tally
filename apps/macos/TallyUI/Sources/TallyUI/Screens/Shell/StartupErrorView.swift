@@ -20,9 +20,14 @@ public struct StartupErrorView: View {
             }
         }
 
-        /// Quit is the filled button and the default action.
-        public var isPrimary: Bool { self == .quit }
+        /// Try Again is the filled button and the default action: the copy
+        /// tells the person to fix the cause and try again, so return does
+        /// that. Quit stays one click (or ⌘Q) away.
+        public var isPrimary: Bool { self == .retry }
     }
+
+    /// What return does.
+    public static let defaultAction: Action = .retry
 
     let error: StartupErrorModel
     /// Why the last Try Again did not start a new copy, shown in the danger style.
@@ -43,11 +48,11 @@ public struct StartupErrorView: View {
             Text(L("Tally could not start"))
                 .font(TallyType.cardTitle)
             Text(error.message)
-                .font(TallyType.sans(18))
+                .font(TallyType.sans(13, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if !error.recovery.isEmpty {
                 Text(error.recovery)
-                    .font(TallyType.sans(15))
+                    .font(TallyType.sans(13))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let retryFailure {
@@ -59,8 +64,8 @@ public struct StartupErrorView: View {
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                button(.retry).buttonStyle(ManagementQuietButtonStyle())
-                button(.quit).buttonStyle(ManagementPrimaryButtonStyle())
+                button(.quit).buttonStyle(ManagementQuietButtonStyle())
+                button(.retry).buttonStyle(ManagementPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
             }
         }

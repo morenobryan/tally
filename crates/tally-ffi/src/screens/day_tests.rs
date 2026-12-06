@@ -140,6 +140,7 @@ fn past_dates_are_read_only_but_navigable() {
         DayKey::ToggleFlexibility,
         DayKey::DeleteBlock,
         DayKey::UnplanTask,
+        DayKey::PlaceTask,
     ] {
         let outcome = session.day_handle(key);
         assert_eq!(outcome.action, None);
@@ -388,7 +389,7 @@ fn week_strip_follows_the_shown_day_and_arrow_keys_open_neighbours() {
     assert_eq!(marked[0].date, iso_date(today));
     assert!(marked[0].is_shown, "today is shown when Day opens on today");
     assert!(snap.week.totals_label.contains(" committed · "));
-    assert!(snap.week.totals_label.ends_with(" unscheduled"));
+    assert!(snap.week.totals_label.starts_with("Week: "));
 
     let outcome = session.day_handle(DayKey::NextDay);
     assert_eq!(outcome.action, None);
@@ -415,4 +416,40 @@ fn week_strip_follows_the_shown_day_and_arrow_keys_open_neighbours() {
         outcome.snapshot.date,
         iso_date(today.saturating_sub(7.days()))
     );
+}
+
+#[test]
+fn the_not_planned_lane_takes_the_keys_and_place_is_one_undoable_write() {
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let snap = session.day_snapshot();
+    assert!(!snap.unplanned_focused);
+    assert!(
+        !snap.unplanned.is_empty(),
+        "120 seeded tasks overflow a Monday's blocks, so the lane has rows"
+    );
+    let outcome = session.day_handle(DayKey::FocusUnplanned);
+    assert!(outcome.snapshot.unplanned_focused);
+    assert_eq!(
+        outcome.snapshot.selected_unplanned,
+        Some(outcome.snapshot.unplanned[0].task_id.clone())
+    );
+    let placed = outcome.snapshot.unplanned[0].task_id.clone();
+    let outcome = session.day_handle(DayKey::PlaceTask);
+    assert_eq!(
+        outcome.action,
+        Some(DayAction::Changed),
+        "{:?}",
+        outcome.snapshot.notice
+    );
+    assert!(
+        outcome
+            .snapshot
+            .blocks
+            .iter()
+            .flat_map(|block| &block.items)
+            .any(|item| item.task_id == placed && !item.proposed)
+    );
+    assert!(session.shell_undo(false), "one undo reverses the place");
 }

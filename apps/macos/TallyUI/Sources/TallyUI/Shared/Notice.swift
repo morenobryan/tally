@@ -8,17 +8,6 @@ import SwiftUI
 
 public enum NoticeStyle: Equatable, Sendable {
     case info, error
-
-    /// The style of a message the shell posted: undo, redo and backup results
-    /// are confirmations; anything else the shell says is a refusal.
-    @MainActor
-    public static func forAppNotice(_ text: String) -> NoticeStyle {
-        let confirmations = [L("Undid: {}"), L("Redid: {}"), L("Backed up to {}"), L("Changes discarded")]
-        let isConfirmation = confirmations.contains { template in
-            text.hasPrefix(template.replacingOccurrences(of: "{}", with: ""))
-        }
-        return isConfirmation ? .info : .error
-    }
 }
 
 public struct Notice: Equatable, Sendable {

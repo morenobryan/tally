@@ -27,9 +27,12 @@ struct AppRootView: View {
                     projectMenu: { id in projectMenu(id) },
                     folderMenu: { id in folderMenu(id) }
                 )
+                .environment(\.shortcutSheetHostedByApp, true)
                 if core.overlay != nil, let view = core.overlayView {
                     view
                 }
+                // The keyboard reference is topmost, so ⌘/ shows it above Details.
+                ShortcutSheetLayer()
             }
         }
     }

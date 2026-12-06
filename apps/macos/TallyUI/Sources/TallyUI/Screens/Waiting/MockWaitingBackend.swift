@@ -87,18 +87,19 @@ public final class MockWaitingBackend: WaitingBackend {
                     error = LF("Could not resume the task. {}", reason)
                 } else if tasks[index].started, startedElsewhere >= wipCap {
                     error = LF("Could not resume the task. {}", LF("You already have {} started and the cap is {}. Finish or drop one first.", String(startedElsewhere), String(wipCap)))
+                        + " " + L("Press esc for the List: started tasks have a half-filled ring.")
                 } else {
                     tasks[index].state = .active
                     if tasks[index].started { startedElsewhere += 1 }
                     rebuild()
                 }
             }
-        case .push:
+        case .push, .pushWeek:
             if let id = selected, let index = tasks.firstIndex(where: { $0.id == id }) {
                 if let reason = refuseWritesWith {
                     error = LF("Could not push the chase. {}", reason)
                 } else {
-                    tasks[index].chaseOn = today.defaultChaseDate
+                    tasks[index].chaseOn = key == .pushWeek ? today.adding(days: 7) : today.defaultChaseDate
                     rebuild()
                 }
             }
@@ -145,7 +146,7 @@ public final class MockWaitingBackend: WaitingBackend {
             }
             return WaitingRowModel(
                 id: task.id, title: task.title, titleSpans: task.titleSpans, person: task.person,
-                daysWaiting: UInt32(days), waitedLabel: LN(days, "{} day", "{} days"), chase: chase,
+                daysWaiting: UInt32(days), waitedLabel: LN(days, "waiting {} day", "waiting {} days"), chase: chase,
                 chaseLabel: task.chaseOn.map { $0.chaseLabel(today: today) } ?? L("no chase date"),
                 due: task.chaseOn.map { $0 <= today } ?? false,
                 priority: task.priority, started: task.started, projectName: task.projectName

@@ -66,7 +66,7 @@ final class AppKitCaptureEnvironment: CaptureEnvironment {
 enum CaptureMetrics {
     // The original Rust app's CAPTURE_WIDTH / CAPTURE_HEIGHT.
     static let width: CGFloat = 560
-    static let height: CGFloat = 124
+    static let height: CGFloat = 132
     static let cornerRadius: CGFloat = TallyRadius.panel
     /// The original Rust app's default text size, which the field inherits.
     static let fieldSize: CGFloat = 16
@@ -78,9 +78,55 @@ enum CaptureMetrics {
 final class CaptureModel: ObservableObject {
     @Published var notice: String?
     @Published var info: String?
+    /// "P2 · due Fri · Work": what the parser recognised in the typed line.
+    @Published var preview = ""
+    /// Where the preview comes from; the controller sets it to the backend's parser.
+    var previewSource: (String) -> String = { _ in "" }
     /// The AppKit field, once the hosting view has built it.
     weak var field: NSTextField?
     var onKey: (CaptureKey) -> Bool = { _ in false }
+
+    /// How long the line must rest before its preview is asked for.
+    static let previewDelay: Duration = .milliseconds(80)
+    /// Waits out the delay; tests replace it so no real clock runs.
+    var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// How many times the source was asked (tests).
+    private(set) var previewRequests = 0
+    private var pendingText: String?
+    private var previewTask: Task<Void, Never>?
+
+    /// The line changed. The preview is coalesced: it is asked for once, for
+    /// the latest text, after the line rests for `previewDelay`; a newer edit
+    /// replaces a waiting one, and a call never overlaps another. An empty
+    /// line has none and is not parsed.
+    func textChanged(_ text: String) {
+        previewTask?.cancel()
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+            pendingText = nil
+            if !preview.isEmpty { preview = "" }
+            return
+        }
+        pendingText = text
+        let sleep = sleep
+        previewTask = Task { [weak self] in
+            await sleep(Self.previewDelay)
+            guard !Task.isCancelled, let self, let latest = pendingText else { return }
+            pendingText = nil
+            previewRequests += 1
+            let next = previewSource(latest)
+            if next != preview { preview = next }
+        }
+    }
+
+    /// Waits for the coalesced preview (tests).
+    func settlePreview() async { await previewTask?.value }
+
+    /// Drops any waiting preview and clears the line's (a fresh panel).
+    func resetPreview() {
+        previewTask?.cancel()
+        pendingText = nil
+        preview = ""
+    }
 }
 
 final class CapturePanel: NSPanel, CaptureSurface {
@@ -170,6 +216,10 @@ final class CapturePanel: NSPanel, CaptureSurface {
         return editor
     }
 
+    func setPreviewSource(_ source: @escaping (String) -> String) {
+        model.previewSource = source
+    }
+
     func warm() {
         // Focus the field while hidden: the field editor is inserted now, so
         // showing changes nothing inside the window.
@@ -229,6 +279,7 @@ final class CapturePanel: NSPanel, CaptureSurface {
     func reset() {
         model.notice = nil
         model.info = nil
+        model.resetPreview()
         model.field?.stringValue = ""
         if let activeEditor {
             activeEditor.string = ""

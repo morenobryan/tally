@@ -18,12 +18,15 @@ final class DayAdapter: DayBackend {
     /// The app notice (undo/redo feedback) from the latest snapshot; the
     /// screen prefers it to its own notice.
     private(set) var appNotice: String?
+    /// The kind of `appNotice`, as the core posted it.
+    private(set) var appNoticeStyle: NoticeStyle = .error
 
     init(session: TallySession) {
         self.session = session
         let bridged = session.daySnapshot()
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
+        appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
     }
 
     /// Re-reads the Day cache without changing it (after the shell moved:
@@ -31,6 +34,14 @@ final class DayAdapter: DayBackend {
     func reload() { apply(session.daySnapshot()) }
 
     // MARK: DayBackend
+
+    /// Today in the local time zone, ISO `YYYY-MM-DD` (the jump-to-today key).
+    var todayDate: String { Self.iso(Date()) }
+
+    static func iso(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
+    }
 
     @discardableResult
     func open(date: String) -> Result<Bool, BackendError> {
@@ -79,6 +90,7 @@ final class DayAdapter: DayBackend {
     private func apply(_ bridged: TallyFFI.DaySnapshot) {
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
+        appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
     }
 
     static func map(_ day: TallyFFI.DaySnapshot) -> TallyUI.DaySnapshot {
@@ -88,6 +100,8 @@ final class DayAdapter: DayBackend {
             followsToday: day.followsToday,
             selectedBlock: day.selectedBlock,
             selectedTask: day.selectedTask,
+            unplannedFocused: day.unplannedFocused,
+            selectedUnplanned: day.selectedUnplanned,
             heldCount: Int(day.heldCount),
             held: day.held.map(held),
             heldFocused: day.heldFocused,
@@ -98,7 +112,9 @@ final class DayAdapter: DayBackend {
             wipStarted: Int(day.wipStarted),
             wipCap: Int(day.wipCap),
             week: week(day.week),
-            nowMinute: day.nowMin.map(Int.init)
+            nowMinute: day.nowMin.map(Int.init),
+            // ISO dates compare as text; the shell's today is the local date.
+            isPast: day.date < iso(Date())
         )
     }
 
@@ -122,7 +138,7 @@ final class DayAdapter: DayBackend {
     private static func item(_ row: DayItem) -> DayItemRow {
         DayItemRow(taskId: row.taskId, title: row.title, titleSpans: spans(row.titleSpans),
                    minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed,
-                   hardDeadline: row.hardDeadline, priority: Int(row.priority), started: row.started)
+                   hardDeadline: row.hardDeadline, overdue: row.overdue, priority: Int(row.priority), started: row.started)
     }
 
     private static func block(_ row: DayBlock) -> DayBlockRow {
@@ -178,6 +194,10 @@ extension TallyFFI.DayKey {
         case .nextDay: self = .nextDay
         case .prevWeek: self = .prevWeek
         case .nextWeek: self = .nextWeek
+        case .focusUnplanned: self = .focusUnplanned
+        case .nextUnplanned: self = .nextUnplanned
+        case .prevUnplanned: self = .prevUnplanned
+        case .placeTask: self = .placeTask
         }
     }
 }

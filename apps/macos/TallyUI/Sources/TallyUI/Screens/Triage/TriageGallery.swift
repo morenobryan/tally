@@ -6,6 +6,10 @@
 import SwiftUI
 
 enum TriageGallery {
+    /// Why the gallery's refused write fails: one plain sentence, so the
+    /// notice reads "Could not keep the task. The file is read-only."
+    static let refusalReason = "The file is read-only, so nothing was saved."
+
     @MainActor
     static func make() -> AnyView {
         let backend = MockTriageBackend.sample()
@@ -18,7 +22,7 @@ enum TriageGallery {
         case "person":
             setup = { $0.apply(.delegate) }
         case "refusal":
-            backend.refuseWritesWith = "the vault is read-only"
+            backend.refuseWritesWith = refusalReason
             setup = { $0.apply(.accept) }
         default:
             setup = { _ in }

@@ -81,7 +81,9 @@ public enum DetailsTaskState: String, Sendable, CaseIterable {
     /// The state's name in the breadcrumb (`state_label`).
     var label: String {
         switch self {
-        case .inbox: L("Inbox")
+        // "Inbox" names a place; the state is "not yet triaged", so a task already
+        // filed under a project never contradicts its breadcrumb.
+        case .inbox: L("To triage")
         case .active: L("Active")
         case .waiting: L("Waiting")
         case .done: L("Done")
@@ -247,6 +249,9 @@ public protocol DetailsBackend: AnyObject {
     func parseDate(_ input: String, today: DetailsDate) -> DetailsDate?
     /// The short numeric date the fields show (`i18n::numeric_date`).
     func formatDate(_ date: DetailsDate) -> String
+    /// The date as every other label names it: "tomorrow", "Fri", "12 Sep"
+    /// (`i18n::relative_date`), so Details shares the core's vocabulary.
+    func relativeDate(_ date: DetailsDate, today: DetailsDate) -> String
     /// The calendar's month title (`locale::format_month_year`).
     func formatMonthYear(_ date: DetailsDate) -> String
     /// When a delegated task is chased by default (`default_chase_date`).
@@ -270,5 +275,30 @@ extension DetailsBackend {
     /// The rule as the mock knows it: nobody to delegate to refuses.
     public func personPickerRefusal() -> String? {
         persons(matching: "").isEmpty ? L("There is no one to delegate to. Add someone in People first.") : nil
+    }
+}
+
+/// Which field a refused save is about, from the draft itself rather than the
+/// refusal's wording. The save checks the title, then the notes, then the
+/// dates (`DetailsDraft::command`), so the first of those that fails is the
+/// field.
+@MainActor
+enum DetailsRefusal {
+    /// The core's limits (`MAX_TITLE_GRAPHEMES`, `MAX_NOTES_GRAPHEMES`).
+    static let maxTitle = 500
+    static let maxNotes = 10_000
+
+    static func field(of draft: DetailsDraft, backend: DetailsBackend) -> DetailsField? {
+        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty || title.count > maxTitle { return .title }
+        if draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).count > maxNotes { return .notes }
+        for (field, raw, original) in [(DetailsField.due, draft.due, draft.originalDue),
+                                       (.deadline, draft.deadline, draft.originalDeadline)] {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if let original, text == backend.formatDate(original) { continue }
+            if backend.parseDate(text, today: backend.today) == nil { return field }
+        }
+        return nil
     }
 }

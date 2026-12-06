@@ -22,8 +22,10 @@ models, the controller commands, the chase arithmetic, and migration; this pass
 is about the seams a test cannot reach — the window server, keyboard routing, the
 wall clock, and what the cached screens actually paint.
 
-The [v2c checklist](v2c-checklist.md) remains the record for the calendar, Focus,
-Overview, and the keyboard paths around them. The v2b, v2a, v1, and v0
+The [v2c checklist](v2c-checklist.md) remains the record for Focus and the
+keyboard paths around it. (Its Calendar and Overview walkthroughs describe screens
+that no longer exist: the week strip now lives in Day and the health counts in the
+sidebar.) The v2b, v2a, v1, and v0
 checklists remain the record for undo/redo, the day plan, triage, management, and
 launch acceptance. This pass only repeats the earlier checks that v3 can disturb.
 
@@ -115,7 +117,8 @@ future chases.
 
 ### 2.1 Grouping and ordering
 
-- [ ] `⌘6` opens **Waiting**. The header reads `N waiting · M due`.
+- [ ] `⌘4` opens **Waiting**. The header reads `N delegated · M to chase` (and
+      shows no counts when nothing is delegated).
 - [ ] Every row appears under its person's header, and no waiting task appears
       under the wrong person.
 - [ ] Person groups are ordered by each group's **earliest** chase, regardless
@@ -210,15 +213,14 @@ future chases.
 
 ## 5. Key scoping and navigation
 
-- [ ] `⌘1` list, `⌘2` day, `⌘3` calendar, `⌘4` focus, `⌘5` overview, `⌘6`
-      Waiting, and `Tab` triage route to the right screen from each other
-      screen. `Esc` leaves Waiting, calendar, focus, and overview for the list;
-      Day and triage keep their existing Escape order.
-- [ ] The menu's **Show Waiting** item opens the same screen as `⌘6`.
+- [ ] `⌘1` list, `⌘2` day, `⌘3` focus, `⌘4` Waiting, and `Tab` triage route to the
+      right screen from each other screen. `Esc` leaves Waiting and focus for the
+      list; Day and triage keep their existing Escape order.
+- [ ] The menu's **Show Waiting** item opens the same screen as `⌘4`.
 - [ ] In Waiting, `j`, `k`, `r`, `p`, and `Esc` act only on Waiting; Control/Alt
       chords do nothing. `r`/`p` do not repeat on a held key.
 - [ ] Selecting the sidebar **Waiting** row filters the list; it does not open
-      the ⌘6 screen, and the two counts still agree.
+      the ⌘4 screen, and the two counts still agree.
 - [ ] Selecting another sidebar row leaves Waiting for the list with that filter.
 
 ## 6. v2c checks that still apply
@@ -227,17 +229,17 @@ Run the full [v2c checklist](v2c-checklist.md). The items below are the ones v3
 is most likely to disturb; repeat them even if the rest of the v2c pass is
 carried forward from the previous release.
 
-- [ ] `⌘1`–`⌘5` routing, `Esc` on calendar/focus/overview, and `⌘Z`/`⇧⌘Z` from
-      every screen still behave as documented. (v2c section 5.)
-- [ ] The calendar stays read-only and month/year/DST week boundaries are
-      unchanged. (v2c sections 1.1 and 1.2.)
+- [ ] `⌘1`–`⌘4` routing, `Esc` on focus, and `⌘Z`/`⇧⌘Z` from every screen still
+      behave as documented. (v2c section 5, minus its retired `⌘5`/`⌘6` rows.)
+- [ ] Day's week strip stays read-only for past days and the week boundaries are
+      unchanged. (v2c sections 1.1 and 1.2, now in Day.)
 - [ ] Past dates still refuse every mutating key, and future dates materialise
       once. (v2c section 2.)
 - [ ] Focus isolation, the picker filter, and retention/archived clearing are
       unchanged. (v2c section 3.)
-- [ ] Overview open/overdue/waiting counts, the WIP meter, and week totals still
-      match the controller; the waiting count now includes delegated work.
-      (v2c section 4.)
+- [ ] The sidebar's overdue and waiting counts, the WIP meter, and Day's week
+      totals still match the controller; the waiting count now includes delegated
+      work. (v2c section 4's counts, now in the sidebar and Day.)
 - [ ] The v2b undo/redo, held-lane, rollover, and block-editing checks still
       pass. (v2b checklist.)
 - [ ] The v2a/v1 triage keys other than `d` are unchanged, and the capture token

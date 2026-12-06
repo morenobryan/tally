@@ -631,8 +631,8 @@ Show List** (**⌘1**) or reopen from the Dock to see your tasks again. Use
 
 ### Projects, sections, and people
 
-The sidebar lists **Inbox**, **Today**, **Waiting**, **All**, then every active
-project with its open-task count. Selecting a row filters the list for real.
+The sidebar lists **Today**, **Inbox**, **All**, **Day**, **Focus**, **Waiting**,
+then every active project with its open-task count. Selecting a row filters the list for real.
 **+** creates a project; **People** opens the people list. Both open the same
 small management panel: type a name and press `Enter`, or `Esc` to close.
 The panel has one segmented control, Folders, Projects and People, and
@@ -644,8 +644,9 @@ section asks first, and only the Delete button confirms; `Enter` cancels.
 
 The **Waiting** row counts every delegated task, with a second badge for chases
 that are due today or earlier. Selecting it (or `⌘4`) opens the grouped Waiting
-screen. The fixed rows read Today, Inbox, All, Day, Focus, Waiting, each with its
-`⌘` digit at the right. Every project row carries an overdue count in red (only
+screen. The fixed rows read Today, Inbox, All, Day, Focus, Waiting; Today, Day,
+Focus and Waiting carry their `⌘` digit at the right (`⌘1` to `⌘4`), while Inbox
+and All have none. Every project row carries an overdue count in red (only
 above zero, as text) next to its open count; its waiting count is in the tooltip.
 The **Projects** heading has a toggle that sorts each folder's projects by
 **Needs attention** (most overdue, then most waiting, then name) for the session.

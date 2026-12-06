@@ -77,7 +77,7 @@ private struct DetailsNoteBlockView: View {
         case .codeBlock(let code):
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.custom(DetailsInline.mono, size: 12.5))
+                    .font(.custom(DetailsInline.mono, size: 12))
                     .foregroundStyle(color)
                     .fixedSize()
                     .padding(.horizontal, 8)

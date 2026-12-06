@@ -51,7 +51,7 @@ impl StartupError {
                 crate::i18n::t_in(language, "Tally is already running for this database."),
                 crate::i18n::t_in(
                     language,
-                    "Switch to the running copy of Tally, or quit it with Command-Q before launching another copy. Do not delete the vault lock file.",
+                    "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file.",
                 ),
             ),
             StoreError::KeyMissing => Self::new(

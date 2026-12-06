@@ -11,7 +11,7 @@ final class CopyTests: XCTestCase {
         XCTAssertTrue(triage.contains("↵ keep"))
         XCTAssertFalse(triage.contains("↵ accept"))
         let waiting = FooterHints.waiting(hasRows: true).map(\.text)
-        XCTAssertEqual(Array(waiting.prefix(4)), ["j / k move", "r take back", "p chase in 2 working days", "↵ details"])
+        XCTAssertEqual(Array(waiting.prefix(4)), ["j / k move", "r resume", "p chase later", "↵ details"])
         XCTAssertEqual(FooterHints.waiting(hasRows: true).last, FooterHints.keys)
     }
 
@@ -35,7 +35,7 @@ final class CopyTests: XCTestCase {
         let backend = MockDetailsBackend(today: DetailsDate(year: 2026, month: 12, day: 4), tasks: [task])
         let editor = DetailsEditor(backend: backend, task: task)
         XCTAssertEqual(editor.breadcrumb, "Work / Planning")
-        XCTAssertEqual(editor.statusTag, "Inbox")
+        XCTAssertEqual(editor.statusTag, "To triage")
         editor.openSectionPicker(); editor.choosePicker(0)
         XCTAssertEqual(editor.breadcrumb, "Work")
         editor.openProjectPicker(); editor.choosePicker(0)
@@ -53,7 +53,7 @@ final class CopyTests: XCTestCase {
     // L12
     func testEveryPaletteColourHasAName() {
         let names = ManagementPalette.projectColours.map(ManagementPalette.name(forHex:))
-        XCTAssertEqual(names, ["Sage", "Rust", "Ochre", "Slate blue", "Plum", "Graphite", "Brick"])
+        XCTAssertEqual(names, ["Sage", "Teal", "Ochre", "Slate blue", "Plum", "Graphite", "Olive"])
         XCTAssertEqual(Set(names).count, names.count)
         XCTAssertEqual(ManagementPalette.name(forHex: "#6f8f72"), "Sage")
         XCTAssertEqual(ManagementPalette.name(forHex: "#123456"), "#123456", "an unknown colour keeps its hex")
@@ -75,8 +75,5 @@ final class CopyTests: XCTestCase {
     // Notices are sentence case.
     func testNoticesAreSentenceCase() {
         XCTAssertEqual(LF("Undid: {}", "complete task"), "Undid: complete task")
-        XCTAssertEqual(NoticeStyle.forAppNotice("Undid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Redid: complete task"), .info)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Backed up to ~/x"), .info)
     }
 }

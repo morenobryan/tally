@@ -43,6 +43,7 @@ private struct TriageHost: View {
                 TriageScreen(
                     backend: adapter,
                     appNotice: core.shell.notice,
+                    appNoticeStyle: NoticeStyle(core.shell.noticeKind),
                     revision: revision,
                     // `apply_triage` and `snooze_from_triage` drop the app
                     // notice in Rust; the next core refresh shows that.
@@ -55,6 +56,8 @@ private struct TriageHost: View {
                         core.chooseSidebar(.today)
                         left = true
                     },
+                    // `e`: the card's task in the Details modal.
+                    onOpenDetails: { core.openDetails(taskID: $0) },
                     onExit: { left = true }
                 )
                 .id(entry)

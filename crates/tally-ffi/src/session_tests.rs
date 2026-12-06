@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::BridgeError;
-use crate::screens::shell::BridgeAppMode;
+use crate::screens::shell::{BridgeAppMode, BridgeNoticeKind};
 
 /// Opens a dev session on a fresh temp dir seeded with `count` tasks
 /// (0: an empty vault). Shared by the screen tests.
@@ -85,6 +85,22 @@ fn a_second_session_on_the_same_vault_is_a_startup_error() {
 }
 
 #[test]
+fn the_capture_preview_names_recognised_tokens_and_files_nothing() {
+    let (_temp, session) = open_seeded(30);
+    let before = session.shell_snapshot().can_undo;
+    assert_eq!(
+        session.shell_capture_preview("Call Sam !p2 ~tomorrow".to_owned()),
+        "P2 · due tomorrow · Inbox"
+    );
+    assert_eq!(session.shell_capture_preview("Plain words".to_owned()), "");
+    assert_eq!(
+        session.shell_snapshot().can_undo,
+        before,
+        "a preview files nothing"
+    );
+}
+
+#[test]
 fn shows_follow_the_notice_rule() {
     let (_temp, session) = open_seeded(30);
     session
@@ -131,6 +147,7 @@ fn capture_undo_and_redo_round_trip_with_notices() {
     assert!(session.shell_undo(false));
     assert_eq!(open_count(&session), 0);
     let snapshot = session.shell_snapshot();
+    assert_eq!(snapshot.notice_kind, BridgeNoticeKind::Info);
     assert!(snapshot.notice.unwrap().starts_with("Undid: "));
     assert!(snapshot.can_redo);
 

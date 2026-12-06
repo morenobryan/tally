@@ -66,7 +66,7 @@ private struct CaptureGalleryView: View {
             Divider()
             ForEach(Array(backend.captured.enumerated()), id: \.offset) { _, title in
                 Text(verbatim: title)
-                    .font(TallyType.sans(15))
+                    .font(TallyType.sans(13))
                     .foregroundStyle(PaperInk.text)
             }
             if let notice = backend.lastNotice {
@@ -107,7 +107,7 @@ struct CaptureGalleryFrame: Equatable {
     static func state(for name: String) -> CaptureGalleryFrame? {
         switch name {
         case "idle": CaptureGalleryFrame(text: "", notice: nil, info: nil)
-        case "text": CaptureGalleryFrame(text: "Call the dentist about Friday ~fri !p2", notice: nil, info: nil)
+        case "text": CaptureGalleryFrame(text: "Call the dentist about Friday !p2 ~fri @work", notice: nil, info: nil)
         case "notice": CaptureGalleryFrame(text: "", notice: L("Add a title, then try again."), info: nil)
         case "info": CaptureGalleryFrame(text: "", notice: nil, info: L("Added to Inbox"))
         default: nil
@@ -119,6 +119,7 @@ struct CaptureGalleryFrame: Equatable {
         model.notice = notice
         model.info = info
         model.field?.stringValue = text
+        model.preview = MockCaptureBackend().preview(text)
     }
 }
 

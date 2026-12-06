@@ -27,6 +27,7 @@ private struct FocusIntegrationView: View {
             guard let core else { return }
             switch intent {
             case .openDay: core.openTodayFromFocus()
+            case let .openDetails(id): core.openDetails(taskID: id)
             case .leave: core.show(.list)
             }
         })

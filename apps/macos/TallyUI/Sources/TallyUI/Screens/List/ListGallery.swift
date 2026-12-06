@@ -75,6 +75,7 @@ private struct ListGalleryView: View {
             StandInSidebar(model: model, backend: backend)
             // The shell gives screens the title strip; stand in for it here.
             TaskListScreen(model: model).padding(.top, PaperInk.titleStrip)
+                .dragVeil(active: model.draggingTaskID != nil)
         }
         .background(PaperInk.background)
         .ignoresSafeArea()
@@ -84,6 +85,10 @@ private struct ListGalleryView: View {
                     print("list-gallery window=\(window.windowNumber)")
                     fflush(stdout)
                 }
+            }
+            // TALLY_GALLERY_LIST_DRAG=1: a drag in progress, for the veil's screenshot.
+            if ProcessInfo.processInfo.environment["TALLY_GALLERY_LIST_DRAG"] == "1" {
+                model.draggingTaskID = model.rows.first?.id
             }
             ListAutopilot.start(model: model) { [log] in log.items }
         }

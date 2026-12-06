@@ -129,6 +129,8 @@ public final class MockFocusBackend: FocusBackend {
         } else {
             snapshot.pickerRows = []
         }
+        let planned = Set(blocks.flatMap(\.taskIds))
+        (snapshot.openCount, snapshot.plannedCount) = counts(for: snapshot.project, planned: planned)
         guard let project = snapshot.project else {
             snapshot.currentBlock = nil
             snapshot.next = []
@@ -202,11 +204,21 @@ public final class MockFocusBackend: FocusBackend {
         snapshot.pickerRows = projects
             .filter { !$0.archived && (folded.isEmpty || $0.name.lowercased().contains(folded)) }
             .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
-            .map { FocusProjectRow(id: $0.id, name: $0.name) }
+            .map { project in
+                let planned = Set(blocks.flatMap(\.taskIds))
+                let (open, today) = counts(for: project.id, planned: planned)
+                return FocusProjectRow(id: project.id, name: project.name, openCount: open, plannedToday: today)
+            }
         if var picker = snapshot.picker {
             picker.selected = min(picker.selected, max(snapshot.pickerRows.count - 1, 0))
             snapshot.picker = picker
         }
+    }
+
+    private func counts(for project: String?, planned: Set<String>) -> (Int, Int) {
+        guard let project else { return (0, 0) }
+        let mine = tasks.filter { $0.projectId == project }
+        return (mine.count, mine.filter { planned.contains($0.id) }.count)
     }
 
     private func currentBlock() -> FocusBlock? {

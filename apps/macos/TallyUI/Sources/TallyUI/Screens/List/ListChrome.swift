@@ -43,7 +43,7 @@ private struct ProjectTitle: View {
                 .foregroundStyle(PaperInk.text)
                 .lineLimit(1)
                 .contextMenu { ProjectContextMenu(project: project, model: model) }
-            HeaderAction(icon: "tabler:plus", label: L("Add section…")) {
+            HeaderAction(icon: "tabler:plus", label: L("Add section…"), title: ProjectHeaderActions.addSectionTitle) {
                 model.send(.openSectionEditor(projectID: project.id))
             }
         }
@@ -54,23 +54,36 @@ private struct ProjectTitle: View {
 /// consequential action and lives in the project's context menu.
 enum ProjectHeaderActions {
     static var labels: [String] { [L("Add section…")] }
+    /// The visible words beside the "+": an icon alone does not say what it adds.
+    static var addSectionTitle: String { L("Add section") }
 }
 
-/// `header_action`: a quiet 24pt icon button.
+/// `header_action`: a quiet raised button, the icon and (when given) its words.
 private struct HeaderAction: View {
     let icon: String
     let label: String
+    var title: String?
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         Button(action: action) {
-            TallyIcon(icon, size: 15, color: PaperInk.muted)
-                .frame(width: 24, height: 24)
-                .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
-                .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
-                .contentShape(shape)
+            HStack(spacing: 4) {
+                TallyIcon(icon, size: 15, color: PaperInk.muted)
+                if let title {
+                    Text(title)
+                        .font(TallyType.caption)
+                        .foregroundStyle(PaperInk.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, title == nil ? 0 : 7)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(shape.fill(hovered ? PaperInk.hover : PaperInk.surface).raisedShadow(shape))
+            .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
+            .contentShape(shape)
         }
         .buttonStyle(PressableStyle(shape: shape))
         .onHover { hovered = $0 }
@@ -135,16 +148,33 @@ struct DelegatePickerPanel: View {
     }
 }
 
-/// `empty_state`.
+/// `empty_state`: its words depend on the filter, so an empty Inbox does not
+/// tell you to type a task below.
 struct EmptyListState: View {
     let searching: Bool
+    var filter: TaskList.ViewFilter = .all
+
+    /// The title and the one hint line for `filter`.
+    static func copy(filter: TaskList.ViewFilter, searching: Bool) -> (title: String, hint: String) {
+        if searching {
+            return (L("Nothing matches"), L("Try a shorter search, or clear it with esc."))
+        }
+        switch filter {
+        case .all: return (L("Nothing open"), L("Press ⌥Space anywhere, or type a task below."))
+        case .today: return (L("Nothing due today"), L("Tasks due today, and work you have started, show here."))
+        case .inbox: return (L("Inbox is empty"), L("Captured tasks wait here until you triage them."))
+        case .waiting: return (L("Nothing waiting"), L("Press d on a task to hand it to someone and track it here."))
+        case .project: return (L("No open tasks in this project"), L("Type a task below to add the first one."))
+        }
+    }
 
     var body: some View {
+        let copy = Self.copy(filter: filter, searching: searching)
         VStack(spacing: 6) {
-            Text(searching ? L("Nothing matches") : L("Nothing open"))
+            Text(copy.title)
                 .font(TallyType.serif(20))
                 .foregroundStyle(PaperInk.muted)
-            Text(searching ? L("Try a shorter search, or clear it with esc.") : L("Press ⌥Space anywhere, or type a task below."))
+            Text(copy.hint)
                 .font(TallyType.sans(12))
                 .foregroundStyle(PaperInk.muted)
         }
@@ -173,7 +203,7 @@ public struct ProjectContextMenu: View {
         Menu(L("Colour")) {
             // A checkmark marks the current colour, as the ring did in the original Rust view.
             ForEach(TaskList.projectColours, id: \.self) { hex in
-                Toggle(isOn: Binding(get: { project.color == hex }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
+                Toggle(isOn: Binding(get: { ManagementPalette.isCurrent(stored: project.color, swatch: hex) }, set: { _ in model.setProjectColor(project.id, color: hex) })) {
                     Label {
                         Text(ManagementPalette.name(forHex: hex))
                     } icon: {

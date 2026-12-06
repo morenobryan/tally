@@ -423,13 +423,14 @@ final class DayScreenModelTests: XCTestCase {
 
     func test_undoFeedback_isInfoNotError() {
         let model = DayScreenModel(backend: DayGallery.fixture())
+        model.appNoticeStyle = .info
         model.appNotice = "Undid: accept plan"
         XCTAssertEqual(model.notice, Notice("Undid: accept plan", style: .info))
         model.appNotice = "Redid: accept plan"
         XCTAssertEqual(model.notice?.style, .info)
+        model.appNoticeStyle = .error
         model.appNotice = "Could not back up: disk full. Check the folder and try again."
         XCTAssertEqual(model.notice?.style, .error)
-        XCTAssertEqual(NoticeStyle.forAppNotice("Backed up to ~/Backups/x"), .info)
     }
 
     func testViewRefusalsAreErrorsAndATimedOutInfoNoticeHides() {
@@ -546,7 +547,7 @@ final class DayWeekStripTests: XCTestCase {
                        "the first of a month names its month")
         XCTAssertEqual(week.days.filter(\.isToday).map(\.date), ["2026-12-04"])
         XCTAssertEqual(week.days.filter(\.isShown).map(\.date), ["2026-12-04"])
-        XCTAssertEqual(week.totalsLabel, "15 h committed · 11 h flexible · 8 unscheduled")
+        XCTAssertEqual(week.totalsLabel, "Week: 15 h committed · 11 h flexible")
 
         backend.open(date: "2026-12-03")
         week = backend.snapshot.week
@@ -627,7 +628,9 @@ final class DayWeekStripTests: XCTestCase {
         var both = today
         both.isShown = true
 
-        XCTAssertEqual(StripCellLook(plain), StripCellLook(showsTodayCaption: false, fillsSelection: false, barFraction: 0))
+        XCTAssertFalse(StripCellLook(plain).showsTodayCaption)
+        XCTAssertFalse(StripCellLook(plain).fillsSelection)
+        XCTAssertEqual(StripCellLook(plain).barFraction, 0)
         XCTAssertTrue(StripCellLook(today).showsTodayCaption)
         XCTAssertFalse(StripCellLook(today).fillsSelection, "today alone is not the selection")
         XCTAssertTrue(StripCellLook(shown).fillsSelection)

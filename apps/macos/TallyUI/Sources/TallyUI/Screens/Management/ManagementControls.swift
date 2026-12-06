@@ -9,6 +9,18 @@ enum ManagementStyle {
     // `floating_shadow`: hsla(0.08, 0.24, 0.06) ≈ #130F0C, and a fine highlight.
     static let floating = Color.dynamic(light: (0x130F0C, 0.11), dark: (0x130F0C, 0.34))
     static let floatingHighlight = Color.dynamic(light: (0xF8F5EF, 0.28), dark: (0xF8F5EF, 0.03))
+
+    /// One card width for the panel, the archive confirm and the icon picker,
+    /// so moving between them never resizes the card.
+    static let panelWidth: CGFloat = 520
+    static let confirmWidth: CGFloat = panelWidth
+    static let pickerWidth: CGFloat = panelWidth
+    /// Cards hang from the top, so one that grows (a chooser, an error) grows
+    /// downward instead of shifting everything.
+    static let anchorsTop = true
+    static let topInset: CGFloat = 40
+    /// The shadow belongs to the card's background shape, never to its content.
+    static let shadowOnBackgroundOnly = true
 }
 
 extension View {
@@ -18,24 +30,30 @@ extension View {
         return self
             .padding(22)
             .frame(width: width, alignment: .topLeading)
-            .background(PaperInk.surface, in: shape)
+            // The shadow sits on the background shape alone: on the whole card
+            // it also drew a halo around the text.
+            .background {
+                shape.fill(PaperInk.surface)
+                    .shadow(color: ManagementStyle.floating, radius: 7, x: 0, y: 5)
+            }
             .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
             .overlay(alignment: .top) {
                 shape.stroke(ManagementStyle.floatingHighlight, lineWidth: 1)
                     .mask(alignment: .top) { Rectangle().frame(height: 1) }
                     .allowsHitTesting(false)
             }
-            .shadow(color: ManagementStyle.floating, radius: 7, x: 0, y: 5)
             .foregroundStyle(PaperInk.text)
     }
 }
 
-/// `section_title`: 25 pt bold serif.
+/// `section_title`: a small serif heading. The tab strip already names the
+/// tab, so a heading appears only where it says something new (a rename, the
+/// Sections view, an icon's target).
 struct ManagementTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(TallyType.cardTitle).foregroundStyle(PaperInk.text)
+        Text(text).font(TallyType.serif(18, weight: TallyType.titleWeight)).foregroundStyle(PaperInk.text)
     }
 }
 
@@ -66,6 +84,10 @@ struct ManagementQuietButtonStyle: ButtonStyle {
 
 /// `primary_button`: filled with text colour, raised.
 struct ManagementPrimaryButtonStyle: ButtonStyle {
+    /// Disabled reads as an inert panel with muted text (5.2:1 light, 6.1:1 dark), not a faded button.
+    static let disabledInk = PaperInk.muted
+    static let disabledFill = PaperInk.panel
+
     func makeBody(configuration: Configuration) -> some View {
         PrimaryBody(configuration: configuration)
     }
@@ -77,12 +99,13 @@ struct ManagementPrimaryButtonStyle: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: 5)
             configuration.label
                 .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.background)
+                .foregroundStyle(isEnabled ? PaperInk.background : ManagementPrimaryButtonStyle.disabledInk)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(PaperInk.text, in: shape)
+                .background(isEnabled ? PaperInk.text : ManagementPrimaryButtonStyle.disabledFill, in: shape)
+                .overlay(shape.strokeBorder(isEnabled ? Color.clear : PaperInk.border, lineWidth: 1))
                 .raisedShadow(shape)
-                .opacity(!isEnabled ? 0.4 : (configuration.isPressed ? 0.85 : (hovering ? 1 : 0.94)))
+                .opacity(!isEnabled ? 1 : (configuration.isPressed ? 0.85 : (hovering ? 1 : 0.94)))
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
         }
@@ -135,15 +158,15 @@ struct ManagementIconRowAction: View {
 }
 
 /// `icon_button`: a 24 pt bordered square showing the stored icon, or, with
-/// none, an empty dashed square (it reads as a slot to fill, not a glyph).
+/// none, a faint default glyph (a dashed box read as unfinished).
 struct ManagementEntityIconButton: View {
     let stored: String?
     let action: () -> Void
     @State private var hovering = false
 
-    /// The no-icon square's dash pattern, and the glyph it no longer draws.
-    static let placeholderDash: [CGFloat] = [3, 2.5]
-    static let placeholderGlyph: String? = nil
+    /// The glyph a row with no icon shows, drawn faint.
+    static let placeholderGlyph: String? = "tabler:mood-smile"
+    static let placeholderOpacity: Double = 0.45
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5)
@@ -151,10 +174,9 @@ struct ManagementEntityIconButton: View {
             Group {
                 if let stored {
                     TallyIcon(stored, size: 14, color: PaperInk.muted)
-                } else {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .strokeBorder(PaperInk.muted, style: StrokeStyle(lineWidth: 1, dash: Self.placeholderDash))
-                        .frame(width: 12, height: 12)
+                } else if let glyph = Self.placeholderGlyph {
+                    TallyIcon(glyph, size: 14, color: PaperInk.muted)
+                        .opacity(hovering ? 0.8 : Self.placeholderOpacity)
                 }
             }
             .frame(width: 24, height: 24)
@@ -170,27 +192,33 @@ struct ManagementEntityIconButton: View {
     }
 }
 
-/// `error_banner`: danger text on the danger background.
-/// The error line under the field. Its space is always reserved (two lines),
-/// so an error appearing or clearing never moves the list below it.
+/// The error line under the field. Its two lines are reserved only once an
+/// error has shown in this view (`reserved`), so an error clearing never moves
+/// the list below it, and a clean view has no dead band.
 struct ManagementErrorSlot: View {
     let message: String?
+    var reserved = true
     static let height: CGFloat = 30
 
     var body: some View {
-        Text(verbatim: message ?? "")
-            .font(TallyType.sans(11.5))
-            .foregroundStyle(PaperInk.danger)
-            .lineLimit(2)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: Self.height, alignment: .top)
-            .accessibilityHidden(message == nil)
+        if message != nil || reserved {
+            Text(verbatim: message ?? "")
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.danger)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: Self.height, alignment: .top)
+                .accessibilityHidden(message == nil)
+        }
     }
 }
 
 /// A list row with the hover background (`.hover(bg(theme.hover))`).
 struct ManagementHoverRow<Content: View>: View {
     var selected = false
+    /// The row a delete confirmation is about: also outlined in danger,
+    /// because the selected fill alone is about 1.1:1 on the card in dark.
+    var confirming = false
     @ViewBuilder let content: () -> Content
     @State private var hovering = false
 
@@ -199,7 +227,8 @@ struct ManagementHoverRow<Content: View>: View {
             .environment(\.managementRowActive, hovering || selected)
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(selected ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 5))
+            .background(selected || confirming ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(PaperInk.danger, lineWidth: confirming ? 1.5 : 0))
             .onHover { hovering = $0 }
     }
 }
@@ -209,6 +238,8 @@ struct ManagementHoverRow<Content: View>: View {
 struct ManagementSegmentedControl: View {
     let segments: [(mode: ManagementMode, title: String)]
     let active: ManagementMode
+    /// Off while a name is being edited: the tabs stand still until it is done.
+    var enabled = true
     let choose: (ManagementMode) -> Void
 
     var body: some View {
@@ -217,6 +248,8 @@ struct ManagementSegmentedControl: View {
                 Segment(title: segment.title, active: segment.mode == active) { choose(segment.mode) }
             }
         }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
         .padding(2)
         .background(PaperInk.background, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PaperInk.border, lineWidth: 1))

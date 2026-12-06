@@ -96,7 +96,8 @@ final class TriageAdapter: TriageBackend {
                     section: task.section,
                     dueLabel: task.dueLabel,
                     deadlineLabel: task.deadlineLabel,
-                    hardDeadline: task.hardDeadline
+                    hardDeadline: task.hardDeadline,
+                    notesLine: task.notesLine
                 )
             },
             remaining: snapshot.remaining,

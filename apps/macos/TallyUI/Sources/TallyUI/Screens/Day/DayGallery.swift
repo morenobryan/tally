@@ -1,7 +1,7 @@
 // Gallery entry for the Day screen, running on `MockDayBackend`.
 //
 //   TALLY_GALLERY=day swift run TallyGallery
-//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned|admin   (default: full)
+//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned|admin|lane   (default: full)
 //       admin: the afternoon admin block selected with its work accepted
 //   TALLY_DAY_NOW=810   the gallery's clock, in minutes from midnight (default 600)
 
@@ -90,6 +90,9 @@ enum DayGallery {
         backend.unscheduledOverride = backend.tasks.filter { $0.blockId == nil }.count
         backend.refresh()
         switch scenario {
+        case "lane":
+            // The Not planned lane owns the keys: its cursor and "↵ place" footer.
+            backend.handle(.focusUnplanned)
         case "held":
             backend.handle(.holdSelected)
         case "preview":

@@ -5,7 +5,7 @@ use tally_core::DomainError;
 use tally_viewmodel::i18n::localized_error;
 
 use super::*;
-use crate::screens::shell::BridgeAppMode;
+use crate::screens::shell::{BridgeAppMode, BridgeNoticeKind};
 use crate::session::tests::open_seeded;
 
 /// Mirrors the Swift list adapter: keeps the row revision and the row table,
@@ -333,7 +333,9 @@ fn sidebar_choices_filter_the_list_and_return_from_other_screens() {
     let back = client.choose("all");
     assert_eq!(client.session.shell_snapshot().mode, BridgeAppMode::List);
     assert_eq!(back.rows, all.rows);
-    assert_eq!(back.added, 0);
+    // A project view drops the project from each row's meta, so only those rows
+    // come back with their fuller meta; every other row is reused.
+    assert_eq!(back.added, project.rows.len());
 }
 
 #[test]
@@ -559,6 +561,14 @@ fn drops_set_the_app_notice_with_the_previous_project() {
         view.snap.app_notice.as_deref(),
         Some("Removed from Home; still open under All")
     );
+    assert_eq!(
+        view.snap.app_notice_kind,
+        BridgeNoticeKind::Info,
+        "the drop confirmation carries its kind, so it stays info on every screen"
+    );
+    let shell = client.session.shell_snapshot();
+    assert_eq!(shell.notice_kind, BridgeNoticeKind::Info);
+    assert_eq!(shell.named_screen_notice_kind, BridgeNoticeKind::Info);
     assert!(
         view.rows.iter().all(|row| row.id != id),
         "left the project view"

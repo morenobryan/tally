@@ -31,6 +31,7 @@ final class ShellAdapter: ShellBackend {
             mode: AppMode(shell.mode),
             // Waiting paints its own refusal; the banner shows the app notice only.
             notice: shell.notice,
+            noticeStyle: NoticeStyle(shell.noticeKind),
             canUndo: shell.canUndo && !blocked,
             canRedo: shell.canRedo && !blocked,
             themeMode: ThemeMode.parse(shell.themeMode),

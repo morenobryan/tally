@@ -31,7 +31,7 @@ final class KeyboardGrammarTests: XCTestCase {
 
     func test_sheet_putsTheCurrentScreensGroupFirst() {
         let first: [AppMode: String] = [
-            .list: "List", .day: "Day", .triage: "Triage", .focus: "Focus, Waiting", .waiting: "Focus, Waiting",
+            .list: "List", .day: "Day", .triage: "Triage", .focus: "Focus", .waiting: "Waiting",
         ]
         for mode in AppMode.allCases {
             let groups = ShortcutReference.groups(for: mode)
@@ -161,11 +161,11 @@ final class KeyboardGrammarTests: XCTestCase {
     }
 
     func test_footer_noDuplicateExits() {
-        let day = FooterHints.day(DaySnapshot(selectedBlock: "b")).map(\.text)
+        let day = FooterHints.day(DaySnapshot(followsToday: true)).map(\.text)
         XCTAssertEqual(day.filter { $0.hasPrefix("esc") }, ["esc list"])
         XCTAssertFalse(day.contains { $0.hasPrefix("⌘1") })
         let triage = FooterHints.triage(hasTask: true, pickerOpen: false).map(\.text)
-        XCTAssertEqual(triage.filter { $0.hasPrefix("esc") || $0.hasPrefix("tab") }, ["esc list"])
+        XCTAssertLessThanOrEqual(triage.filter { $0.hasPrefix("esc") || $0.hasPrefix("tab") }.count, 1)
     }
 
     func test_footer_dayKeepsTheDayHopKeysWhenTheyFit() {

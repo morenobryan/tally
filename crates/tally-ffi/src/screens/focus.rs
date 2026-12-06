@@ -77,6 +77,10 @@ pub struct FocusPickerRow {
     pub id: String,
     /// The project's name.
     pub name: String,
+    /// Open tasks in the project.
+    pub open_count: u32,
+    /// Open tasks of the project planned into today's blocks.
+    pub planned_today: u32,
 }
 
 /// The open picker's filter and highlight.
@@ -95,6 +99,10 @@ pub struct FocusViewSnapshot {
     pub project: Option<String>,
     /// Its name.
     pub project_name: Option<String>,
+    /// Open tasks in the focused project.
+    pub open_count: u32,
+    /// Open tasks of the focused project planned into today's blocks.
+    pub planned_count: u32,
     /// The open picker.
     pub picker: Option<FocusPickerState>,
     /// The open picker's matches.
@@ -192,6 +200,8 @@ pub fn focus_snapshot(state: &SessionState) -> FocusViewSnapshot {
     FocusViewSnapshot {
         project: focus.project.map(|id| id.to_string()),
         project_name: focus.project_name.clone(),
+        open_count: focus.open_count,
+        planned_count: focus.planned_count,
         picker: focus.picker.as_ref().map(|picker| FocusPickerState {
             query: picker.query.clone(),
             selected: u32::try_from(picker.selected).unwrap_or(u32::MAX),
@@ -202,6 +212,8 @@ pub fn focus_snapshot(state: &SessionState) -> FocusViewSnapshot {
             .map(|row| FocusPickerRow {
                 id: row.id.to_string(),
                 name: row.name.clone(),
+                open_count: row.open_count,
+                planned_today: row.planned_today,
             })
             .collect(),
         current_block: focus.current_block.as_ref().map(now_block),
@@ -225,6 +237,8 @@ const fn empty_snapshot() -> FocusViewSnapshot {
     FocusViewSnapshot {
         project: None,
         project_name: None,
+        open_count: 0,
+        planned_count: 0,
         picker: None,
         picker_rows: Vec::new(),
         current_block: None,

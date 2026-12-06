@@ -54,7 +54,7 @@ public struct WaitingRowModel: Identifiable, Hashable, Sendable {
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
         self.person = person
         self.daysWaiting = daysWaiting
-        self.waitedLabel = waitedLabel ?? LN(Int(daysWaiting), "{} day", "{} days")
+        self.waitedLabel = waitedLabel ?? LN(Int(daysWaiting), "waiting {} day", "waiting {} days")
         self.chase = chase
         self.chaseLabel = chaseLabel ?? (chase == .none ? L("no chase date") : "")
         self.due = due
@@ -103,7 +103,7 @@ public struct WaitingSnapshot: Hashable, Sendable {
 
 /// One keystroke the Waiting screen understands (Rust `WaitingKey`).
 public enum WaitingKey: Hashable, Sendable {
-    case next, prev, resume, push, escape
+    case next, prev, resume, push, pushWeek, escape
 
     /// Only selection moves auto-repeat.
     public var acceptsRepeat: Bool { self == .next || self == .prev }
@@ -116,14 +116,15 @@ public enum WaitingAction: Hashable, Sendable {
     case leave
 }
 
-/// Maps a keystroke exactly like Rust `waiting_key_for`.
-public func waitingKey(for key: String, control: Bool, alt: Bool) -> WaitingKey? {
+/// Maps a keystroke exactly like Rust `waiting_key_for` (`shift` is its
+/// `shift-p` name: ⇧p chases in one week).
+public func waitingKey(for key: String, control: Bool, alt: Bool, shift: Bool = false) -> WaitingKey? {
     if control || alt { return nil }
     switch key {
     case "j", "down": return .next
     case "k", "up": return .prev
     case "r": return .resume
-    case "p": return .push
+    case "p": return shift ? .pushWeek : .push
     case "escape": return .escape
     default: return nil
     }

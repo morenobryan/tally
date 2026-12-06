@@ -130,6 +130,19 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
         DomainError::PlanStale => {
             t_in(language, "The day plan changed. Recompute the proposal.").to_owned()
         }
+        DomainError::NoRoom => t_in(
+            language,
+            "No block has room for this task. Make a block longer or add one.",
+        )
+        .to_owned(),
+        DomainError::NotPlaceable => t_in(
+            language,
+            "Only active tasks that are not held can be placed. Pick another task.",
+        )
+        .to_owned(),
+        DomainError::PlacePastDay => {
+            t_in(language, "Past days are read-only. Nothing was changed.").to_owned()
+        }
         DomainError::ArchivedProject => t_in(language, "That project is archived. Restore it first.").to_owned(),
         DomainError::DuplicateName { entity } => tf_in(
             language,
@@ -286,6 +299,9 @@ mod tests {
             DomainError::HeldNotFound(HeldId::new()),
             DomainError::NotUrgent,
             DomainError::PlanStale,
+            DomainError::NoRoom,
+            DomainError::NotPlaceable,
+            DomainError::PlacePastDay,
             DomainError::ArchivedProject,
             DomainError::DuplicateName { entity: "project" },
             DomainError::ProjectNameTaken {

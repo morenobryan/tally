@@ -28,9 +28,11 @@ use tally_viewmodel::view_model::{
 use crate::common::PlanningBlockKind;
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
 use crate::error::BridgeError;
+use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, TallySession};
 
 /// One task row inside a block or the unplanned column (`DayItemRow`).
+#[allow(clippy::struct_excessive_bools, reason = "independent row flags")]
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DayItem {
     /// The task's ULID.
@@ -47,6 +49,8 @@ pub struct DayItem {
     pub proposed: bool,
     /// The explanation cites a hard deadline (marked with a glyph).
     pub hard_deadline: bool,
+    /// The hard deadline is before today (danger tone plus words).
+    pub overdue: bool,
     /// Priority, 1 (P1) through 4 (P4), for the row's ring.
     pub priority: u8,
     /// The task is active and started (the ring's half-fill).
@@ -178,7 +182,7 @@ pub struct DayStripDay {
 pub struct DayWeekStrip {
     /// Monday through Sunday.
     pub days: Vec<DayStripDay>,
-    /// "5 h committed · 2.5 h flexible · 7 unscheduled", translated.
+    /// "Week: 5 h committed · 2.5 h flexible", translated.
     pub totals_label: String,
 }
 
@@ -195,6 +199,10 @@ pub struct DaySnapshot {
     pub selected_block: Option<String>,
     /// The planned task under the cursor.
     pub selected_task: Option<String>,
+    /// Whether the Not planned lane owns the keys.
+    pub unplanned_focused: bool,
+    /// The Not planned row under the cursor.
+    pub selected_unplanned: Option<String>,
     /// Held items.
     pub held_count: u32,
     /// Held rows, oldest first.
@@ -209,6 +217,8 @@ pub struct DaySnapshot {
     pub notice: Option<String>,
     /// The app notice (undo/redo feedback), which the banner prefers.
     pub app_notice: Option<String>,
+    /// Whether `app_notice` is a confirmation or a refusal.
+    pub app_notice_kind: BridgeNoticeKind,
     /// Blocks in start order.
     pub blocks: Vec<DayBlock>,
     /// Candidates no block could take.
@@ -271,6 +281,14 @@ pub enum DayKey {
     PrevWeek,
     /// `⌥→`: the same weekday a week later.
     NextWeek,
+    /// `p`: the Not planned lane takes the keys (or gives them back).
+    FocusUnplanned,
+    /// `j` / `↓` in the Not planned lane.
+    NextUnplanned,
+    /// `k` / `↑` in the Not planned lane.
+    PrevUnplanned,
+    /// `↵` in the Not planned lane: put the task into the first block it fits.
+    PlaceTask,
 }
 
 impl From<DayKey> for ViewDayKey {
@@ -298,6 +316,10 @@ impl From<DayKey> for ViewDayKey {
             DayKey::NextDay => Self::NextDay,
             DayKey::PrevWeek => Self::PrevWeek,
             DayKey::NextWeek => Self::NextWeek,
+            DayKey::FocusUnplanned => Self::FocusUnplanned,
+            DayKey::NextUnplanned => Self::NextUnplanned,
+            DayKey::PrevUnplanned => Self::PrevUnplanned,
+            DayKey::PlaceTask => Self::PlaceTask,
         }
     }
 }
@@ -355,6 +377,7 @@ fn item(row: &ViewItemRow) -> DayItem {
         explanation: planning_explanation(&row.explanation),
         proposed: row.proposed,
         hard_deadline: row.hard_deadline,
+        overdue: row.overdue,
         priority: row.priority,
         started: row.started,
     }
@@ -450,6 +473,8 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         follows_today: day.follows_today,
         selected_block: day.selected_block.map(|id| id.to_string()),
         selected_task: day.selected_task.map(|id| id.to_string()),
+        unplanned_focused: day.unplanned_focused,
+        selected_unplanned: day.selected_unplanned.map(|id| id.to_string()),
         held_count: day.held_count,
         held: day.held.iter().map(held).collect(),
         held_focused: day.held_focused,
@@ -457,6 +482,7 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         held_preview,
         notice: day.notice.clone(),
         app_notice: shell.notice.clone(),
+        app_notice_kind: shell.notice_kind.into(),
         blocks: day.timeline.blocks.iter().map(block).collect(),
         unplanned: day.timeline.unplanned.iter().map(item).collect(),
         wip_started: day.wip.0,
@@ -481,6 +507,8 @@ fn stopped_snapshot() -> DaySnapshot {
         follows_today: false,
         selected_block: None,
         selected_task: None,
+        unplanned_focused: false,
+        selected_unplanned: None,
         held_count: 0,
         held: Vec::new(),
         held_focused: false,
@@ -488,6 +516,7 @@ fn stopped_snapshot() -> DaySnapshot {
         held_preview: None,
         notice: Some(STOPPED.to_owned()),
         app_notice: None,
+        app_notice_kind: BridgeNoticeKind::Error,
         blocks: Vec::new(),
         unplanned: Vec::new(),
         wip_started: 0,

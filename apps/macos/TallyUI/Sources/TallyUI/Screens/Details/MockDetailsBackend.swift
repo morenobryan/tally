@@ -168,6 +168,27 @@ public final class MockDetailsBackend: DetailsBackend {
         Self.shortFormatter.string(from: date.foundationDate)
     }
 
+    /// The core's vocabulary (`i18n::relative_date`): English "Fri" / "12 Sep",
+    /// Portuguese "sex" / "12 set", from fixed tables, not ICU.
+    public func relativeDate(_ date: DetailsDate, today: DetailsDate) -> String {
+        let days = DetailsDate.gregorian.dateComponents([.day], from: today.foundationDate, to: date.foundationDate).day ?? 0
+        switch days {
+        case -1: return L("yesterday")
+        case 0: return L("today")
+        case 1: return L("tomorrow")
+        default:
+            let pt = Localization.isPortuguese
+            if (2...6).contains(days) {
+                let names = pt ? ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                return names[date.mondayOffset]
+            }
+            let months = pt
+                ? ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+                : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            return "\(date.day) \(months[date.month - 1])"
+        }
+    }
+
     public func formatMonthYear(_ date: DetailsDate) -> String {
         Self.monthFormatter.string(from: date.foundationDate)
     }

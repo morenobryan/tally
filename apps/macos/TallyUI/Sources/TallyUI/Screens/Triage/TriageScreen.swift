@@ -35,6 +35,8 @@ public final class TriageScreenModel {
     /// Called when ↵ is pressed on an empty queue: the shell opens the List's
     /// Today filter.
     @ObservationIgnored public var onGoToToday: () -> Void = {}
+    /// Called with the card's task id when `e` asks for its Details.
+    @ObservationIgnored public var onOpenDetails: (String) -> Void = { _ in }
 
     public init(backend: TriageBackend) {
         self.backend = backend
@@ -55,8 +57,10 @@ public final class TriageScreenModel {
     /// The notice to float over the screen: the shell's undo and redo feedback
     /// wins over the screen's own refusal, which wins over its confirmation
     /// (`app.notice.or(self.notice)`).
-    func displayedNotice(appNotice: String? = nil) -> Notice? {
-        if let appNotice, appNotice != dismissedAppNotice { return Notice(appNotice, style: NoticeStyle.forAppNotice(appNotice)) }
+    func displayedNotice(appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error) -> Notice? {
+        if let appNotice, appNotice != dismissedAppNotice {
+            return Notice(appNotice, style: appNoticeStyle)
+        }
         if let notice { return Notice(notice, style: .error) }
         if let infoNotice { return Notice(infoNotice, style: .info) }
         return nil
@@ -80,6 +84,12 @@ public final class TriageScreenModel {
     func press(_ keystroke: TriageWaitingKeystroke) -> Bool {
         // ⌘-chords belong to the menus; Tab is the Shell's global triage toggle.
         if keystroke.command || keystroke.key == "tab" { return false }
+        // `e` opens Details unless a picker filter is typing (then it is text).
+        if keystroke.key == "e", !keystroke.control, !keystroke.alt, !snapshot.pickerOpen {
+            guard let task = snapshot.current else { return false }
+            if !keystroke.isRepeat { onOpenDetails(task.id) }
+            return true
+        }
         switch routeTriageKey(keystroke.key, keyChar: keystroke.keyChar, pickerOpen: snapshot.pickerOpen) {
         case .command(let key):
             if keystroke.isRepeat { return true }
@@ -167,6 +177,7 @@ public struct TriageScreen: View {
     @State private var model: TriageScreenModel
     @FocusState private var focused: Bool
     private let appNotice: String?
+    private let appNoticeStyle: NoticeStyle
     private var revision = 0
     private var afterAppear: (TriageScreenModel) -> Void = { _ in }
 
@@ -176,23 +187,28 @@ public struct TriageScreen: View {
     ///   - revision: bump it after the backend changed outside the screen
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
     ///   - onGoToToday: ↵ on an empty queue: open the List's Today filter.
+    ///   - onOpenDetails: `e` opens the card's task in Details.
     ///   - onExit: return to the list (the Shell switches mode).
     public init(
         backend: TriageBackend,
         appNotice: String? = nil,
+        appNoticeStyle: NoticeStyle = .error,
         revision: Int = 0,
         onClearAppNotice: @escaping () -> Void = {},
         onDismissAppNotice: @escaping () -> Void = {},
         onGoToToday: @escaping () -> Void = {},
+        onOpenDetails: @escaping (String) -> Void = { _ in },
         onExit: @escaping () -> Void = {}
     ) {
         let model = TriageScreenModel(backend: backend)
         model.onExit = onExit
         model.onGoToToday = onGoToToday
+        model.onOpenDetails = onOpenDetails
         model.onClearAppNotice = onClearAppNotice
         model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
+        self.appNoticeStyle = appNoticeStyle
         self.revision = revision
     }
 
@@ -201,6 +217,7 @@ public struct TriageScreen: View {
     init(model: TriageScreenModel, appNotice: String? = nil, afterAppear: @escaping (TriageScreenModel) -> Void) {
         _model = State(initialValue: model)
         self.appNotice = appNotice
+        appNoticeStyle = .error
         self.afterAppear = afterAppear
     }
 
@@ -209,7 +226,7 @@ public struct TriageScreen: View {
         VStack(spacing: 0) {
             TriageHeader(remaining: snapshot.remaining, wip: snapshot.wip)
             TriageStage(task: snapshot.current, picker: snapshot.picker)
-                .noticeOverlay(model.displayedNotice(appNotice: appNotice),
+                .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
                                onDismiss: { model.dismissNotice(appNotice: appNotice) })
             KeyFooter(hints: FooterHints.triage(hasTask: snapshot.current != nil, pickerOpen: snapshot.pickerOpen))
         }
@@ -311,6 +328,16 @@ struct TriageCard: View {
                 }
                 dateLine
             }
+            // The first notes line, so the card says there is more; `e` opens it.
+            if let notes = task.notesLine, !notes.isEmpty {
+                Text(verbatim: notes)
+                    .font(TallyType.sans(13))
+                    .foregroundStyle(PaperInk.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 560)
+                    .help(L("Press e to open Details"))
+            }
         }
         .padding(.horizontal, 48)
         .padding(.bottom, 48)
@@ -409,7 +436,7 @@ struct TriagePickerPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Self.visibleRange(selected: picker.selected, count: picker.matches.count), id: \.self) { index in
                         Text(verbatim: picker.matches[index].name)
-                            .font(TallyType.sans(12.5))
+                            .font(TallyType.sans(13))
                             .foregroundStyle(PaperInk.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 10)
@@ -437,17 +464,9 @@ struct TriagePickerPanel: View {
 
 struct TriageEmptyState: View {
     static var title: String { L("Inbox empty") }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Text(Self.title)
-                .font(TallyType.cardTitle)
-                .foregroundStyle(PaperInk.text)
-            Text(L("Nothing left to triage. Press return to see what's due today."))
-                .font(TallyType.sans(12))
-                .foregroundStyle(PaperInk.muted)
-        }
-        .padding(.bottom, 48)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    static var content: EmptyStateContent {
+        EmptyStateContent(title: title, message: L("Nothing left to triage. Press return to see what's due today."))
     }
+
+    var body: some View { ScreenEmptyState(content: Self.content) }
 }

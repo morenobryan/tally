@@ -7,8 +7,8 @@ final class StartupErrorTests: XCTestCase {
         XCTAssertEqual(StartupErrorView.Action.allCases, [.quit, .retry])
         XCTAssertEqual(StartupErrorView.Action.quit.title, "Quit Tally")
         XCTAssertEqual(StartupErrorView.Action.retry.title, "Try Again")
-        XCTAssertTrue(StartupErrorView.Action.quit.isPrimary)
-        XCTAssertFalse(StartupErrorView.Action.retry.isPrimary)
+        XCTAssertFalse(StartupErrorView.Action.quit.isPrimary)
+        XCTAssertTrue(StartupErrorView.Action.retry.isPrimary)
 
         var performed: [StartupErrorView.Action] = []
         let view = StartupErrorView(

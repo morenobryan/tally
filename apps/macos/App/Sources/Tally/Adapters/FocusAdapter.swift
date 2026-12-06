@@ -59,8 +59,10 @@ final class FocusAdapter: FocusBackend {
         FocusSnapshot(
             project: focus.project,
             projectName: focus.projectName,
+            openCount: Int(focus.openCount),
+            plannedCount: Int(focus.plannedCount),
             picker: focus.picker.map { FocusPicker(query: $0.query, selected: Int($0.selected)) },
-            pickerRows: focus.pickerRows.map { FocusProjectRow(id: $0.id, name: $0.name) },
+            pickerRows: focus.pickerRows.map { FocusProjectRow(id: $0.id, name: $0.name, openCount: Int($0.openCount), plannedToday: Int($0.plannedToday)) },
             currentBlock: focus.currentBlock.map { block in
                 TallyUI.FocusBlock(
                     id: block.id,

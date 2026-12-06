@@ -70,11 +70,11 @@ public final class TaskListScreenModel {
     /// it; the list shows it in preference to its own.
     public var appNotice: String? {
         // A new text drops any explicit style given to the old one.
-        didSet { if appNotice != oldValue { appNoticeStyle = nil } }
+        didSet { if appNotice != oldValue { appNoticeStyle = .error } }
     }
     /// The style a producer gave `appNotice` explicitly (a successful drop is
     /// a confirmation); nil means the shell's text decides.
-    private var appNoticeStyle: NoticeStyle?
+    public var appNoticeStyle: NoticeStyle = .error
     /// When each completing row's animation started, for cell reuse.
     public private(set) var completionStarts: [String: Date] = [:]
     /// Mirrors `accessibilityReduceMotion`.
@@ -95,7 +95,7 @@ public final class TaskListScreenModel {
     /// The same notice with its style: the shell's undo, redo and backup
     /// confirmations are `.info`, every refusal `.error`.
     public var displayedNotice: Notice? {
-        if let appNotice { return Notice(appNotice, style: appNoticeStyle ?? NoticeStyle.forAppNotice(appNotice)) }
+        if let appNotice { return Notice(appNotice, style: appNoticeStyle) }
         if let listNotice { return Notice(listNotice, style: .error) }
         return listInfo.map { Notice($0, style: .info) }
     }

@@ -22,6 +22,9 @@ public protocol DayBackend: AnyObject {
     @discardableResult
     func open(date: String) -> Result<Bool, BackendError>
 
+    /// Today's date, ISO `YYYY-MM-DD`, for the jump-to-today key.
+    var todayDate: String { get }
+
     /// `DayViewModel::refresh`: rebuilds the cache for the open date. Clears
     /// the notice and any swap preview.
     func refresh()

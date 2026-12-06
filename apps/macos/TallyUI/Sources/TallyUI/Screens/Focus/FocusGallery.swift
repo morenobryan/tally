@@ -45,12 +45,18 @@ private struct FocusGalleryHost: View {
                 model.onIntent = { intent in
                     switch intent {
                     case .openDay: lastIntent = "intent: open today's Day"
+                    case .openDetails(let id): lastIntent = "intent: open details \(id)"
                     case .leave: lastIntent = "intent: leave to list"
                     }
                 }
                 let prompt = ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "prompt"
                 model.show(project: prompt ? nil : "P1")
                 model.enter()
+                // TALLY_GALLERY_FOCUS=cursor starts with the j/k cursor on the second task.
+                if ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "cursor" {
+                    _ = model.press(.init(key: "j"))
+                    _ = model.press(.init(key: "j"))
+                }
             }
     }
 }
