@@ -38,10 +38,10 @@ public enum ShortcutReference {
         func row(_ keys: String, _ action: String) -> ShortcutRow { ShortcutRow(keys: keys, action: action) }
         return [
             ShortcutGroup(scope: L("Global"), rows: [
-                row("⌘1", L("task list")),
-                row("⌘2", L("day plan")),
-                row("⌘3", L("project focus")),
-                row("⌘4", L("waiting")),
+                row("⌘1 ⌘2 ⌘3", L("today / inbox / all tasks")),
+                row("⌘4", L("day plan")),
+                row("⌘5", L("project focus")),
+                row("⌘6", L("waiting")),
                 row("⌥Space", L("capture anywhere")),
                 row("⇧⌘N", L("capture window")),
                 row("⌘Z", L("undo")),

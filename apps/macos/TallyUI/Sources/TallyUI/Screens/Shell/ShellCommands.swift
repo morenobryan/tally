@@ -14,17 +14,30 @@
 import AppKit
 import SwiftUI
 
-/// The ⌘ digits that open screens: ⌘1 List, ⌘2 Day, ⌘3 Focus, ⌘4 Waiting.
-/// Triage has no key (it is Tab on the list), and ⌘5 and up are unbound.
+/// The ⌘ digits follow the sidebar's fixed rows top to bottom: ⌘1 Today,
+/// ⌘2 Inbox, ⌘3 All tasks, ⌘4 Day, ⌘5 Focus, ⌘6 Waiting. Triage has no key
+/// (it is Tab on the list), and ⌘7 and up are unbound.
 public enum ShellShortcuts {
-    /// Each bound digit and the screen it opens, in digit order.
-    public static let screens: [(digit: Int, mode: AppMode)] = [
-        (1, .list), (2, .day), (3, .focus), (4, .waiting),
+    /// What a digit opens: a list filter or a screen.
+    public enum Target: Equatable, Sendable {
+        case filter(SidebarKind)
+        case mode(AppMode)
+    }
+
+    /// Each bound digit and what it opens, in digit order.
+    public static let targets: [(digit: Int, target: Target)] = [
+        (1, .filter(.today)), (2, .filter(.inbox)), (3, .filter(.all)),
+        (4, .mode(.day)), (5, .mode(.focus)), (6, .mode(.waiting)),
     ]
 
-    /// The screen a ⌘ digit opens; nil for an unbound digit.
-    public static func mode(forDigit digit: Int) -> AppMode? {
-        screens.first { $0.digit == digit }?.mode
+    /// What a ⌘ digit opens; nil for an unbound digit.
+    public static func target(forDigit digit: Int) -> Target? {
+        targets.first { $0.digit == digit }?.target
+    }
+
+    /// "⌘4" for what `target` opens, or nil when it has no digit.
+    public static func label(for target: Target) -> String? {
+        targets.first { $0.target == target }.map { "⌘\($0.digit)" }
     }
 }
 
@@ -60,10 +73,12 @@ public struct ShellCommands: Commands {
         }
         CommandGroup(after: .appInfo) {
             Divider()
-            screen(L("Show List"), .list, key: "1")
-            screen(L("Show Day"), .day, key: "2")
-            screen(L("Show Focus"), .focus, key: "3")
-            screen(L("Show Waiting"), .waiting, key: "4")
+            filter(L("Show Today"), .today, key: "1")
+            filter(L("Show Inbox"), .inbox, key: "2")
+            filter(L("Show All Tasks"), .all, key: "3")
+            screen(L("Show Day"), .day, key: "4")
+            screen(L("Show Focus"), .focus, key: "5")
+            screen(L("Show Waiting"), .waiting, key: "6")
             screen(L("Show Triage"), .triage, key: nil)
             Button(L("Capture…")) { target?.backend.capture() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -82,6 +97,11 @@ public struct ShellCommands: Commands {
             }
             Toggle(L("Sound on Complete"), isOn: $completionSound)
         }
+    }
+
+    private func filter(_ title: String, _ kind: SidebarKind, key: KeyEquivalent) -> some View {
+        Button(title) { target?.backend.chooseSidebar(kind) }
+            .keyboardShortcut(key, modifiers: .command)
     }
 
     @ViewBuilder
