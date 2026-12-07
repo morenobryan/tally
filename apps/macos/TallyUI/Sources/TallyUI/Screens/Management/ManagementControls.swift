@@ -227,8 +227,9 @@ struct ManagementHoverRow<Content: View>: View {
             .environment(\.managementRowActive, hovering || selected)
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(selected || confirming ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(PaperInk.danger, lineWidth: confirming ? 1.5 : 0))
+            .background(!(selected || confirming) && hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: RibbonSelection.radius))
+            .ribbonSelection(selected || confirming)
+            .overlay(RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous).strokeBorder(PaperInk.danger, lineWidth: confirming ? 1.5 : 0))
             .onHover { hovering = $0 }
     }
 }

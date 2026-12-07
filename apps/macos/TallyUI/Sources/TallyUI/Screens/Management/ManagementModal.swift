@@ -536,8 +536,8 @@ private struct ChooserRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(highlighted ? PaperInk.selected : (hovering ? PaperInk.hover : .clear), in: RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(highlighted ? PaperInk.accent : .clear, lineWidth: 1))
+                .background(!highlighted && hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: RibbonSelection.radius))
+                .ribbonSelection(highlighted)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

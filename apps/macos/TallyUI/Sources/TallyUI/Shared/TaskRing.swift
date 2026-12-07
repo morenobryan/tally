@@ -1,11 +1,11 @@
-// The task ring and accent bar, drawn the same way everywhere. The List draws
+// The task ring and ribbon, drawn the same way everywhere. The List draws
 // them as CALayers (`TaskRowCell`); Day, Focus, Triage and Waiting draw the
 // SwiftUI `TaskRing`. Both read one `TaskRingLook`, so they cannot drift.
 //
 // The ring carries the priority twice: by shape (P1 a double ring, P2 a heavy
 // ring, P3 a normal one, P4 a thin one) and by colour. P1 to P3 in their colour, P4 neutral (accent
 // when the row is selected: P4 clears 3:1 on the pill too, but the accent
-// keeps a selected row's state visible, as the accent bar does). Started
+// keeps a selected row's state visible, as the ribbon does). Started
 // adds a half-fill in the same colour; snoozed dims the ring and dashes it.
 // A started P4 uses accent.
 
@@ -67,8 +67,8 @@ struct TaskRingLook: Equatable {
         halfFill = started && !highlighted ? (level < 4 ? tint : accent) : nil
     }
 
-    /// The accent bar's colour: only a selected row has one.
-    static func bar(selected: Bool) -> Color? { selected ? PaperInk.accent : nil }
+    /// The ribbon's colour: only a selected row has one.
+    static func ribbon(selected: Bool) -> Color? { selected ? PaperInk.accent : nil }
 
     /// The ring's circle in the 24 pt box.
     static var circlePath: CGPath { CGPath(ellipseIn: circleRect, transform: nil) }
@@ -125,17 +125,5 @@ private struct RingLabel: ViewModifier {
         } else {
             content.help(name).accessibilityElement(children: .ignore).accessibilityLabel(name)
         }
-    }
-}
-
-/// The accent bar beside a selected row (2 x 26 pt), for SwiftUI rows.
-struct TaskAccentBar: View {
-    let selected: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 1)
-            .fill(TaskRingLook.bar(selected: selected) ?? .clear)
-            .frame(width: 2, height: 26)
-            .accessibilityHidden(true)
     }
 }

@@ -58,6 +58,8 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var label: String
     /// What kind of work the block holds: the items' stripe colour.
     public var kind: CalendarBlockKind
+    /// The kind's one-letter glyph (D/R/A; P/R/A in pt-BR), from the core.
+    public var initial: String
     /// Minutes already committed to the block.
     public var usedMin: Int
     /// The block's whole length in minutes.
@@ -65,15 +67,25 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     /// Planned work followed by the proposal's items, in plan order.
     public var items: [DayItemRow]
 
-    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, initial: String? = nil, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
         self.id = id
         self.startMin = startMin
         self.endMin = endMin
         self.label = label
         self.kind = kind
+        self.initial = initial ?? Self.fallbackInitial(kind)
         self.usedMin = usedMin
         self.capacityMin = capacityMin
         self.items = items
+    }
+
+    /// English initials for the mock and tests; the app always passes the core's.
+    static func fallbackInitial(_ kind: CalendarBlockKind) -> String {
+        switch kind {
+        case .deep: "D"
+        case .reactive: "R"
+        case .admin: "A"
+        }
     }
 
     /// Accepted work only, in order: the rows the task cursor can visit.

@@ -50,22 +50,29 @@ fn waiting_rows_have_no_absolute_dates() {
     let (_temp, _session, snap) = open_waiting();
     assert_ne!(snap.rows.len(), 0);
     for row in &snap.rows {
+        // No numeric dates anywhere. A chase more than 6 days late reads "to chase since 20 Nov",
+        // a short month-name date, which is wording and not an absolute numeric date.
         for label in [&row.chase_label, &row.waited_label] {
             assert!(
-                !label.contains(['.', '/']) && !label.contains("20"),
+                !label.contains(['.', '/']),
                 "{label:?} reads as an absolute date"
             );
         }
+        assert!(!row.waited_label.contains("20"));
         assert!(row.waited_label.ends_with("day") || row.waited_label.ends_with("days"));
-        assert!(
-            row.chase_label.starts_with("chase ") || row.chase_label == "no chase date",
-            "{:?}",
-            row.chase_label
-        );
         match row.chase {
             WaitingBridgeChase::Today => assert_eq!(row.chase_label, "chase today"),
-            WaitingBridgeChase::Overdue => assert!(row.chase_label.ends_with("overdue")),
-            _ => {}
+            WaitingBridgeChase::Overdue => assert!(
+                row.chase_label.starts_with("to chase since "),
+                "{:?}",
+                row.chase_label
+            ),
+            WaitingBridgeChase::Upcoming => assert!(
+                row.chase_label.starts_with("chase "),
+                "{:?}",
+                row.chase_label
+            ),
+            WaitingBridgeChase::None => assert_eq!(row.chase_label, "no chase date"),
         }
     }
 }

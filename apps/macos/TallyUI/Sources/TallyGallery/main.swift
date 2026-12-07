@@ -2,6 +2,8 @@
 //
 //   TALLY_GALLERY=list swift run TallyGallery
 //   TALLY_GALLERY_APPEARANCE=dark|light   force an appearance
+//   TALLY_GALLERY_LANG=pt-BR TALLY_GALLERY_STRINGS=<json>   translate with a
+//       {"English": "Portuguese"} map (the Rust catalogue, exported for a capture)
 //
 // Owned by the lead. Each screen agent owns its Screens/<Name>/<Name>Gallery.swift.
 
@@ -13,11 +15,28 @@ import TallyUI
 struct TallyGalleryApp: App {
     init() {
         TallyFonts.register()
+        Self.installStrings()
         NSApplication.shared.setActivationPolicy(.regular)
         switch ProcessInfo.processInfo.environment["TALLY_GALLERY_APPEARANCE"] {
         case "dark": NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
         case "light": NSApplication.shared.appearance = NSAppearance(named: .aqua)
         default: break
+        }
+    }
+
+    /// Installs a translation map for pt-BR captures; the gallery has no Rust core to ask.
+    private static func installStrings() {
+        let env = ProcessInfo.processInfo.environment
+        guard let lang = env["TALLY_GALLERY_LANG"], let path = env["TALLY_GALLERY_STRINGS"],
+              let data = FileManager.default.contents(atPath: path),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        Localization.languageTag = { lang }
+        Localization.translator = { map[$0] ?? $0 }
+        // Portuguese treats 0 and 1 as singular; a one-form key keeps its singular as "(singular)".
+        Localization.pluralizer = { count, one, other in
+            let singular = count <= 1
+            let key = singular && one == other && map[one + " (singular)"] != nil ? one + " (singular)" : (singular ? one : other)
+            return map[key] ?? key
         }
     }
 

@@ -144,6 +144,14 @@ public struct TriageWaitingDay: Hashable, Comparable, Sendable {
         }
     }
 
+    /// A past day without a prefix: "yesterday", a weekday 2 to 6 days back, else the date
+    /// (Rust `since_date`).
+    func relativeSince(_ today: TriageWaitingDay) -> String {
+        let days = days(since: today)
+        if days == -1 || days < -6 { return relative(to: today) }
+        return weekdayShort
+    }
+
     /// "due Fri" (Rust `due_label`).
     func dueLabel(today: TriageWaitingDay) -> String {
         LF("due {}", relative(to: today))
@@ -154,10 +162,10 @@ public struct TriageWaitingDay: Hashable, Comparable, Sendable {
         LF("hard due {}", relative(to: today))
     }
 
-    /// "chase Fri" / "chase 2 days overdue" (Rust `chase_label`).
+    /// "chase Fri" / "to chase since Tue" (Rust `chase_label`).
     func chaseLabel(today: TriageWaitingDay) -> String {
         let days = days(since: today)
-        if days < 0 { return LN(-days, "chase {} day overdue", "chase {} days overdue") }
+        if days < 0 { return LF("to chase since {}", relativeSince(today)) }
         if days == 0 { return L("chase today") }
         if days == 1 { return L("chase tomorrow") }
         return LF("chase {}", relative(to: today))

@@ -147,7 +147,7 @@ final class TypeScaleTests: XCTestCase {
     // above (11 when none is found, the smallest size in use).
     static func shrunkBelowFloor(in source: String, floor: Double = 11) -> [(line: Int, text: String)] {
         let factor = try! NSRegularExpression(pattern: #"minimumScaleFactor\(\s*([0-9]*\.?[0-9]+)"#)
-        let size = try! NSRegularExpression(pattern: #"sans\(\s*([0-9]+(?:\.[0-9]+)?)"#)
+        let size = try! NSRegularExpression(pattern: #"(?:sans|serif)\(\s*([0-9]+(?:\.[0-9]+)?)"#)
         let lines = source.components(separatedBy: "\n")
         var found: [(Int, String)] = []
         for (index, line) in lines.enumerated() {
@@ -170,6 +170,7 @@ final class TypeScaleTests: XCTestCase {
         XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x).font(TallyType.sans(11))\n.minimumScaleFactor(0.9)").count, 1)
         XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x).font(TallyType.sans(13))\n.minimumScaleFactor(0.9)").count, 0, "11.7 pt clears the floor")
         XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x)\n.minimumScaleFactor(1)").count, 0)
+        XCTAssertEqual(Self.shrunkBelowFloor(in: "Text(x).font(TallyType.serif(19, weight: w))\n.minimumScaleFactor(0.8)").count, 0, "15.2 pt serif clears the floor")
     }
 
     func testNoTextShrinksBelowTheElevenPointFloor() throws {

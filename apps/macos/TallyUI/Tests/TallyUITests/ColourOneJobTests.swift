@@ -98,7 +98,10 @@ final class ColourOneJobTests: XCTestCase {
         XCTAssertEqual(DayExplanation.ink(soon), PaperInk.muted)
     }
 
-    // PL-04
+    // PL-04. Controller ruling: the user approved earth-tone kind colours on 2026-12-07,
+    // and the spec's binding reactive and P2 values sit close together, so the RGB
+    // distance floor is 25, not 45 (closest pair: reactive vs P2 light, 28.9). Ring shape
+    // (priority) and the D/R/A initial (kind) are the non-colour cues.
     func testKindStripesAreNotPriorityColours() {
         let kinds: [CalendarBlockKind] = [.deep, .reactive, .admin]
         for dark in [false, true] {
@@ -107,7 +110,7 @@ final class ColourOneJobTests: XCTestCase {
                 for level in 1...4 {
                     let p = rgb(PaperInk.priority(level), dark: dark)
                     let dist = (0..<3).map { (k[$0] - p[$0]) * (k[$0] - p[$0]) }.reduce(0, +).squareRoot()
-                    XCTAssertGreaterThanOrEqual(dist, 45, "\(kind) vs P\(level) \(dark ? "dark" : "light")")
+                    XCTAssertGreaterThanOrEqual(dist, 25, "\(kind) vs P\(level) \(dark ? "dark" : "light")")
                 }
             }
             XCTAssertEqual(Set(kinds.map { rgb(CalendarChrome.kindColor($0), dark: dark) }).count, 3)
@@ -116,7 +119,13 @@ final class ColourOneJobTests: XCTestCase {
 
     // L6
     func testProjectPaletteHasNoDangerAdjacentHue() {
-        let dangerHues = [hue("#9A3D30").hue, hue("#E2907E").hue]
+        // Derived from the live token, so a palette change cannot leave this stale.
+        let dangerHues = [false, true].map { dark -> Double in
+            let c = rgb(PaperInk.danger, dark: dark).map { CGFloat($0 / 255) }
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 1).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            return Double(h) * 360
+        }
         for hex in ManagementPalette.projectColours {
             let (h, s) = hue(hex)
             guard s > 0.15 else { continue }
@@ -129,7 +138,7 @@ final class ColourOneJobTests: XCTestCase {
     }
 
     func testStoredRedProjectColoursAreRemappedAtDisplayTime() {
-        for old in ["#A9483A", "#a9483a", "#B4552C"] {
+        for old in ["#A9483A", "#a9483a", "#B4552C", "#B4832F"] {
             let shown = ManagementPalette.displayHex(old)
             XCTAssertTrue(ManagementPalette.projectColours.contains(shown), "\(old) -> \(shown)")
         }
@@ -155,12 +164,6 @@ final class ColourOneJobTests: XCTestCase {
     // L16
     func testSelectedMetaUsesTheStrongerAlpha() {
         XCTAssertEqual(TaskRowCell.selectedMetaAlpha, 0.8)
-    }
-
-    // PL-20
-    func testFocusBlockSummaryIsLabelled() {
-        let block = FocusBlock(id: "b", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed)
-        XCTAssertEqual(block.heading, "In block 09:00–11:00 · Deep · Committed")
     }
 
     // PL-22

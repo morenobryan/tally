@@ -50,6 +50,8 @@ private struct FocusGalleryHost: View {
                     }
                 }
                 let prompt = ProcessInfo.processInfo.environment["TALLY_GALLERY_FOCUS"] == "prompt"
+                // The gallery has no shell: the canned strip (TALLY_GALLERY_STRIP) stands in.
+                model.nowStrip = .canned(.fromEnvironment)
                 model.show(project: prompt ? nil : "P1")
                 model.enter()
                 // TALLY_GALLERY_FOCUS=cursor starts with the j/k cursor on the second task.

@@ -325,12 +325,14 @@ public protocol ManagementBackend: AnyObject {
 /// The colours offered for a project (`PROJECT_COLOURS` in task_list.rs).
 public enum ManagementPalette {
     public static let projectColours = [
-        "#6F8F72", "#3F7F7B", "#B4832F", "#42647F", "#7A5C7E", "#5F6B78", "#7D7F3A",
+        "#6F8F72", "#3F7F7B", "#AD8A24", "#42647F", "#7A5C7E", "#5F6B78", "#7D7F3A",
     ]
 
     /// Red is for danger only. Projects saved with the old Rust and Brick swatches
-    /// keep their stored hex; they draw as these instead (never migrated).
-    static let retired: [String: String] = ["#B4552C": "#B4832F", "#A9483A": "#7A5C7E"]
+    /// keep their stored hex; they draw as these instead (never migrated). The old
+    /// Ochre #B4832F sat 22.9 degrees from Pencil & Cream's danger hue, so it draws as
+    /// the greener #AD8A24 (44.7 degrees away).
+    static let retired: [String: String] = ["#B4552C": "#AD8A24", "#A9483A": "#7A5C7E", "#B4832F": "#AD8A24"]
 
     /// Whether `swatch` is the colour a project's stored value is drawn as: the pickers
     /// compare against the displayed colour, so a retired colour marks its stand-in.

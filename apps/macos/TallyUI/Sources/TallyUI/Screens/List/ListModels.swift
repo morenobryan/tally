@@ -60,15 +60,9 @@ public enum TaskList {
             Int(priority.dropFirst()) ?? 4
         }
 
-        /// `row_meta`: the meta line without its priority label, because the
-        /// dot already says P1–P4.
-        public var displayMeta: String {
-            guard meta.hasPrefix(priority) else { return meta }
-            let rest = meta.dropFirst(priority.count)
-            if rest.isEmpty { return "" }
-            if rest.hasPrefix(" · ") { return String(rest.dropFirst(3)) }
-            return String(rest)
-        }
+        /// `row_meta`: the meta line as Rust builds it. It no longer carries the priority
+        /// label (the ring says P1 to P4), so nothing is stripped here.
+        public var displayMeta: String { meta }
     }
 
     /// `HeadingRow`: a section heading interleaved into a project view.

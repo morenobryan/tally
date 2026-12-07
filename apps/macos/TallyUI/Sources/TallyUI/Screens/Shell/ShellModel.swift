@@ -28,6 +28,9 @@ public final class ShellModel {
 
     public var snapshot: ShellSnapshot { backend.snapshot }
 
+    /// The Now strip the List, Focus and Waiting headers draw (`ShellSnapshot.nowStrip`).
+    public var nowStrip: NowStrip { backend.snapshot.nowStrip }
+
     /// ⌘/ and the menu item (`toggle_shortcuts`).
     public func toggleShortcuts() { shortcutsOpen.toggle() }
 

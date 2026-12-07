@@ -52,7 +52,7 @@ public enum ShortcutReference {
             ShortcutGroup(scope: L("List"), rows: [
                 row("j / ↓", L("next task")),
                 row("k / ↑", L("previous task")),
-                row("↵", L("complete")),
+                row("↵", L("done")),
                 row("space", L("start")),
                 row("s", L("snooze")),
                 row("x", L("drop")),

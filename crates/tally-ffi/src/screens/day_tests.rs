@@ -6,6 +6,7 @@ use jiff::ToSpan as _;
 use tally_core::{Command, LocalDate, TaskId};
 
 use super::*;
+use crate::common::PlanningBlockKind;
 use crate::screens::shell::BridgeAppMode;
 use crate::session::tests::open_seeded;
 
@@ -225,6 +226,29 @@ fn a_future_weekday_takes_writes_and_explains_its_proposals() {
         session.day_handle(DayKey::DeleteBlock).action,
         Some(DayAction::Changed)
     );
+}
+
+#[test]
+fn each_timeline_block_carries_its_kinds_initial() {
+    // The process language is set once, so this checks the default (English): D, R, A.
+    let (_temp, session) = open_seeded(120);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let snap = session.day_snapshot();
+    assert_ne!(snap.blocks.len(), 0);
+    for block in &snap.blocks {
+        let expected = match block.kind {
+            PlanningBlockKind::Deep => "D",
+            PlanningBlockKind::Reactive => "R",
+            PlanningBlockKind::Admin => "A",
+        };
+        assert_eq!(block.initial, expected);
+    }
+    // Cycling the kind updates the initial with it.
+    let outcome = session.day_handle(DayKey::CycleKind);
+    let first = &outcome.snapshot.blocks[0];
+    assert_eq!(first.kind, PlanningBlockKind::Reactive);
+    assert_eq!(first.initial, "R");
 }
 
 #[test]

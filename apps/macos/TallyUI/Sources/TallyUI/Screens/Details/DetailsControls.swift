@@ -24,7 +24,7 @@ struct DetailsPropertyLine<Value: View>: View {
             HStack(spacing: 6) {
                 TallyIcon(icon, size: 12, color: PaperInk.muted)
                 Text(label).font(TallyType.sans(11))
-                if invalid { Text(verbatim: "⚠︎").font(TallyType.sans(11, weight: .semibold)).foregroundStyle(PaperInk.danger) }
+                if invalid { Text(verbatim: "⚠︎").font(TallyType.sans(11)).foregroundStyle(PaperInk.danger) }
             }
             .foregroundStyle(PaperInk.muted)
             HStack(spacing: 8) { value() }
@@ -224,8 +224,8 @@ private struct DetailsPickerRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .background(selected ? PaperInk.selected : hovering ? PaperInk.hover : .clear,
-                        in: RoundedRectangle(cornerRadius: 5))
+            .background(!selected && hovering ? PaperInk.hover : .clear, in: RoundedRectangle(cornerRadius: RibbonSelection.radius))
+            .ribbonSelection(selected)
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }

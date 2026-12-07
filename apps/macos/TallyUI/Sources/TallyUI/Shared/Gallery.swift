@@ -17,6 +17,7 @@ public enum Gallery {
         case "focus": FocusGallery.make()
         case "capture": CaptureGallery.make()
         case "rings": RingsGallery.make()
+        case "chrome": ChromeGallery.make()
         default: ShellGallery.make()
         }
     }

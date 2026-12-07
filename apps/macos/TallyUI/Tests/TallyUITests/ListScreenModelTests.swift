@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import TallyUI
 
@@ -487,7 +489,7 @@ final class ListScreenModelTests: XCTestCase {
         model.taskMenu(a, .setPriority(1))
         XCTAssertEqual(model.rows.first?.priority, "P1")
         model.taskMenu(a, .setDueToday)
-        XCTAssertEqual(model.rows.first?.dueLabel, "due today")
+        XCTAssertEqual(model.rows.first?.dueLabel, "Today")
         XCTAssertEqual(model.rows.first?.dueTone, .today)
         XCTAssertFalse(model.rows.first!.meta.contains("due"), "the date is its own field now")
         model.taskMenu(a, .complete)
@@ -558,13 +560,13 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(TaskList.summary(count: 1), "1 open task")
     }
 
-    func testRowMetaDropsThePriorityLabel() {
+    func testRowMetaIsShownAsRustBuiltIt() {
         func row(_ meta: String) -> TaskList.Row {
             TaskList.Row(id: "1", title: "t", titleSpans: [], meta: meta, priority: "P2")
         }
-        XCTAssertEqual(row("P2").displayMeta, "")
-        XCTAssertEqual(row("P2 · due 05/12 · Work").displayMeta, "due 05/12 · Work")
-        XCTAssertEqual(row("odd").displayMeta, "odd")
+        XCTAssertEqual(row("").displayMeta, "")
+        XCTAssertEqual(row("by Fri · Work").displayMeta, "by Fri · Work")
+        XCTAssertEqual(row("P2 Launch").displayMeta, "P2 Launch", "a project may start with P2")
         XCTAssertEqual(row("P2").priorityLevel, 2)
     }
 
@@ -597,5 +599,24 @@ final class ListScreenModelTests: XCTestCase {
         let start = Date()
         for _ in 0..<200 { model.handleListKey(ListKeyEvent(.down, isRepeat: true)) }
         XCTAssertLessThan(Date().timeIntervalSince(start) / 200, 0.005, "a selection move stays cheap at 50k")
+    }
+
+    func testListHeaderDrawsTheNowStripOnProjectAndPlainFilters() {
+        backend.addTask("a")
+        makeModel()
+        model.nowStrip = .canned(.current)
+        for filter: TaskList.ViewFilter in [.all, .today, .project("pr-planning")] {
+            model.chooseFilter(filter)
+            model.nowStrip = .canned(.current)
+            // Baseline: the same header with no strip.
+            let host = NSHostingView(rootView: ListHeader(model: model).frame(width: 900))
+            host.frame = NSRect(x: 0, y: 0, width: 900, height: 400)
+            host.layoutSubtreeIfNeeded()
+            let plain = NSHostingView(rootView: ScreenHeader(title: model.title).frame(width: 900))
+            plain.frame = host.frame
+            plain.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(host.fittingSize.height, plain.fittingSize.height + 40,
+                                 "\(filter): the strip (76 pt minimum) sits above the title")
+        }
     }
 }

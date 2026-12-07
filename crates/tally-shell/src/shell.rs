@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use jiff::civil::Weekday;
 use tally_core::{
     Command, Controller, ControllerSeed, LocalDate, ProjectId, SystemClock, TaskId, TaskSink,
@@ -32,6 +33,8 @@ use crate::error::{
 use crate::i18n::{localized_error, t, tf};
 use crate::startup::StartupTrace;
 use crate::theme::{ThemeMode, appearance_path, load_theme_mode, save_theme_mode};
+use tally_viewmodel::now_strip::{NowStrip, now_strip, now_strip_boundary};
+
 use crate::view_model::{
     DayViewModel, FocusViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
     ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
@@ -81,6 +84,13 @@ pub struct Shell {
     pub waiting: WaitingViewModel,
     /// The triage queue.
     pub triage: TriageViewModel,
+    /// The Now strip the List, Focus and Waiting headers show. Cached: it is
+    /// rebuilt on a refresh and when the clock reaches
+    /// [`now_strip_wake`](Self::now_strip_wake), never per frame.
+    pub now_strip: NowStrip,
+    /// When the cached strip's text next changes (the next minute or block
+    /// edge), or `None` when it has no countdown.
+    pub now_strip_wake: Option<Timestamp>,
     /// The projects, folders, sections and people panel.
     pub management: ManagementViewModel,
     /// The screen the main window shows.
@@ -135,6 +145,8 @@ impl Shell {
             focus: FocusViewModel::new(),
             waiting: WaitingViewModel::new(),
             triage: TriageViewModel::new(),
+            now_strip: NowStrip::default(),
+            now_strip_wake: None,
             management: ManagementViewModel::new(),
             mode: AppMode::List,
             theme_mode: ThemeMode::System,
@@ -299,14 +311,29 @@ impl Shell {
         trace.view_model = view_model_started.elapsed();
         let theme_mode = load_theme_mode(appearance.as_deref());
         trace.finish();
-        Ok(Self {
+        let mut shell = Self {
             view_model,
             theme_mode,
             appearance_path: appearance,
             template_notice,
             trace: Rc::new(RefCell::new(trace)),
             ..Self::new(Some(controller), last_date)
-        })
+        };
+        shell.refresh_now_strip();
+        Ok(shell)
+    }
+
+    /// Rebuilds the cached Now strip and the instant it next goes stale.
+    ///
+    /// One pass over today's blocks and the WIP count: cheap enough for every
+    /// refresh, and the only place the strip is computed.
+    pub fn refresh_now_strip(&mut self) {
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        let (now, today) = (controller.now(), controller.today());
+        self.now_strip = now_strip(controller, now, today);
+        self.now_strip_wake = now_strip_boundary(controller, now, today);
     }
 
     /// Today's local date: the controller's, or the last wake's once closed.
@@ -377,6 +404,7 @@ impl Shell {
         if let Some(controller) = &self.controller {
             self.view_model.refresh(controller, controller.now());
         }
+        self.refresh_now_strip();
     }
 
     /// Returns whether the journal has an entry that can be undone.
@@ -653,6 +681,7 @@ impl Shell {
         self.day.refresh(controller);
         self.focus.refresh(controller, controller.today());
         self.waiting.refresh(controller, controller.today());
+        self.refresh_now_strip();
     }
 
     /// Rebuilds what a write can change on screen right now: the list rows,
@@ -683,6 +712,7 @@ impl Shell {
             AppMode::Waiting => self.waiting.refresh(controller, today),
             AppMode::Triage => self.triage.refresh(controller),
         }
+        self.refresh_now_strip();
     }
 
     /// Shows the list, rebuilding its rows.
@@ -904,6 +934,8 @@ impl Shell {
         let focus_stale = self.mode == AppMode::Focus && self.focus.needs_refresh(now, today);
         let delay = self.view_model.delay_until_recheck(now);
         let changed = wake_requires_refresh(refreshed, day_stale, expired) || focus_stale;
+        let strip_stale =
+            date_changed || changed || self.now_strip_wake.is_some_and(|wake| now >= wake);
         if changed {
             if self.mode == AppMode::Triage {
                 self.triage.refresh(controller);
@@ -926,7 +958,22 @@ impl Shell {
                 self.waiting.refresh(controller, today);
             }
         }
-        WakeOutcome { delay, changed }
+        // The strip's minute count and block edges move with the clock alone, so
+        // a wake that crosses its boundary repaints too.
+        if strip_stale {
+            self.refresh_now_strip();
+        }
+        let strip_moved = strip_stale && !changed;
+        let delay = self
+            .now_strip_wake
+            .and_then(|wake| Duration::try_from(wake.duration_since(now)).ok())
+            .map_or(delay, |until| {
+                delay.min(until.max(Duration::from_millis(50)))
+            });
+        WakeOutcome {
+            delay,
+            changed: changed || strip_moved,
+        }
     }
 
     /// Commits animating completions, closes the database, and hands back the

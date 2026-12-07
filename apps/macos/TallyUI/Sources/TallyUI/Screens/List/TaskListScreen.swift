@@ -19,6 +19,9 @@ public struct TaskListScreen: View {
     @Bindable var model: TaskListScreenModel
     @FocusState private var focus: ListFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The list area's width (the column the Shell gives this screen, not the window),
+    /// which decides whether the day-plan rail has room.
+    @State private var listWidth: CGFloat = 0
 
     public init(model: TaskListScreenModel) {
         self.model = model
@@ -31,12 +34,23 @@ public struct TaskListScreen: View {
             if let picker = model.delegatePicker {
                 DelegatePickerPanel(picker: picker)
             }
-            rowsArea
-            ComposerRow(model: model, focus: $focus)
-            KeyFooter(hints: FooterHints.list(selected: model.selectedRow))
+            HStack(alignment: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !model.rows.isEmpty { ListColumnHeader() }
+                    rowsArea
+                    ComposerRow(model: model, focus: $focus)
+                    KeyFooter(hints: FooterHints.list(selected: model.selectedRow))
+                }
+                if ListBoardLayout.make(filter: model.viewFilter, listWidth: listWidth).showsRail {
+                    DayPlanRail(blocks: model.nowStrip.blocks, title: model.nowStrip.railTitle)
+                        .padding(.trailing, PaperInk.gutter)
+                        .padding(.bottom, 16)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PaperInk.background)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { listWidth = $0 }
         // The drag veil is the Shell's: one layer over the content and the
         // resize handle (`DragVeil`), so the column never dims twice.
         .onAppear {

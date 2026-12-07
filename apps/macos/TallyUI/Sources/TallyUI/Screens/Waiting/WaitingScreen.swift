@@ -19,6 +19,10 @@ public final class WaitingScreenModel {
     /// Bumped on every handled key, so the view scrolls the selection into
     /// view even when the selected id did not change.
     public private(set) var keyCount = 0
+    /// The Now strip the header draws, fed by the host from the shell snapshot.
+    public var nowStrip: NowStrip = .empty
+    /// The gauge's cap menu: the host wires it to the same cap change the List uses.
+    @ObservationIgnored public var onAdjustWip: ((Int8) -> Void)?
     /// Called when the screen should return to the list (Escape).
     @ObservationIgnored public var onLeave: () -> Void = {}
     /// Called with the selected task's id when Return asks for its details.
@@ -106,6 +110,7 @@ public struct WaitingScreen: View {
     private let appNotice: String?
     private let appNoticeStyle: NoticeStyle
     private var revision = 0
+    private var nowStrip = NowStrip.empty
     private var afterAppear: (WaitingScreenModel) -> Void = { _ in }
 
     /// - Parameters:
@@ -113,25 +118,32 @@ public struct WaitingScreen: View {
     ///     Waiting refusal (`named_screen_notice`).
     ///   - revision: bump it after the backend changed outside the screen
     ///     (capture, wake, undo); the screen then re-reads its snapshot.
+    ///   - nowStrip: the shell's Now strip, drawn above the title.
+    ///   - onAdjustWip: the gauge's cap menu; the cap is global, so it is the List's adjust.
     ///   - onLeave: return to the list (the Shell switches mode).
     ///   - onOpenDetails: Return on the selected row opens that task's details.
-    public init(backend: WaitingBackend, appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error, revision: Int = 0, onLeave: @escaping () -> Void = {},
+    public init(backend: WaitingBackend, appNotice: String? = nil, appNoticeStyle: NoticeStyle = .error, revision: Int = 0, nowStrip: NowStrip = .empty, onAdjustWip: ((Int8) -> Void)? = nil, onLeave: @escaping () -> Void = {},
                 onOpenDetails: @escaping (String) -> Void = { _ in },
                 onDismissAppNotice: @escaping () -> Void = {}) {
         let model = WaitingScreenModel(backend: backend)
         model.onLeave = onLeave
+        // Seed the strip before the first frame, so entering Waiting never draws an empty one.
+        model.nowStrip = nowStrip
+        model.onAdjustWip = onAdjustWip
         model.onOpenDetails = onOpenDetails
         model.onDismissAppNotice = onDismissAppNotice
         _model = State(initialValue: model)
         self.appNotice = appNotice
         self.appNoticeStyle = appNoticeStyle
         self.revision = revision
+        self.nowStrip = nowStrip
     }
 
     /// Runs `afterAppear` once the screen has entered, for the gallery's
     /// scripted states.
     init(model: WaitingScreenModel, afterAppear: @escaping (WaitingScreenModel) -> Void) {
         _model = State(initialValue: model)
+        nowStrip = model.nowStrip
         appNotice = nil
         appNoticeStyle = .error
         self.afterAppear = afterAppear
@@ -140,7 +152,8 @@ public struct WaitingScreen: View {
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount, wip: snapshot.wip)
+            WaitingHeader(total: snapshot.rows.count, due: snapshot.dueCount, wip: snapshot.wip, nowStrip: model.nowStrip,
+                          onAdjustWip: model.onAdjustWip)
             Group {
                 if snapshot.rows.isEmpty {
                     WaitingEmptyState()
@@ -179,6 +192,7 @@ public struct WaitingScreen: View {
         }
         .reclaimsFocus($focused)
         .onChange(of: revision) { model.reload() }
+        .onChange(of: nowStrip) { _, strip in if model.nowStrip != strip { model.nowStrip = strip } }
         .onChange(of: appNotice) { _, new in model.appNoticeChanged(new) }
     }
 }
@@ -189,15 +203,20 @@ struct WaitingHeader: View {
     let total: Int
     let due: Int
     var wip: TaskList.Wip?
+    var nowStrip: NowStrip = .empty
+    var onAdjustWip: ((Int8) -> Void)?
 
     /// Blank when nothing is delegated: "0 delegated · 0 to chase" is noise.
     static func meta(total: Int, due: Int) -> String {
         total == 0 ? "" : LF("{} delegated · {} to chase", String(total), String(due))
     }
 
-    var body: some View {
-        ScreenHeader(title: L("Waiting"), meta: Self.meta(total: total, due: due), wip: wip)
+    /// The strip carries the gauge and its cap menu (the cap is global).
+    var header: ScreenHeader<ScreenTitle, EmptyView> {
+        ScreenHeader(title: L("Waiting"), meta: Self.meta(total: total, due: due), wip: wip, onAdjustWip: onAdjustWip).nowStrip(nowStrip)
     }
+
+    var body: some View { header }
 }
 
 struct WaitingList: View {
@@ -260,7 +279,6 @@ struct WaitingRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            TaskAccentBar(selected: selected)
             TaskRing(priority: row.priority, started: row.started, selected: selected)
             HStack(spacing: 10) {
                 InlineMarkdownText(
@@ -289,12 +307,13 @@ struct WaitingRowView: View {
                 .frame(width: 190, alignment: .leading)
         }
         .frame(height: Self.rowHeight)
-        .padding(.leading, 8)
-        .padding(.trailing, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
         .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(selected ? PaperInk.selected : hovered ? PaperInk.hover : Color.clear)
+            RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous)
+                .fill(hovered && !selected ? PaperInk.hover : Color.clear)
         )
+        .ribbonSelection(selected)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         // `draggable_task`: the shared task payload, dropped on a sidebar

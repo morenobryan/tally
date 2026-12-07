@@ -39,6 +39,8 @@ private struct WaitingHost: View {
                     appNotice: core.shell.notice,
                     appNoticeStyle: NoticeStyle(core.shell.noticeKind),
                     revision: revision,
+                    nowStrip: NowStrip(core.shell.nowStrip),
+                    onAdjustWip: { [weak core] delta in core?.adjustWipCap(delta) },
                     onLeave: { left = true },
                     onOpenDetails: { core.openDetails(taskID: $0) },
                     onDismissAppNotice: { core.clearNotice() }

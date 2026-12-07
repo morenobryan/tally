@@ -69,7 +69,7 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(snap.rows[3].chase, .upcoming)
         // Relative wording only: no absolute dates reach the rows.
         XCTAssertEqual(snap.rows[0].waitedLabel, "waiting 10 days")
-        XCTAssertEqual(snap.rows[0].chaseLabel, "chase 2 days overdue")
+        XCTAssertEqual(snap.rows[0].chaseLabel, "to chase since \(day.adding(days: -2).weekdayShort)")
         XCTAssertEqual(snap.rows[1].waitedLabel, "waiting 1 day")
         XCTAssertEqual(snap.rows[1].chaseLabel, "chase today")
         XCTAssertEqual(snap.rows[3].chaseLabel, "chase \(day.adding(days: 2).weekdayShort)")
@@ -194,5 +194,28 @@ final class WaitingTests: XCTestCase {
         XCTAssertFalse(model.press(TriageWaitingKeystroke(key: "j", keyChar: "j", command: true)))
         XCTAssertFalse(model.press(key("x")))
         XCTAssertFalse(model.press(key("tab")))
+    }
+
+    // MARK: Now strip (calm wayfinding)
+
+    func test_waitingHeaderCarriesTheNowStrip() {
+        let strip = NowStrip.canned(.current)
+        let header = WaitingHeader(total: 3, due: 1, wip: TaskList.Wip(started: 1, cap: 3), nowStrip: strip).header
+        XCTAssertEqual(header.nowStrip, strip)
+        XCTAssertNil(header.onAdjustWip, "without a host adjust the gauge has no cap menu")
+        var deltas: [Int8] = []
+        let wired = WaitingHeader(total: 3, due: 1, wip: TaskList.Wip(started: 1, cap: 3), nowStrip: strip,
+                                  onAdjustWip: { deltas.append($0) }).header
+        wired.onAdjustWip?(1)
+        XCTAssertEqual(deltas, [1], "R10: the strip's gauge carries the cap menu on Waiting, as on the List")
+        XCTAssertTrue(header.texts.contains("3 delegated · 1 to chase"), "the count stays beside the title")
+        XCTAssertTrue(header.texts.contains(strip.lineOne))
+        XCTAssertEqual(WaitingScreenModel(backend: backend()).nowStrip, .empty, "the host feeds the strip")
+    }
+
+    func test_rowsShowTheSnapshotsChaseWording() {
+        let rows = backend().snapshot().rows
+        XCTAssertEqual(rows.first { $0.id == "S0" }?.chaseLabel, "to chase since Mon")
+        XCTAssertEqual(rows.first { $0.id == "S2" }?.chaseLabel, "chase today")
     }
 }

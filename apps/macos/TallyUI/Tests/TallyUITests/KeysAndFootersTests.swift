@@ -18,7 +18,7 @@ final class KeysAndFootersTests: XCTestCase {
         // L15: delegate is a core key; triage and priority live in the sheet.
         let hints = texts(FooterHints.list(selected: row()))
         XCTAssertLessThanOrEqual(hints.count, FooterHints.limit)
-        for core in ["↵ complete", "s snooze", "x drop", "d delegate"] { XCTAssertTrue(hints.contains(core), core) }
+        for core in ["↵ done", "s snooze", "x drop", "d delegate"] { XCTAssertTrue(hints.contains(core), core) }
         XCTAssertTrue(hints.contains("space start"))
         let started = texts(FooterHints.list(selected: row(started: true)))
         XCTAssertTrue(started.contains("d delegate"))

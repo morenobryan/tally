@@ -133,3 +133,72 @@ fn the_removed_screens_are_not_modes_and_focus_keeps_its_entry() {
         assert_eq!(session.shell_show(mode).mode, mode);
     }
 }
+
+#[test]
+fn the_snapshot_carries_a_now_strip_that_matches_the_list_wip_meter() {
+    let (_temp, session) = open_seeded(40);
+    let snapshot = session.shell_snapshot();
+    let strip = snapshot.now_strip;
+    let (started, cap) = session.run(|state| state.shell.view_model.wip).unwrap();
+    assert_eq!((strip.started, strip.cap), (started, cap));
+    assert!(strip.rail_title.starts_with("Day plan · "));
+    // The strip's state and strings agree with each other, whatever the time.
+    match strip.state {
+        BridgeNowStripState::Current | BridgeNowStripState::Between => {
+            assert_ne!(strip.pill, "");
+            assert_ne!(strip.line_one, "");
+            assert_ne!(strip.blocks.len(), 0);
+        }
+        BridgeNowStripState::DayDone => {
+            assert_eq!(strip.line_one, "Today's blocks are done");
+            assert_eq!(strip.pill, "");
+            assert_ne!(strip.blocks.len(), 0);
+        }
+        BridgeNowStripState::NoPlan => {
+            assert_eq!(strip.line_one, "No blocks planned · ⌘2 to plan");
+            assert_eq!(strip.blocks.len(), 0);
+        }
+    }
+    for block in &strip.blocks {
+        assert!(block.time_label.contains('–'));
+        assert!(["D", "R", "A"].contains(&block.initial.as_str()));
+    }
+}
+
+#[test]
+fn the_strip_follows_a_started_task_and_new_blocks() {
+    let (_temp, session) = open_seeded(40);
+    // Clear today's blocks and add one covering the whole day, so the strip is
+    // Current whatever the time and the weekday.
+    session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let today = controller.today();
+            let ids: Vec<_> = controller.blocks(today).iter().map(|b| b.id).collect();
+            for id in ids {
+                controller
+                    .dispatch(tally_core::Command::DeleteBlock(id))
+                    .unwrap();
+            }
+            controller
+                .dispatch(tally_core::Command::CreateBlock {
+                    date: today,
+                    start_min: 0,
+                    end_min: 1440,
+                    kind: tally_core::BlockKind::Reactive,
+                    flexibility: tally_core::Flexibility::Flexible,
+                    project: None,
+                    section: None,
+                })
+                .unwrap();
+            state.shell.refresh_after_write();
+        })
+        .unwrap();
+    let strip = session.shell_snapshot().now_strip;
+    assert_eq!(strip.state, BridgeNowStripState::Current);
+    assert_eq!(strip.pill, "NOW");
+    assert!(strip.line_one.starts_with("Reactive work · until 24:00"));
+    assert_eq!(strip.blocks.len(), 1);
+    assert_eq!(strip.blocks[0].initial, "R");
+    assert!(strip.blocks[0].is_current);
+}

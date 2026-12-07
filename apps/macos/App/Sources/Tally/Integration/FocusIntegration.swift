@@ -7,6 +7,7 @@
 // picker is open; Rust's `shell_undo` refuses then too.
 
 import SwiftUI
+import TallyFFI
 import TallyUI
 
 @MainActor
@@ -23,14 +24,18 @@ private struct FocusIntegrationView: View {
     init(core: TallyCore) {
         self.core = core
         let adapter = FocusAdapter(session: core.session)
-        _model = State(initialValue: FocusModel(backend: adapter) { [weak core] intent in
+        let model = FocusModel(backend: adapter) { [weak core] intent in
             guard let core else { return }
             switch intent {
             case .openDay: core.openTodayFromFocus()
             case let .openDetails(id): core.openDetails(taskID: id)
             case .leave: core.show(.list)
             }
-        })
+        }
+        // The first frame already shows the real strip, and the cap menu is the List's.
+        model.nowStrip = NowStrip(core.shell.nowStrip)
+        model.onAdjustWip = { [weak core] delta in core?.adjustWipCap(delta) }
+        _model = State(initialValue: model)
     }
 
     var body: some View {
@@ -42,6 +47,10 @@ private struct FocusIntegrationView: View {
                 model.enter()
             }
             // Block boundaries (the 1 s wake), undo, capture.
-            .onChange(of: core.revision) { model.reload() }
+            .onChange(of: core.revision) {
+                model.reload()
+                let strip = NowStrip(core.shell.nowStrip)
+                if model.nowStrip != strip { model.nowStrip = strip }
+            }
     }
 }

@@ -278,7 +278,7 @@ final class KeyboardGrammarTests: XCTestCase {
             }
         }
         let row = FooterHints.variants(FooterHints.list(selected: self.row())).map { $0.map(\.text) }
-        XCTAssertEqual(row[1], ["↵ complete", "space start", "s snooze", "x drop", "? keys"],
+        XCTAssertEqual(row[1], ["↵ done", "space start", "s snooze", "x drop", "? keys"],
                        "the first drop is the least important hint")
     }
 }

@@ -45,6 +45,8 @@ public final class TaskListScreenModel {
     public private(set) var completing: Set<String> = []
     public private(set) var projectHeader: TaskList.ProjectHeader?
     public private(set) var todayLabel = ""
+    /// The Now strip and today's blocks, fed by the host from the shell snapshot (`ShellModel.nowStrip`).
+    public var nowStrip: NowStrip = .empty
     public private(set) var inboxCount: UInt32 = 0
     /// View ▸ Show Snoozed is on (per session; starts off).
     public private(set) var showSnoozed = false

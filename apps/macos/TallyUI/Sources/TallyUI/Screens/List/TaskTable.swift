@@ -45,7 +45,7 @@ struct TaskTable: NSViewRepresentable {
         let table = PassiveTableView()
         table.headerView = nil
         table.style = .plain
-        table.rowHeight = PaperInk.rowHeight
+        table.rowHeight = PaperInk.listRowHeight
         table.intercellSpacing = .zero
         table.usesAutomaticRowHeights = false
         table.backgroundColor = .clear
@@ -142,7 +142,7 @@ struct TaskTable: NSViewRepresentable {
         /// Flashes the overlay scroller when the list is longer than the window.
         private func flashScrollerIfLong() {
             guard let scroll = table?.enclosingScrollView else { return }
-            let content = CGFloat(slots.count) * PaperInk.rowHeight
+            let content = slots.reduce(CGFloat(0)) { $0 + Self.height(of: $1) }
             let scrollable = content > scroll.contentSize.height
             if ScrollerCue.shouldFlash(contentHeight: content, viewportHeight: scroll.contentSize.height,
                                        wasScrollable: wasScrollable,
@@ -224,6 +224,16 @@ struct TaskTable: NSViewRepresentable {
                 cell.configure(.init(row: row, selected: row.id == selected, completingSince: completing[row.id]))
                 return cell
             }
+        }
+
+        /// A task row is two lines tall; a section heading is one.
+        static func height(of slot: TaskList.Slot) -> CGFloat {
+            if case .heading = slot { return PaperInk.listHeadingHeight }
+            return PaperInk.listRowHeight
+        }
+
+        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+            slots.indices.contains(row) ? Self.height(of: slots[row]) : PaperInk.listRowHeight
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }

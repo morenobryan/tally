@@ -50,6 +50,8 @@ enum ListGallery {
     @MainActor
     private static func makeView(_ backend: MockListBackend) -> AnyView {
         let model = TaskListScreenModel(backend: backend)
+        // The gallery has no shell: the canned strip (TALLY_GALLERY_STRIP) stands in.
+        model.nowStrip = .canned(.fromEnvironment)
         let log = IntentLog()
         model.onIntent = { intent in
             if intent != .clearAppNotice { log.items.append("\(intent)") }

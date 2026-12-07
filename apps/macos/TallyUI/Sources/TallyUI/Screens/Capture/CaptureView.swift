@@ -48,9 +48,14 @@ struct CaptureView: View {
                     .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
                 Spacer()
-                Text(L("↵ add · esc cancel"))
-                    .font(TallyType.caption)
-                    .foregroundStyle(PaperInk.muted)
+                // The one localised string ("↵ add · esc cancel") drawn as keycap hints.
+                HStack(spacing: 12) {
+                    ForEach(L("↵ add · esc cancel").components(separatedBy: " · "), id: \.self) {
+                        FooterHintLabel(hint: FooterHint($0))
+                    }
+                }
+                .font(TallyType.sans(11))
+                .foregroundStyle(PaperInk.muted)
             }
             CaptureField(model: model)
                 .frame(height: CaptureMetrics.fieldHeight)
