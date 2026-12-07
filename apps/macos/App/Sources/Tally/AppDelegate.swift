@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
+        MainActor.assumeIsolated { DockBadge.reapply() }
     }
 
     /// Tally keeps running with no window (Show List or a dock click reopens
