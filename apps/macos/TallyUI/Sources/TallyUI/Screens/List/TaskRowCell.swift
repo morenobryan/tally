@@ -237,6 +237,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
         applyDueText()
     }
 
+    /// The clock icon tinted `tint`: an attachment does not take the text colour.
+    static func clockImage(tint: NSColor) -> NSImage? {
+        guard let slug = TablerIcons.slug(SidebarRowText.lateIcon), let base = TablerIcons.image(slug) else { return nil }
+        return NSImage(size: base.size, flipped: false) { rect in
+            base.draw(in: rect)
+            tint.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+    }
+
     /// The State column: "Started" or blank.
     static func stateText(_ row: TaskList.Row) -> String { row.started ? L("Started") : "" }
 
@@ -320,11 +331,21 @@ final class TaskRowCell: NSView, NSDraggingSource {
             let style = NSMutableParagraphStyle()
             style.alignment = .right
             style.lineBreakMode = .byTruncatingTail
-            dueField.attributedStringValue = NSAttributedString(
-                string: row.dueLabel,
-                attributes: [.font: overdue ? Self.dueOverdueFont : Self.dueFont, .foregroundColor: tone,
-                             .paragraphStyle: style]
-            )
+            let font = overdue ? Self.dueOverdueFont : Self.dueFont
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: tone, .paragraphStyle: style]
+            let text = NSMutableAttributedString()
+            // A past due date ("From Sat") leads with a clock, tinted like the words.
+            if row.dueTone == .overdue, let clock = Self.clockImage(tint: tone) {
+                let attachment = NSTextAttachment()
+                attachment.image = clock
+                let edge = font.pointSize
+                attachment.bounds = CGRect(x: 0, y: (font.capHeight - edge) / 2, width: edge, height: edge)
+                text.append(NSAttributedString(attachment: attachment))
+                text.append(NSAttributedString(string: " ", attributes: attributes))
+            }
+            text.append(NSAttributedString(string: row.dueLabel, attributes: attributes))
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+            dueField.attributedStringValue = text
         }
     }
 

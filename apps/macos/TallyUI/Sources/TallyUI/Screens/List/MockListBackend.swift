@@ -795,7 +795,7 @@ public final class MockListBackend: ListBackend {
         text.hasPrefix(" · ") ? String(text.dropFirst(3)) : text
     }
 
-    /// `list_due_label`: "Today", "Tomorrow", a weekday, a date; "◷ From yesterday" for a past day.
+    /// `list_due_label`: "Today", "Tomorrow", a weekday, a date; "From yesterday" for a past day.
     static func listDueLabel(_ day: Int) -> String {
         switch day {
         case ..<0:
@@ -804,7 +804,7 @@ public final class MockListBackend: ListBackend {
             let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
             let formatter = DateFormatter()
             formatter.dateFormat = day >= -6 ? "EEE" : "d MMM"
-            return LF("◷ From {}", day == -1 ? L("yesterday") : formatter.string(from: date))
+            return LF("From {}", day == -1 ? L("yesterday") : formatter.string(from: date))
         case 0: return L("Today")
         case 1: return L("Tomorrow")
         default: return relativeDate(day)

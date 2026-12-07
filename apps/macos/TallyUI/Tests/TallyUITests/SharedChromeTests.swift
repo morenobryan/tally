@@ -178,9 +178,9 @@ final class SharedChromeTests: XCTestCase {
         let three = SidebarItem(kind: .project("p"), label: "Launch", count: 9, overdue: 3)
         XCTAssertEqual(SidebarRowText.lateLabel(one), "1 atrasada")
         XCTAssertEqual(SidebarRowText.lateLabel(three), "3 atrasadas")
-        // The tight-row form keeps the ◷ glyph so overdue is not colour alone; the words stay in the label and tooltip.
-        XCTAssertEqual(SidebarRowText.lateCompact(three), "◷3")
-        XCTAssertTrue(SidebarRowText.lateCompact(three)?.contains("◷") == true)
+        // The tight-row form leads with a clock icon so overdue is not colour alone; the words stay in the label and tooltip.
+        XCTAssertEqual(SidebarRowText.lateCompact(three), "3")
+        XCTAssertNotNil(TablerIcons.slug(SidebarRowText.lateIcon).flatMap(TablerIcons.image), "the clock icon exists")
         XCTAssertNil(SidebarRowText.lateCompact(SidebarItem(kind: .project("q"), label: "Quiet", count: 1)))
         XCTAssertTrue(SidebarRowText.tooltip(three).contains("3 atrasadas"))
     }

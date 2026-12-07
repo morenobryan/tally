@@ -244,11 +244,11 @@ pub fn hard_due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::D
 }
 
 /// The List's Due column: "Today" / "Tomorrow" / "Fri" / "20 Nov", and for a past date the
-/// calmer "◷ From yesterday" / "◷ From Tue" / "◷ From 20 Nov".
+/// calmer "From yesterday" / "From Tue" / "From 20 Nov" (Swift draws a clock icon before it).
 pub fn list_due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
     let days = (date - today).get_days();
     match days {
-        ..=-1 => tf_in(lang, "◷ From {}", &[&since_date(lang, date, today)]),
+        ..=-1 => tf_in(lang, "From {}", &[&since_date(lang, date, today)]),
         0 => t_in(lang, "Today").to_owned(),
         1 => t_in(lang, "Tomorrow").to_owned(),
         _ => capitalize_first(lang, relative_date(lang, date, today)),
@@ -762,6 +762,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("For every {}", "Para toda {}"),
     ("Frees {} min", "Libera {} min"),
+    ("From {}", "Desde {}"),
     ("Full", "Cheio"),
     ("Global", "Global"),
     ("Graphite", "Grafite"),
@@ -1745,7 +1746,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("⌘Z undo", "⌘Z desfazer"),
     ("⌥← ⌥→ week", "⌥← ⌥→ semana"),
     ("⌥↑ ⌥↓ reorder", "⌥↑ ⌥↓ reordenar"),
-    ("◷ From {}", "◷ Desde {}"),
 ];
 
 #[cfg(test)]
@@ -1941,9 +1941,9 @@ mod tests {
         let today = date(2026, 12, 2);
         let label = |lang, date| list_due_label(lang, date, today);
         let cases = [
-            (date(2026, 12, 1), "◷ From yesterday", "◷ Desde ontem"),
-            (date(2026, 11, 29), "◷ From Sun", "◷ Desde dom"),
-            (date(2026, 11, 20), "◷ From 20 Nov", "◷ Desde 20 nov"),
+            (date(2026, 12, 1), "From yesterday", "Desde ontem"),
+            (date(2026, 11, 29), "From Sun", "Desde dom"),
+            (date(2026, 11, 20), "From 20 Nov", "Desde 20 nov"),
             (date(2026, 12, 2), "Today", "Hoje"),
             (date(2026, 12, 3), "Tomorrow", "Amanhã"),
             (date(2026, 12, 6), "Sun", "Dom"),
@@ -1955,7 +1955,7 @@ mod tests {
         }
         assert_eq!(
             label(Lang::En, date(2026, 11, 27)),
-            "◷ From Fri",
+            "From Fri",
             "6 days late"
         );
     }
