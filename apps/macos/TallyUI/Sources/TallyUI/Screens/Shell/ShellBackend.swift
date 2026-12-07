@@ -62,15 +62,6 @@ public enum SidebarKind: Hashable, Sendable {
     }
 }
 
-/// How the sidebar orders the projects inside each folder (`SidebarSort`).
-/// Per session; it starts on `manual`.
-public enum SidebarSort: Hashable, Sendable {
-    /// By name, the order the sidebar always had.
-    case manual
-    /// Most overdue first, then most waiting, then name.
-    case needsAttention
-}
-
 /// Which tasks the list shows (`ViewFilter`).
 public enum ViewFilter: Hashable, Sendable {
     case all, inbox, today, waiting
@@ -153,8 +144,6 @@ public enum ManagementTab: String, Sendable {
 public struct ShellSnapshot: Hashable, Sendable {
     /// Sidebar rows (`TaskListViewModel::sidebar`).
     public var sidebar: [SidebarItem]
-    /// How projects are ordered inside each folder (`sidebar_sort`).
-    public var sidebarSort: SidebarSort
     /// The list filter (`TaskListViewModel::view_filter`).
     public var viewFilter: ViewFilter
     /// The screen showing (`TallyApp::mode`).
@@ -175,11 +164,10 @@ public struct ShellSnapshot: Hashable, Sendable {
     /// The Now strip for the List, Focus and Waiting headers (`Shell::now_strip`).
     public var nowStrip: NowStrip
 
-    public init(sidebar: [SidebarItem] = [], sidebarSort: SidebarSort = .manual, viewFilter: ViewFilter = .today,
+    public init(sidebar: [SidebarItem] = [], viewFilter: ViewFilter = .today,
                 mode: AppMode = .list, notice: String? = nil, noticeStyle: NoticeStyle = .error, canUndo: Bool = false, canRedo: Bool = false,
                 themeMode: ThemeMode = .system, showSnoozed: Bool = false, nowStrip: NowStrip = .empty) {
         self.sidebar = sidebar
-        self.sidebarSort = sidebarSort
         self.viewFilter = viewFilter
         self.mode = mode
         self.notice = notice
@@ -220,9 +208,6 @@ public protocol ShellBackend: AnyObject {
     func chooseSidebar(_ kind: SidebarKind)
     /// Collapses or expands a folder (`toggle_folder`).
     func toggleFolder(_ id: String)
-    /// The sidebar header's toggle (`set_sidebar_sort`): manual (name) order or
-    /// Needs attention. Lasts for the session.
-    func setSidebarSort(_ sort: SidebarSort)
     /// Switches screens (`show_list`, `show_day`, … from ⌘1–⌘4, the Day,
     /// Focus and Waiting rows and the menu). Every screen but List clears the
     /// app notice first.

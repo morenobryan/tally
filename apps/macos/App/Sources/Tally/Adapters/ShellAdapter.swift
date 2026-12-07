@@ -26,7 +26,6 @@ final class ShellAdapter: ShellBackend {
                             overdue: item.overdue, waiting: item.waiting, icon: item.icon, depth: item.depth,
                             collapsed: item.collapsed, color: item.color)
             },
-            sidebarSort: SidebarSort(shell.sidebarSort),
             viewFilter: ViewFilter(sidebarID: shell.activeSidebarId),
             mode: AppMode(shell.mode),
             // Waiting paints its own refusal; the banner shows the app notice only.
@@ -42,7 +41,6 @@ final class ShellAdapter: ShellBackend {
 
     func chooseSidebar(_ kind: SidebarKind) { core.chooseSidebar(kind) }
     func toggleFolder(_ id: String) { core.toggleFolder(id) }
-    func setSidebarSort(_ sort: SidebarSort) { core.setSidebarSort(sort) }
     func showMode(_ mode: AppMode) {
         core.show(mode)
         AppLaunch.showMainWindow()
@@ -72,8 +70,6 @@ final class ShellAdapter: ShellBackend {
             core.postNotice(refusal)
             return
         }
-        // The move is in the manual order; show it.
-        if SidebarSort(core.shell.sidebarSort) != .manual { core.setSidebarSort(.manual) }
         core.dataChanged()
     }
 

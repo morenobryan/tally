@@ -77,11 +77,9 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(ProjectDropEdge.at(y: 4, height: 30, folder: true), .into)
     }
 
-    func testMovingAProjectReordersTheSidebarAndTurnsOnManualOrder() {
+    func testMovingAProjectReordersTheSidebar() {
         let backend = MockShellBackend()
-        backend.setSidebarSort(.needsAttention)
         backend.moveProject("p-taxes", folder: "f-work", before: "p-hiring")
-        XCTAssertEqual(backend.snapshot.sidebarSort, .manual)
         let kinds = backend.snapshot.sidebar.map(\.kind)
         let work = kinds.firstIndex(of: .folder("f-work"))!
         XCTAssertEqual(Array(kinds[(work + 1)...(work + 3)]), [.project("p-taxes"), .project("p-hiring"), .project("p-launch")])
@@ -136,24 +134,6 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual([hiring.overdue, hiring.waiting], [2, 3])
         XCTAssertEqual([garden.overdue, garden.waiting], [0, 0])
         XCTAssertTrue(rows.filter { !$0.kind.isProject }.allSatisfy { $0.overdue == 0 && $0.waiting == 0 })
-    }
-
-    func testNeedsAttentionSortsWithinFoldersAndFoldersKeepTheirOrder() {
-        let backend = MockShellBackend()
-        func order() -> [String] { backend.snapshot.sidebar.dropFirst(4).map(\.label) }
-        XCTAssertEqual(backend.snapshot.sidebarSort, .manual)
-        XCTAssertEqual(order(), [
-            "Projects", "Work", "Hiring", "Launch", "Home", "Garden",
-            "Ungrouped", "Odds and ends", "Reading list", "Taxes",
-        ])
-        backend.setSidebarSort(.needsAttention)
-        XCTAssertEqual(backend.snapshot.sidebarSort, .needsAttention)
-        XCTAssertEqual(order(), [
-            "Projects", "Work", "Launch", "Hiring", "Home", "Garden",
-            "Ungrouped", "Reading list", "Odds and ends", "Taxes",
-        ])
-        backend.setSidebarSort(.manual)
-        XCTAssertEqual(order().prefix(4), ["Projects", "Work", "Hiring", "Launch"])
     }
 
     func testProjectRowTextNamesOverdueAndWaiting() {

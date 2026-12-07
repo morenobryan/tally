@@ -73,55 +73,6 @@ fn toggling_an_unknown_folder_changes_nothing() {
 }
 
 #[test]
-fn the_sidebar_sort_is_a_session_toggle_that_starts_manual() {
-    let (_temp, session) = open_seeded(30);
-    assert_eq!(
-        session.shell_snapshot().sidebar_sort,
-        BridgeSidebarSort::Manual
-    );
-    let manual: Vec<String> = session
-        .shell_snapshot()
-        .sidebar
-        .iter()
-        .map(|row| row.label.clone())
-        .collect();
-
-    let attention = session.shell_set_sidebar_sort(BridgeSidebarSort::NeedsAttention);
-    assert_eq!(attention.sidebar_sort, BridgeSidebarSort::NeedsAttention);
-    assert!(
-        attention.sidebar.iter().any(|row| row.overdue > 0),
-        "the seeded vault has overdue work, or this test proves nothing"
-    );
-    // Within one run of projects, overdue never rises and, at equal overdue,
-    // waiting never rises.
-    let mut previous: Option<(u32, u32)> = None;
-    for row in &attention.sidebar {
-        if matches!(row.kind, crate::common::BridgeSidebarKind::Project { .. }) {
-            let key = (row.overdue, row.waiting);
-            if let Some(before) = previous {
-                assert!(key <= before, "{} sorts after {before:?}", row.label);
-            }
-            previous = Some(key);
-        } else {
-            previous = None;
-        }
-    }
-    let mut same: Vec<String> = attention
-        .sidebar
-        .iter()
-        .map(|row| row.label.clone())
-        .collect();
-    let mut sorted_manual = manual.clone();
-    same.sort();
-    sorted_manual.sort();
-    assert_eq!(same, sorted_manual, "the same rows, only reordered");
-
-    let back = session.shell_set_sidebar_sort(BridgeSidebarSort::Manual);
-    let labels: Vec<String> = back.sidebar.iter().map(|row| row.label.clone()).collect();
-    assert_eq!(labels, manual);
-}
-
-#[test]
 fn the_removed_screens_are_not_modes_and_focus_keeps_its_entry() {
     let (_temp, session) = open_seeded(3);
     for mode in [
