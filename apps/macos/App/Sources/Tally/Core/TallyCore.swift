@@ -139,6 +139,7 @@ final class TallyCore {
     func registerList(_ model: TaskListScreenModel) {
         listModel = model
         model.onIntent = { [weak self] intent in self?.handle(intent) }
+        model.onComplete = { CompletionSound.play() }
     }
 
     /// What the list asks of the window.

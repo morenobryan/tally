@@ -33,6 +33,7 @@ public struct ShellCommands: Commands {
     @ObservedObject private var registry = ShellRegistry.shared
     /// The Focus picker is filtering: its text owns ⌘Z.
     @FocusedValue(\.focusPickerFiltering) private var focusPickerFiltering: Bool?
+    @AppStorage(CompletionSound.defaultsKey) private var completionSound = true
 
     public init() {}
 
@@ -79,6 +80,7 @@ public struct ShellCommands: Commands {
                     Text(mode.label).tag(mode)
                 }
             }
+            Toggle(L("Sound on Complete"), isOn: $completionSound)
         }
     }
 

@@ -21,6 +21,9 @@ public final class TaskListScreenModel {
     @ObservationIgnored public let backend: any ListBackend
     /// Receives intents for the Shell, Details and Management.
     @ObservationIgnored public var onIntent: (TaskListIntent) -> Void = { _ in }
+    /// Called the moment a task is completed. The app plays
+    /// `CompletionSound`; the gallery and tests leave it silent.
+    @ObservationIgnored public var onComplete: () -> Void = {}
     /// Schedules the commit at the end of a completion animation. Tests
     /// replace it to fire the commit by hand.
     @ObservationIgnored public var scheduleCompletion: (@escaping @MainActor () -> Void) -> Void = { commit in
@@ -411,11 +414,15 @@ public final class TaskListScreenModel {
     public func complete(_ id: String) {
         clearAppNotice()
         if reduceMotion {
-            if backend.actOnTask(id, .complete) { onIntent(.dataChanged) }
+            if backend.actOnTask(id, .complete) {
+                onComplete()
+                onIntent(.dataChanged)
+            }
             reload()
             return
         }
         guard backend.beginComplete(id) else { return }
+        onComplete()
         reload()
         completionStarts[id] = completionStarts[id] ?? Date()
         scheduleCompletion { [weak self] in self?.finishCompletion(id) }
