@@ -326,6 +326,9 @@ pub struct TaskListViewModel {
     pub snoozed_count: u32,
     /// Tasks waiting in the triage queue.
     pub inbox_count: u32,
+    /// Open, awake tasks whose due date or hard due date has passed: the
+    /// Dock badge.
+    pub overdue_count: u32,
     /// Started tasks and the configured cap, for the WIP meter.
     pub wip: (u32, u8),
     /// Sidebar rows, rebuilt with the counts on every refresh.
@@ -368,6 +371,7 @@ impl TaskListViewModel {
             show_snoozed: false,
             snoozed_count: 0,
             inbox_count: 0,
+            overdue_count: 0,
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
             collapsed: Vec::new(),
@@ -607,6 +611,7 @@ impl TaskListViewModel {
                 .filter(|task| task.state == State::Waiting && task.is_chase_due(today))
                 .count(),
         );
+        self.overdue_count = count(open.iter().filter(|task| is_past_due(task, today)).count());
         let mut project_counts: HashMap<ProjectId, ProjectHealth> = HashMap::new();
         for task in &open {
             if let Some(project) = task.project_id {
@@ -10763,6 +10768,24 @@ mod tests {
         unplan(&mut controller, task.id).unwrap();
         assert_eq!(controller.get(task.id).unwrap().block_id, None);
         let _ = ids.0;
+    }
+
+    #[test]
+    fn the_overdue_count_takes_every_open_task_past_a_due_or_hard_due_date() {
+        let today = date(2026, 11, 25);
+        let mut late = active_day_task(FIRST, "late", Kind::Deep, 30);
+        late.due_on = Some(date(2026, 11, 24));
+        let mut past_deadline = active_day_task(SECOND, "past deadline", Kind::Deep, 30);
+        past_deadline.deadline_on = Some(date(2026, 11, 20));
+        let mut due_today = active_day_task(THIRD, "due today", Kind::Deep, 30);
+        due_today.due_on = Some(today);
+        let mut done = active_day_task("01ARZ3NDEKTSV4RRFFQ69G5FB4", "done", Kind::Deep, 30);
+        done.due_on = Some(date(2026, 11, 1));
+        done.state = State::Done;
+        let controller = day_controller(vec![late, past_deadline, due_today, done], Vec::new());
+        let mut list = TaskListViewModel::new();
+        list.refresh(&controller, controller.now());
+        assert_eq!(list.overdue_count, 2);
     }
 
     #[test]

@@ -205,6 +205,8 @@ pub struct ShellSnapshot {
     pub sidebar: Vec<BridgeSidebarItem>,
     /// The sidebar row matching the list's filter.
     pub active_sidebar_id: Option<String>,
+    /// Open, awake tasks past their due or hard due date, for the Dock badge.
+    pub overdue_count: u32,
     /// Whether the vault has been closed for quit; every command now refuses.
     pub closed: bool,
     /// Whether the management panel is open in shared state, so the window
@@ -240,6 +242,7 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
         today: iso_date(shell.today()),
         sidebar: bridge_sidebar(&shell.view_model.sidebar),
         active_sidebar_id: Some(filter_sidebar_id(shell.view_model.view_filter)),
+        overdue_count: shell.view_model.overdue_count,
         closed: shell.controller.is_none(),
         management_open: shell.management.is_open(),
         now_strip: BridgeNowStrip::new(&shell.now_strip, shell.view_model.wip),
@@ -260,6 +263,7 @@ fn stopped_snapshot() -> ShellSnapshot {
         today: String::new(),
         sidebar: Vec::new(),
         active_sidebar_id: None,
+        overdue_count: 0,
         closed: true,
         management_open: false,
         now_strip: BridgeNowStrip::stopped(),
