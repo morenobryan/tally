@@ -56,6 +56,37 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(backend.log.last, "changeProjectIcon(p-launch)")
     }
 
+    // MARK: Project drag and drop
+
+    func testADroppedProjectLandsBesideItsTargetInThatFolder() {
+        let items = MockShellBackend().snapshot.sidebar
+        // Work: Hiring, Launch; Home: Garden; Ungrouped: Reading list, Taxes.
+        func place(_ dragged: String, _ kind: SidebarKind, _ edge: ProjectDropEdge) -> [String?]? {
+            SidebarView.projectPlacement(dragged: dragged, onto: kind, edge: edge, items: items).map { [$0.folder, $0.before] }
+        }
+        XCTAssertEqual(place("p-taxes", .project("p-launch"), .above), ["f-work", "p-launch"])
+        XCTAssertEqual(place("p-taxes", .project("p-hiring"), .below), ["f-work", "p-launch"])
+        XCTAssertEqual(place("p-taxes", .project("p-launch"), .below), ["f-work", nil], "after the folder's last")
+        XCTAssertEqual(place("p-launch", .project("p-reading"), .above), [nil, "p-reading"], "Ungrouped has no folder")
+        XCTAssertEqual(place("p-taxes", .folder("f-home"), .into), ["f-home", nil])
+        XCTAssertNil(place("p-taxes", .project("p-taxes"), .above), "not onto itself")
+        XCTAssertNil(place("p-launch", .project("p-hiring"), .below), "already right there")
+        XCTAssertNil(place("p-taxes", .today, .above))
+        XCTAssertEqual(ProjectDropEdge.at(y: 4, height: 30, folder: false), .above)
+        XCTAssertEqual(ProjectDropEdge.at(y: 20, height: 30, folder: false), .below)
+        XCTAssertEqual(ProjectDropEdge.at(y: 4, height: 30, folder: true), .into)
+    }
+
+    func testMovingAProjectReordersTheSidebarAndTurnsOnManualOrder() {
+        let backend = MockShellBackend()
+        backend.setSidebarSort(.needsAttention)
+        backend.moveProject("p-taxes", folder: "f-work", before: "p-hiring")
+        XCTAssertEqual(backend.snapshot.sidebarSort, .manual)
+        let kinds = backend.snapshot.sidebar.map(\.kind)
+        let work = kinds.firstIndex(of: .folder("f-work"))!
+        XCTAssertEqual(Array(kinds[(work + 1)...(work + 3)]), [.project("p-taxes"), .project("p-hiring"), .project("p-launch")])
+    }
+
     func test_sidebar_fixedRows_order_and_digits() {
         let rows = SidebarView.fixedRows(MockShellBackend().snapshot.sidebar)
         XCTAssertEqual(rows.map(\.title), ["Today", "Inbox", "All tasks", "Day", "Focus", "Waiting"])

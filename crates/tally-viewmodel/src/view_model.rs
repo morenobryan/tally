@@ -653,21 +653,24 @@ impl TaskListViewModel {
             .into_iter()
             .filter(|project| !project.is_archived())
             .collect();
+        // Manual order is the dragged order (`MoveProject`); a new vault's
+        // projects start in name order.
+        let meta = controller.project_meta();
+        let position = |project: &Project| meta.get(&project.id).map_or(0, |meta| meta.position);
         projects.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
+            position(a)
+                .cmp(&position(b))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let meta = controller.project_meta();
         let mut by_folder: HashMap<Option<FolderId>, Vec<&Project>> = HashMap::new();
         for project in &projects {
             let folder = meta.get(&project.id).and_then(|meta| meta.folder);
             by_folder.entry(folder).or_default().push(project);
         }
         if self.sidebar_sort == SidebarSort::NeedsAttention {
-            // The name order above is the tie-break: the sort is stable.
+            // The manual order above is the tie-break: the sort is stable.
             let health =
                 |project: &Project| project_counts.get(&project.id).copied().unwrap_or_default();
             for group in by_folder.values_mut() {

@@ -128,6 +128,9 @@ pub enum EventKind {
     /// A project was filed into a folder or unfiled.
     #[serde(rename = "project_filed")]
     ProjectFiled,
+    /// A project changed place in the sidebar order (and maybe folder).
+    #[serde(rename = "project_moved")]
+    ProjectMoved,
     /// An icon was set or cleared.
     #[serde(rename = "icon_changed")]
     IconChanged,
@@ -333,6 +336,29 @@ pub trait TaskSink {
         folder: Option<FolderId>,
         event: &Event,
     ) -> Result<(), SinkError>;
+
+    /// Moves a project in the sidebar order ([`crate::Command::MoveProject`]):
+    /// files it when `refile` is set, and writes every changed position.
+    ///
+    /// The default files the project (writing the event) and keeps positions
+    /// in memory only; a durable store overrides it to write all of it in one
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when a project is missing or the write fails.
+    fn place_project(
+        &mut self,
+        refile: Option<(ProjectId, Option<FolderId>)>,
+        positions: &[(ProjectId, u32)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let _ = positions;
+        match refile {
+            Some((project, folder)) => self.set_project_folder(project, folder, event),
+            None => Ok(()),
+        }
+    }
 
     /// Sets or clears the icon on `target`.
     ///

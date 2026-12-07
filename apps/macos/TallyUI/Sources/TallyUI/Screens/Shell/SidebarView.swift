@@ -5,6 +5,7 @@
 // management actions. Project and Inbox rows accept dragged tasks.
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Height of every sidebar row (`ROW_HEIGHT`).
 private let rowHeight: CGFloat = 30
@@ -69,7 +70,13 @@ struct SidebarView: View {
                             onTargetChange: onTargetChange,
                             projectMenu: projectMenu,
                             folderMenu: folderMenu,
-                            projectEdits: Self.projectEdits(item.kind, backend: model.backend)
+                            projectEdits: Self.projectEdits(item.kind, backend: model.backend),
+                            projectDrop: { dragged, edge in
+                                guard let placement = Self.projectPlacement(
+                                    dragged: dragged, onto: item.kind, edge: edge, items: items
+                                ) else { return }
+                                model.backend.moveProject(dragged, folder: placement.folder, before: placement.before)
+                            }
                         )
                     }
                 }
@@ -186,6 +193,39 @@ struct SidebarView: View {
             rename: { name in backend.renameProject(id, to: name) },
             changeIcon: { backend.changeProjectIcon(id) }
         )
+    }
+
+    /// Where a project dropped on a sidebar row goes. On a project's top half
+    /// it goes in front of it, on the bottom half after it, in that project's
+    /// folder; on a folder row it goes last in that folder. Nil for a drop
+    /// on itself or on any other row.
+    static func projectPlacement(dragged: String, onto kind: SidebarKind, edge: ProjectDropEdge,
+                                 items: [SidebarItem]) -> (folder: String?, before: String?)? {
+        switch kind {
+        case let .folder(folder):
+            return (folder, nil)
+        case let .project(target):
+            guard target != dragged, let index = items.firstIndex(where: { $0.kind == kind }) else { return nil }
+            // The folder is the nearest folder row above; a heading first
+            // ("Projects", "Ungrouped") means no folder.
+            var folder: String?
+            for item in items[..<index].reversed() {
+                if case let .folder(id) = item.kind { folder = id; break }
+                if item.kind == .heading { break }
+            }
+            switch edge {
+            case .above:
+                return (folder, target)
+            case .below, .into:
+                let next = items.indices.contains(index + 1) ? items[index + 1].kind : nil
+                if case let .project(after)? = next {
+                    return after == dragged ? nil : (folder, after)
+                }
+                return (folder, nil)
+            }
+        default:
+            return nil
+        }
     }
 
     /// The row is active in List mode when its filter is the list's, and the
@@ -370,6 +410,46 @@ enum SidebarSortText {
     }
 }
 
+/// Where a dragged project would land on the row under the pointer.
+enum ProjectDropEdge: Equatable {
+    case above, below
+    /// Into a folder row.
+    case into
+
+    /// The edge for a pointer at `y` in a row `height` tall.
+    static func at(y: CGFloat, height: CGFloat, folder: Bool) -> Self {
+        folder ? .into : (y < height / 2 ? .above : .below)
+    }
+}
+
+/// Drops a dragged project on a sidebar row, tracking which edge it would
+/// land on so the row can draw the insertion line.
+private struct ProjectDropDelegate: DropDelegate {
+    let folder: Bool
+    @Binding var edge: ProjectDropEdge?
+    let perform: (String, ProjectDropEdge) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.tallyProject]) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        edge = ProjectDropEdge.at(y: info.location.y, height: rowHeight, folder: folder)
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) { edge = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let landing = ProjectDropEdge.at(y: info.location.y, height: rowHeight, folder: folder)
+        edge = nil
+        guard let provider = info.itemProviders(for: [.tallyProject]).first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.tallyProject.identifier) { data, _ in
+            guard let data, let id = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async { perform(id, landing) }
+        }
+        return true
+    }
+}
+
 /// What a double-click on a project row can do.
 struct SidebarProjectEdits {
     /// Renames the project; returns the refusal, if any.
@@ -405,8 +485,11 @@ private struct SidebarRow: View {
     let projectMenu: ((String) -> AnyView)?
     let folderMenu: ((String) -> AnyView)?
     var projectEdits: SidebarProjectEdits?
+    /// A project dropped on this row (project and folder rows only).
+    var projectDrop: ((String, ProjectDropEdge) -> Void)?
 
     @State private var targeted = false
+    @State private var projectEdge: ProjectDropEdge?
     @State private var renaming = false
     @State private var draft = ""
     @State private var glyphFrame: CGRect = .zero
@@ -418,8 +501,55 @@ private struct SidebarRow: View {
     var body: some View {
         if renaming {
             renameRow
+        } else if let projectDrop {
+            projectDraggable(row)
+                .onDrop(of: [.tallyProject], delegate: ProjectDropDelegate(
+                    folder: isFolder, edge: $projectEdge, perform: projectDrop
+                ))
+                .overlay(alignment: projectEdge == .below ? .bottom : .top) { dropIndicator }
         } else {
             row
+        }
+    }
+
+    /// Project rows can be dragged to reorder them or file them in a folder.
+    @ViewBuilder
+    private func projectDraggable(_ view: some View) -> some View {
+        if case let .project(id) = item.kind {
+            view.onDrag {
+                NSItemProvider(item: Data(id.utf8) as NSData, typeIdentifier: UTType.tallyProject.identifier)
+            } preview: {
+                Text(item.label)
+                    .font(TallyType.sans(13, weight: .medium))
+                    .foregroundStyle(PaperInk.text)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(PaperInk.surface))
+            }
+        } else {
+            view
+        }
+    }
+
+    /// The insertion line (above or below a project) or the folder outline.
+    @ViewBuilder
+    private var dropIndicator: some View {
+        switch projectEdge {
+        case .above, .below:
+            Capsule()
+                .fill(PaperInk.accent)
+                .frame(height: 2)
+                .padding(.leading, PaperInk.rowInset + 8 + CGFloat(item.depth) * indent)
+                .padding(.trailing, PaperInk.rowInset)
+                .allowsHitTesting(false)
+        case .into:
+            RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous)
+                .strokeBorder(PaperInk.accent, lineWidth: 1.5)
+                .padding(.horizontal, PaperInk.rowInset)
+                .frame(height: rowHeight)
+                .allowsHitTesting(false)
+        case nil:
+            EmptyView()
         }
     }
 

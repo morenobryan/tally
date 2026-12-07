@@ -184,6 +184,9 @@ pub struct ProjectMeta {
     pub folder: Option<FolderId>,
     /// Optional icon reference.
     pub icon: Option<String>,
+    /// Place in the sidebar's manual order. One sequence across every
+    /// project; inside a folder, projects follow it.
+    pub position: u32,
 }
 
 impl ProjectMeta {

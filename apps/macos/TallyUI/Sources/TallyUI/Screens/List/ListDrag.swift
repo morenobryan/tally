@@ -16,6 +16,16 @@ import UniformTypeIdentifiers
 public extension UTType {
     /// A dragged Tally task (in-process only).
     static let tallyTask = UTType(exportedAs: "dev.tally.task")
+    /// A dragged section heading (in-process only; the list reorders it).
+    static let tallySection = UTType(exportedAs: "dev.tally.section")
+    /// A dragged sidebar project (in-process only; the sidebar reorders it).
+    static let tallyProject = UTType(exportedAs: "dev.tally.project")
+}
+
+public extension TaskList {
+    /// The pasteboard type a dragged section heading writes: its section id
+    /// as UTF-8.
+    static let sectionPasteboardType = NSPasteboard.PasteboardType(UTType.tallySection.identifier)
 }
 
 public extension TaskList {

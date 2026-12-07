@@ -96,6 +96,14 @@ public protocol ListBackend: AnyObject {
     /// nil) and rebuilds the rows. Returns the refusal message, if any.
     func insertSection(project: String, name: String, after: String?) -> String?
 
+    /// A section heading dragged to `position` among its project's sections
+    /// (`Shell::list_move_section`). Returns the refusal message, if any.
+    func moveSection(_ section: String, to position: Int) -> String?
+
+    /// A task dropped on a section in a project view (nil: "No section";
+    /// `Shell::list_assign_section`). Returns the refusal message, if any.
+    func assignSection(task: String, section: String?) -> String?
+
     /// The sidebar's inline rename (`Shell::list_rename_project`). Returns
     /// the refusal message, if any.
     func renameProject(_ project: String, to name: String) -> String?

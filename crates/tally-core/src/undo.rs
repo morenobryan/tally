@@ -180,6 +180,8 @@ pub enum UndoOp {
         /// Destination folder, or [`None`] to unfile.
         folder: Option<FolderId>,
     },
+    /// Writes sidebar positions for projects ([`crate::Command::MoveProject`]).
+    SetProjectPositions(Vec<(ProjectId, u32)>),
     /// Sets or clears the icon on one entity.
     SetIcon {
         /// Entity whose icon changes.

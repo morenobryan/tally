@@ -890,6 +890,22 @@ impl TaskSink for TaskStore {
         tx.commit().map_err(|error| sink_error(&error))
     }
 
+    fn place_project(
+        &mut self,
+        refile: Option<(ProjectId, Option<tally_core::FolderId>)>,
+        positions: &[(ProjectId, u32)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        if let Some((project, folder)) = refile {
+            folder_repo::set_project_folder(&tx, project, folder)
+                .map_err(|error| sink_error(&error))?;
+        }
+        folder_repo::set_project_positions(&tx, positions).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
     fn set_icon(
         &mut self,
         target: tally_core::IconTarget,

@@ -172,22 +172,31 @@ pub(crate) fn delete_folder_in(conn: &Connection, id: FolderId) -> Result<(), St
 ///
 /// Returns [`StoreError::Corrupt`] when an id cannot be decoded.
 pub fn project_meta(conn: &Connection) -> Result<HashMap<ProjectId, ProjectMeta>, StoreError> {
-    let mut stmt = conn.prepare("SELECT id, folder_id, icon FROM projects")?;
+    let mut stmt = conn.prepare("SELECT id, folder_id, icon, position FROM projects")?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?,
             row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
         ))
     })?;
     let mut meta = HashMap::new();
     for row in rows {
-        let (id, folder, icon) = row?;
+        let (id, folder, icon, position) = row?;
         let id: ProjectId = id.parse().map_err(|_| corrupt("projects.id"))?;
         let folder = folder
             .map(|text| text.parse().map_err(|_| corrupt("projects.folder_id")))
             .transpose()?;
-        meta.insert(id, ProjectMeta { folder, icon });
+        let position = u32::try_from(position).map_err(|_| corrupt("projects.position"))?;
+        meta.insert(
+            id,
+            ProjectMeta {
+                folder,
+                icon,
+                position,
+            },
+        );
     }
     Ok(meta)
 }
@@ -228,6 +237,29 @@ pub(crate) fn set_project_folder(
     )?;
     if changed == 0 {
         return Err(StoreError::NotFound { id });
+    }
+    Ok(())
+}
+
+/// Writes sidebar positions for projects.
+///
+/// # Errors
+///
+/// Returns [`StoreError::NotFound`] when a project is missing, or
+/// [`StoreError::Sqlite`].
+pub(crate) fn set_project_positions(
+    conn: &Connection,
+    positions: &[(ProjectId, u32)],
+) -> Result<(), StoreError> {
+    for (project, position) in positions {
+        let id = project.to_string();
+        let changed = conn.execute(
+            "UPDATE projects SET position = ?1 WHERE id = ?2",
+            params![i64::from(*position), id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound { id });
+        }
     }
     Ok(())
 }

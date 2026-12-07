@@ -583,8 +583,10 @@ enum DragPreview {
 
 /// A section heading row: 14pt icon, uppercase 11pt semibold name, hairline.
 /// Clicking it opens the icon picker for the section.
-final class HeadingRowCell: NSView {
+final class HeadingRowCell: NSView, NSDraggingSource {
     var onClick: ((String) -> Void)?
+    private var mouseDownPoint: NSPoint?
+    private var dragStarted = false
     private var heading: TaskList.HeadingRow?
     private let field = NSTextField(labelWithString: "")
     private let rule = CALayer()
@@ -667,8 +669,35 @@ final class HeadingRowCell: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; applyColors() }
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
 
+    // A click opens the icon picker on release; a drag moves the section.
     override func mouseDown(with event: NSEvent) {
-        guard let section = heading?.section else { return } // "No section" has no icon to change
+        mouseDownPoint = convert(event.locationInWindow, from: nil)
+        dragStarted = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        // "No section" is not a section: it neither moves nor has an icon.
+        guard let start = mouseDownPoint, !dragStarted, let heading, let section = heading.section else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard hypot(point.x - start.x, point.y - start.y) > 4 else { return }
+        dragStarted = true
+        let item = NSPasteboardItem()
+        item.setString(section, forType: TaskList.sectionPasteboardType)
+        item.setString(heading.name, forType: .string)
+        let dragging = NSDraggingItem(pasteboardWriter: item)
+        let image = DragPreview.image(for: [InlineSpanModel(text: heading.name.uppercased())], appearance: effectiveAppearance)
+        dragging.setDraggingFrame(NSRect(x: point.x - 16, y: point.y - image.size.height / 2,
+                                         width: image.size.width, height: image.size.height), contents: image)
+        beginDraggingSession(with: [dragging], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { mouseDownPoint = nil }
+        guard mouseDownPoint != nil, !dragStarted, let section = heading?.section else { return }
         onClick?(section)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
     }
 }

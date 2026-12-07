@@ -60,6 +60,9 @@ struct TaskTable: NSViewRepresentable {
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         table.setAccessibilityLabel(L("Tasks"))
+        // Drops: a section heading to reorder it, a task to file it in a section.
+        table.registerForDraggedTypes([TaskList.sectionPasteboardType, TaskList.DraggedTask.pasteboardType])
+        table.draggingDestinationFeedbackStyle = .gap
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -254,6 +257,45 @@ struct TaskTable: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+        // MARK: Drops (project views only)
+
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+            guard let model, model.viewFilter.isProject, !model.searching else { return [] }
+            let pasteboard = info.draggingPasteboard
+            if let section = pasteboard.string(forType: TaskList.sectionPasteboardType) {
+                guard let drop = TaskList.sectionDrop(slots: slots, proposedRow: row, dragged: section) else { return [] }
+                tableView.draggingDestinationFeedbackStyle = .gap
+                tableView.setDropRow(drop.row, dropOperation: .above)
+                return .move
+            }
+            if pasteboard.data(forType: TaskList.DraggedTask.pasteboardType) != nil {
+                guard let drop = TaskList.taskDropSection(slots: slots, row: row) else { return [] }
+                tableView.draggingDestinationFeedbackStyle = .regular
+                tableView.setDropRow(drop.row, dropOperation: .on)
+                return .move
+            }
+            return []
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                       dropOperation: NSTableView.DropOperation) -> Bool {
+            guard let model else { return false }
+            let pasteboard = info.draggingPasteboard
+            if let section = pasteboard.string(forType: TaskList.sectionPasteboardType) {
+                guard let drop = TaskList.sectionDrop(slots: slots, proposedRow: row, dragged: section) else { return false }
+                model.moveSection(section, to: drop.position)
+                return true
+            }
+            if let data = pasteboard.data(forType: TaskList.DraggedTask.pasteboardType),
+               let task = try? JSONDecoder().decode(TaskList.DraggedTask.self, from: data),
+               let drop = TaskList.taskDropSection(slots: slots, row: row) {
+                model.assignSection(task: task.id, section: drop.section)
+                return true
+            }
+            return false
+        }
 
         private func reuse<Cell: NSView>(
             _ tableView: NSTableView,
