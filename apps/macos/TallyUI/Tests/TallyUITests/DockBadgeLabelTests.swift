@@ -21,3 +21,16 @@ final class KeyNameTests: XCTestCase {
         XCTAssertEqual(route, .run([.backspace]))
     }
 }
+
+/// Each block kind draws a distinct icon that exists in the Tabler set.
+final class BlockKindIconTests: XCTestCase {
+    @MainActor
+    func testEveryKindHasItsOwnIcon() {
+        let kinds: [CalendarBlockKind] = [.deep, .reactive, .admin]
+        let icons = kinds.map(CalendarChrome.kindIcon)
+        XCTAssertEqual(Set(icons).count, 3)
+        for icon in icons {
+            XCTAssertNotNil(TablerIcons.slug(icon).flatMap(TablerIcons.image), icon)
+        }
+    }
+}

@@ -31,11 +31,21 @@ enum CalendarChrome {
     static func kindColor(_ kind: CalendarBlockKind) -> Color {
         switch kind {
         // Muted earth tones: sage, clay, dusky plum. 3:1 or more on background, panel,
-        // surface and selected. The kind is also written as its initial and in each
+        // surface and selected. The kind also has its icon and is written in each
         // block's heading, so colour is never the only cue.
         case .deep: Color(light: 0x5F7A5E, dark: 0x9DB89A)
         case .reactive: Color(light: 0xA0603F, dark: 0xD9977A)
         case .admin: Color(light: 0x7D5A78, dark: 0xC29BBC)
+        }
+    }
+
+    /// The kind's icon in a block's ring: a brain for focused work, a bolt
+    /// for interruptions, a checklist for admin.
+    static func kindIcon(_ kind: CalendarBlockKind) -> String {
+        switch kind {
+        case .deep: "tabler:brain"
+        case .reactive: "tabler:bolt"
+        case .admin: "tabler:checklist"
         }
     }
 

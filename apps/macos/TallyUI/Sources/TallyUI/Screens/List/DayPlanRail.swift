@@ -50,7 +50,7 @@ struct ListColumnHeader: View {
     }
 }
 
-/// The day plan: one glyph per block (its kind's initial, so the kind never rides on
+/// The day plan: one glyph per block (its kind's icon, so the kind never rides on
 /// colour alone), the time and kind, and "Committed" or "Flexible" with now or next.
 /// The current block gets the shared ribbon selection and a filled glyph.
 struct DayPlanRail: View {
@@ -141,11 +141,10 @@ private struct BlockRow: View {
         .accessibilityLabel("\(block.timeLabel), \(block.detailLabel)")
     }
 
-    /// An ink ring with the kind's initial; the current block fills it in `mark`.
+    /// An ink ring with the kind's icon; the current block fills it in `mark`.
     private var glyph: some View {
-        Text(verbatim: block.initial)
-            .font(TallyType.sans(TallyType.metaSize, weight: .semibold))
-            .foregroundStyle(block.isCurrent ? PaperInk.markText : PaperInk.text)
+        TallyIcon(CalendarChrome.kindIcon(block.kind), size: DayPlanRail.glyphSize * 0.54,
+                  color: block.isCurrent ? PaperInk.markText : PaperInk.text)
             .frame(width: DayPlanRail.glyphSize, height: DayPlanRail.glyphSize)
             .background(Circle().fill(block.isCurrent ? PaperInk.mark : .clear))
             .overlay(Circle().strokeBorder(block.isCurrent ? PaperInk.mark : PaperInk.muted, lineWidth: 1.5))
