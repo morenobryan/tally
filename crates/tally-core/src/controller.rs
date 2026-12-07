@@ -64,6 +64,10 @@ pub enum Command {
         /// The project the composer is showing; it must be active.
         project: ProjectId,
     },
+    /// Parse one line of capture text from the Today list: the task is due
+    /// today unless the text gives its own due date (an earlier hard due date
+    /// still wins, R17).
+    CaptureToday(String),
     /// Mark the task with this id done.
     Complete(TaskId),
     /// Abandon the task with this id.
@@ -368,6 +372,7 @@ impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capture(_) => f.write_str("Capture(<redacted>)"),
+            Self::CaptureToday(_) => f.write_str("CaptureToday(<redacted>)"),
             Self::CaptureIn { project, .. } => f
                 .debug_struct("CaptureIn")
                 .field("input", &"<redacted>")
@@ -554,7 +559,7 @@ impl Command {
     /// Returns the label recorded with this command's undo entry.
     const fn undo_label(&self) -> &'static str {
         match self {
-            Self::Capture(_) | Self::CaptureIn { .. } => "capture task",
+            Self::Capture(_) | Self::CaptureIn { .. } | Self::CaptureToday(_) => "capture task",
             Self::Complete(_) => "complete task",
             Self::Drop(_) => "drop task",
             Self::Snooze { .. } | Self::SnoozeTomorrow(_) => "snooze task",
@@ -1047,11 +1052,12 @@ impl<S: TaskSink> Controller<S> {
     )]
     fn dispatch_inner(&mut self, cmd: Command, now: Timestamp) -> Result<Change, DomainError> {
         match cmd {
-            Command::Capture(input) => self.capture(&input, None, now),
+            Command::Capture(input) => self.capture(&input, None, false, now),
             Command::CaptureIn { input, project } => {
                 self.require_active_project(project)?;
-                self.capture(&input, Some(project), now)
+                self.capture(&input, Some(project), false, now)
             }
+            Command::CaptureToday(input) => self.capture(&input, None, true, now),
             Command::Complete(id) => {
                 let day = self.block_date(id);
                 let change = self.transition(
@@ -2816,10 +2822,13 @@ impl<S: TaskSink> Controller<S> {
         Ok(parse_capture_in(input, self.today(), &resolver, default_project)?.draft)
     }
 
+    /// `due_today_by_default`: a task whose text names no due date is due
+    /// today ([`Command::CaptureToday`]), unless its hard due date is earlier.
     fn capture(
         &mut self,
         input: &str,
         default_project: Option<ProjectId>,
+        due_today_by_default: bool,
         now: Timestamp,
     ) -> Result<Change, DomainError> {
         let today = self.clock.local_calendar(now).0;
@@ -2836,7 +2845,11 @@ impl<S: TaskSink> Controller<S> {
         task.priority = draft.priority;
         task.kind = draft.kind;
         task.assign_section(draft.section_id, draft.project_id, now)?;
-        task.due_on = draft.due_on;
+        task.due_on = draft.due_on.or_else(|| {
+            // R17: an earlier hard due date wins over the default.
+            (due_today_by_default && draft.deadline_on.is_none_or(|deadline| deadline >= today))
+                .then_some(today)
+        });
         task.deadline_on = draft.deadline_on;
         if let Some(person) = draft.assignee_id {
             task.delegate(person, default_chase_date(today), today, now)?;
@@ -6043,6 +6056,41 @@ mod tests {
         let task = c.get(id).unwrap();
         assert_eq!(task.project_id, Some(project));
         assert_eq!(task.section_id, None);
+    }
+
+    #[test]
+    fn capture_today_dates_the_task_today_unless_the_text_dates_it() {
+        let mut c = empty_controller();
+        let capture = |c: &mut Controller<MemSink>, text: &str| {
+            let Change::Captured(id) = c.dispatch(Command::CaptureToday(text.into())).unwrap()
+            else {
+                unreachable!()
+            };
+            c.get(id).unwrap()
+        };
+        let plain = capture(&mut c, "call the bank");
+        assert_eq!(plain.due_on, Some(date(2026, 11, 25)), "today by default");
+        assert_eq!(plain.title, "call the bank");
+        let dated = capture(&mut c, "call the bank ~fri");
+        assert_eq!(
+            dated.due_on,
+            Some(date(2026, 11, 27)),
+            "the text's own date wins"
+        );
+        let late = capture(&mut c, "file taxes ^2026-11-24");
+        assert_eq!(late.due_on, None, "an earlier hard due date wins (R17)");
+        let ahead = capture(&mut c, "file taxes again ^2026-12-01");
+        assert_eq!(ahead.due_on, Some(date(2026, 11, 25)));
+
+        let Change::Captured(id) = c.dispatch(Command::Capture("no default".into())).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            c.get(id).unwrap().due_on,
+            None,
+            "plain capture stays undated"
+        );
     }
 
     #[test]
