@@ -4,14 +4,14 @@
 #
 #   scripts/make-signing-cert.sh
 #
-# Why: an ad-hoc signature changes with every build, and the Keychain ties
-# "Always Allow" for the vault key to the signature, so each new build was
-# re-checked (a prompt, or a multi-second stall at launch). A build signed by
-# this certificate keeps the same designated requirement, so the vault key
-# opens at once. The certificate never leaves this Mac; it is not trusted by
-# anyone else and is not for distribution. Running the script again does
-# nothing once the identity exists. To remove it, delete
-# "Tally Local Code Signing" in Keychain Access.
+# A fallback for Macs without an Apple Development certificate, which
+# scripts/package.sh prefers. It gives every build the same designated
+# requirement, but it has no Team ID, and the Keychain keys "Always Allow" for
+# the vault key on the Team ID, so new builds still prompt for the key. Get a
+# free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸ Manage
+# Certificates) to stop that. The certificate never leaves this Mac and is not
+# for distribution. Running the script again does nothing once the identity
+# exists. To remove it, delete "Tally Local Code Signing" in Keychain Access.
 set -euo pipefail
 
 name="Tally Local Code Signing"

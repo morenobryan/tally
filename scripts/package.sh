@@ -9,12 +9,13 @@
 #
 # Bundle identifiers stay dev.tally and dev.tally.dev, so the Keychain item
 # (service dev.tally, account db-key, read by tally-shell) stays reachable.
-# The bundle is signed with "Tally Local Code Signing" when that identity is
-# in your keychain (create it once with scripts/make-signing-cert.sh), so
-# every build keeps the same signature and the vault key opens without a
-# Keychain re-check. Without it the bundle is ad-hoc signed, and each new
-# build may make macOS ask again (or stall a few seconds) for the vault key.
-# TALLY_SIGN_IDENTITY overrides the identity ("-" forces ad-hoc).
+# Signing picks, in order: TALLY_SIGN_IDENTITY ("-" forces ad-hoc); a valid
+# "Apple Development" identity (free with an Apple ID, from Xcode ▸ Settings ▸
+# Accounts ▸ Manage Certificates); "Tally Local Code Signing" (see
+# scripts/make-signing-cert.sh); else ad-hoc. Only an Apple identity carries a
+# Team ID, and the Keychain keys "Always Allow" for the vault key on it, so
+# with one, new builds open the vault without asking. With the others each
+# build is a new app to the Keychain: macOS asks again (or stalls) at launch.
 #
 # A release build opens the real vault unless TALLY_DEV_VAULT_DIR is set. To
 # try a bundle safely:
@@ -158,15 +159,26 @@ PLIST
 rm -f "$bundle/Contents/Resources/icon-partial.plist"
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
-# 6. Signing, inside out: nested resource bundles first, then the app. The
-# local identity when present, else ad-hoc.
+# 6. Signing, inside out: nested resource bundles first, then the app.
 local_identity="Tally Local Code Signing"
+# The first valid Apple Development identity, by its SHA-1 so a second copy of
+# the certificate can't make the name ambiguous.
+apple_hash=$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk '/"Apple Development: / { print $2; exit }')
+apple_name=$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
 if [[ -n ${TALLY_SIGN_IDENTITY:-} ]]; then
     identity=$TALLY_SIGN_IDENTITY
+    label=$identity
+elif [[ -n $apple_hash ]]; then
+    identity=$apple_hash
+    label=$apple_name
 elif security find-certificate -c "$local_identity" >/dev/null 2>&1; then
     identity=$local_identity
+    label=$identity
 else
     identity=-
+    label=-
 fi
 for resource_bundle in "$bundle/Contents/Resources"/*.bundle; do
     [[ -e $resource_bundle ]] || continue
@@ -175,9 +187,9 @@ done
 codesign --force --sign "$identity" "$bundle" >/dev/null
 codesign --verify --strict "$bundle"
 if [[ $identity == - ]]; then
-    echo "signed ad-hoc (run scripts/make-signing-cert.sh for a stable signature)"
+    echo "signed ad-hoc (an Apple Development certificate stops Keychain prompts on rebuilds)"
 else
-    echo "signed with \"$identity\""
+    echo "signed with \"$label\""
 fi
 
 if $install; then

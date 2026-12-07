@@ -185,25 +185,26 @@ release, writes the bundle and its `Info.plist` (bundle id `dev.tally`, or
 layered icon with `actool`, and signs everything. When `/Applications`
 is not writable, `--install` uses `~/Applications`.
 
-Signing uses the **Tally Local Code Signing** certificate when it is in your
-login keychain, and ad-hoc signing otherwise. Create it once:
+Signing prefers an **Apple Development** certificate (free with an Apple ID:
+Xcode ▸ Settings ▸ Accounts ▸ Manage Certificates ▸ + ▸ Apple Development).
+It carries a Team ID, and the Keychain keys "Always Allow" for the vault key
+on it, so after allowing once, new builds open the vault without asking. If
+`security find-identity -v -p codesigning` does not list it as valid, install
+Apple's [WWDR G3 intermediate](https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer)
+in the login keychain.
 
-```sh
-scripts/make-signing-cert.sh          # self-signed, this Mac only
-```
-
-With it, every build has the same signature, so the Keychain keeps your
-"Always Allow" for the vault key and Tally opens at once. With ad-hoc signing
-each new build is a new signature: macOS may ask again for the vault key, or
-pause a few seconds at launch while it re-checks. `TALLY_SIGN_IDENTITY`
-overrides the identity (`-` forces ad-hoc).
+Without one, `scripts/package.sh` uses the self-signed **Tally Local Code
+Signing** certificate if `scripts/make-signing-cert.sh` created it, else
+ad-hoc signing; either way each new build is a new app to the Keychain, so
+macOS asks again for the vault key (or pauses a few seconds) at launch.
+`TALLY_SIGN_IDENTITY` overrides the identity (`-` forces ad-hoc).
 
 The two bundles share the same vault and lock, so run one at a time. Both read
 the vault key from the same Keychain item (service `dev.tally`, account
-`db-key`), so a vault created by an earlier Tally build keeps opening. An
-ad-hoc signed build changes signature every time, so macOS may ask again for
-keychain access to the vault key; a build signed with the local certificate
-does not (see above). A packaged release build opens the real vault unless
+`db-key`), so a vault created by an earlier Tally build keeps opening. Unless
+the build is signed with an Apple Development certificate, each new build makes
+macOS ask again for keychain access to the vault key (see above). A packaged
+release build opens the real vault unless
 `TALLY_DEV_VAULT_DIR` is set (see
 [Development runs and the dev vault](#development-runs-and-the-dev-vault)).
 
