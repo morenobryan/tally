@@ -857,6 +857,57 @@ fn quick_dates_set_clear_and_refuse_through_the_shell() {
     assert_eq!(due(&mut client), Some((None, None)));
 }
 
+#[test]
+fn the_today_composer_files_tasks_due_today() {
+    let mut client = Client::new(10);
+    let all = client.fresh();
+    let due_of = |client: &Client, title: &str| {
+        let title = title.to_owned();
+        client
+            .session
+            .run(move |state| {
+                let controller = state.shell.controller.as_ref()?;
+                let today = controller.today();
+                let task = controller
+                    .tasks(&tally_core::Query::new(controller.now()))
+                    .into_iter()
+                    .find(|task| task.title == title)?;
+                Some(task.due_on == Some(today))
+            })
+            .flatten()
+    };
+    assert!(client.session.list_choose_sidebar(all.sidebar_id("Today")));
+    client
+        .session
+        .list_capture("ring the plumber".to_owned(), None)
+        .unwrap();
+    assert_eq!(
+        due_of(&client, "ring the plumber"),
+        Some(true),
+        "due today on Today"
+    );
+    let view = client.snapshot();
+    assert!(
+        view.rows.iter().any(|row| row.title == "ring the plumber"),
+        "and it shows in the Today list"
+    );
+
+    assert!(
+        client
+            .session
+            .list_choose_sidebar(all.sidebar_id("All tasks"))
+    );
+    client
+        .session
+        .list_capture("ring the electrician".to_owned(), None)
+        .unwrap();
+    assert_eq!(
+        due_of(&client, "ring the electrician"),
+        Some(false),
+        "undated elsewhere"
+    );
+}
+
 /// Splits a completion at 50k rows into its Rust-side phases. Run with
 /// `cargo test --release -p tally-ffi -- --ignored --nocapture phases`.
 #[test]

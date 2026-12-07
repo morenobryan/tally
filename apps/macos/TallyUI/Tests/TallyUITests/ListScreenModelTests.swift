@@ -559,6 +559,22 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.summary, "5 open tasks")
     }
 
+    // MARK: Composer on Today
+
+    func testTheTodayComposerDatesTasksTodayAndOtherListsDoNot() {
+        makeModel()
+        model.chooseFilter(.today)
+        model.composerText = "ring the plumber"
+        model.submitComposer()
+        let today = backend.tasks.values.first { $0.title == "ring the plumber" }
+        XCTAssertEqual(today?.dueOn, backend.today)
+        XCTAssertTrue(titles.contains("ring the plumber"), "it shows on Today")
+        model.chooseFilter(.all)
+        model.composerText = "ring the electrician"
+        model.submitComposer()
+        XCTAssertNil(backend.tasks.values.first { $0.title == "ring the electrician" }?.dueOn)
+    }
+
     // MARK: Inline sections
 
     func testSectionGapsShowOnlyInAProjectViewAndNotWhileSearching() {

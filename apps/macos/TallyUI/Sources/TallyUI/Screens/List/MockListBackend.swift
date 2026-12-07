@@ -311,8 +311,10 @@ public final class MockListBackend: ListBackend {
         if let project, projects.first(where: { $0.id == project })?.archived ?? true {
             throw BackendError(message: L("That project is archived. Restore it first."))
         }
-        let id = addTask(text, state: .inbox, project: project)
-        log.append(project.map { "capture-in \($0) \(id)" } ?? "capture \(id)")
+        // `CaptureToday`: the Today list's composer dates the task today.
+        let dueToday = project == nil && viewFilter == .today
+        let id = addTask(text, state: .inbox, project: project, dueOn: dueToday ? today : nil)
+        log.append(project.map { "capture-in \($0) \(id)" } ?? (dueToday ? "capture-today \(id)" : "capture \(id)"))
         refresh()
     }
 

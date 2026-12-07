@@ -682,7 +682,7 @@ impl ListBridge {
             return Ok(());
         }
         let project = project.and_then(|id| id.parse::<ProjectId>().ok());
-        let result = shell.capture(text, project);
+        let result = shell.capture_from_list(text, project);
         self.notice = result.clone().err();
         result
     }

@@ -368,6 +368,33 @@ impl Shell {
         Ok(())
     }
 
+    /// The list composer's capture: into the viewed project, or due today on
+    /// the Today list (unless the text gives a due date), else to the inbox.
+    /// The global capture overlay uses [`Self::capture`] and never dates.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal.
+    pub fn capture_from_list(
+        &mut self,
+        text: &str,
+        project: Option<ProjectId>,
+    ) -> Result<(), String> {
+        if project.is_none() && self.view_model.view_filter == ViewFilter::Today {
+            self.notice = None;
+            let controller = self
+                .controller
+                .as_mut()
+                .ok_or_else(|| t("Tally is quitting").to_owned())?;
+            controller
+                .dispatch(Command::CaptureToday(text.to_owned()))
+                .map_err(|error| localized_error(&error))?;
+            self.refresh_after_write();
+            return Ok(());
+        }
+        self.capture(text, project)
+    }
+
     /// The one-line preview of what `text` would file ("P2 · due Fri · Work"),
     /// from the capture parser; empty when it names nothing, or when the vault
     /// is closed. Files nothing.

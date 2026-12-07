@@ -234,7 +234,10 @@ inherit the text colour; an icon name that this build does not know renders
 nothing rather than failing.
 
 The list has a permanent **New task…** row: click it or press `n`, type, and
-press Enter. It uses the same capture grammar as everywhere else. Press `?` on
+press Enter. It uses the same capture grammar as everywhere else. On **Today**
+a task typed there is due today, unless its text gives a due date (`~fri`); in a
+project view it files into that project. The global capture window (`⌥Space`)
+never adds a date. Press `?` on
 any non-text screen, or choose **Tally → Keyboard Shortcuts**, for the full
 reference.
 
