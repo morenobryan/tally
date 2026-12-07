@@ -10,7 +10,9 @@
 //! Every method that the app routes through `clear_app_notice` drops the app
 //! notice ([`Shell::notice`]) first, as the former Rust UI did.
 
-use tally_core::{Command, FolderId, PersonId, ProjectId, SectionId, TaskId, default_chase_date};
+use tally_core::{
+    Command, FolderId, LocalDate, PersonId, ProjectId, SectionId, TaskId, default_chase_date,
+};
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
 use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
 
@@ -392,6 +394,31 @@ impl Shell {
         section: Option<SectionId>,
     ) -> Result<(), String> {
         self.list_dispatch(Command::AssignSection { id: task, section })
+    }
+
+    /// The quick date picker (`t` / `⇧T`, in the list or triage): sets or
+    /// clears the task's due date, or its hard deadline when `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal (a due date after the deadline).
+    pub fn list_set_date(
+        &mut self,
+        task: TaskId,
+        deadline: bool,
+        date: Option<LocalDate>,
+    ) -> Result<(), String> {
+        self.list_dispatch(if deadline {
+            Command::SetDeadlineOn {
+                id: task,
+                deadline_on: date,
+            }
+        } else {
+            Command::SetDueOn {
+                id: task,
+                due_on: date,
+            }
+        })
     }
 
     /// Runs one list-side edit and rebuilds the rows on success.

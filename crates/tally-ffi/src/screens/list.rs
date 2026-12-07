@@ -1016,6 +1016,32 @@ impl TallySession {
         })
     }
 
+    /// The quick date picker: sets or clears a task's due date (or its hard
+    /// deadline when `deadline`). `date` is `YYYY-MM-DD`, `None` clears.
+    /// Returns the refusal, if any (also for a malformed date).
+    pub fn list_set_date(
+        &self,
+        task: String,
+        deadline: bool,
+        date: Option<String>,
+    ) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let task = task.parse::<TaskId>().ok()?;
+            let date = match date {
+                Some(text) => match text.parse::<tally_core::LocalDate>() {
+                    Ok(date) => Some(date),
+                    Err(_) => return Some(format!("\"{text}\" is not a date")),
+                },
+                None => None,
+            };
+            let refusal = shell.list_set_date(task, deadline, date).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
+        })
+    }
+
     /// The sidebar's inline project rename. Returns the refusal, if any.
     pub fn list_rename_project(&self, project: String, name: String) -> Option<String> {
         self.on_list(Some(STOPPED.to_owned()), move |shell, list| {

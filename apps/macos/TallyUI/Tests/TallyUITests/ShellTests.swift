@@ -312,12 +312,15 @@ final class ShellTests: XCTestCase {
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
         XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus", "Waiting", "Management"])
-        XCTAssertEqual(groups.map(\.rows.count), [10, 13, 16, 12, 5, 6, 7])
+        XCTAssertEqual(groups.map(\.rows.count), [10, 15, 16, 13, 5, 6, 7])
         XCTAssertEqual(groups[0].rows.map(\.keys),
                        ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "? / ⌘/"])
         XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])
-        XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "1–4", action: "priority"))
-        XCTAssertEqual(groups[3].rows[4], ShortcutRow(keys: "1–4", action: "priority"))
+        XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "t", action: "due date"))
+        XCTAssertEqual(groups[1].rows[8], ShortcutRow(keys: "⇧T", action: "hard due date"))
+        XCTAssertEqual(groups[1].rows[9], ShortcutRow(keys: "1–4", action: "priority"))
+        XCTAssertEqual(groups[3].rows[3], ShortcutRow(keys: "t", action: "due date"))
+        XCTAssertEqual(groups[3].rows[5], ShortcutRow(keys: "1–4", action: "priority"))
         XCTAssertEqual(groups[3].rows[0], ShortcutRow(keys: "↵", action: "keep"))
         XCTAssertEqual(groups[4].rows[0], ShortcutRow(keys: "j / k", action: "move"))
         XCTAssertEqual(groups[5].rows[2], ShortcutRow(keys: "p", action: "chase +2 working days"))

@@ -90,7 +90,7 @@ struct TaskTable: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSPopoverDelegate {
         weak var table: NSTableView?
         var model: TaskListScreenModel?
 
@@ -108,6 +108,7 @@ struct TaskTable: NSViewRepresentable {
             let revision = model.slotsRevision
             let newSelected = model.selected
             let newCompleting = model.completionStarts
+            defer { syncDatePicker(model.datePicker) }
 
             if revision != slotsRevision {
                 slotsRevision = revision
@@ -140,6 +141,51 @@ struct TaskTable: NSViewRepresentable {
                 table.reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: 0))
                 reveal()
             }
+        }
+
+        // MARK: Quick date picker
+
+        /// AppKit: the picker is an NSPopover hanging under the selected row's
+        /// title, since the rows are AppKit cells SwiftUI can't anchor to.
+        private var datePopover: NSPopover?
+        private var datePopoverModel: UUID?
+
+        private func syncDatePicker(_ picker: QuickDatePickerModel?) {
+            guard let picker else {
+                if let datePopover {
+                    datePopoverModel = nil
+                    datePopover.close()
+                    self.datePopover = nil
+                }
+                return
+            }
+            guard picker.id != datePopoverModel, let table else { return }
+            datePopover?.close()
+            guard let slot = slotIndex(of: picker.taskID, near: selectedSlot) else {
+                model?.closeDatePicker()
+                return
+            }
+            let host = NSHostingController(rootView: QuickDatePickerView(model: picker))
+            host.sizingOptions = .preferredContentSize
+            let popover = NSPopover()
+            popover.contentViewController = host
+            popover.behavior = .transient
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            popover.delegate = self
+            let row = table.rect(ofRow: slot)
+            let columns = ListColumns.make(rowWidth: row.width)
+            let anchor = NSRect(x: columns.taskX, y: row.minY, width: 160, height: row.height)
+            datePopover = popover
+            datePopoverModel = picker.id
+            popover.show(relativeTo: anchor, of: table, preferredEdge: .maxY)
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            guard let popover = notification.object as? NSPopover, popover === datePopover else { return }
+            datePopover = nil
+            datePopoverModel = nil
+            // A click outside or esc closed it: no change.
+            model?.closeDatePicker()
         }
 
         /// Flashes the overlay scroller when the list is longer than the window.

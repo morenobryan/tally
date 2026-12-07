@@ -37,6 +37,10 @@ public final class TriageScreenModel {
     @ObservationIgnored public var onGoToToday: () -> Void = {}
     /// Called with the card's task id when `e` asks for its Details.
     @ObservationIgnored public var onOpenDetails: (String) -> Void = { _ in }
+    /// The date vocabulary for `t` / `⇧T`; with none they do nothing.
+    @ObservationIgnored public var dateService: QuickDateService?
+    /// The quick date picker, while open over the card.
+    public private(set) var datePicker: QuickDatePickerModel?
 
     public init(backend: TriageBackend) {
         self.backend = backend
@@ -88,6 +92,13 @@ public final class TriageScreenModel {
         if keystroke.key == "e", !keystroke.control, !keystroke.alt, !snapshot.pickerOpen {
             guard let task = snapshot.current else { return false }
             if !keystroke.isRepeat { onOpenDetails(task.id) }
+            return true
+        }
+        // `t` / `⇧T`: the quick date picker for the due or hard due date. It
+        // replaces "due today", which is now `t` ↵ (Today is preselected).
+        if keystroke.key == "t", !keystroke.control, !keystroke.alt, !snapshot.pickerOpen {
+            guard snapshot.current != nil, dateService != nil else { return false }
+            if !keystroke.isRepeat { openDatePicker(keystroke.keyChar == "T" ? .deadline : .due) }
             return true
         }
         switch routeTriageKey(keystroke.key, keyChar: keystroke.keyChar, pickerOpen: snapshot.pickerOpen) {
@@ -160,6 +171,29 @@ public final class TriageScreenModel {
         }
     }
 
+    // MARK: Quick date picker
+
+    /// Opens the picker for the card's task.
+    public func openDatePicker(_ kind: QuickDateKind) {
+        guard let task = snapshot.current, let dateService else { return }
+        onClearAppNotice()
+        notice = nil
+        infoNotice = nil
+        let picker = QuickDatePickerModel(kind: kind, taskID: task.id, service: dateService)
+        picker.onApply = { [weak self, weak picker] date in
+            guard let self, let picker, self.datePicker === picker else { return }
+            let (next, refusal) = self.backend.setDate(id: picker.taskID, deadline: picker.kind == .deadline, date: date?.description)
+            self.snapshot = next
+            self.notice = refusal
+            self.datePicker = nil
+        }
+        picker.onCancel = { [weak self] in self?.closeDatePicker() }
+        datePicker = picker
+    }
+
+    /// Closes the picker without a change (esc, a click outside).
+    public func closeDatePicker() { datePicker = nil }
+
     /// `edit_picker`: typing or deleting in an open picker's filter.
     private func editPicker(_ text: String?) {
         let before = snapshot.picker?.query
@@ -198,9 +232,11 @@ public struct TriageScreen: View {
         onDismissAppNotice: @escaping () -> Void = {},
         onGoToToday: @escaping () -> Void = {},
         onOpenDetails: @escaping (String) -> Void = { _ in },
+        dateService: QuickDateService? = nil,
         onExit: @escaping () -> Void = {}
     ) {
         let model = TriageScreenModel(backend: backend)
+        model.dateService = dateService
         model.onExit = onExit
         model.onGoToToday = onGoToToday
         model.onOpenDetails = onOpenDetails
@@ -225,7 +261,10 @@ public struct TriageScreen: View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
             TriageHeader(remaining: snapshot.remaining, wip: snapshot.wip)
-            TriageStage(task: snapshot.current, picker: snapshot.picker)
+            TriageStage(task: snapshot.current, picker: snapshot.picker, datePicker: Binding(
+                get: { model.datePicker },
+                set: { if $0 == nil { model.closeDatePicker() } }
+            ))
                 .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
                                onDismiss: { model.dismissNotice(appNotice: appNotice) })
             KeyFooter(hints: FooterHints.triage(hasTask: snapshot.current != nil, pickerOpen: snapshot.pickerOpen))
@@ -238,7 +277,12 @@ public struct TriageScreen: View {
         .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(phases: [.down, .repeat]) { press in
-            model.press(TriageWaitingKeystroke(press)) ? .handled : .ignored
+            // The date picker's field owns the keys while it is open.
+            guard model.datePicker == nil else { return .ignored }
+            return model.press(TriageWaitingKeystroke(press)) ? .handled : .ignored
+        }
+        .onChange(of: model.datePicker == nil) { _, closed in
+            if closed { focused = true }
         }
         .onAppear {
             model.enter()
@@ -277,12 +321,14 @@ struct TriageHeader: View {
 struct TriageStage: View {
     let task: TriageTaskModel?
     let picker: TriagePickerModel?
+    /// The quick date picker, anchored to the card's date line.
+    var datePicker: Binding<QuickDatePickerModel?> = .constant(nil)
     var onCardFrame: (CGRect) -> Void = { _ in }
 
     var body: some View {
         Group {
             if let task {
-                TriageCard(task: task)
+                TriageCard(task: task, datePicker: datePicker)
                     .background(GeometryReader { proxy in
                         Color.clear
                             .onAppear { onCardFrame(proxy.frame(in: .global)) }
@@ -305,6 +351,7 @@ struct TriageStage: View {
 
 struct TriageCard: View {
     let task: TriageTaskModel
+    var datePicker: Binding<QuickDatePickerModel?> = .constant(nil)
 
     var body: some View {
         VStack(spacing: 18) {
@@ -327,6 +374,10 @@ struct TriageCard: View {
                         .foregroundStyle(PaperInk.muted)
                 }
                 dateLine
+            }
+            // Hangs below the date line, so the title stays in view.
+            .popover(item: datePicker, arrowEdge: .top) { picker in
+                QuickDatePickerView(model: picker)
             }
             // The first notes line, so the card says there is more; `e` opens it.
             if let notes = task.notesLine, !notes.isEmpty {

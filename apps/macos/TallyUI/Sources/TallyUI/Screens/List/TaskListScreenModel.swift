@@ -24,6 +24,9 @@ public final class TaskListScreenModel {
     /// Called the moment a task is completed. The app plays
     /// `CompletionSound`; the gallery and tests leave it silent.
     @ObservationIgnored public var onComplete: () -> Void = {}
+    /// The date vocabulary for the quick date picker; the app sets it. With
+    /// none, t and ⇧T do nothing.
+    @ObservationIgnored public var dateService: QuickDateService?
     /// Schedules the commit at the end of a completion animation. Tests
     /// replace it to fire the commit by hand.
     @ObservationIgnored public var scheduleCompletion: (@escaping @MainActor () -> Void) -> Void = { commit in
@@ -92,6 +95,8 @@ public final class TaskListScreenModel {
         // A drag shows (or hides) the "No section" drop zone.
         didSet { if (draggingTaskID == nil) != (oldValue == nil), viewFilter.isProject { rebuildSlots() } }
     }
+    /// The quick date picker, while open (t / ⇧T on the selected task).
+    public private(set) var datePicker: QuickDatePickerModel?
     /// The inline "Add section" field, while open: where the section goes.
     public private(set) var sectionDraft: TaskList.SectionPlace?
     /// What is typed in the section field, kept so a table reload (a wake
@@ -152,7 +157,7 @@ public final class TaskListScreenModel {
     /// Whether a list text editor owns the keyboard, so the Shell must not
     /// run undo/redo (`editing_text` plus the delegate picker gate).
     public var editingText: Bool {
-        focus == .search || focus == .composer || delegatePicker != nil || sectionDraft != nil
+        focus == .search || focus == .composer || delegatePicker != nil || sectionDraft != nil || datePicker != nil
     }
 
     /// Project views (not while searching) offer the hover "Add section" gaps.
@@ -238,7 +243,7 @@ public final class TaskListScreenModel {
         if focus == .search || focus == .composer, !event.command { return false }
         // The inline section field is AppKit: SwiftUI still thinks the list is
         // focused, so let every key through to it (s, x, ↵ and esc included).
-        if sectionDraft != nil { return false }
+        if sectionDraft != nil || datePicker != nil { return false }
         return perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
     }
 
@@ -272,6 +277,8 @@ public final class TaskListScreenModel {
             clearAppNotice()
             for ch in text { _ = backend.handleDelegatePicker(.char(ch)) }
             afterDelegatePicker(delegated: false)
+        case let .datePicker(kind):
+            openDatePicker(kind)
         }
         return true
     }
@@ -540,6 +547,40 @@ public final class TaskListScreenModel {
     public func setProjectColor(_ project: String, color: String?) {
         clearAppNotice()
         let refusal = backend.setProjectColor(project, color: color)
+        reload()
+        setNotice(refusal)
+        if refusal == nil { onIntent(.dataChanged) }
+    }
+
+    // MARK: Quick date picker
+
+    /// t / ⇧T: opens the picker for the selected task. Nothing happens with
+    /// no selection or no date service.
+    public func openDatePicker(_ kind: QuickDateKind) {
+        guard let task = selected, let dateService else { return }
+        clearAppNotice()
+        setNotice(nil)
+        let picker = QuickDatePickerModel(kind: kind, taskID: task, service: dateService)
+        picker.onApply = { [weak self, weak picker] date in
+            guard let self, let picker else { return }
+            self.applyDate(date, from: picker)
+        }
+        picker.onCancel = { [weak self] in self?.closeDatePicker() }
+        datePicker = picker
+    }
+
+    /// Closes the picker without a change (esc, a click outside).
+    public func closeDatePicker() {
+        guard datePicker != nil else { return }
+        datePicker = nil
+        focus = .list
+    }
+
+    private func applyDate(_ date: DetailsDate?, from picker: QuickDatePickerModel) {
+        guard datePicker === picker else { return }
+        let refusal = backend.setDate(task: picker.taskID, deadline: picker.kind == .deadline, date: date?.description)
+        datePicker = nil
+        focus = .list
         reload()
         setNotice(refusal)
         if refusal == nil { onIntent(.dataChanged) }

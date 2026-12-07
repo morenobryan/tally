@@ -150,6 +150,27 @@ public final class MockTriageBackend: TriageBackend {
         return snapshot()
     }
 
+    public func setDate(id: String, deadline: Bool, date: String?) -> (snapshot: TriageSnapshot, refusal: String?) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else {
+            return (snapshot(), LF("no task with id {}", id))
+        }
+        if let reason = refuseWritesWith { return (snapshot(), reason) }
+        let day: TriageWaitingDay? = date.flatMap { iso in
+            let parts = iso.split(separator: "-").compactMap { Int($0) }
+            return parts.count == 3 ? TriageWaitingDay(parts[0], parts[1], parts[2]) : nil
+        }
+        if deadline {
+            tasks[index].deadlineOn = day
+            if let due = tasks[index].dueOn, let day, day < due { tasks[index].dueOn = nil }
+        } else {
+            if let day, let hard = tasks[index].deadlineOn, hard < day {
+                return (snapshot(), L("The due date is after the hard due date."))
+            }
+            tasks[index].dueOn = day
+        }
+        return (snapshot(), nil)
+    }
+
     public func snoozeTomorrow(id: String) throws -> TriageSnapshot {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
             throw BackendError(message: LF("no task with id {}", id))

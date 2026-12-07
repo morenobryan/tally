@@ -217,4 +217,8 @@ public protocol TriageBackend: AnyObject {
     /// Leaves triage (`TallyApp::leave_triage`): closes any picker; the real app
     /// also rebuilds the list rows.
     func leave()
+    /// The quick date picker (`t` / `⇧T`): sets or clears the task's due date,
+    /// or its hard due date when `deadline` (`list_set_date`), then rebuilds
+    /// the queue. `date` is `YYYY-MM-DD`; nil clears.
+    func setDate(id: String, deadline: Bool, date: String?) -> (snapshot: TriageSnapshot, refusal: String?)
 }

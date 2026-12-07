@@ -448,6 +448,38 @@ public final class MockListBackend: ListBackend {
         return nil
     }
 
+    public func setDate(task: String, deadline: Bool, date: String?) -> String? {
+        guard var found = tasks[task] else { return LF("no task with id {}", task) }
+        if let failure = takeFailure() { return failure }
+        let day = date.flatMap(Self.dayNumber(iso:))
+        if deadline {
+            found.deadlineOn = day
+            if let due = found.dueOn, let day, day < due { found.dueOn = nil }
+        } else {
+            if let day, let deadline = found.deadlineOn, day > deadline {
+                return L("The due date is after the hard due date.")
+            }
+            found.dueOn = day
+        }
+        tasks[task] = found
+        log.append("setDate \(task) \(deadline ? "deadline" : "due") \(date ?? "none")")
+        rowCache.removeAll()
+        refresh()
+        return nil
+    }
+
+    /// The fixture's day number for an ISO date (`YYYY-MM-DD`): days since
+    /// Thursday 4 December 2026, the mock's `today` (0).
+    static func dayNumber(iso: String) -> Int? {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+              let epoch = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4)) else { return nil }
+        return calendar.dateComponents([.day], from: epoch, to: date).day
+    }
+
     public func renameProject(_ project: String, to name: String) -> String? {
         guard let index = projects.firstIndex(where: { $0.id == project }) else {
             return LF("no project with id {}", project)

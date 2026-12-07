@@ -28,6 +28,9 @@ public enum ListKeyCommand: Equatable, Sendable {
     case picker(TaskList.DelegatePickerKey)
     /// Several characters typed into the delegate picker at once.
     case pickerText(String)
+    /// t / ⇧T: the quick date picker for the selected task's due date or
+    /// hard due date.
+    case datePicker(QuickDateKind)
 }
 
 /// The keys the router distinguishes, decoupled from SwiftUI's `KeyEquivalent`
@@ -119,6 +122,9 @@ public enum ListKeyRouting {
         if event.control || event.option { return .pass }
         if event.characters == "?" { return .toggleShortcuts }
         if event.characters == "n" { return .focusComposer }
+        if event.characters == "t" || event.characters == "T" {
+            return event.isRepeat ? .swallow : .datePicker(event.characters == "T" ? .deadline : .due)
+        }
         if let delta = WipKeys.delta(event.characters) {
             return event.isRepeat ? .swallow : .adjustWip(delta)
         }

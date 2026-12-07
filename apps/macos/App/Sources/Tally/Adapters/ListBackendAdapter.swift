@@ -157,6 +157,10 @@ final class ListBackendAdapter: ListBackend {
         session.listAssignSection(task: task, section: section)
     }
 
+    func setDate(task: String, deadline: Bool, date: String?) -> String? {
+        session.listSetDate(task: task, deadline: deadline, date: date)
+    }
+
     func renameProject(_ project: String, to name: String) -> String? {
         session.listRenameProject(project: project, name: name)
     }
