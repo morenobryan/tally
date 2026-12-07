@@ -42,7 +42,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use tally_core::{Command, Priority, ProjectId, SectionId, TaskId};
+use tally_core::{Command, FolderId, Priority, ProjectId, SectionId, TaskId};
 use tally_shell::Shell;
 use tally_shell::screens::list::DropOutcome;
 use tally_viewmodel::drag::DropTarget;
@@ -953,6 +953,62 @@ impl TallySession {
                 None => None,
             };
             let refusal = shell.list_insert_section(project, &name, after).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
+        })
+    }
+
+    /// A sidebar project dropped into `folder` (`None`: no folder), right
+    /// before project `before` (`None`: last there). Returns the refusal.
+    pub fn list_move_project(
+        &self,
+        project: String,
+        folder: Option<String>,
+        before: Option<String>,
+    ) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let project = project.parse::<ProjectId>().ok()?;
+            let folder = match folder {
+                Some(folder) => Some(folder.parse::<FolderId>().ok()?),
+                None => None,
+            };
+            let before = match before {
+                Some(before) => Some(before.parse::<ProjectId>().ok()?),
+                None => None,
+            };
+            let refusal = shell.list_move_project(project, folder, before).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
+        })
+    }
+
+    /// A section heading dropped at `position` in its project. Returns the
+    /// refusal, if any.
+    pub fn list_move_section(&self, section: String, position: u32) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let section = section.parse::<SectionId>().ok()?;
+            let refusal = shell.list_move_section(section, position).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
+        })
+    }
+
+    /// A task dropped on a section heading or its tasks (`None`: "No
+    /// section"). Returns the refusal, if any.
+    pub fn list_assign_section(&self, task: String, section: Option<String>) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let task = task.parse::<TaskId>().ok()?;
+            let section = match section {
+                Some(section) => Some(section.parse::<SectionId>().ok()?),
+                None => None,
+            };
+            let refusal = shell.list_assign_section(task, section).err();
             if refusal.is_some() {
                 list.notice = None;
             }

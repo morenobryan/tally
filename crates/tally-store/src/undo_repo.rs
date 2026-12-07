@@ -288,11 +288,12 @@ type Phase = fn(&UndoOp) -> bool;
 /// that `apply_ops_in` runs first: task restores, block deletes, task deletes,
 /// person and section deletes (nothing names them any more), held restores,
 /// held deletes, then setting restores.
-const PHASES: [Phase; 13] = [
+const PHASES: [Phase; 14] = [
     |op| matches!(op, UndoOp::RestoreProject(_)),
     |op| matches!(op, UndoOp::RestoreFolder(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
     |op| matches!(op, UndoOp::SetProjectFolder { .. }),
+    |op| matches!(op, UndoOp::SetProjectPositions(_)),
     |op| matches!(op, UndoOp::SetIcon { .. }),
     |op| matches!(op, UndoOp::DeleteBlock(_)),
     |op| matches!(op, UndoOp::DeleteTask(_)),
@@ -388,6 +389,9 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
         }
         UndoOp::SetProjectFolder { project, folder } => {
             folder_repo::set_project_folder(conn, *project, *folder)
+        }
+        UndoOp::SetProjectPositions(positions) => {
+            folder_repo::set_project_positions(conn, positions)
         }
         UndoOp::SetIcon { target, icon } => folder_repo::set_icon(conn, *target, icon.as_deref()),
     }

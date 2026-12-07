@@ -44,8 +44,10 @@ pub(crate) fn write_project(conn: &Connection, project: &Project) -> Result<(), 
         return Err(StoreError::DuplicateName { entity: "project" });
     }
     conn.execute(
-        "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        // A new project goes to the end of the sidebar order, as the
+        // controller assumes (`next_project_position`).
+        "INSERT INTO projects (id, name, name_folded, color, archived_at, created_at, position) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(position), -1) + 1 FROM projects))",
         params![
             project.id.to_string(),
             project.name,

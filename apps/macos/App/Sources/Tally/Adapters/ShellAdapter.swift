@@ -66,6 +66,17 @@ final class ShellAdapter: ShellBackend {
         return nil
     }
 
+    func moveProject(_ id: String, folder: String?, before: String?) {
+        core.clearNotice()
+        if let refusal = core.session.listMoveProject(project: id, folder: folder, before: before) {
+            core.postNotice(refusal)
+            return
+        }
+        // The move is in the manual order; show it.
+        if SidebarSort(core.shell.sidebarSort) != .manual { core.setSidebarSort(.manual) }
+        core.dataChanged()
+    }
+
     func changeProjectIcon(_ id: String) { core.handle(.changeIcon(.project(id))) }
 
     func capture() { captureController?.requestLocal() }

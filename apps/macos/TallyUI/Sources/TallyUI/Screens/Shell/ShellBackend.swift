@@ -247,6 +247,11 @@ public protocol ShellBackend: AnyObject {
     /// `list_rename_project`. Returns the refusal, if any, which is also
     /// posted as the app notice; the row keeps its field open then.
     func renameProject(_ id: String, to name: String) -> String?
+    /// A project row dragged onto another project or a folder
+    /// (`list_move_project`): files it into `folder` (nil: no folder), right
+    /// before project `before` (nil: last there). The sidebar switches to
+    /// manual order so the move shows.
+    func moveProject(_ id: String, folder: String?, before: String?)
     /// A double-click on a project row's icon: the icon picker for it.
     func changeProjectIcon(_ id: String)
     /// A dragged task was dropped on a sidebar target (`drop_task`).

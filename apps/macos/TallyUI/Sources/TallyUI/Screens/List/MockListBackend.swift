@@ -422,6 +422,32 @@ public final class MockListBackend: ListBackend {
         return nil
     }
 
+    public func moveSection(_ section: String, to position: Int) -> String? {
+        guard let index = projects.firstIndex(where: { $0.sections.contains { $0.id == section } }),
+              let from = projects[index].sections.firstIndex(where: { $0.id == section }) else {
+            return LF("no section with id {}", section)
+        }
+        if let failure = takeFailure() { return failure }
+        let moved = projects[index].sections.remove(at: from)
+        projects[index].sections.insert(moved, at: min(max(0, position), projects[index].sections.count))
+        log.append("moveSection \(section) \(position)")
+        refresh()
+        return nil
+    }
+
+    public func assignSection(task: String, section: String?) -> String? {
+        guard var found = tasks[task] else { return LF("no task with id {}", task) }
+        if let failure = takeFailure() { return failure }
+        if let section, !projects.contains(where: { $0.id == found.project && $0.sections.contains { $0.id == section } }) {
+            return LF("no section with id {}", section)
+        }
+        found.section = section
+        tasks[task] = found
+        log.append("assignSection \(task) \(section ?? "none")")
+        refresh()
+        return nil
+    }
+
     public func renameProject(_ project: String, to name: String) -> String? {
         guard let index = projects.firstIndex(where: { $0.id == project }) else {
             return LF("no project with id {}", project)

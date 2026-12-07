@@ -255,6 +255,17 @@ pub enum Command {
         /// Destination folder, or [`None`] to unfile.
         folder: Option<FolderId>,
     },
+    /// Move a project in the sidebar's manual order, into `folder` (which
+    /// files it there): right before `before`, which must be in that folder,
+    /// or after the folder's last project when `before` is [`None`].
+    MoveProject {
+        /// Project to move.
+        id: ProjectId,
+        /// The folder it ends up in, or [`None`] for no folder.
+        folder: Option<FolderId>,
+        /// The project it goes in front of, or [`None`] for the end.
+        before: Option<ProjectId>,
+    },
     /// Set or clear an icon on a folder, project, or section.
     SetIcon {
         /// Entity whose icon changes.
@@ -317,6 +328,14 @@ pub enum Command {
         id: SectionId,
         /// `true` to move toward the start, `false` toward the end.
         up: bool,
+    },
+    /// Move a section to a zero-based place in its project's order; the
+    /// controller clamps it to the last place.
+    MoveSectionTo {
+        /// Section to move.
+        id: SectionId,
+        /// Destination index among the project's sections.
+        position: u32,
     },
     /// Delete a section. Its tasks stay in the project with no section, and
     /// one undo brings back the section and their placement together.
@@ -488,6 +507,17 @@ impl fmt::Debug for Command {
                 .field("id", id)
                 .field("up", up)
                 .finish(),
+            Self::MoveSectionTo { id, position } => f
+                .debug_struct("MoveSectionTo")
+                .field("id", id)
+                .field("position", position)
+                .finish(),
+            Self::MoveProject { id, folder, before } => f
+                .debug_struct("MoveProject")
+                .field("id", id)
+                .field("folder", folder)
+                .field("before", before)
+                .finish(),
             Self::DeleteSection(id) => f.debug_tuple("DeleteSection").field(id).finish(),
             Self::SetWipCap(cap) => f.debug_tuple("SetWipCap").field(cap).finish(),
         }
@@ -540,7 +570,8 @@ impl Command {
             Self::RenamePerson { .. } => "rename person",
             Self::DeletePerson(_) => "delete person",
             Self::RenameSection { .. } => "rename section",
-            Self::MoveSection { .. } => "move section",
+            Self::MoveSection { .. } | Self::MoveSectionTo { .. } => "move section",
+            Self::MoveProject { .. } => "move project",
             Self::DeleteSection(_) => "delete section",
             Self::SetWipCap(_) => "set WIP cap",
         }
@@ -1133,7 +1164,31 @@ impl<S: TaskSink> Controller<S> {
             Command::RenamePerson { id, name } => self.rename_person(id, &name, now),
             Command::DeletePerson(id) => self.delete_person(id, now),
             Command::RenameSection { id, name } => self.rename_section(id, &name, now),
-            Command::MoveSection { id, up } => self.move_section(id, up, now),
+            Command::MoveSection { id, up } => self.move_section(
+                id,
+                |index, len| {
+                    if up {
+                        index.checked_sub(1)
+                    } else {
+                        Some(index.saturating_add(1)).filter(|next| *next < len)
+                    }
+                },
+                now,
+            ),
+            Command::MoveSectionTo { id, position } => self.move_section(
+                id,
+                |_, len| {
+                    Some(
+                        usize::try_from(position)
+                            .unwrap_or(usize::MAX)
+                            .min(len.saturating_sub(1)),
+                    )
+                },
+                now,
+            ),
+            Command::MoveProject { id, folder, before } => {
+                self.move_project(id, folder, before, now)
+            }
             Command::DeleteSection(id) => self.delete_section(id, now),
             Command::SetWipCap(value) => self.set_wip_cap(value, now),
         }
@@ -1760,6 +1815,11 @@ impl<S: TaskSink> Controller<S> {
         for op in ops {
             if let UndoOp::SetProjectFolder { project, folder } = op {
                 self.project_meta.entry(*project).or_default().folder = *folder;
+            }
+            if let UndoOp::SetProjectPositions(positions) = op {
+                for (project, position) in positions {
+                    self.project_meta.entry(*project).or_default().position = *position;
+                }
             }
             if let UndoOp::SetIcon { target, icon } = op {
                 match target {
@@ -3390,7 +3450,10 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.commit_project(&project, &event)?;
         let id = project.id;
+        // The store appends a new project to the sidebar order the same way.
+        let position = self.next_project_position();
         self.projects.push(project);
+        self.project_meta.entry(id).or_default().position = position;
         Ok(Change::ProjectCreated(id))
     }
 
@@ -3740,10 +3803,13 @@ impl<S: TaskSink> Controller<S> {
         Ok(Change::SectionChanged(id))
     }
 
+    /// Moves a section within its project: `target(index, len)` names the
+    /// place it should take, or [`None`] to stay. Positions are renumbered
+    /// densely and the move is one undo entry.
     fn move_section(
         &mut self,
         id: SectionId,
-        up: bool,
+        target: impl FnOnce(usize, usize) -> Option<usize>,
         now: Timestamp,
     ) -> Result<Change, DomainError> {
         let Some(project) = self
@@ -3764,16 +3830,12 @@ impl<S: TaskSink> Controller<S> {
         let Some(index) = siblings.iter().position(|section| section.id == id) else {
             return Ok(Change::SectionChanged(id));
         };
-        let target = if up {
-            index.checked_sub(1)
-        } else {
-            Some(index.saturating_add(1)).filter(|next| *next < siblings.len())
-        };
-        let Some(target) = target else {
+        let Some(target) = target(index, siblings.len()) else {
             return Ok(Change::SectionChanged(id));
         };
         let mut reordered = siblings.clone();
-        reordered.swap(index, target);
+        let moved = reordered.remove(index);
+        reordered.insert(target.min(reordered.len()), moved);
         let mut changed = Vec::new();
         let mut undo_ops = Vec::new();
         let mut redo_ops = Vec::new();
@@ -4057,6 +4119,110 @@ impl<S: TaskSink> Controller<S> {
             vec![UndoOp::SetProjectFolder { project, folder }],
         );
         Ok(Change::ProjectFiled(project))
+    }
+
+    /// One past the highest sidebar position, or 0 with no projects.
+    fn next_project_position(&self) -> u32 {
+        self.projects
+            .iter()
+            .map(|project| self.project_position(project.id))
+            .max()
+            .map_or(0, |highest| highest.saturating_add(1))
+    }
+
+    fn project_position(&self, project: ProjectId) -> u32 {
+        self.project_meta
+            .get(&project)
+            .map_or(0, |meta| meta.position)
+    }
+
+    /// [`Command::MoveProject`]: refiles the project when its folder changes
+    /// and renumbers the whole sidebar order densely, as one undo entry.
+    fn move_project(
+        &mut self,
+        id: ProjectId,
+        folder: Option<FolderId>,
+        before: Option<ProjectId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        if !self.projects.iter().any(|known| known.id == id) {
+            return Err(DomainError::ProjectNotFound(id));
+        }
+        if let Some(folder) = folder
+            && !self.folders.iter().any(|known| known.id == folder)
+        {
+            return Err(DomainError::FolderNotFound(folder));
+        }
+        if let Some(before) = before {
+            if !self.projects.iter().any(|known| known.id == before) {
+                return Err(DomainError::ProjectNotFound(before));
+            }
+            if before == id || self.project_folder(before) != folder {
+                return Ok(Change::ProjectFiled(id));
+            }
+        }
+        let mut order: Vec<ProjectId> = self.projects.iter().map(|project| project.id).collect();
+        order.sort_by_key(|project| (self.project_position(*project), *project));
+        order.retain(|project| *project != id);
+        let index = before.map_or_else(
+            || {
+                order
+                    .iter()
+                    .rposition(|project| self.project_folder(*project) == folder)
+                    .map_or(order.len(), |last| last.saturating_add(1))
+            },
+            |before| {
+                order
+                    .iter()
+                    .position(|project| *project == before)
+                    .unwrap_or(order.len())
+            },
+        );
+        order.insert(index, id);
+        let mut previous = Vec::new();
+        let mut next = Vec::new();
+        for (place, project) in order.iter().enumerate() {
+            let place = u32::try_from(place).unwrap_or(u32::MAX);
+            let was = self.project_position(*project);
+            if was != place {
+                previous.push((*project, was));
+                next.push((*project, place));
+            }
+        }
+        let was_in = self.project_folder(id);
+        let refile = (was_in != folder).then_some((id, folder));
+        if refile.is_none() && next.is_empty() {
+            return Ok(Change::ProjectFiled(id));
+        }
+        let event = entity_event(
+            EventKind::ProjectMoved,
+            now,
+            Some(serde_json::json!({ "project": id, "folder": was_in, "positions": previous })),
+            Some(serde_json::json!({ "project": id, "folder": folder, "positions": next })),
+        );
+        self.sink.place_project(refile, &next, &event)?;
+        let mut undo_ops = Vec::new();
+        let mut redo_ops = Vec::new();
+        if refile.is_some() {
+            self.project_meta.entry(id).or_default().folder = folder;
+            undo_ops.push(UndoOp::SetProjectFolder {
+                project: id,
+                folder: was_in,
+            });
+            redo_ops.push(UndoOp::SetProjectFolder {
+                project: id,
+                folder,
+            });
+        }
+        for (project, place) in &next {
+            self.project_meta.entry(*project).or_default().position = *place;
+        }
+        if !next.is_empty() {
+            undo_ops.push(UndoOp::SetProjectPositions(previous));
+            redo_ops.push(UndoOp::SetProjectPositions(next));
+        }
+        self.record_entity_undo("move project", undo_ops, redo_ops);
+        Ok(Change::ProjectFiled(id))
     }
 
     fn set_icon(
@@ -5184,6 +5350,135 @@ mod tests {
         })
         .unwrap();
         assert_eq!(c.projects()[0].name, "Deep Work 2027");
+    }
+
+    fn sidebar_order(c: &Controller<MemSink>, folder: Option<crate::FolderId>) -> Vec<String> {
+        let meta = c.project_meta();
+        let mut projects: Vec<_> = c
+            .projects()
+            .into_iter()
+            .filter(|project| meta.get(&project.id).and_then(|meta| meta.folder) == folder)
+            .collect();
+        projects
+            .sort_by_key(|project| (meta.get(&project.id).map_or(0, |m| m.position), project.id));
+        projects
+            .iter()
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn new_projects_go_to_the_end_and_move_project_reorders_with_undo() {
+        let mut c = empty_controller();
+        let a = add_project(&mut c, "A");
+        let b = add_project(&mut c, "B");
+        let d = add_project(&mut c, "D");
+        assert_eq!(sidebar_order(&c, None), ["A", "B", "D"]);
+
+        c.dispatch(Command::MoveProject {
+            id: d,
+            folder: None,
+            before: Some(a),
+        })
+        .unwrap();
+        assert_eq!(sidebar_order(&c, None), ["D", "A", "B"]);
+        c.dispatch(Command::MoveProject {
+            id: d,
+            folder: None,
+            before: None,
+        })
+        .unwrap();
+        assert_eq!(sidebar_order(&c, None), ["A", "B", "D"], "None goes last");
+
+        c.dispatch(Command::MoveProject {
+            id: b,
+            folder: None,
+            before: Some(a),
+        })
+        .unwrap();
+        assert_eq!(sidebar_order(&c, None), ["B", "A", "D"]);
+        assert_eq!(c.undo().unwrap().label, "move project");
+        assert_eq!(sidebar_order(&c, None), ["A", "B", "D"]);
+        c.redo().unwrap();
+        assert_eq!(sidebar_order(&c, None), ["B", "A", "D"]);
+
+        let before = c.sink().events().len();
+        c.dispatch(Command::MoveProject {
+            id: b,
+            folder: None,
+            before: Some(a),
+        })
+        .unwrap();
+        assert_eq!(c.sink().events().len(), before, "no move, no event");
+    }
+
+    #[test]
+    fn move_project_into_a_folder_files_it_in_place_and_undo_unfiles() {
+        let mut c = empty_controller();
+        let Change::FolderCreated(work) = c
+            .dispatch(Command::CreateFolder {
+                name: "Work".into(),
+            })
+            .unwrap()
+        else {
+            panic!("expected a folder");
+        };
+        let hiring = add_project(&mut c, "Hiring");
+        let launch = add_project(&mut c, "Launch");
+        let garden = add_project(&mut c, "Garden");
+        for project in [hiring, launch] {
+            c.dispatch(Command::SetProjectFolder {
+                project,
+                folder: Some(work),
+            })
+            .unwrap();
+        }
+        c.dispatch(Command::MoveProject {
+            id: garden,
+            folder: Some(work),
+            before: Some(launch),
+        })
+        .unwrap();
+        assert_eq!(
+            sidebar_order(&c, Some(work)),
+            ["Hiring", "Garden", "Launch"]
+        );
+        assert_eq!(sidebar_order(&c, None), Vec::<String>::new());
+
+        c.undo().unwrap();
+        assert_eq!(sidebar_order(&c, Some(work)), ["Hiring", "Launch"]);
+        assert_eq!(sidebar_order(&c, None), ["Garden"]);
+
+        assert_eq!(
+            c.dispatch(Command::MoveProject {
+                id: garden,
+                folder: None,
+                before: Some(hiring),
+            }),
+            Ok(Change::ProjectFiled(garden)),
+            "a neighbour in another folder is ignored"
+        );
+        assert_eq!(sidebar_order(&c, None), ["Garden"]);
+    }
+
+    #[test]
+    fn move_section_to_places_it_and_clamps() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let a = add_section(&mut c, project, "A");
+        add_section(&mut c, project, "B");
+        let d = add_section(&mut c, project, "D");
+        c.dispatch(Command::MoveSectionTo { id: d, position: 0 })
+            .unwrap();
+        assert_eq!(section_names(&c, project), ["D", "A", "B"]);
+        c.dispatch(Command::MoveSectionTo {
+            id: a,
+            position: 99,
+        })
+        .unwrap();
+        assert_eq!(section_names(&c, project), ["D", "B", "A"]);
+        assert_eq!(c.undo().unwrap().label, "move section");
+        assert_eq!(section_names(&c, project), ["D", "A", "B"]);
     }
 
     #[test]

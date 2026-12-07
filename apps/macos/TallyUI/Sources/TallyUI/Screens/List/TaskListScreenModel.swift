@@ -590,6 +590,25 @@ public final class TaskListScreenModel {
         focus = .list
     }
 
+    /// A section heading dropped at `position` among the other sections.
+    public func moveSection(_ section: String, to position: Int) {
+        clearAppNotice()
+        let refusal = backend.moveSection(section, to: position)
+        reload()
+        setNotice(refusal)
+        if refusal == nil { onIntent(.dataChanged) }
+    }
+
+    /// A task dropped on a section (nil: "No section").
+    public func assignSection(task: String, section: String?) {
+        clearAppNotice()
+        let refusal = backend.assignSection(task: task, section: section)
+        draggingTaskID = nil
+        reload()
+        setNotice(refusal)
+        if refusal == nil { onIntent(.dataChanged) }
+    }
+
     /// The sidebar's inline rename. Returns the refusal, if any (the
     /// caller keeps its field open and shows it).
     @discardableResult

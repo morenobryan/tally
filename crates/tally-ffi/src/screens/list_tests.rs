@@ -728,6 +728,80 @@ fn inline_section_and_rename_go_through_the_shell() {
     );
 }
 
+#[test]
+fn dragged_projects_sections_and_tasks_go_through_the_shell() {
+    let mut client = Client::new(100);
+    let all = client.fresh();
+    let projects: Vec<String> = all
+        .snap
+        .sidebar
+        .iter()
+        .filter(|item| item.id.starts_with("project:"))
+        .map(|item| item.id.clone())
+        .collect();
+    let id = |sidebar: &str| sidebar.trim_start_matches("project:").to_owned();
+    let last = projects.last().unwrap().clone();
+    assert_eq!(
+        client
+            .session
+            .list_move_project(id(&last), None, Some(id(&projects[0]))),
+        None
+    );
+    let order: Vec<String> = client
+        .snapshot()
+        .snap
+        .sidebar
+        .iter()
+        .filter(|item| item.id.starts_with("project:"))
+        .map(|item| item.id.clone())
+        .collect();
+    assert_eq!(order.first(), Some(&last), "the dragged project leads");
+
+    let home = all.sidebar_id("Home");
+    assert!(client.session.list_choose_sidebar(home));
+    let view = client.snapshot();
+    let sections: Vec<String> = view
+        .snap
+        .headings
+        .iter()
+        .filter_map(|heading| heading.section_id.clone())
+        .collect();
+    assert!(sections.len() >= 2, "Home has sections");
+    let moved = sections.last().unwrap().clone();
+    assert_eq!(client.session.list_move_section(moved.clone(), 0), None);
+    let view = client.snapshot();
+    assert_eq!(view.snap.headings[0].section_id.as_ref(), Some(&moved));
+
+    let task = view.rows[0].id.clone();
+    let target = view
+        .snap
+        .headings
+        .iter()
+        .rev()
+        .find_map(|heading| heading.section_id.clone())
+        .unwrap();
+    assert_eq!(
+        client
+            .session
+            .list_assign_section(task.clone(), Some(target.clone())),
+        None
+    );
+    let view = client.snapshot();
+    let at = view.rows.iter().position(|row| row.id == task).unwrap();
+    let owner = view
+        .snap
+        .headings
+        .iter()
+        .rfind(|heading| heading.before_index as usize <= at)
+        .and_then(|heading| heading.section_id.clone());
+    assert_eq!(
+        owner,
+        Some(target),
+        "the task now sits under its new section"
+    );
+    assert_eq!(client.session.list_assign_section(task, None), None);
+}
+
 /// Splits a completion at 50k rows into its Rust-side phases. Run with
 /// `cargo test --release -p tally-ffi -- --ignored --nocapture phases`.
 #[test]

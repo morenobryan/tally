@@ -61,6 +61,14 @@
 //! writes no audit event and preserves every stored event unchanged.
 //! `tasks_chase` indexes the chase date for the derived chase lane.
 
+//!
+//! # Version 7
+//!
+//! Adds `projects.position`, the sidebar's manual order: one sequence across
+//! every project (archived ones keep theirs), and inside a folder projects
+//! follow it. Existing projects are numbered by name, the order the sidebar
+//! showed before, so an upgrade changes nothing on screen.
+
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
 // private, so `pub` would only widen the crate's public API by accident.
@@ -139,4 +147,50 @@ ALTER TABLE projects ADD COLUMN icon TEXT;
 ALTER TABLE sections ADD COLUMN icon TEXT;
 CREATE INDEX projects_folder_id ON projects(folder_id);
 ",
+    r"
+ALTER TABLE projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+UPDATE projects SET position = (
+  SELECT COUNT(*) FROM projects AS other
+  WHERE other.name_folded < projects.name_folded
+     OR (other.name_folded = projects.name_folded AND other.id < projects.id)
+);
+",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::MIGRATIONS;
+
+    #[test]
+    fn version_seven_numbers_existing_projects_by_name() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..6] {
+            conn.execute_batch(migration).unwrap();
+        }
+        for row in [["01C", "garden"], ["01A", "work"], ["01B", "admin"]] {
+            conn.execute(
+                "INSERT INTO projects (id, name, name_folded, created_at) \
+                 VALUES (?1, ?2, ?2, '2026-01-01T00:00:00Z')",
+                row,
+            )
+            .unwrap();
+        }
+        conn.execute_batch(MIGRATIONS[6]).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, position FROM projects ORDER BY position")
+            .unwrap();
+        let rows: Vec<(String, i64)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("admin".into(), 0),
+                ("garden".into(), 1),
+                ("work".into(), 2)
+            ]
+        );
+    }
+}

@@ -636,6 +636,54 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.slots, [.sectionDraft(after: nil), .task(0)])
     }
 
+    // MARK: Drag and drop in a project view
+
+    func testADraggedSectionLandsOnTheNearestBoundary() {
+        let h = { (at: Int, section: String?) in TaskList.HeadingRow(at: at, section: section, name: section ?? "No section") }
+        // [gap] A t0 [gap] B t1 t2 [gap] (No section) t3
+        let slots: [TaskList.Slot] = [
+            .addSection(after: nil), .heading(h(0, "A")), .task(0),
+            .addSection(after: "A"), .heading(h(1, "B")), .task(1), .task(2),
+            .addSection(after: "B"), .heading(h(3, nil)), .task(3),
+        ]
+        XCTAssertEqual(TaskList.sectionDrop(slots: slots, proposedRow: 0, dragged: "B").map { [$0.row, $0.position] }, [1, 0],
+                       "at the top: before A")
+        XCTAssertEqual(TaskList.sectionDrop(slots: slots, proposedRow: 9, dragged: "A").map { [$0.row, $0.position] }, [8, 1],
+                       "near No section: after B, never past it")
+        XCTAssertEqual(TaskList.sectionDrop(slots: slots, proposedRow: 5, dragged: "A").map { [$0.row, $0.position] }, [4, 0],
+                       "the dragged section is not counted")
+        XCTAssertNil(TaskList.sectionDrop(slots: [.addSection(after: nil), .task(0)], proposedRow: 0, dragged: "A"))
+        // Without No section the end is a boundary too.
+        let open: [TaskList.Slot] = [.heading(h(0, "A")), .task(0), .heading(h(1, "B")), .task(1)]
+        XCTAssertEqual(TaskList.sectionDrop(slots: open, proposedRow: 4, dragged: "A").map { [$0.row, $0.position] }, [4, 1])
+    }
+
+    func testADroppedTaskJoinsTheSectionAboveIt() {
+        let h = { (at: Int, section: String?) in TaskList.HeadingRow(at: at, section: section, name: section ?? "No section") }
+        let slots: [TaskList.Slot] = [
+            .addSection(after: nil), .heading(h(0, "A")), .task(0),
+            .addSection(after: "A"), .heading(h(1, nil)), .task(1),
+        ]
+        XCTAssertNil(TaskList.taskDropSection(slots: slots, row: 0), "above every heading: nowhere")
+        XCTAssertEqual(TaskList.taskDropSection(slots: slots, row: 1)?.section, "A")
+        XCTAssertEqual(TaskList.taskDropSection(slots: slots, row: 3)?.section, "A", "a gap belongs to the section above")
+        XCTAssertEqual(TaskList.taskDropSection(slots: slots, row: 5)?.section.flatMap { $0 }, nil)
+        XCTAssertEqual(TaskList.taskDropSection(slots: slots, row: 99)?.row, 5, "clamped to the list")
+    }
+
+    func testMoveSectionAndAssignSectionGoThroughTheBackend() {
+        let task = backend.addTask("hire", project: "pr-planning", section: "se-hiring")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        model.moveSection("se-hiring", to: 0)
+        XCTAssertEqual(model.headings.compactMap(\.section), ["se-hiring", "se-roadmap", "se-reviews"])
+        model.assignSection(task: task, section: "se-reviews")
+        XCTAssertEqual(backend.tasks[task]?.section, "se-reviews")
+        model.assignSection(task: task, section: nil)
+        XCTAssertNil(backend.tasks[task]?.section)
+        XCTAssertTrue(intents.contains(.dataChanged))
+    }
+
     func testRenameProjectGoesThroughTheBackend() {
         makeModel()
         XCTAssertNil(model.renameProject("pr-home", to: " House "))

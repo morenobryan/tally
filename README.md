@@ -200,6 +200,18 @@ sidebar. Folders are display names (spaces allowed), can be reordered, and
 deleting one unfiles its projects without deleting them. Create them from
 **+ Folder** in the sidebar or the Folders tab of the management panel.
 
+Drag to rearrange:
+
+- **Projects:** drag a project in the sidebar onto another project to place it
+  just above or below it (an accent line shows where), joining that project's
+  folder; drop it on a folder row to file it last in that folder. A move
+  switches the sidebar to manual order so it shows, and ⌘Z undoes it.
+- **Sections:** in a project view, drag a section heading to a new place
+  between sections; a line marks the spot. "No section" always stays last.
+- **Tasks into sections:** in a project view, drop a task on a section heading
+  or on any task in that section to file it there; drop it under "No section"
+  to take it out of its section.
+
 Folders, projects, and sections can carry an icon from the bundled Tabler set
 (about 5,500 marks, MIT). Click the icon button in the management panel or a
 section heading to search by name, tag, or category. Icons are monochrome and
@@ -229,7 +241,9 @@ reference.
   `tally-YYYYMMDD-HHMMSS.db` (`0600`), readable only with the same Keychain
   key. See [Backing up and restoring](#backing-up-and-restoring).
 - **Folders and icons:** stored in the same encrypted vault (schema v6) and
-  included in backups.
+  included in backups. Schema v7 adds the sidebar's manual project order
+  (`projects.position`); an upgraded vault starts in name order, exactly as
+  before.
 - **Appearance:** `~/Library/Application Support/Tally/appearance`, one word
   (`system`, `light`, or `dark`). Set by the Tally → Appearance menu.
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a

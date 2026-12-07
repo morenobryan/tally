@@ -10,7 +10,7 @@
 //! Every method that the app routes through `clear_app_notice` drops the app
 //! notice ([`Shell::notice`]) first, as the former Rust UI did.
 
-use tally_core::{Command, PersonId, ProjectId, SectionId, TaskId, default_chase_date};
+use tally_core::{Command, FolderId, PersonId, ProjectId, SectionId, TaskId, default_chase_date};
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
 use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
 
@@ -348,6 +348,50 @@ impl Shell {
             id: project,
             name: name.to_owned(),
         })
+    }
+
+    /// A sidebar project dragged onto another project or a folder: files it
+    /// into `folder`, right before `before` (or last in the folder).
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal.
+    pub fn list_move_project(
+        &mut self,
+        project: ProjectId,
+        folder: Option<FolderId>,
+        before: Option<ProjectId>,
+    ) -> Result<(), String> {
+        self.list_dispatch(Command::MoveProject {
+            id: project,
+            folder,
+            before,
+        })
+    }
+
+    /// A section heading dragged to a new place in its project.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal.
+    pub fn list_move_section(&mut self, section: SectionId, position: u32) -> Result<(), String> {
+        self.list_dispatch(Command::MoveSectionTo {
+            id: section,
+            position,
+        })
+    }
+
+    /// A task dropped on a section in a project view (`None`: "No section").
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal.
+    pub fn list_assign_section(
+        &mut self,
+        task: TaskId,
+        section: Option<SectionId>,
+    ) -> Result<(), String> {
+        self.list_dispatch(Command::AssignSection { id: task, section })
     }
 
     /// Runs one list-side edit and rebuilds the rows on success.

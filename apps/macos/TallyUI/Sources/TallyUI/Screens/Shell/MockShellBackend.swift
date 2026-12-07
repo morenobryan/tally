@@ -218,6 +218,29 @@ public final class MockShellBackend: ShellBackend {
         return nil
     }
 
+    public func moveProject(_ id: String, folder: String?, before: String?) {
+        log.append("moveProject(\(id), \(folder ?? "none"), \(before ?? "end"))")
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        if manualOrder.isEmpty {
+            manualOrder = projects.sorted { $0.name.lowercased() < $1.name.lowercased() }.map(\.id)
+        }
+        projects[index].folder = folder
+        manualOrder.removeAll { $0 == id }
+        if let before, let at = manualOrder.firstIndex(of: before) {
+            manualOrder.insert(id, at: at)
+        } else if let last = manualOrder.lastIndex(where: { other in projects.first { $0.id == other }?.folder == folder }) {
+            manualOrder.insert(id, at: last + 1)
+        } else {
+            manualOrder.append(id)
+        }
+        sidebarSort = .manual
+        refresh()
+    }
+
+    /// Project ids in manual order once a project has been dragged; empty
+    /// means name order.
+    private var manualOrder: [String] = []
+
     public func changeProjectIcon(_ id: String) { log.append("changeProjectIcon(\(id))") }
 
     public func capture() { log.append("capture") }
@@ -276,6 +299,9 @@ public final class MockShellBackend: ShellBackend {
         func overdue(_ project: String) -> UInt32 { UInt32(open.filter { $0.project == project && $0.overdue }.count) }
         func waiting(_ project: String) -> UInt32 { UInt32(open.filter { $0.project == project && $0.waiting }.count) }
         var sorted = projects.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        if !manualOrder.isEmpty {
+            sorted.sort { (manualOrder.firstIndex(of: $0.id) ?? .max) < (manualOrder.firstIndex(of: $1.id) ?? .max) }
+        }
         if sidebarSort == .needsAttention {
             // `sorted` is stable and already in name order, so ties fall back to the name.
             sorted = sorted.sorted { a, b in

@@ -149,6 +149,14 @@ final class ListBackendAdapter: ListBackend {
         timed("insertSection") { session.listInsertSection(project: project, name: name, after: after) }
     }
 
+    func moveSection(_ section: String, to position: Int) -> String? {
+        session.listMoveSection(section: section, position: UInt32(max(0, position)))
+    }
+
+    func assignSection(task: String, section: String?) -> String? {
+        session.listAssignSection(task: task, section: section)
+    }
+
     func renameProject(_ project: String, to name: String) -> String? {
         session.listRenameProject(project: project, name: name)
     }

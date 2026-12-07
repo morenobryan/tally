@@ -399,6 +399,41 @@ public enum TaskList {
         return out
     }
 
+    /// Where a section heading dragged over `proposedRow` lands: the nearest
+    /// boundary between sections (a heading, "No section", or the end when
+    /// there is no "No section"), as the slot the insertion line sits above
+    /// and the place among the other sections. Nil when the list has no
+    /// section headings.
+    public static func sectionDrop(slots: [Slot], proposedRow: Int, dragged: String) -> (row: Int, position: Int)? {
+        var boundaries: [Int] = []
+        var closed = false
+        for (index, slot) in slots.enumerated() {
+            guard case let .heading(heading) = slot else { continue }
+            boundaries.append(index)
+            if heading.section == nil { closed = true }
+        }
+        guard slots.contains(where: { if case let .heading(h) = $0 { h.section != nil } else { false } }) else { return nil }
+        if !closed { boundaries.append(slots.count) }
+        guard let nearest = boundaries.min(by: { abs($0 - proposedRow) < abs($1 - proposedRow) }) else { return nil }
+        let position = slots.prefix(nearest).reduce(0) { count, slot in
+            if case let .heading(heading) = slot, let section = heading.section, section != dragged { return count + 1 }
+            return count
+        }
+        return (nearest, position)
+    }
+
+    /// The section a task dropped on `row` goes into: the heading at or above
+    /// it ("No section" is nil). Returns the row to highlight, clamped to the
+    /// list, or nil when the list has no section headings above that row.
+    public static func taskDropSection(slots: [Slot], row: Int) -> (row: Int, section: String?)? {
+        guard !slots.isEmpty else { return nil }
+        let row = min(max(row, 0), slots.count - 1)
+        for index in stride(from: row, through: 0, by: -1) {
+            if case let .heading(heading) = slots[index] { return (row, heading.section) }
+        }
+        return nil
+    }
+
     /// `filter_title`: the list title when no project is open.
     public static func title(for filter: ViewFilter, project: ProjectHeader?) -> String {
         switch filter {
