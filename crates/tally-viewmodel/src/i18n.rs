@@ -1042,8 +1042,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Slate blue", "Azul-ardósia"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
     ("Snoozed · ⌘Z", "Adiada · ⌘Z"),
-    ("Sort by needs attention", "Ordenar por atenção necessária"),
-    ("Sort manually", "Ordenar manualmente"),
     ("Sound on Complete", "Som ao concluir"),
     ("Started", "Iniciada"),
     ("State", "Estado"),

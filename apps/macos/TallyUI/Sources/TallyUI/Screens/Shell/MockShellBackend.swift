@@ -35,7 +35,6 @@ public final class MockShellBackend: ShellBackend {
     private var projects: [Project]
     private var tasks: [Task]
     private var collapsed: Set<String> = []
-    private var sidebarSort: SidebarSort = .manual
     private var mode: AppMode = .list
     private var filter: ViewFilter = .today
     private var notice: String?
@@ -110,12 +109,6 @@ public final class MockShellBackend: ShellBackend {
     public func toggleFolder(_ id: String) {
         log.append("toggleFolder(\(id))")
         toggle(id)
-        refresh()
-    }
-
-    public func setSidebarSort(_ sort: SidebarSort) {
-        log.append("setSidebarSort(\(sort))")
-        sidebarSort = sort
         refresh()
     }
 
@@ -233,7 +226,6 @@ public final class MockShellBackend: ShellBackend {
         } else {
             manualOrder.append(id)
         }
-        sidebarSort = .manual
         refresh()
     }
 
@@ -302,12 +294,6 @@ public final class MockShellBackend: ShellBackend {
         if !manualOrder.isEmpty {
             sorted.sort { (manualOrder.firstIndex(of: $0.id) ?? .max) < (manualOrder.firstIndex(of: $1.id) ?? .max) }
         }
-        if sidebarSort == .needsAttention {
-            // `sorted` is stable and already in name order, so ties fall back to the name.
-            sorted = sorted.sorted { a, b in
-                (overdue(a.id), waiting(a.id)) > (overdue(b.id), waiting(b.id))
-            }
-        }
         func row(_ project: Project) -> SidebarItem {
             SidebarItem(kind: .project(project.id), label: project.name, count: count(project.id),
                         overdue: overdue(project.id), waiting: waiting(project.id),
@@ -327,7 +313,7 @@ public final class MockShellBackend: ShellBackend {
             if !folders.isEmpty { rows.append(SidebarItem(kind: .heading, label: L("Ungrouped"))) }
             rows += unfiled.map(row)
         }
-        snapshot = ShellSnapshot(sidebar: rows, sidebarSort: sidebarSort, viewFilter: filter, mode: mode, notice: notice, noticeStyle: noticeStyle,
+        snapshot = ShellSnapshot(sidebar: rows, viewFilter: filter, mode: mode, notice: notice, noticeStyle: noticeStyle,
                                  canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
                                  showSnoozed: showSnoozed, nowStrip: nowStrip)
     }

@@ -72,14 +72,7 @@ struct SidebarView: View {
                             .opacity(dragging ? dragFade : 1)
                     }
                     if item.kind == .heading {
-                        if index == fixed {
-                            SidebarHeading(label: item.label, sort: snapshot.sidebarSort) {
-                                model.backend.setSidebarSort(snapshot.sidebarSort == .manual ? .needsAttention : .manual)
-                            }
-                            .opacity(dragging ? dragFade : 1)
-                        } else {
-                            SidebarGroupLabel(label: item.label).opacity(dragging ? dragFade : 1)
-                        }
+                        SidebarGroupLabel(label: item.label).opacity(dragging ? dragFade : 1)
                     } else {
                         SidebarRow(
                             item: item,
@@ -393,45 +386,8 @@ private struct DigitSlot: View {
     }
 }
 
-/// The one heading above the project tree, with the sort toggle at its end.
-private struct SidebarHeading: View {
-    let label: String
-    let sort: SidebarSort
-    let toggle: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        let attention = sort == .needsAttention
-        HStack(spacing: 6) {
-            Text(SidebarHeadingStyle.text(label))
-                .font(SidebarHeadingStyle.font)
-                .foregroundStyle(PaperInk.muted)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            Button(action: toggle) {
-                TallyIcon("tabler:arrows-sort", size: 14, color: attention ? PaperInk.selectedText : (hovered ? PaperInk.text : PaperInk.muted))
-                    .frame(width: 22, height: 20)
-                    // On: a filled pill, a shape cue as well as a colour one.
-                    // The 1 pt muted ring is 4.6:1 (light) and 6.1:1 (dark) on the panel.
-                    .background(Capsule().fill(attention ? PaperInk.selected : .clear))
-                    .overlay(Capsule().strokeBorder(attention ? PaperInk.muted : .clear, lineWidth: 1))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { hovered = $0 }
-            .help(SidebarSortText.help(for: sort))
-            .accessibilityLabel(SidebarSortText.help(for: sort))
-            .accessibilityAddTraits(attention ? .isSelected : [])
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 3)
-    }
-}
-
-/// "Ungrouped": the label over projects that sit in no folder. It is drawn
-/// exactly like the "Projects" heading above the tree.
+/// A label in the project tree: "Projects" above it, "Ungrouped" over the
+/// projects that sit in no folder. Projects are ordered by dragging them.
 private struct SidebarGroupLabel: View {
     let label: String
 
@@ -453,14 +409,6 @@ enum SidebarHeadingStyle {
     static let size = TallyType.captionSize
     static var font: Font { TallyType.sans(size, weight: .semibold) }
     static func text(_ label: String) -> String { label.uppercased() }
-}
-
-/// The sort toggle's words: what pressing it does next, named by the state it
-/// is in.
-enum SidebarSortText {
-    static func help(for sort: SidebarSort) -> String {
-        sort == .manual ? L("Sort by needs attention") : L("Sort manually")
-    }
 }
 
 /// Where a dragged project would land on the row under the pointer.

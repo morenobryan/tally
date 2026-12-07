@@ -681,8 +681,8 @@ screen. The fixed rows read Today, Inbox, All, Day, Focus, Waiting; Today, Day,
 Focus and Waiting carry their `⌘` digit at the right (`⌘1` to `⌘4`), while Inbox
 and All have none. Every project row carries an overdue count in red (only
 above zero, as text) next to its open count; its waiting count is in the tooltip.
-The **Projects** heading has a toggle that sorts each folder's projects by
-**Needs attention** (most overdue, then most waiting, then name) for the session.
+Projects keep the order you drag them into (see
+[Folders, icons, and shortcuts](#folders-icons-and-shortcuts)).
 
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.

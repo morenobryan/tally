@@ -273,17 +273,6 @@ pub struct HeadingRow {
     pub icon: Option<String>,
 }
 
-/// How the sidebar orders the projects inside each folder. Per session.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SidebarSort {
-    /// By name, the order the sidebar always had.
-    #[default]
-    Manual,
-    /// Most overdue first, then most waiting, then name. Folders keep their
-    /// own order; only the projects inside each move.
-    NeedsAttention,
-}
-
 /// The label and open-task count shown for one sidebar row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidebarItem {
@@ -338,8 +327,6 @@ pub struct TaskListViewModel {
     pub delegate_picker: Option<Picker>,
     /// Folders whose projects are hidden in the sidebar.
     collapsed: Vec<FolderId>,
-    /// How projects are ordered inside each folder (per session).
-    sidebar_sort: SidebarSort,
     /// Rows playing their completion animation, oldest first. Each commits
     /// when its animation ends, or earlier when [`take_completing`] drains it.
     ///
@@ -377,7 +364,6 @@ impl TaskListViewModel {
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             sidebar: Rc::new(Vec::new()),
             collapsed: Vec::new(),
-            sidebar_sort: SidebarSort::Manual,
             completing: Vec::new(),
             delegate_picker: None,
             error: None,
@@ -405,17 +391,6 @@ impl TaskListViewModel {
     #[must_use]
     pub const fn show_snoozed(&self) -> bool {
         self.show_snoozed
-    }
-
-    /// How the sidebar orders projects inside each folder.
-    #[must_use]
-    pub const fn sidebar_sort(&self) -> SidebarSort {
-        self.sidebar_sort
-    }
-
-    /// Picks the sidebar's project order. Call [`refresh`](Self::refresh) after.
-    pub const fn set_sidebar_sort(&mut self, sort: SidebarSort) {
-        self.sidebar_sort = sort;
     }
 
     /// Turns the snoozed rows on or off. Call [`refresh`](Self::refresh) after.
@@ -668,20 +643,6 @@ impl TaskListViewModel {
         for project in &projects {
             let folder = meta.get(&project.id).and_then(|meta| meta.folder);
             by_folder.entry(folder).or_default().push(project);
-        }
-        if self.sidebar_sort == SidebarSort::NeedsAttention {
-            // The manual order above is the tie-break: the sort is stable.
-            let health =
-                |project: &Project| project_counts.get(&project.id).copied().unwrap_or_default();
-            for group in by_folder.values_mut() {
-                group.sort_by_key(|project| {
-                    let health = health(project);
-                    (
-                        core::cmp::Reverse(health.overdue),
-                        core::cmp::Reverse(health.waiting),
-                    )
-                });
-            }
         }
         let mut sidebar: Vec<SidebarItem> =
             Vec::with_capacity(4 + projects.len() + controller.folders().len() + 1);
@@ -11943,7 +11904,7 @@ mod sidebar_health_tests {
     }
 
     #[test]
-    fn needs_attention_sorts_within_folders() {
+    fn projects_follow_the_manual_order_inside_each_folder() {
         let controller = seed(
             &["Work", "Play"],
             &[
@@ -11958,7 +11919,6 @@ mod sidebar_health_tests {
             ],
         );
         let mut vm = TaskListViewModel::on_all();
-        assert_eq!(vm.sidebar_sort(), SidebarSort::Manual, "starts on manual");
         vm.refresh(&controller, ts(100));
         let manual: Vec<&str> = labels(&vm)
             .into_iter()
@@ -11980,30 +11940,6 @@ mod sidebar_health_tests {
                 "Hotel",
             ],
             "manual order is by name inside each folder"
-        );
-
-        vm.set_sidebar_sort(SidebarSort::NeedsAttention);
-        vm.refresh(&controller, ts(100));
-        let attention: Vec<&str> = labels(&vm)
-            .into_iter()
-            .skip_while(|label| *label != "Work")
-            .collect();
-        assert_eq!(
-            attention,
-            [
-                "Work",
-                "Charlie",
-                "Bravo",
-                "Delta",
-                "Alpha",
-                "Play",
-                "Echo",
-                "Foxtrot",
-                "Ungrouped",
-                "Hotel",
-                "Golf",
-            ],
-            "overdue desc, then waiting desc, then name; folders keep their order"
         );
     }
 

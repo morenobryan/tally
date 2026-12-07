@@ -99,13 +99,6 @@ final class ListSidebarLayoutTests: XCTestCase {
         XCTAssertEqual(TaskRowCell.stateColumnFont.pointSize, 12)
     }
 
-    // L9
-    func test_theSortToggleNamesWhatItDoesNext() {
-        XCTAssertEqual(SidebarSortText.help(for: .manual), "Sort by needs attention")
-        XCTAssertEqual(SidebarSortText.help(for: .needsAttention), "Sort manually")
-        XCTAssertNotEqual(SidebarSortText.help(for: .manual), SidebarSortText.help(for: .needsAttention))
-    }
-
     // L18
     func test_everyGroupLabelUsesTheHeadingStyle() {
         XCTAssertEqual(SidebarHeadingStyle.text("Ungrouped"), "UNGROUPED")

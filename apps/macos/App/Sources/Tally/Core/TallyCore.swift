@@ -269,12 +269,6 @@ final class TallyCore {
         dataChanged()
     }
 
-    /// The sidebar header's toggle: manual order or Needs attention.
-    func setSidebarSort(_ sort: SidebarSort) {
-        shell = session.shellSetSidebarSort(sort: BridgeSidebarSort(sort))
-        dataChanged()
-    }
-
     /// Collapses or expands a folder.
     func toggleFolder(_ id: String) {
         shell = session.shellToggleFolder(id: id)
@@ -427,24 +421,6 @@ extension ManagementIconTarget {
         switch target {
         case let .project(id): self = .project(id)
         case let .section(id): self = .section(id)
-        }
-    }
-}
-
-extension SidebarSort {
-    init(_ sort: BridgeSidebarSort) {
-        switch sort {
-        case .manual: self = .manual
-        case .needsAttention: self = .needsAttention
-        }
-    }
-}
-
-extension BridgeSidebarSort {
-    init(_ sort: SidebarSort) {
-        switch sort {
-        case .manual: self = .manual
-        case .needsAttention: self = .needsAttention
         }
     }
 }

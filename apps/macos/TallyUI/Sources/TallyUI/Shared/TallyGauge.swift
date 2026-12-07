@@ -58,6 +58,17 @@ struct TallyGauge: View {
 
     private var countSize: CGFloat { style == .strip ? 40 : 15 }
 
+    /// How far to move the count down so its digits, not its text box, sit
+    /// on the centre line. The box reaches from the ascender to the deep
+    /// descender, so its centre falls below the middle of the lining digits
+    /// (baseline to cap height); centring the box leaves the large serif
+    /// numerals riding high next to the strokes and the strip's other text.
+    static func digitCentring(size: CGFloat) -> CGFloat {
+        guard let font = NSFont(name: PaperInk.serif, size: size) else { return 0 }
+        let boxCentre = (font.ascender + font.descender) / 2
+        return max(0, font.capHeight / 2 - boxCentre)
+    }
+
     // MARK: Drawing
 
     private var count: some View {
@@ -72,6 +83,7 @@ struct TallyGauge: View {
         .monospacedDigit()
         .lineLimit(1)
         .fixedSize()
+        .offset(y: Self.digitCentring(size: countSize))
     }
 
     @ViewBuilder

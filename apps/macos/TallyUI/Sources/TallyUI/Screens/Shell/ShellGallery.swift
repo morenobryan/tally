@@ -40,7 +40,6 @@ enum ShellGallery {
         case "day": backend.showMode(.day)
         case "triage": backend.showMode(.triage)
         case "collapsed": backend.toggleFolder("f-work")
-        case "attention": backend.setSidebarSort(.needsAttention)
         default: break
         }
         return AnyView(ShellView(model: model, content: placeholder, projectMenu: { _ in
