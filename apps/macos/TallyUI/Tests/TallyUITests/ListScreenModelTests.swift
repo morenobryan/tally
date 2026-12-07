@@ -636,6 +636,23 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.slots, [.sectionDraft(after: nil), .task(0)])
     }
 
+    // MARK: Completion sound
+
+    func testCompletingATaskSoundsOnceAtTheMomentOfCompletion() {
+        let a = backend.addTask("a", priority: 1)
+        let b = backend.addTask("b", priority: 2)
+        makeModel()
+        var sounds = 0
+        model.onComplete = { sounds += 1 }
+        model.complete(a)
+        XCTAssertEqual(sounds, 1, "before the animation commits")
+        model.complete(a)
+        XCTAssertEqual(sounds, 1, "a row already completing stays quiet")
+        model.reduceMotion = true
+        model.complete(b)
+        XCTAssertEqual(sounds, 2, "Reduce Motion completes at once, with the sound")
+    }
+
     // MARK: Drag and drop in a project view
 
     func testADraggedSectionLandsOnTheNearestBoundary() {
