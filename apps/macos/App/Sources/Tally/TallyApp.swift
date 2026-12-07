@@ -158,12 +158,25 @@ enum AppLaunch {
     static func bringForwardAtLaunch() {
         guard !broughtForward else { return }
         broughtForward = true
-        // The window exists once its content appears; wait for that turn to end.
-        DispatchQueue.main.async {
-            guard let window = mainWindow() else { return }
-            window.makeKeyAndOrderFront(nil)
-            window.orderFrontRegardless()
-            NSApp.activate()
+        bringForward(attempt: 0)
+    }
+
+    /// SwiftUI shows the window a few turns after its content appears, so
+    /// try every 50 ms for up to two seconds until it is on screen.
+    private static func bringForward(attempt: Int) {
+        guard let window = mainWindow(), window.isVisible else {
+            if attempt < 40 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { bringForward(attempt: attempt + 1) }
+            } else {
+                log("launch: main window never became visible to bring forward")
+            }
+            return
+        }
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        NSApp.activate()
+        if ProcessInfo.processInfo.environment["TALLY_TRACE"] == "1" {
+            log("launch: window brought forward after \(attempt) retries; active=\(NSApp.isActive)")
         }
     }
 
