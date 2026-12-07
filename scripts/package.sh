@@ -64,10 +64,15 @@ scripts/build-ffi.sh
 swift build -c release --package-path "$package_dir"
 bin_dir="$(swift build -c release --package-path "$package_dir" --show-bin-path)"
 
+# 2b. The MCP server, shipped beside the app so it always reads the vault
+#     version the app writes (point an MCP client at Contents/MacOS/tally-mcp).
+cargo build --locked --release -p tally-mcp
+
 # 3. The bundle skeleton.
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
 cp "$bin_dir/$executable" "$bundle/Contents/MacOS/$executable"
+cp target/release/tally-mcp "$bundle/Contents/MacOS/tally-mcp"
 
 # SwiftPM resource bundles (TallyUI_TallyUI.bundle, ...) go in
 # Contents/Resources: the generated `Bundle.module` accessor looks in
@@ -159,7 +164,8 @@ PLIST
 rm -f "$bundle/Contents/Resources/icon-partial.plist"
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
-# 6. Signing, inside out: nested resource bundles first, then the app.
+# 6. Signing, inside out: nested resource bundles and the MCP server first,
+#    then the app.
 local_identity="Tally Local Code Signing"
 # The first valid Apple Development identity, by its SHA-1 so a second copy of
 # the certificate can't make the name ambiguous.
@@ -184,6 +190,9 @@ for resource_bundle in "$bundle/Contents/Resources"/*.bundle; do
     [[ -e $resource_bundle ]] || continue
     codesign --force --sign "$identity" "$resource_bundle" >/dev/null
 done
+# Its own identifier, so the Keychain names it when it first asks for the key.
+codesign --force --sign "$identity" --identifier dev.tally.mcp \
+    "$bundle/Contents/MacOS/tally-mcp" >/dev/null
 codesign --force --sign "$identity" "$bundle" >/dev/null
 codesign --verify --strict "$bundle"
 if [[ $identity == - ]]; then
