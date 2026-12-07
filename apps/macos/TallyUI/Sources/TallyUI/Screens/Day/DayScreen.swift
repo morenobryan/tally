@@ -103,6 +103,42 @@ public final class DayScreenModel: ObservableObject {
         }
     }
 
+    // MARK: Drag and drop
+
+    /// A task dropped on a block card: plans it there. Returns whether it
+    /// planned, so the drop animates back on a refusal.
+    @discardableResult
+    public func dropTask(_ task: DayTaskID, on block: DayBlockID) -> Bool {
+        guard !snapshot.isPast else { return false }
+        let alreadyThere = snapshot.timeline.blocks.first { $0.id == block }?
+            .items.contains { $0.taskId == task && !$0.proposed } ?? false
+        if alreadyThere { return false }
+        appNotice = nil
+        infoNotice = nil
+        let action = backend.planTask(task, into: block)
+        snapshot = backend.snapshot
+        guard action == .changed else { return false }
+        infoNotice = L("Planned · ⌘Z")
+        onChanged()
+        return true
+    }
+
+    /// A planned task dropped on the Not planned lane: unplans it.
+    @discardableResult
+    public func dropTaskOnUnplanned(_ task: DayTaskID) -> Bool {
+        guard !snapshot.isPast else { return false }
+        let planned = snapshot.timeline.blocks.contains { $0.items.contains { $0.taskId == task && !$0.proposed } }
+        guard planned else { return false }
+        appNotice = nil
+        infoNotice = nil
+        let action = backend.unplanTask(task)
+        snapshot = backend.snapshot
+        guard action == .changed else { return false }
+        infoNotice = L("Unplanned · ⌘Z")
+        onChanged()
+        return true
+    }
+
     /// Whether "Save as template" makes sense: a day with blocks.
     public var canSaveTemplate: Bool { !snapshot.timeline.blocks.isEmpty }
 
@@ -263,7 +299,8 @@ public struct DayScreen: View {
                     onAdd: { model.send(.newBlock) },
                     editor: Binding(get: { model.blockEditor }, set: { if $0 == nil { model.closeBlockEditor() } }),
                     onEdit: { model.openBlockEditor($0) },
-                    onSaveTemplate: model.canSaveTemplate && !day.isPast ? { model.saveTemplate(everyWeekday: $0) } : nil
+                    onSaveTemplate: model.canSaveTemplate && !day.isPast ? { model.saveTemplate(everyWeekday: $0) } : nil,
+                    onDropTask: { model.dropTask($0, on: $1) }
                 )
                 // The held panel takes the right-hand column while it owns
                 // the keys, as in the original Rust view. Both lanes name
@@ -271,7 +308,8 @@ public struct DayScreen: View {
                 if day.heldFocused {
                     DayHeldColumn(day: day, onTab: model.showSideTab)
                 } else {
-                    DayUnplannedColumn(day: day, onTab: model.showSideTab, onSelect: model.selectUnplanned)
+                    DayUnplannedColumn(day: day, onTab: model.showSideTab, onSelect: model.selectUnplanned,
+                                       onDropTask: { model.dropTaskOnUnplanned($0) })
                 }
             }
             .frame(maxHeight: .infinity)
@@ -417,7 +455,11 @@ struct DayTimelineColumn: View {
     var onEdit: (DayBlockID) -> Void = { _ in }
     /// "Save as template" (true: every weekday); nil hides the menu.
     var onSaveTemplate: ((Bool) -> Void)?
+    /// A task dropped on a block card; returns whether it planned.
+    var onDropTask: ((DayTaskID, DayBlockID) -> Bool)?
     @State private var nowFrame: CGRect?
+    /// The block card a drag is over.
+    @State private var dropTarget: DayBlockID?
     @State private var viewport: CGFloat = 0
 
     private var nowBlock: DayBlockRow? {
@@ -466,6 +508,20 @@ struct DayTimelineColumn: View {
                                          timing: DayBlockTiming.status(of: block, nowMinute: day.nowMinute))
                                 .id(block.id)
                                 .onTapGesture(count: 2) { onEdit(block.id) }
+                                .overlay {
+                                    if dropTarget == block.id {
+                                        RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
+                                            .strokeBorder(PaperInk.accent, lineWidth: 2)
+                                    }
+                                }
+                                .dropDestination(for: TaskList.DraggedTask.self) { items, _ in
+                                    dropTarget = nil
+                                    guard let task = items.first, let onDropTask, !day.isPast else { return false }
+                                    return onDropTask(task.id, block.id)
+                                } isTargeted: { over in
+                                    guard !day.isPast, onDropTask != nil else { return }
+                                    if over { dropTarget = block.id } else if dropTarget == block.id { dropTarget = nil }
+                                }
                                 .popover(item: Binding(
                                     get: { editor.wrappedValue?.blockID == block.id ? editor.wrappedValue : nil },
                                     set: { if $0 == nil { editor.wrappedValue = nil } }
@@ -841,14 +897,18 @@ enum DaySideLane {
 }
 
 struct DayUnplannedColumn: View {
-    /// "Everything fits Saturday's blocks.": it names the day, not "today".
+    /// The lane lists every active task not yet in a block, so empty means
+    /// all of them are planned.
     static func emptyText(date: String) -> String {
-        LF("Everything fits {}'s blocks.", DayEmptyCopy.weekdayName(date))
+        L("Every active task is in a block.")
     }
 
     let day: DaySnapshot
     var onTab: (DaySideTab) -> Void = { _ in }
     var onSelect: (DayTaskID) -> Void = { _ in }
+    /// A planned task dropped on the lane; returns whether it unplanned.
+    var onDropTask: ((DayTaskID) -> Bool)?
+    @State private var targeted = false
 
     var body: some View {
         ScrollView(.vertical) {
@@ -870,8 +930,15 @@ struct DayUnplannedColumn: View {
         }
         .frame(width: DaySideLane.width)
         .frame(maxHeight: .infinity)
-        .background(PaperInk.panel)
+        .background(targeted ? PaperInk.hover : PaperInk.panel)
         .overlay(alignment: .leading) { Rectangle().fill(PaperInk.border).frame(width: 1) }
+        .dropDestination(for: TaskList.DraggedTask.self) { items, _ in
+            targeted = false
+            guard let task = items.first, let onDropTask else { return false }
+            return onDropTask(task.id)
+        } isTargeted: { over in
+            targeted = over && onDropTask != nil && !day.isPast
+        }
     }
 }
 

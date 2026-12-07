@@ -108,6 +108,26 @@ final class DayAdapter: DayBackend {
         return outcome.action.map(TallyUI.DayAction.init)
     }
 
+    @discardableResult
+    func planTask(_ task: DayTaskID, into block: DayBlockID) -> TallyUI.DayAction? {
+        afterPlanChange(session.planTaskInto(task: task, block: block))
+    }
+
+    @discardableResult
+    func unplanTask(_ task: DayTaskID) -> TallyUI.DayAction? {
+        afterPlanChange(session.unplanTask(task: task))
+    }
+
+    /// The shell already rebuilt the Day cache; a refusal becomes the notice.
+    private func afterPlanChange(_ refusal: String?) -> TallyUI.DayAction? {
+        if let refusal {
+            apply(session.daySetNotice(notice: refusal))
+            return nil
+        }
+        apply(session.daySnapshot())
+        return .changed
+    }
+
     // MARK: Mapping
 
     private func apply(_ bridged: TallyFFI.DaySnapshot) {

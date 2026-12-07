@@ -52,8 +52,8 @@ use tally_viewmodel::view_model::{
 };
 
 use crate::common::{
-    BridgeSidebarItem, BridgeSpan, bridge_sidebar, bridge_spans, filter_sidebar_id,
-    parse_sidebar_id, parse_task_id,
+    BridgeSidebarItem, BridgeSpan, PlanningBlockKind, bridge_sidebar, bridge_spans,
+    filter_sidebar_id, parse_sidebar_id, parse_task_id,
 };
 use crate::error::BridgeError;
 use crate::screens::shell::BridgeNoticeKind;
@@ -81,6 +81,10 @@ pub struct ListRow {
     pub due_tone: ListDueTone,
     /// "snoozed until Mon 09:00" for a snoozed row; empty when awake.
     pub snoozed_label: String,
+    /// "Today 09:00": the block the task is planned into; empty when none.
+    pub block_label: String,
+    /// That block's kind, for its colour.
+    pub block_kind: Option<PlanningBlockKind>,
 }
 
 /// How urgent a row's due date is (`DueTone`).
@@ -486,6 +490,8 @@ struct SlotRow {
     due_label: String,
     due_tone: DueTone,
     snoozed_label: String,
+    block_label: String,
+    block_kind: Option<tally_core::BlockKind>,
 }
 
 impl SlotRow {
@@ -497,6 +503,8 @@ impl SlotRow {
             && self.due_label == row.due_label
             && self.due_tone == row.due_tone
             && self.snoozed_label == row.snoozed_label
+            && self.block_label == row.block_label
+            && self.block_kind == row.block_kind
     }
 }
 
@@ -532,6 +540,8 @@ impl ListBridge {
                     due_label: row.due_label.clone(),
                     due_tone: row.due_tone,
                     snoozed_label: row.snoozed_label.clone(),
+                    block_label: row.block_label.clone(),
+                    block_kind: row.block_kind,
                 });
                 self.slot_of.insert(row.id, slot);
                 added.push(ListRowEntry {
@@ -735,6 +745,8 @@ fn list_row(row: &TaskListRow) -> ListRow {
         due_label: row.due_label.clone(),
         due_tone: row.due_tone.into(),
         snoozed_label: row.snoozed_label.clone(),
+        block_label: row.block_label.clone(),
+        block_kind: row.block_kind.map(PlanningBlockKind::from),
     }
 }
 

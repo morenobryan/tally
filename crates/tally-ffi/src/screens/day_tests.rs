@@ -563,3 +563,67 @@ fn nudges_the_block_editor_and_save_as_template_go_through_the_bridge() {
         "the edited block heads Monday's template"
     );
 }
+
+#[test]
+fn the_block_picker_plans_and_unplans_through_the_bridge() {
+    let (_temp, session) = open_seeded(10);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let task = session
+        .run(|state| {
+            let controller = state.shell.controller.as_ref()?;
+            controller
+                .unscheduled_active()
+                .first()
+                .map(|task| task.id.to_string())
+        })
+        .flatten()
+        .expect("an unplanned active task");
+
+    let day = session.block_choices(task.clone(), iso_date(monday));
+    assert_eq!(day.date, iso_date(monday));
+    assert_ne!(day.date_label, "");
+    assert!(day.current_label.is_none());
+    let open = day
+        .blocks
+        .iter()
+        .find(|block| block.state == BlockChoiceState::Open)
+        .expect("a block with room")
+        .id
+        .clone();
+
+    assert_eq!(session.plan_task_into(task.clone(), open.clone()), None);
+    let day = session.block_choices(task.clone(), iso_date(monday));
+    let chosen = day.blocks.iter().find(|block| block.id == open).unwrap();
+    assert_eq!(chosen.state, BlockChoiceState::Current);
+    assert!(day.current_label.is_some());
+
+    assert_eq!(session.unplan_task(task.clone()), None);
+    assert!(
+        session
+            .block_choices(task.clone(), iso_date(monday))
+            .current_label
+            .is_none()
+    );
+    // A weekday nobody opened yet gets its template, as opening it in Day does.
+    let unopened = next(monday, jiff::civil::Weekday::Wednesday);
+    assert_ne!(
+        session
+            .block_choices(task.clone(), iso_date(unopened))
+            .blocks
+            .len(),
+        0
+    );
+    assert!(
+        session
+            .plan_task_into(task, "nonsense".to_owned())
+            .is_some()
+    );
+    assert_eq!(
+        session
+            .block_choices("x".to_owned(), "y".to_owned())
+            .blocks
+            .len(),
+        0
+    );
+}

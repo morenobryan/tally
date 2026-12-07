@@ -108,7 +108,7 @@ struct TaskTable: NSViewRepresentable {
             let revision = model.slotsRevision
             let newSelected = model.selected
             let newCompleting = model.completionStarts
-            defer { syncDatePicker(model.datePicker) }
+            defer { syncPickers(date: model.datePicker, block: model.blockPicker) }
 
             if revision != slotsRevision {
                 slotsRevision = revision
@@ -143,29 +143,34 @@ struct TaskTable: NSViewRepresentable {
             }
         }
 
-        // MARK: Quick date picker
+        // MARK: Pickers
 
-        /// AppKit: the picker is an NSPopover hanging under the selected row's
-        /// title, since the rows are AppKit cells SwiftUI can't anchor to.
-        private var datePopover: NSPopover?
-        private var datePopoverModel: UUID?
+        /// AppKit: the quick date picker and the block picker are an NSPopover
+        /// hanging under the selected row's title, since the rows are AppKit
+        /// cells SwiftUI can't anchor to.
+        private var pickerPopover: NSPopover?
+        private var pickerPopoverModel: UUID?
 
-        private func syncDatePicker(_ picker: QuickDatePickerModel?) {
-            guard let picker else {
-                if let datePopover {
-                    datePopoverModel = nil
-                    datePopover.close()
-                    self.datePopover = nil
-                }
+        private func syncPickers(date: QuickDatePickerModel?, block: BlockPickerModel?) {
+            if let date {
+                showPicker(id: date.id, taskID: date.taskID) { QuickDatePickerView(model: date) }
+            } else if let block {
+                showPicker(id: block.id, taskID: block.taskID) { BlockPickerView(model: block) }
+            } else if let pickerPopover {
+                pickerPopoverModel = nil
+                pickerPopover.close()
+                self.pickerPopover = nil
+            }
+        }
+
+        private func showPicker(id: UUID, taskID: String, content: () -> some View) {
+            guard id != pickerPopoverModel, let table else { return }
+            pickerPopover?.close()
+            guard let slot = slotIndex(of: taskID, near: selectedSlot) else {
+                closeModelPickers()
                 return
             }
-            guard picker.id != datePopoverModel, let table else { return }
-            datePopover?.close()
-            guard let slot = slotIndex(of: picker.taskID, near: selectedSlot) else {
-                model?.closeDatePicker()
-                return
-            }
-            let host = NSHostingController(rootView: QuickDatePickerView(model: picker))
+            let host = NSHostingController(rootView: content())
             host.sizingOptions = .preferredContentSize
             let popover = NSPopover()
             popover.contentViewController = host
@@ -175,17 +180,22 @@ struct TaskTable: NSViewRepresentable {
             let row = table.rect(ofRow: slot)
             let columns = ListColumns.make(rowWidth: row.width)
             let anchor = NSRect(x: columns.taskX, y: row.minY, width: 160, height: row.height)
-            datePopover = popover
-            datePopoverModel = picker.id
+            pickerPopover = popover
+            pickerPopoverModel = id
             popover.show(relativeTo: anchor, of: table, preferredEdge: .maxY)
         }
 
-        func popoverDidClose(_ notification: Notification) {
-            guard let popover = notification.object as? NSPopover, popover === datePopover else { return }
-            datePopover = nil
-            datePopoverModel = nil
-            // A click outside or esc closed it: no change.
+        private func closeModelPickers() {
             model?.closeDatePicker()
+            model?.closeBlockPicker()
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            guard let popover = notification.object as? NSPopover, popover === pickerPopover else { return }
+            pickerPopover = nil
+            pickerPopoverModel = nil
+            // A click outside or esc closed it: no change.
+            closeModelPickers()
         }
 
         /// Flashes the overlay scroller when the list is longer than the window.
@@ -409,6 +419,9 @@ struct TaskTable: NSViewRepresentable {
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Complete")) { model.taskMenu(id, .complete) })
             menu.addItem(ClosureMenuItem(L("Due today")) { model.taskMenu(id, .setDueToday) })
+            if model.blockService != nil {
+                menu.addItem(ClosureMenuItem(L("Plan into a block…")) { model.openBlockPicker(for: id) })
+            }
             menu.addItem(.sectionHeader(title: L("Priority")))
             for level in 1...4 {
                 let item = ClosureMenuItem("P\(level)") { model.taskMenu(id, .setPriority(level)) }

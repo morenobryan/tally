@@ -141,6 +141,7 @@ final class TallyCore {
         model.onIntent = { [weak self] intent in self?.handle(intent) }
         model.onComplete = { CompletionSound.play() }
         model.dateService = QuickDateAdapter(core: self)
+        model.blockService = BlockPlanAdapter(core: self)
     }
 
     /// What the list asks of the window.

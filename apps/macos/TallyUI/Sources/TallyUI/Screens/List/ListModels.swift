@@ -28,6 +28,11 @@ public enum TaskList {
         /// `snoozed_label`: "snoozed until Mon 09:00" for a task snoozed into
         /// the future; empty when awake. A non-empty label dims the row.
         public var snoozedLabel: String
+        /// `block_label`: "Today 09:00", the block the task is planned into;
+        /// empty when it is in none.
+        public var blockLabel: String
+        /// That block's kind, for the chip's colour.
+        public var blockKind: CalendarBlockKind?
 
         /// `DueTone`: how urgent a row's due date is.
         public enum DueTone: Hashable, Sendable {
@@ -42,7 +47,7 @@ public enum TaskList {
         public init(
             id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String,
             started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none,
-            snoozedLabel: String = ""
+            snoozedLabel: String = "", blockLabel: String = "", blockKind: CalendarBlockKind? = nil
         ) {
             self.id = id
             self.title = title
@@ -53,6 +58,8 @@ public enum TaskList {
             self.dueLabel = dueLabel
             self.dueTone = dueTone
             self.snoozedLabel = snoozedLabel
+            self.blockLabel = blockLabel
+            self.blockKind = blockKind
         }
 
         /// 1 (most urgent) through 4, for `PaperInk.priority`.

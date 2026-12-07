@@ -189,6 +189,15 @@ pub enum Command {
         /// Day whose blocks are tried.
         date: LocalDate,
     },
+    /// Put a task into a block the person chose (the block picker, a drag
+    /// onto a Day block). An inbox task is accepted in the same write. Refuses
+    /// a block of another kind that is committed, and a block without room.
+    PlanInto {
+        /// Task to plan.
+        task: TaskId,
+        /// Block to plan it into.
+        block: BlockId,
+    },
     /// Create a time block.
     CreateBlock {
         /// Day the block belongs to.
@@ -463,6 +472,11 @@ impl fmt::Debug for Command {
             Self::AcceptPlan { date } => f.debug_struct("AcceptPlan").field("date", date).finish(),
             Self::AcceptBlock(block) => f.debug_tuple("AcceptBlock").field(block).finish(),
             Self::UnplanTask(id) => f.debug_tuple("UnplanTask").field(id).finish(),
+            Self::PlanInto { task, block } => f
+                .debug_struct("PlanInto")
+                .field("task", task)
+                .field("block", block)
+                .finish(),
             Self::PlaceTask { task, date } => f
                 .debug_struct("PlaceTask")
                 .field("task", task)
@@ -623,7 +637,7 @@ impl Command {
             Self::AcceptPlan { .. } => "accept plan",
             Self::AcceptBlock(_) => "accept block",
             Self::UnplanTask(_) => "unplan task",
-            Self::PlaceTask { .. } => "place task",
+            Self::PlaceTask { .. } | Self::PlanInto { .. } => "place task",
             Self::CreateBlock { .. } => "create block",
             Self::MoveBlock { .. } => "move block",
             Self::SetBlockKind { .. } => "set block kind",
@@ -1187,6 +1201,7 @@ impl<S: TaskSink> Controller<S> {
             Command::AcceptBlock(block) => self.accept_block(block, now),
             Command::UnplanTask(id) => self.unplan_task(id, now),
             Command::PlaceTask { task, date } => self.place_task(task, date, now),
+            Command::PlanInto { task, block } => self.plan_into(task, block, now),
             Command::CreateBlock {
                 date,
                 start_min,
@@ -1399,6 +1414,18 @@ impl<S: TaskSink> Controller<S> {
             .collect();
         blocks.sort_by_key(|block| (block.start_min, block.end_min, block.id));
         blocks
+    }
+
+    /// Returns the block with this id, on any date.
+    #[must_use]
+    pub fn block(&self, id: BlockId) -> Option<&Block> {
+        self.blocks.iter().find(|block| block.id == id)
+    }
+
+    /// Returns the minutes accepted work already takes in `block`.
+    #[must_use]
+    pub fn block_used_min(&self, block: BlockId) -> u16 {
+        self.planned_minutes().get(&block).copied().unwrap_or(0)
     }
 
     /// Returns the blocks on `first` through `last` inclusive, ordered by
@@ -2419,6 +2446,64 @@ impl<S: TaskSink> Controller<S> {
         };
         let order = self.next_order(block, now, &[id]);
         self.commit_plan(date, &[(id, block, order)], now)?;
+        Ok(Change::TaskPlanned(id))
+    }
+
+    /// Plans `id` into the chosen `block`. The same rules as the planner's
+    /// fit, minus the choice: the kind must suit a committed block and the
+    /// accepted work must leave room. An inbox task is accepted on the way
+    /// (one write, one undo), and a task moves out of any block it was in.
+    fn plan_into(
+        &mut self,
+        id: TaskId,
+        block_id: BlockId,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        if task.is_terminal() || task.state == State::Waiting || self.is_held(id) {
+            return Err(DomainError::NotPlaceable);
+        }
+        let Some(block) = self.block(block_id).cloned() else {
+            return Err(DomainError::BlockNotFound(block_id));
+        };
+        if block.date < self.clock.local_calendar(now).0 {
+            return Err(DomainError::PlacePastDay);
+        }
+        if task.block_id == Some(block_id) && task.state != State::Inbox {
+            return Ok(Change::TaskPlanned(id));
+        }
+        if !planner::task_fits(&task, &block) {
+            return Err(DomainError::BlockWrongKind);
+        }
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        let mut used = self.block_used_min(block_id);
+        if task.block_id == Some(block_id) {
+            used = used.saturating_sub(minutes);
+        }
+        if used.saturating_add(minutes) > block.duration_min() {
+            return Err(DomainError::BlockFull);
+        }
+        let order = self.next_order(block_id, now, &[id]);
+        let before = snapshot(&task);
+        let mut updated = task;
+        if updated.state == State::Inbox {
+            updated.state = State::Active;
+            updated.activated_at.get_or_insert(now);
+        }
+        updated.plan(Some(block_id), Some(order), now);
+        let event = audit_event(
+            Some(id),
+            EventKind::TaskPlanned,
+            now,
+            Some(before),
+            Some(snapshot(&updated)),
+        );
+        self.sink.commit_update(&updated, &event)?;
+        self.index.upsert(updated);
         Ok(Change::TaskPlanned(id))
     }
 
@@ -7968,6 +8053,103 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(error, DomainError::PlacePastDay), "{error:?}");
+    }
+
+    #[test]
+    fn plan_into_puts_the_task_in_the_chosen_block_moves_it_and_undoes() {
+        let day = date(2026, 11, 25);
+        let first = block_on(day, 600, 660, BlockKind::Deep);
+        let second = flexible_block_on(date(2026, 11, 26), 540, 600, BlockKind::Admin);
+        let task = active_candidate("plan me", Priority::P3, Kind::Deep);
+        let mut c = controller_with_blocks(vec![task.clone()], vec![first.clone(), second.clone()]);
+
+        c.dispatch(Command::PlanInto {
+            task: task.id,
+            block: first.id,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(first.id));
+        assert_eq!(c.block_used_min(first.id), 30);
+
+        // A flexible block of another kind takes it; it leaves the first.
+        c.dispatch(Command::PlanInto {
+            task: task.id,
+            block: second.id,
+        })
+        .unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(second.id));
+        assert_eq!(c.block_used_min(first.id), 0);
+
+        assert_eq!(c.undo().unwrap().label, "place task");
+        assert_eq!(c.get(task.id).unwrap().block_id, Some(first.id));
+        c.undo().unwrap();
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
+    }
+
+    #[test]
+    fn plan_into_accepts_an_inbox_task_in_one_undoable_write() {
+        let day = date(2026, 11, 25);
+        let block = block_on(day, 600, 660, BlockKind::Deep);
+        let mut task = active_candidate("from triage", Priority::P3, Kind::Deep);
+        task.state = State::Inbox;
+        task.activated_at = None;
+        let mut c = controller_with_blocks(vec![task.clone()], vec![block.clone()]);
+
+        c.dispatch(Command::PlanInto {
+            task: task.id,
+            block: block.id,
+        })
+        .unwrap();
+        let planned = c.get(task.id).unwrap();
+        assert_eq!(planned.state, State::Active);
+        assert_eq!(planned.block_id, Some(block.id));
+        assert_eq!(c.inbox_queue().len(), 0);
+
+        c.undo().unwrap();
+        let back = c.get(task.id).unwrap();
+        assert_eq!(back.state, State::Inbox, "one undo reverses both");
+        assert_eq!(back.block_id, None);
+    }
+
+    #[test]
+    fn plan_into_refuses_a_wrong_kind_a_full_block_a_past_day_and_held_work() {
+        let day = date(2026, 11, 25);
+        let reactive = block_on(day, 540, 600, BlockKind::Reactive);
+        let small = block_on(day, 600, 630, BlockKind::Deep);
+        let past = block_on(date(2026, 11, 24), 600, 660, BlockKind::Deep);
+        let filler = active_candidate("filler", Priority::P1, Kind::Deep);
+        let task = active_candidate("task", Priority::P3, Kind::Deep);
+        let held = active_candidate("held", Priority::P2, Kind::Deep);
+        let mut c = controller_with_blocks(
+            vec![filler.clone(), task.clone(), held.clone()],
+            vec![reactive.clone(), small.clone(), past.clone()],
+        );
+        c.dispatch(Command::PlanInto {
+            task: filler.id,
+            block: small.id,
+        })
+        .unwrap();
+        c.dispatch(Command::Hold(held.id)).unwrap();
+        let refusal = |c: &mut Controller<MemSink>, task, block| {
+            c.dispatch(Command::PlanInto { task, block }).unwrap_err()
+        };
+        assert!(matches!(
+            refusal(&mut c, task.id, reactive.id),
+            DomainError::BlockWrongKind
+        ));
+        assert!(matches!(
+            refusal(&mut c, task.id, small.id),
+            DomainError::BlockFull
+        ));
+        assert!(matches!(
+            refusal(&mut c, task.id, past.id),
+            DomainError::PlacePastDay
+        ));
+        assert!(matches!(
+            refusal(&mut c, held.id, small.id),
+            DomainError::NotPlaceable
+        ));
+        assert_eq!(c.get(task.id).unwrap().block_id, None);
     }
 
     #[test]

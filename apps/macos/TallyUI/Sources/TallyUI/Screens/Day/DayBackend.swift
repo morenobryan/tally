@@ -59,4 +59,14 @@ public protocol DayBackend: AnyObject {
     /// `everyWeekday`. `snapshot.notice` confirms it or says why not.
     @discardableResult
     func saveTemplate(everyWeekday: Bool) -> DayAction?
+
+    /// A task dropped on a block (`Command::PlanInto`): plans it there,
+    /// moving it out of any other block. A refusal is `snapshot.notice`.
+    @discardableResult
+    func planTask(_ task: DayTaskID, into block: DayBlockID) -> DayAction?
+
+    /// A planned task dropped on the Not planned lane: takes it out of its
+    /// block. A refusal is `snapshot.notice`.
+    @discardableResult
+    func unplanTask(_ task: DayTaskID) -> DayAction?
 }

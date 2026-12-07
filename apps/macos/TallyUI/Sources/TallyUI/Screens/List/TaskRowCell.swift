@@ -232,7 +232,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
                 link: PaperInk.linkNS
             )
         }
-        metaField.stringValue = metaText(model.row)
+        applyMeta()
         stateField.stringValue = Self.stateText(model.row)
         applyDueText()
     }
@@ -248,13 +248,38 @@ final class TaskRowCell: NSView, NSDraggingSource {
 
     /// Whether the row draws a second line, which decides its height.
     static func hasMetaLine(_ row: TaskList.Row) -> Bool {
-        !row.snoozedLabel.isEmpty || !row.displayMeta.isEmpty
+        !row.snoozedLabel.isEmpty || !row.displayMeta.isEmpty || !row.blockLabel.isEmpty
     }
 
-    /// The meta position: a snoozed row leads with "snoozed until Mon 09:00".
-    private func metaText(_ row: TaskList.Row) -> String {
-        guard !row.snoozedLabel.isEmpty else { return row.displayMeta }
-        return [row.snoozedLabel, row.displayMeta].filter { !$0.isEmpty }.joined(separator: " · ")
+    /// The meta position: a snoozed row leads with "snoozed until Mon 09:00";
+    /// a planned row with its block ("● Today 09:00", the dot in the block's
+    /// kind colour), so the plan reads at a glance.
+    static func metaText(_ row: TaskList.Row) -> String {
+        let block = row.blockLabel.isEmpty ? "" : "● " + row.blockLabel
+        return [row.snoozedLabel, block, row.displayMeta].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The meta line in the secondary colour, with the block dot tinted.
+    private func applyMeta() {
+        guard let model else { return }
+        let text = Self.metaText(model.row)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let secondary = secondaryColor(model)
+            let attributed = NSMutableAttributedString(
+                string: text, attributes: [.font: Self.metaFont, .foregroundColor: secondary]
+            )
+            if let kind = model.row.blockKind, !model.row.blockLabel.isEmpty,
+               let dot = text.range(of: "● " + model.row.blockLabel) {
+                let tint = NSColor(CalendarChrome.kindColor(kind))
+                let location = NSRange(dot, in: text).location
+                attributed.addAttribute(.foregroundColor, value: tint.usingColorSpace(.sRGB) ?? tint,
+                                        range: NSRange(location: location, length: 1))
+            }
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            attributed.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: attributed.length))
+            metaField.attributedStringValue = attributed
+        }
     }
 
     /// Secondary text on this row: `muted`, or `selectedText` on the pill.
@@ -337,7 +362,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         CATransaction.commit()
         checkMark.isHidden = !completing
         checkMark.textColor = NSColor(PaperInk.surface)
-        metaField.textColor = secondaryColor(model)
+        applyMeta()
         stateField.textColor = NSColor(selected ? PaperInk.selectedText : PaperInk.text)
         applyDueText()
     }
@@ -480,6 +505,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         var parts = [InlineMarkdown.plainText(row.titleSpans), row.priority]
         if row.started { parts.append(L("started")) }
         if !row.snoozedLabel.isEmpty { parts.append(row.snoozedLabel) }
+        if !row.blockLabel.isEmpty { parts.append(LF("planned {}", row.blockLabel)) }
         if !row.dueLabel.isEmpty { parts.append(row.dueLabel) }
         if !row.displayMeta.isEmpty { parts.append(row.displayMeta) }
         return parts.joined(separator: ", ")

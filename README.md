@@ -1012,6 +1012,18 @@ them; the new template applies to every day that has none yet, from the next
 time it is opened. Saving is one `⌘Z` away. An empty day cannot be saved as a
 template.
 
+**Planning a task into a block.** Press `b` on a task in the list or in triage
+to open the block picker: one day's blocks at a time (`←` / `→` walk the days,
+from today on), each saying whether it can take the task and, when it cannot,
+why (full, or committed to another kind of work). `↵` plans it; a planned task
+also gets **Not planned**. From triage this accepts the task too, so the queue
+moves on. A planned row in the list leads its second line with its block
+(`● Today 09:00`, the dot in the block's kind colour). On the Day screen, drag
+any task onto a block card to plan it there, or onto the Not planned lane to
+take it out. The lane lists every active task not yet in a block, including
+the ones the planner only suggests ("Suggested for 09:00"). Each change is one
+`⌘Z`.
+
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the
 proposal so an item no longer fits, the accept is refused and nothing moves.
