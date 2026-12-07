@@ -15,8 +15,10 @@ enum SectionInsertMetrics {
     /// The name field takes a heading's height, so the list does not jump
     /// when the section is created in its place.
     static let draftHeight: CGFloat = PaperInk.listHeadingHeight
-    /// Where heading text starts: 14 pt in, a 14 pt icon slot, a 10 pt gap.
-    static let textInset: CGFloat = 38
+    /// Where heading text starts: in line with the task titles.
+    static var textInset: CGFloat { HeadingRowCell.textInset }
+    /// The ring column, where the "+" sits like a section icon.
+    static var plusX: CGFloat { ListColumns.make(rowWidth: 800).ringX + (ListColumns.ringDiameter - 14) / 2 }
 }
 
 /// The hover strip between sections.
@@ -54,7 +56,7 @@ final class SectionGapCell: NSView {
     override func layout() {
         super.layout()
         let size = label.intrinsicContentSize
-        plus.frame = CGRect(x: 14, y: bounds.midY - 7, width: 14, height: 14)
+        plus.frame = CGRect(x: SectionInsertMetrics.plusX, y: bounds.midY - 7, width: 14, height: 14)
         label.frame = CGRect(x: SectionInsertMetrics.textInset - 4, y: bounds.midY - size.height / 2,
                              width: size.width + 8, height: size.height)
         CATransaction.begin()
@@ -137,11 +139,9 @@ final class SectionDraftCell: NSView, NSTextFieldDelegate {
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
-        let base = NSFont(name: PaperInk.sans, size: 13) ?? .systemFont(ofSize: 13)
-        let medium = base.fontDescriptor.addingAttributes([
-            .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.medium],
-        ])
-        field.font = NSFont(descriptor: medium, size: 13) ?? base
+        // Typed in the section title's own face, so the heading that replaces
+        // the field looks the same.
+        field.font = HeadingRowCell.titleFont
         field.delegate = self
         field.setAccessibilityLabel(L("Add section"))
         addSubview(field)

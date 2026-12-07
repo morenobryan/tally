@@ -18,8 +18,8 @@ final class Asked: @unchecked Sendable {
 @MainActor
 final class ListSidebarLayoutTests: XCTestCase {
     // Calm wayfinding task 5: the board's columns and rows.
-    func test_theListRowIsFiftyEightPointsAndTwoLines() {
-        XCTAssertEqual(PaperInk.listRowHeight, 58)
+    func test_aTwoLineListRowIsFiftyPoints() {
+        XCTAssertEqual(PaperInk.listRowHeight, 50)
         // The cell lays out two lines inside it: title above the midline, meta below.
         let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
         let row = TaskList.Row(id: "1", title: "t", titleSpans: [InlineSpanModel(text: "t")], meta: "Sync", priority: "P3")
@@ -429,9 +429,32 @@ final class ListRowGeometryTests: XCTestCase {
         XCTAssertLessThan(titleMidY(two), two.bounds.midY - 5, "with a meta line the title keeps the top half")
     }
 
-    func test_sectionHeadingsKeepTheirOldHeightAndTaskRowsStayAtFiftyEight() {
+    func test_rowsFitTheirLinesAndHeadingsHaveAirAbove() {
         let heading = TaskList.Slot.heading(TaskList.HeadingRow(at: 0, section: "s", name: "Next", icon: nil))
-        XCTAssertEqual(TaskTable.Coordinator.height(of: heading), 44)
-        XCTAssertEqual(TaskTable.Coordinator.height(of: .task(0)), 58)
+        let bare = TaskList.Row(id: "1", title: "t", titleSpans: [InlineSpanModel(text: "t")], meta: "", priority: "P3")
+        var meta = bare
+        meta.meta = "Sync"
+        var snoozed = bare
+        snoozed.snoozedLabel = "snoozed until Mon 09:00"
+        let rows = [bare, meta, snoozed]
+        XCTAssertEqual(TaskTable.Coordinator.height(of: heading, rows: rows), 52)
+        XCTAssertEqual(TaskTable.Coordinator.height(of: .task(0), rows: rows), 40, "the title alone")
+        XCTAssertEqual(TaskTable.Coordinator.height(of: .task(1), rows: rows), 50, "title and meta")
+        XCTAssertEqual(TaskTable.Coordinator.height(of: .task(2), rows: rows), 50, "a snoozed row shows its wake time")
+    }
+
+    func test_sectionHeadingsAreTheSerifTitleAsTypedWithNoRules() {
+        TallyFonts.register()
+        let cell = HeadingRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listHeadingHeight))
+        cell.configure(TaskList.HeadingRow(at: 0, section: "s", name: "Next week", icon: nil))
+        cell.layoutSubtreeIfNeeded()
+        let field = cell.subviews.compactMap { $0 as? NSTextField }.first
+        XCTAssertEqual(field?.stringValue, "Next week", "no longer forced to capitals")
+        XCTAssertEqual(field?.font?.pointSize, 17)
+        XCTAssertEqual(field?.font?.familyName, PaperInk.serif)
+        XCTAssertEqual((field?.frame.minX ?? 0) + 2, ListColumns.make(rowWidth: 800).taskX, accuracy: 0.5,
+                       "in line with the task titles")
+        let rules = (cell.layer?.sublayers ?? []).filter { $0.frame.height <= 1 && $0.backgroundColor != nil }
+        XCTAssertEqual(rules.count, 0, "no divider under the heading")
     }
 }

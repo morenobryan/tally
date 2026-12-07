@@ -99,10 +99,13 @@ public enum PaperInk {
 
     // Metrics, in points, (formerly theme.rs).
     public static let rowHeight: CGFloat = 44
-    /// The List board's task row: two lines (title, then meta), as in the wayfinding sketch.
-    public static let listRowHeight: CGFloat = 58
-    /// A List section heading: one line, so it keeps the compact `rowHeight`, not the task row's 58.
-    public static let listHeadingHeight: CGFloat = rowHeight
+    /// A List task row with a second line (project, section, snooze) under the title.
+    public static let listRowHeight: CGFloat = 50
+    /// A List task row with the title alone (most rows in a project view).
+    public static let listSingleRowHeight: CGFloat = 40
+    /// A List section heading: room for the 17 pt serif title and air above it,
+    /// since the rows no longer have rules between them.
+    public static let listHeadingHeight: CGFloat = 52
     public static let titleStrip: CGFloat = 36
     public static let sidebarWidth: CGFloat = 208
     public static let gutter: CGFloat = 24
