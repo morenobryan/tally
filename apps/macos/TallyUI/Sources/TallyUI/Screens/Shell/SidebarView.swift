@@ -5,7 +5,6 @@
 // management actions. Project and Inbox rows accept dragged tasks.
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Height of every sidebar row (`ROW_HEIGHT`).
 private let rowHeight: CGFloat = 30
@@ -27,6 +26,30 @@ struct SidebarView: View {
     let onTargetChange: (Bool) -> Void
     let projectMenu: ((String) -> AnyView)?
     let folderMenu: ((String) -> AnyView)?
+
+    /// The project being dragged to a new place, and where the pointer is.
+    @State private var projectDrag: ProjectDrag?
+    /// Where each project and folder row sits, for finding the drop target.
+    @State private var rowFrames: [SidebarKind: CGRect] = [:]
+
+    /// The coordinate space the project drag and the row frames share.
+    static let treeSpace = "sidebar-tree"
+
+    struct ProjectDrag: Equatable {
+        var id: String
+        var label: String
+        var location: CGPoint
+    }
+
+    /// The row and edge a project dragged to `point` would land on, or nil
+    /// where it can't land (outside the tree, or a no-op).
+    func projectTarget(at point: CGPoint, dragged: String, items: [SidebarItem]) -> (kind: SidebarKind, edge: ProjectDropEdge)? {
+        guard let (kind, frame) = rowFrames.first(where: { $0.value.contains(point) }) else { return nil }
+        let isFolder = if case .folder = kind { true } else { false }
+        let edge = ProjectDropEdge.at(y: point.y - frame.minY, height: frame.height, folder: isFolder)
+        guard Self.projectPlacement(dragged: dragged, onto: kind, edge: edge, items: items) != nil else { return nil }
+        return (kind, edge)
+    }
 
     var body: some View {
         let snapshot = model.snapshot
@@ -71,16 +94,46 @@ struct SidebarView: View {
                             projectMenu: projectMenu,
                             folderMenu: folderMenu,
                             projectEdits: Self.projectEdits(item.kind, backend: model.backend),
-                            projectDrop: { dragged, edge in
-                                guard let placement = Self.projectPlacement(
-                                    dragged: dragged, onto: item.kind, edge: edge, items: items
-                                ) else { return }
-                                model.backend.moveProject(dragged, folder: placement.folder, before: placement.before)
+                            projectDropEdge: projectDrag.flatMap { drag in
+                                projectTarget(at: drag.location, dragged: drag.id, items: items)
+                                    .flatMap { $0.kind == item.kind ? $0.edge : nil }
+                            },
+                            beingDragged: projectDrag.map { .project($0.id) == item.kind } ?? false,
+                            reportFrame: { frame in rowFrames[item.kind] = frame },
+                            onProjectDrag: { location in
+                                guard case let .project(id) = item.kind else { return }
+                                projectDrag = ProjectDrag(id: id, label: item.label, location: location)
+                            },
+                            onProjectDragEnd: { location in
+                                defer { projectDrag = nil }
+                                guard case let .project(id) = item.kind,
+                                      let target = projectTarget(at: location, dragged: id, items: items),
+                                      let placement = Self.projectPlacement(
+                                          dragged: id, onto: target.kind, edge: target.edge, items: items
+                                      ) else { return }
+                                model.backend.moveProject(id, folder: placement.folder, before: placement.before)
                             }
                         )
                     }
                 }
                 actions.opacity(dragging ? dragFade : 1)
+            }
+            .coordinateSpace(.named(Self.treeSpace))
+            // The dragged project's label follows the pointer.
+            .overlay(alignment: .topLeading) {
+                if let drag = projectDrag {
+                    Text(drag.label)
+                        .font(TallyType.sans(13, weight: .medium))
+                        .foregroundStyle(PaperInk.text)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(PaperInk.surface).raisedShadow(Capsule()))
+                        .overlay(Capsule().strokeBorder(PaperInk.border, lineWidth: 1))
+                        .fixedSize()
+                        .offset(x: drag.location.x + 8, y: drag.location.y - 14)
+                        .allowsHitTesting(false)
+                }
             }
             .padding(.bottom, 12)
         }
@@ -422,34 +475,6 @@ enum ProjectDropEdge: Equatable {
     }
 }
 
-/// Drops a dragged project on a sidebar row, tracking which edge it would
-/// land on so the row can draw the insertion line.
-private struct ProjectDropDelegate: DropDelegate {
-    let folder: Bool
-    @Binding var edge: ProjectDropEdge?
-    let perform: (String, ProjectDropEdge) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.tallyProject]) }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        edge = ProjectDropEdge.at(y: info.location.y, height: rowHeight, folder: folder)
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) { edge = nil }
-
-    func performDrop(info: DropInfo) -> Bool {
-        let landing = ProjectDropEdge.at(y: info.location.y, height: rowHeight, folder: folder)
-        edge = nil
-        guard let provider = info.itemProviders(for: [.tallyProject]).first else { return false }
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.tallyProject.identifier) { data, _ in
-            guard let data, let id = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async { perform(id, landing) }
-        }
-        return true
-    }
-}
-
 /// What a double-click on a project row can do.
 struct SidebarProjectEdits {
     /// Renames the project; returns the refusal, if any.
@@ -485,11 +510,19 @@ private struct SidebarRow: View {
     let projectMenu: ((String) -> AnyView)?
     let folderMenu: ((String) -> AnyView)?
     var projectEdits: SidebarProjectEdits?
-    /// A project dropped on this row (project and folder rows only).
-    var projectDrop: ((String, ProjectDropEdge) -> Void)?
+    /// Where a project dragged over this row would land, if it is the target.
+    var projectDropEdge: ProjectDropEdge?
+    /// This is the project being dragged: it dims in place.
+    var beingDragged = false
+    /// Reports this row's frame in the tree (project and folder rows).
+    var reportFrame: ((CGRect) -> Void)?
+    /// The pointer moved while dragging this project row (tree coordinates).
+    var onProjectDrag: ((CGPoint) -> Void)?
+    /// The drag of this project row ended there.
+    var onProjectDragEnd: ((CGPoint) -> Void)?
 
     @State private var targeted = false
-    @State private var projectEdge: ProjectDropEdge?
+    private var projectEdge: ProjectDropEdge? { projectDropEdge }
     @State private var renaming = false
     @State private var draft = ""
     @State private var glyphFrame: CGRect = .zero
@@ -501,31 +534,29 @@ private struct SidebarRow: View {
     var body: some View {
         if renaming {
             renameRow
-        } else if let projectDrop {
+        } else if let reportFrame {
             projectDraggable(row)
-                .onDrop(of: [.tallyProject], delegate: ProjectDropDelegate(
-                    folder: isFolder, edge: $projectEdge, perform: projectDrop
-                ))
+                .opacity(beingDragged ? 0.4 : 1)
                 .overlay(alignment: projectEdge == .below ? .bottom : .top) { dropIndicator }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(SidebarView.treeSpace)) }) {
+                    reportFrame($0)
+                }
         } else {
             row
         }
     }
 
-    /// Project rows can be dragged to reorder them or file them in a folder.
+    /// Project rows drag to reorder them or file them in a folder. A plain
+    /// drag gesture, not a system drag: the sidebar finds the target from
+    /// the row frames, so task drops on the same rows are untouched.
     @ViewBuilder
     private func projectDraggable(_ view: some View) -> some View {
-        if case let .project(id) = item.kind {
-            view.onDrag {
-                NSItemProvider(item: Data(id.utf8) as NSData, typeIdentifier: UTType.tallyProject.identifier)
-            } preview: {
-                Text(item.label)
-                    .font(TallyType.sans(13, weight: .medium))
-                    .foregroundStyle(PaperInk.text)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(PaperInk.surface))
-            }
+        if case .project = item.kind, let onProjectDrag, let onProjectDragEnd {
+            view.simultaneousGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .named(SidebarView.treeSpace))
+                    .onChanged { onProjectDrag($0.location) }
+                    .onEnded { onProjectDragEnd($0.location) }
+            )
         } else {
             view
         }

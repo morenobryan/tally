@@ -688,6 +688,22 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(TaskList.taskDropSection(slots: slots, row: 99)?.row, 5, "clamped to the list")
     }
 
+    func testDraggingATaskOffersNoSectionWhenEveryTaskHasOne() {
+        let task = backend.addTask("hire", project: "pr-planning", section: "se-hiring")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        let isNoSection: (TaskList.Slot) -> Bool = { if case let .heading(h) = $0 { h.section == nil } else { false } }
+        XCTAssertFalse(model.slots.contains(where: isNoSection), "no loose tasks, no No section")
+        model.draggingTaskID = task
+        XCTAssertTrue(model.slots.last.map(isNoSection) ?? false, "the drag adds it at the end")
+        let row = model.slots.count - 1
+        XCTAssertEqual(TaskList.taskDropSection(slots: model.slots, row: row)?.section.flatMap { $0 }, nil)
+        model.assignSection(task: task, section: nil)
+        XCTAssertNil(backend.tasks[task]?.section)
+        XCTAssertNil(model.draggingTaskID)
+        XCTAssertEqual(model.slots.filter(isNoSection).count, 1, "now real loose work has its heading")
+    }
+
     func testMoveSectionAndAssignSectionGoThroughTheBackend() {
         let task = backend.addTask("hire", project: "pr-planning", section: "se-hiring")
         makeModel()

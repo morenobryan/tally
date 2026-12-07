@@ -146,17 +146,6 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
                 <string>public.data</string>
             </array>
         </dict>
-        <dict>
-            <!-- A dragged sidebar project (TallyUI ListDrag.swift, UTType.tallyProject). -->
-            <key>UTTypeIdentifier</key>
-            <string>dev.tally.project</string>
-            <key>UTTypeDescription</key>
-            <string>Tally project</string>
-            <key>UTTypeConformsTo</key>
-            <array>
-                <string>public.data</string>
-            </array>
-        </dict>
     </array>
 </dict>
 </plist>
