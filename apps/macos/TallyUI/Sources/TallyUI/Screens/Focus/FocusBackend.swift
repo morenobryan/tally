@@ -36,11 +36,7 @@ public struct FocusItem: Hashable, Sendable {
 
 /// The block containing now, or the next block today (`FocusBlock`).
 public struct FocusBlock: Hashable, Sendable {
-    /// "09:00–11:00 · Deep · Committed": where the day is now, for the
-    /// priorities card's header.
-    /// The summary with a label, so the stripe's kind is also words.
-    var heading: String { LF("In block {}", summary) }
-
+    /// "09:00–11:00 · Deep · Committed".
     var summary: String {
         "\(CalendarChrome.timeRange(startMin, endMin)) · \(CalendarChrome.kindLabel(kind)) · \(CalendarChrome.flexLabel(flexibility))"
     }
@@ -264,6 +260,10 @@ public final class FocusModel {
     public private(set) var snapshot: FocusSnapshot
     /// The task the j/k cursor is on; nil until a key asks for one.
     public private(set) var selectedTaskId: String?
+    /// The Now strip the header draws, fed by the host from the shell snapshot.
+    public var nowStrip: NowStrip = .empty
+    /// The gauge's cap menu: the host wires it to the same cap change the List uses.
+    @ObservationIgnored public var onAdjustWip: ((Int8) -> Void)?
     @ObservationIgnored public let backend: FocusBackend
     @ObservationIgnored public var onIntent: (FocusIntent) -> Void
 

@@ -17,6 +17,7 @@ struct ListHeader: View {
                 ProjectTitle(project: project, model: model)
             }
             .metaLink(model.metaLink)
+            .nowStrip(model.nowStrip)
         } else {
             ScreenHeader(
                 title: model.title,
@@ -26,6 +27,7 @@ struct ListHeader: View {
                 onAdjustWip: { model.adjustCap($0) }
             )
             .metaLink(model.metaLink)
+            .nowStrip(model.nowStrip)
         }
     }
 }

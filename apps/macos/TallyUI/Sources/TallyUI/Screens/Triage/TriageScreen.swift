@@ -441,15 +441,8 @@ struct TriagePickerPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .fill(index == picker.selected ? PaperInk.selected : Color.clear)
-                            )
-                            // The fill alone is 1.1:1 on the dark panel: an accent outline carries the cue.
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .strokeBorder(index == picker.selected ? PaperInk.accent : Color.clear, lineWidth: 1)
-                            )
+                            // The fill alone is 1.1:1 on the dark panel: the accent ribbon carries the cue.
+                            .ribbonSelection(index == picker.selected)
                     }
                 }
             }

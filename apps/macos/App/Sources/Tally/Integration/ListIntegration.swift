@@ -45,6 +45,7 @@ enum ListIntegration {
         let key = ObjectIdentifier(core)
         if let model = models[key] { return model }
         let model = TaskListScreenModel(backend: ListBackendAdapter(list: core.list))
+        model.nowStrip = NowStrip(core.shell.nowStrip)
         model.appNotice = core.shell.notice
         model.appNoticeStyle = NoticeStyle(core.shell.noticeKind)
         // The root routes list intents (details, triage, shortcuts,
@@ -83,6 +84,7 @@ private struct ListScreenHost: View {
         TaskListScreen(model: model)
             // Development autopilot (TALLY_LIST_KEYS); inert otherwise.
             .onAppear {
+                model.nowStrip = NowStrip(core.shell.nowStrip)
                 // Development screenshots only. Not `preferredColorScheme`:
                 // even with nil it took the window's appearance from the
                 // shell, so a saved Light or Dark choice was lost at launch.
@@ -97,6 +99,8 @@ private struct ListScreenHost: View {
             }
             .onChange(of: core.revision) { _, _ in
                 model.reload()
+                let strip = NowStrip(core.shell.nowStrip)
+                if model.nowStrip != strip { model.nowStrip = strip }
                 if model.appNotice != core.shell.notice { model.appNotice = core.shell.notice }
                 // The kind travels with the text, so a drop confirmation stays info.
                 model.appNoticeStyle = NoticeStyle(core.shell.noticeKind)

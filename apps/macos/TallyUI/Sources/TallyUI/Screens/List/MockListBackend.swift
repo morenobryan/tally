@@ -615,7 +615,7 @@ public final class MockListBackend: ListBackend {
     }
 
     private func row(for task: MockTask) -> TaskList.Row {
-        let dueLabel = task.dueOn.map { LF("due {}", Self.relativeDate($0)) } ?? ""
+        let dueLabel = task.dueOn.map { Self.listDueLabel($0) } ?? ""
         let snoozedLabel = task.snoozedUntilDay.map { LF("snoozed until {} {}", Self.relativeDate($0), "09:00") } ?? ""
         let dueTone: TaskList.Row.DueTone = task.dueOn.map { $0 < today ? .overdue : ($0 == today ? .today : .none) } ?? .none
         if let cached = rowCache[task.id], cached.title == task.title, cached.started == task.isStarted,
@@ -636,30 +636,49 @@ public final class MockListBackend: ListBackend {
 
     /// `meta_line`.
     private func meta(for task: MockTask) -> String {
-        let label = "P\(task.priority)"
-        var meta: String
+        // The ring carries the priority; the meta starts with the deadline, else the project.
+        var parts: [String] = []
         if let deadline = task.deadlineOn {
-            meta = LF("{} · by {}", label, Self.relativeDate(deadline))
-        } else {
-            meta = label
+            parts.append(LF("by {}", Self.relativeDate(deadline)))
         }
         // A project view drops the project and the section (L4): the title and
         // the section headings say them.
         if !viewFilter.isProject, let project = task.project.flatMap({ id in projects.first { $0.id == id } }) {
-            meta += " · " + project.name
+            parts.append(project.name)
             if let section = task.section.flatMap({ id in project.sections.first { $0.id == id } }) {
-                meta += " · " + section.name
+                parts.append(section.name)
             }
         }
         if task.state == .waiting {
             if let person = task.person.flatMap({ id in persons.first { $0.id == id } }) {
-                meta += " · → " + person.name
+                parts.append("→ " + person.name)
             }
             if let chase = task.chaseOn {
-                if chase < today { meta += L(" · chase overdue") } else if chase == today { meta += L(" · chase today") }
+                if chase < today { parts.append(Self.stripLead(L(" · to chase"))) } else if chase == today { parts.append(Self.stripLead(L(" · chase today"))) }
             }
         }
-        return meta
+        return parts.joined(separator: " · ")
+    }
+
+    /// The table keeps the " · " lead of the Waiting suffixes; the join supplies it.
+    private static func stripLead(_ text: String) -> String {
+        text.hasPrefix(" · ") ? String(text.dropFirst(3)) : text
+    }
+
+    /// `list_due_label`: "Today", "Tomorrow", a weekday, a date; "◷ From yesterday" for a past day.
+    static func listDueLabel(_ day: Int) -> String {
+        switch day {
+        case ..<0:
+            var components = DateComponents(year: 2026, month: 12, day: 4)
+            components.day! += day
+            let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
+            let formatter = DateFormatter()
+            formatter.dateFormat = day >= -6 ? "EEE" : "d MMM"
+            return LF("◷ From {}", day == -1 ? L("yesterday") : formatter.string(from: date))
+        case 0: return L("Today")
+        case 1: return L("Tomorrow")
+        default: return relativeDate(day)
+        }
     }
 
     /// A fixture day as a short numeric date ("08/12/2026" style).

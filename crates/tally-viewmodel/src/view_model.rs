@@ -86,7 +86,7 @@ impl TaskListRow {
             priority: priority_label(task.priority),
             started: is_started(task),
             due_label: task.due_on.map_or_else(String::new, |due| {
-                crate::i18n::due_label(crate::i18n::lang(), due, today)
+                crate::i18n::list_due_label(crate::i18n::lang(), due, today)
             }),
             due_tone: match task.due_on {
                 Some(due) if due < today => DueTone::Overdue,
@@ -3364,17 +3364,13 @@ fn project_counts<S: TaskSink>(
 
 /// Returns the block containing `now_min`, else the next block today.
 fn focus_block(blocks: &[&Block], now_min: u16) -> Option<FocusBlock> {
-    blocks
-        .iter()
-        .find(|block| block.contains(now_min))
-        .or_else(|| blocks.iter().find(|block| block.start_min > now_min))
-        .map(|block| FocusBlock {
-            id: block.id,
-            start_min: block.start_min,
-            end_min: block.end_min,
-            kind: block.kind,
-            flexibility: block.flexibility,
-        })
+    crate::now_strip::current_or_next(blocks, now_min).map(|block| FocusBlock {
+        id: block.id,
+        start_min: block.start_min,
+        end_min: block.end_min,
+        kind: block.kind,
+        flexibility: block.flexibility,
+    })
 }
 
 /// Returns the instant that changes the cached current/next block.
@@ -5444,30 +5440,34 @@ fn meta_line(
     person: Option<&str>,
     today: LocalDate,
 ) -> String {
-    let label = priority_label(task.priority);
-    let mut meta = task.deadline_on.map_or_else(
-        || label.to_owned(),
-        |deadline| {
-            let when = crate::i18n::relative_date(crate::i18n::lang(), deadline, today);
-            tf("{} · by {}", &[&label, &when])
-        },
-    );
+    // The priority is the ring's job: the meta starts with the deadline, else the project.
+    let mut meta = String::new();
+    let mut push = |text: &str| {
+        if !meta.is_empty() {
+            meta.push_str(" · ");
+        }
+        meta.push_str(text);
+    };
+    if let Some(deadline) = task.deadline_on {
+        let when = crate::i18n::relative_date(crate::i18n::lang(), deadline, today);
+        push(&tf("by {}", &[&when]));
+    }
     if let Some(project) = project {
-        meta.push_str(" · ");
-        meta.push_str(project);
+        push(project);
     }
     if let Some(section) = section {
-        meta.push_str(" · ");
-        meta.push_str(section);
+        push(section);
     }
     if task.state == State::Waiting {
         if let Some(person) = person {
-            meta.push_str(" · → ");
-            meta.push_str(person);
+            push(&format!("→ {person}"));
         }
+        // The table entries keep their " · " lead; `push` supplies the separator.
         match task.chase_on {
-            Some(chase_on) if chase_on < today => meta.push_str(t(" · chase overdue")),
-            Some(chase_on) if chase_on == today => meta.push_str(t(" · chase today")),
+            Some(chase_on) if chase_on < today => push(t(" · to chase").trim_start_matches(" · ")),
+            Some(chase_on) if chase_on == today => {
+                push(t(" · chase today").trim_start_matches(" · "));
+            }
             _ => {}
         }
     }
@@ -6421,9 +6421,9 @@ mod tests {
         };
         // The project view drops the project and the section: the title and the
         // headings say them.
-        assert_eq!(meta(SECOND), "P4");
-        assert_eq!(meta(FIRST), "P4");
-        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "P4");
+        assert_eq!(meta(SECOND), "");
+        assert_eq!(meta(FIRST), "");
+        assert_eq!(meta("01ARZ3NDEKTSV4RRFFQ69G5FAZ"), "");
         assert_eq!(
             vm.headings
                 .iter()
@@ -6865,21 +6865,49 @@ mod tests {
             TaskListRow::from_task(task, Some("Work"), None, None, day, String::new())
         };
         let overdue = row(&overdue);
-        assert_eq!(overdue.due_label, "due yesterday");
+        assert_eq!(overdue.due_label, "◷ From yesterday");
         assert_eq!(overdue.due_tone, DueTone::Overdue);
-        assert_eq!(overdue.meta, "P4 · Work");
+        assert_eq!(overdue.meta, "Work");
         let today = row(&today);
-        assert_eq!(today.due_label, "due today");
+        assert_eq!(today.due_label, "Today");
         assert_eq!(today.due_tone, DueTone::Today);
-        assert_eq!(today.meta, "P4 · by Fri · Work");
+        assert_eq!(today.meta, "by Fri · Work");
         let later = row(&later);
-        assert_eq!(later.due_label, "due 12 Dec");
+        assert_eq!(later.due_label, "12 Dec");
         assert_eq!(later.due_tone, DueTone::None);
-        assert_eq!(later.meta, "P4 · by 20 Dec · Work");
+        assert_eq!(later.meta, "by 20 Dec · Work");
         let undated = row(&undated);
         assert_eq!(undated.due_label, "");
         assert_eq!(undated.due_tone, DueTone::None);
         assert!(!undated.started);
+    }
+
+    #[test]
+    fn meta_line_starts_with_the_deadline_then_the_project_without_a_priority() {
+        let day = date(2026, 11, 25);
+        let mut task = fixture_task(FIRST, "ship");
+        task.priority = Priority::P2;
+        task.deadline_on = Some(date(2026, 11, 27));
+        let row = TaskListRow::from_task(&task, Some("Launch"), None, None, day, String::new());
+        assert_eq!(row.meta, "by Fri · Launch");
+        let row = TaskListRow::from_task(&task, None, None, None, day, String::new());
+        assert_eq!(row.meta, "by Fri");
+    }
+
+    #[test]
+    fn waiting_meta_says_to_chase_once_the_chase_date_has_passed() {
+        let day = date(2026, 11, 25);
+        let mut task = fixture_task(FIRST, "ask");
+        task.state = State::Waiting;
+        task.chase_on = Some(date(2026, 11, 24));
+        let row =
+            TaskListRow::from_task(&task, Some("Launch"), None, Some("Ana"), day, String::new());
+        assert_eq!(row.meta, "Launch · → Ana · to chase");
+        let row = TaskListRow::from_task(&task, None, None, Some("Ana"), day, String::new());
+        assert_eq!(row.meta, "→ Ana · to chase", "no leading separator");
+        task.chase_on = Some(day);
+        let row = TaskListRow::from_task(&task, None, None, None, day, String::new());
+        assert_eq!(row.meta, "chase today");
     }
 
     #[test]
@@ -11503,10 +11531,10 @@ mod tests {
                 .map(|row| row.meta.clone())
                 .collect::<Vec<_>>(),
             [
-                "P4 · → Sam · chase overdue",
-                "P4 · → Priya · chase overdue",
-                "P4 · → Sam · chase today",
-                "P4 · → Priya",
+                "→ Sam · to chase",
+                "→ Priya · to chase",
+                "→ Sam · chase today",
+                "→ Priya",
             ],
             "waiting rows append the person and a due chase, cached per refresh"
         );
@@ -12208,11 +12236,7 @@ mod round2_layout_tests {
         let f = fixture();
         let mut vm = TaskListViewModel::showing(ViewFilter::Project(f.work));
         vm.refresh(&f.controller, f.controller.now());
-        assert_eq!(
-            metas(&vm),
-            ["P4", "P4"],
-            "the view and its headings say them"
-        );
+        assert_eq!(metas(&vm), ["", ""], "the view and its headings say them");
     }
 
     #[test]
@@ -12221,8 +12245,8 @@ mod round2_layout_tests {
         let mut vm = TaskListViewModel::on_all();
         vm.refresh(&f.controller, f.controller.now());
         let metas = metas(&vm);
-        assert!(metas.contains(&"P4 · Work · Ops".to_owned()), "{metas:?}");
-        assert!(metas.contains(&"P4 · Work".to_owned()), "{metas:?}");
+        assert!(metas.contains(&"Work · Ops".to_owned()), "{metas:?}");
+        assert!(metas.contains(&"Work".to_owned()), "{metas:?}");
     }
 
     // L7

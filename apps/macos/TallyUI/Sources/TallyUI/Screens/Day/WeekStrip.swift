@@ -39,7 +39,7 @@ struct StripCellLook: Equatable {
     init(_ day: StripDay) {
         weekdayText = day.isToday ? L("Today") : day.weekdayLabel
         hoursText = day.capacityMin > 0 ? StripCell.hoursLabel(day.committedMin) : ""
-        dueText = day.openCount > 0 ? LF("{} due", String(day.openCount)) : ""
+        dueText = day.openCount > 0 ? LN(Int(day.openCount), "{} due", "{} due") : ""
         showsTodayCaption = day.isToday
         fillsSelection = day.isShown
         barFraction = day.capacityMin > 0
@@ -129,6 +129,8 @@ struct StripCell: View {
     /// The narrow layout: no "N due" line, so only the date and "Today" set
     /// the width ("Today" at 11 pt semibold, "1 Dec" at 16 pt).
     static let compactMinWidth: CGFloat = 52
+    /// The same card radius as Day's blocks and lanes.
+    static let radius: CGFloat = DayBlockCard.radius
 
     let day: StripDay
     var compact = false
@@ -136,7 +138,7 @@ struct StripCell: View {
 
     var body: some View {
         let look = StripCellLook(day)
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         VStack(spacing: 3) {
             // On the selection fill, muted text falls under 4.5:1 in light mode.
             HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -168,8 +170,9 @@ struct StripCell: View {
         .padding(.vertical, 5)
         .frame(minWidth: compact ? Self.compactMinWidth : Self.minWidth, maxWidth: Self.maxWidth)
         .frame(height: compact ? Self.compactHeight : Self.height)
-        .background(shape.fill(look.fillsSelection ? PaperInk.selected : Color.clear))
-        .overlay(shape.strokeBorder(look.fillsSelection ? PaperInk.accent : Color.clear, lineWidth: 1))
+        .ribbonSelection(look.fillsSelection, radius: Self.radius)
+        .background(shape.fill(PaperInk.surface))
+        .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
         .contentShape(shape)
         .onTapGesture { onOpen(day.date) }
         .accessibilityElement(children: .ignore)

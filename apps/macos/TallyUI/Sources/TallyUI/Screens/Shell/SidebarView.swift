@@ -222,9 +222,7 @@ private struct RowWash: ButtonStyle {
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = if active {
-            PaperInk.selected
-        } else if let dropBackground {
+        let fill: Color = if let dropBackground {
             dropBackground
         } else if configuration.isPressed {
             PaperInk.pressed
@@ -235,22 +233,15 @@ private struct RowWash: ButtonStyle {
         }
         configuration.label
             .frame(height: rowHeight)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(fill))
+            .background(RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous).fill(active && dropBackground == nil ? .clear : fill))
+            .ribbonSelection(active, hangingOffset: PaperInk.rowInset)
             .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous)
                     .strokeBorder(dropBorder ?? .clear, lineWidth: 1)
             }
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
             .padding(.horizontal, PaperInk.rowInset)
-    }
-}
-
-/// The 2×14 accent bar at a row's leading edge.
-private struct ActiveBar: View {
-    let active: Bool
-    var body: some View {
-        Capsule().fill(active ? PaperInk.accent : .clear).frame(width: 2, height: 14)
     }
 }
 
@@ -266,8 +257,7 @@ private struct ModeRow: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 HStack(spacing: 7) {
-                    ActiveBar(active: active)
-                    TallyIcon(icon, size: 14, color: active ? PaperInk.selectedText : PaperInk.muted)
+                        TallyIcon(icon, size: 14, color: active ? PaperInk.selectedText : PaperInk.muted)
                         .frame(width: glyphSlot, height: glyphSlot)
                     Text(title)
                         .font(TallyType.sans(13, weight: active ? .medium : .regular))
@@ -429,7 +419,6 @@ private struct SidebarRow: View {
         let colour = Color(hexString: item.color)
         return HStack(spacing: 8) {
             HStack(spacing: 7) {
-                ActiveBar(active: active)
                 if isFolder {
                     // A Tabler chevron that turns down when the folder opens.
                     TallyIcon("tabler:chevron-right", size: 13, color: glyph)
@@ -456,47 +445,65 @@ private struct SidebarRow: View {
                     .truncationMode(.tail)
                     .layoutPriority(1)
             }
+            .layoutPriority(1)
             Spacer(minLength: 0)
-            HStack(spacing: 4) {
-                if item.due > 0 {
-                    Text(LF("{} due", String(item.due)))
-                        .font(TallyType.sans(TallyType.captionSize, weight: .medium))
-                        .foregroundStyle(SidebarRowText.dueInk)
+            // The name wins: when the full words do not fit beside it, the trailing
+            // group falls back to bare numbers (the words stay in the tooltip and the
+            // spoken label), so a name is never cut to a stub.
+            ViewThatFits(in: .horizontal) {
+                trailing(compact: false)
+                trailing(compact: true)
+            }
+            .layoutPriority(0)
+            if isFixed { DigitSlot(digit: digit, active: active) }
+        }
+        .padding(.leading, 8 + CGFloat(item.depth) * indent)
+        .padding(.trailing, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(item.kind.isProject ? SidebarRowText.accessibilityLabel(item) : (isFolder ? SidebarRowText.folderLabel(item) : SidebarRowText.fixedLabel(item)))
+        .help(SidebarRowText.tooltip(item, digit: digit))
+    }
+
+    /// The right-hand group: chases, late and count. `compact` swaps the words for
+    /// glyph-led numbers (◷ late, ↻ to chase), still coloured and weighted the same.
+    private func trailing(compact: Bool) -> some View {
+        HStack(spacing: 4) {
+            if item.due > 0 {
+                Text(verbatim: compact ? SidebarRowText.chaseCompact(item) ?? "" : LF("{} to chase", String(item.due)))
+                    .font(TallyType.sans(TallyType.captionSize))
+                    .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
+            }
+            // Overdue is "3 late" in danger at weight 500, then a dot before the count.
+            // Compact keeps the number behind the ◷ glyph and drops the word.
+            if let late = compact ? SidebarRowText.lateCompact(item) : SidebarRowText.lateLabel(item) {
+                Text(verbatim: late)
+                    .font(TallyType.sans(TallyType.captionSize, weight: .medium))
+                    .foregroundStyle(PaperInk.danger)
+                if item.count > 0 {
+                    Text(verbatim: "·")
+                        .font(TallyType.sans(TallyType.captionSize))
+                        .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
                 }
-                // Overdue is text as well as colour: only above zero, never
-                // colour alone. Waiting lives in the tooltip and the label.
-                // Compact: an alert glyph and the number (shape plus colour);
-                // "N overdue" is in the tooltip and the accessibility label.
-                if item.overdue > 0 {
-                    HStack(spacing: 2) {
-                        TallyIcon("tabler:alert-circle", size: 11, color: PaperInk.danger)
-                        Text(verbatim: String(item.overdue))
-                            .font(TallyType.sans(11))
-                            .monospacedDigit()
-                            .foregroundStyle(PaperInk.danger)
-                    }
-                }
-                // Zero says nothing: hidden, in a slot so the column stays aligned.
+            }
+            // Waiting with chases shows its chase count alone and no count slot, so the
+            // label keeps its room. Elsewhere zero says nothing: hidden, in a slot so
+            // the column stays aligned.
+            if item.due == 0 {
                 Text(verbatim: SidebarRowText.countLabel(item) ?? "")
                     .font(TallyType.sans(11))
                     .monospacedDigit()
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
                     .frame(minWidth: SidebarRowText.countSlot, alignment: .trailing)
             }
-            .fixedSize()
-            if isFixed { DigitSlot(digit: digit, active: active) }
         }
-        .padding(.leading, 8 + CGFloat(item.depth) * indent)
-        .padding(.trailing, 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(item.kind.isProject ? SidebarRowText.accessibilityLabel(item) : (isFolder ? SidebarRowText.folderLabel(item) : item.label))
-        .help(SidebarRowText.tooltip(item, digit: digit))
+        .lineLimit(1)
+        .fixedSize()
     }
 }
 
 /// The words a sidebar row speaks and shows on hover.
 enum SidebarRowText {
-    /// "2 due" is a chase, not a failure: the text colour. Danger is the overdue glyph's.
+    /// "2 due" is a chase, not a failure: the text colour. Danger is the late label's.
     static let dueInk = PaperInk.text
 
     /// Room for a two-digit count at 11 pt, right-aligned (a third digit widens
@@ -508,12 +515,27 @@ enum SidebarRowText {
         item.count > 0 ? String(item.count) : nil
     }
 
-    /// "3 overdue", only when above zero.
+    /// "3 late", only when above zero.
     static func overdue(_ item: SidebarItem) -> String? {
-        item.overdue > 0 ? LF("{} overdue", String(item.overdue)) : nil
+        item.overdue > 0 ? LN(Int(item.overdue), "{} late", "{} late") : nil
     }
 
-    /// A project row in words: "Hiring, 5 open tasks, 2 overdue, 3 waiting".
+    /// The late count for a tight row: "◷3". The clock glyph stands in for the
+    /// word, so overdue is never colour alone.
+    static func lateCompact(_ item: SidebarItem) -> String? {
+        item.overdue > 0 ? "◷" + String(item.overdue) : nil
+    }
+
+    /// The chase count for a tight row: "↻2", so a bare number never reads as an
+    /// open count. The words stay in the tooltip and the spoken label.
+    static func chaseCompact(_ item: SidebarItem) -> String? {
+        item.due > 0 ? "↻" + String(item.due) : nil
+    }
+
+    /// The late count as the row draws it: "3 late", only above zero.
+    static func lateLabel(_ item: SidebarItem) -> String? { overdue(item) }
+
+    /// A project row in words: "Hiring, 5 open tasks, 2 late, 3 waiting".
     /// Overdue and waiting are named only when above zero.
     static func accessibilityLabel(_ item: SidebarItem) -> String {
         guard item.kind.isProject else { return item.label }
@@ -523,7 +545,13 @@ enum SidebarRowText {
         return parts.joined(separator: ", ")
     }
 
-    /// A collapsed folder carries its projects' overdue: "Life, 2 overdue".
+    /// A fixed row in words: "Waiting, 2 to chase". The chase count shrinks to a bare number
+    /// in a tight row, so the words live here.
+    static func fixedLabel(_ item: SidebarItem) -> String {
+        item.due > 0 ? item.label + ", " + LF("{} to chase", String(item.due)) : item.label
+    }
+
+    /// A collapsed folder carries its projects' overdue: "Life, 2 late".
     static func folderLabel(_ item: SidebarItem) -> String {
         overdue(item).map { item.label + ", " + $0 } ?? item.label
     }
@@ -533,7 +561,8 @@ enum SidebarRowText {
     static func tooltip(_ item: SidebarItem, digit: String? = nil) -> String {
         if item.kind.isProject { return accessibilityLabel(item) }
         if case .folder = item.kind { return folderLabel(item) }
-        return digit.map { item.label + "  " + $0 } ?? item.label
+        let name = fixedLabel(item)
+        return digit.map { name + "  " + $0 } ?? name
     }
 }
 

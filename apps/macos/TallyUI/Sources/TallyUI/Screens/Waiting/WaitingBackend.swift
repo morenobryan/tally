@@ -37,7 +37,7 @@ public struct WaitingRowModel: Identifiable, Hashable, Sendable {
     public var waitedLabel: String
     /// How the chase date compares with today (the tone).
     public var chase: WaitingChase
-    /// The chase relative to today: "chase Fri", "chase 2 days overdue".
+    /// The chase relative to today: "chase Fri", "to chase since Tue".
     public var chaseLabel: String
     /// Whether the chase is today or earlier.
     public var due: Bool

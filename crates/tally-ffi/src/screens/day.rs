@@ -70,6 +70,8 @@ pub struct DayBlock {
     pub label: String,
     /// What kind of work the block holds (the items' stripe colour).
     pub kind: PlanningBlockKind,
+    /// The kind's one-letter glyph (D/R/A; P/R/A in pt-BR), so the kind is not colour alone.
+    pub initial: String,
     /// Minutes already committed.
     pub used_min: u16,
     /// The block's length in minutes.
@@ -390,6 +392,8 @@ fn block(row: &ViewBlockRow) -> DayBlock {
         end_min: row.end_min,
         label: row.label.clone(),
         kind: row.kind.into(),
+        initial: tally_viewmodel::i18n::block_initial(tally_viewmodel::i18n::lang(), row.kind)
+            .to_owned(),
         used_min: row.used_min,
         capacity_min: row.capacity_min,
         items: row.items.iter().map(item).collect(),

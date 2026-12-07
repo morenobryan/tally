@@ -31,6 +31,18 @@ public struct FocusScreen: View {
         LF("{} of {} open tasks planned today", String(planned), String(open))
     }
 
+    /// The header: the Now strip above the title carries the WIP gauge, so the title row
+    /// has none. The gauge carries the cap menu (the cap is global, as on the List).
+    static func header(_ snapshot: FocusSnapshot, strip: NowStrip, adjust: ((Int8) -> Void)? = nil) -> ScreenHeader<ScreenTitle, EmptyView> {
+        ScreenHeader(
+            title: headerTitle(snapshot),
+            side: headerSide(snapshot),
+            wip: TaskList.Wip(started: UInt32(max(snapshot.wipStarted, 0)), cap: UInt8(clamping: snapshot.wipCap)),
+            onAdjustWip: adjust
+        )
+        .nowStrip(strip)
+    }
+
     /// The shell's notice as a banner.
     static func banner(_ appNotice: String?, style: NoticeStyle = .error) -> Notice? {
         appNotice.map { Notice($0, style: style) }
@@ -39,11 +51,7 @@ public struct FocusScreen: View {
     public var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: 0) {
-            ScreenHeader(
-                title: Self.headerTitle(snapshot),
-                side: Self.headerSide(snapshot),
-                wip: TaskList.Wip(started: UInt32(max(snapshot.wipStarted, 0)), cap: UInt8(clamping: snapshot.wipCap))
-            )
+            Self.header(snapshot, strip: model.nowStrip, adjust: model.onAdjustWip)
             VStack(spacing: 0) {
                 if let picker = snapshot.picker {
                     FocusPickerPanel(picker: picker, rows: snapshot.pickerRows, current: snapshot.project)
@@ -202,7 +210,7 @@ private struct FocusProjectBody: View {
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 12) {
-                FocusNextPanel(next: snapshot.next, block: snapshot.currentBlock, selected: selected)
+                FocusNextPanel(next: snapshot.next, selected: selected)
                 FocusSummaryCard(open: snapshot.openCount, planned: snapshot.plannedCount)
                 Spacer(minLength: 0)
             }
@@ -235,19 +243,6 @@ private struct FocusCard<Content: View>: View {
     }
 }
 
-/// The j/k cursor's mark: the selection fill plus an accent outline, so the
-/// cue is not the fill alone.
-private struct FocusCursor: ViewModifier {
-    let on: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        content
-            .background(on ? PaperInk.selected : Color.clear, in: shape)
-            .overlay(shape.strokeBorder(on ? PaperInk.accent : Color.clear, lineWidth: 1))
-    }
-}
-
 /// The project at a glance: how many open tasks today's blocks cover, in words
 /// and as a bar, under the priorities card.
 private struct FocusSummaryCard: View {
@@ -274,30 +269,16 @@ private struct FocusSummaryCard: View {
     }
 }
 
-private struct FocusNextPanel: View {
+struct FocusNextPanel: View {
+    /// The card's only heading: the block line is the Now strip's job now.
+    static var headerTexts: [String] { [L("Next priorities")] }
+
     let next: [FocusItem]
-    let block: FocusBlock?
     let selected: String?
 
     var body: some View {
         FocusCard(filled: FocusScreen.nextCardIsFilled) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                CalendarChrome.Label(L("Next priorities"))
-                Spacer(minLength: 8)
-                if let block {
-                    Capsule()
-                        .fill(CalendarChrome.kindColor(block.kind))
-                        .frame(width: 2, height: 12)
-                    Text(block.heading)
-                        .font(TallyType.meta)
-                        .foregroundStyle(PaperInk.muted)
-                        .lineLimit(1)
-                } else {
-                    Text(L("No block left today."))
-                        .font(TallyType.meta)
-                        .foregroundStyle(PaperInk.muted)
-                }
-            }
+            CalendarChrome.Label(L("Next priorities"))
             if next.isEmpty {
                 Text(L("Nothing proposed for this project today."))
                     .font(TallyType.sans(12))
@@ -318,8 +299,8 @@ private struct FocusNextPanel: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 3)
-                                .padding(.horizontal, 4)
-                                .modifier(FocusCursor(on: selected == item.taskId))
+                                .padding(.leading, 10).padding(.trailing, 4)
+                                .ribbonSelection(selected == item.taskId)
                                 .contentShape(Rectangle())
                                 .focusTaskDraggable(item)
                                 .id(item.taskId)
@@ -390,8 +371,8 @@ private struct FocusSectionColumn: View {
                                         .fixedSize()
                                     }
                                 }
-                                .padding(.horizontal, 4)
-                                .modifier(FocusCursor(on: selected == task.taskId))
+                                .padding(.leading, 10).padding(.trailing, 4)
+                                .ribbonSelection(selected == task.taskId)
                                 .contentShape(Rectangle())
                                 .focusTaskDraggable(task)
                                 .id(task.taskId)

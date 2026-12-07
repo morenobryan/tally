@@ -656,6 +656,18 @@ final class DayWeekStripTests: XCTestCase {
         XCTAssertTrue(StripCellLook(both).showsTodayCaption && StripCellLook(both).fillsSelection)
     }
 
+    func testTheDueTextUsesThePluralHelper() {
+        func day(_ n: Int) -> StripDay {
+            StripDay(date: "2026-12-01", weekdayLabel: "Tue", dayLabel: "1", committedMin: 0, capacityMin: 0, openCount: n, isToday: false, isShown: false)
+        }
+        let saved = Localization.pluralizer
+        defer { Localization.pluralizer = saved }
+        Localization.pluralizer = { count, _, _ in count <= 1 ? "\(count) vence" : "\(count) vencem" }
+        XCTAssertEqual(StripCellLook(day(1)).dueText, "1 vence")
+        XCTAssertEqual(StripCellLook(day(2)).dueText, "2 vencem")
+        XCTAssertEqual(StripCellLook(day(0)).dueText, "")
+    }
+
     func testTheCommittedBarIsTheRatioToCapacityAndEmptyWithoutBlocks() {
         func look(_ committed: Int, _ capacity: Int) -> StripCellLook {
             StripCellLook(StripDay(date: "d", weekdayLabel: "", dayLabel: "", committedMin: committed, capacityMin: capacity,

@@ -158,7 +158,7 @@ final class RoundTwoCopyAndCarriedTests: XCTestCase {
     // MARK: Carried: Day
 
     func test_day_selectedBlockQuietsWhileTheLaneOwnsTheKeys() {
-        XCTAssertEqual(DayBlockCard.outline(selected: true, quiet: false, past: false), .heavyAccent)
+        XCTAssertEqual(DayBlockCard.outline(selected: true, quiet: false, past: false), .accent)
         XCTAssertEqual(DayBlockCard.outline(selected: true, quiet: true, past: false), .quiet)
         XCTAssertEqual(DayBlockCard.outline(selected: false, quiet: true, past: false), .plain)
         XCTAssertEqual(DayBlockCard.outline(selected: false, quiet: false, past: true), .plainPast)

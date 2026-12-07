@@ -174,6 +174,22 @@ fn explanations_arrive_translated_and_empty_stays_empty() {
 #[test]
 fn focus_rows_carry_priority_started_and_due_labels() {
     let (_temp, session) = open_seeded(300);
+    // The dev vault runs on the system clock, so today's weekday decides whether
+    // the template gave today any blocks. With blocks, making a task P1 sends it
+    // to the held lane, which the proposal (and so Focus) leaves out; with none
+    // (a weekend) it stays listed. Clear today's blocks so the test sees the same
+    // thing on every day of the week.
+    session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let today = controller.today();
+            let blocks: Vec<_> = controller.blocks(today).iter().map(|b| b.id).collect();
+            for id in blocks {
+                controller.dispatch(Command::DeleteBlock(id)).unwrap();
+            }
+            assert_eq!(controller.blocks(today).len(), 0);
+        })
+        .unwrap();
     let project = session
         .run(|state| {
             let controller = state.shell.controller.as_ref().unwrap();

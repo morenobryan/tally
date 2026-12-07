@@ -17,11 +17,86 @@ final class Asked: @unchecked Sendable {
 
 @MainActor
 final class ListSidebarLayoutTests: XCTestCase {
-    // L3
-    func test_metaTakesAtMostFortyPercentOfTheRow() {
-        XCTAssertEqual(TaskRowCell.metaWidth(natural: 80, rowWidth: 600), 80, "short meta is untouched")
-        XCTAssertEqual(TaskRowCell.metaWidth(natural: 500, rowWidth: 600), 240, accuracy: 0.01)
-        XCTAssertEqual(TaskRowCell.metaShare, 0.4, accuracy: 0.001)
+    // Calm wayfinding task 5: the board's columns and rows.
+    func test_theListRowIsFiftyEightPointsAndTwoLines() {
+        XCTAssertEqual(PaperInk.listRowHeight, 58)
+        // The cell lays out two lines inside it: title above the midline, meta below.
+        let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
+        let row = TaskList.Row(id: "1", title: "t", titleSpans: [InlineSpanModel(text: "t")], meta: "Sync", priority: "P3")
+        cell.configure(.init(row: row, selected: false, completingSince: nil))
+        cell.layoutSubtreeIfNeeded()
+        let fields = cell.subviews.compactMap { $0 as? NSTextField }.filter { !$0.stringValue.isEmpty && $0.stringValue != "✓" }
+        XCTAssertEqual(fields.count, 2, "title and meta")
+        XCTAssertLessThan(fields[0].frame.maxY, fields[1].frame.minY + 0.5, "meta is line two")
+    }
+
+    func test_theColumnsAreStateEightyFourAndDueOneFifty() {
+        XCTAssertEqual(ListColumns.stateWidth, 84)
+        XCTAssertEqual(ListColumns.dueWidth, 150)
+        let layout = ListColumns.make(rowWidth: 800)
+        XCTAssertEqual(layout.dueRight, 800 - PaperInk.gutter)
+        XCTAssertEqual(layout.stateX + 84 + ListColumns.gap + 150, layout.dueRight, accuracy: 0.01)
+        XCTAssertEqual(layout.taskRight, layout.stateX - ListColumns.gap, accuracy: 0.01)
+        XCTAssertEqual(ListColumns.titles, ["Task", "State", "Due"])
+    }
+
+    func test_todayShowsTheRailAtThirteenHundredAndHidesItAtNineHundredKeepingColumns() {
+        let wide = ListBoardLayout.make(filter: .today, listWidth: 1300)
+        let narrow = ListBoardLayout.make(filter: .today, listWidth: 900)
+        XCTAssertTrue(wide.showsRail)
+        XCTAssertFalse(narrow.showsRail)
+        XCTAssertEqual(wide.columns, ["Task", "State", "Due"])
+        XCTAssertEqual(narrow.columns, ["Task", "State", "Due"], "all three columns stay when the rail steps aside")
+        XCTAssertTrue(ListBoardLayout.make(filter: .today, listWidth: 1100).showsRail)
+        XCTAssertFalse(ListBoardLayout.make(filter: .today, listWidth: 1099).showsRail)
+        for filter: TaskList.ViewFilter in [.all, .inbox, .waiting, .project("p")] {
+            XCTAssertFalse(ListBoardLayout.make(filter: filter, listWidth: 1600).showsRail, "\(filter): the rail is Today's")
+        }
+        XCTAssertEqual(DayPlanRail.width, 296)
+    }
+
+    func test_anOverdueRowReadsFromYesterdayInTheOverdueToneWithNoPriorityText() {
+        let row = TaskList.Row(
+            id: "1", title: "Reply", titleSpans: [InlineSpanModel(text: "Reply")],
+            meta: "Launch", priority: "P2", started: true, dueLabel: "◷ From yesterday", dueTone: .overdue)
+        let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
+        cell.configure(.init(row: row, selected: false, completingSince: nil))
+        let texts = cell.drawnTexts
+        XCTAssertEqual(texts.due, "◷ From yesterday")
+        XCTAssertTrue(TaskRowCell.dueIsEmphasised(row), "overdue draws danger at weight 500")
+        XCTAssertEqual(texts.state, "Started")
+        XCTAssertEqual(texts.meta, "Launch")
+        for text in [texts.title, texts.meta, texts.state, texts.due] {
+            XCTAssertFalse(["P1", "P2", "P3", "P4"].contains { text.contains($0) }, "no priority text in \(text)")
+        }
+        var calm = row
+        calm.dueTone = .none
+        calm.started = false
+        XCTAssertFalse(TaskRowCell.dueIsEmphasised(calm))
+        XCTAssertEqual(TaskRowCell.stateText(calm), "")
+    }
+
+    func test_theRailListsItsBlocksOrSaysNoneArePlanned() {
+        let strip = NowStrip.canned(.current)
+        XCTAssertEqual(strip.blocks.filter(\.isCurrent).count, 1)
+        XCTAssertEqual(strip.railTitle, "Day plan · 5 Dec")
+        XCTAssertEqual(strip.blocks.map(\.initial), ["D", "R", "D", "A"])
+        XCTAssertTrue(NowStrip.canned(.none).blocks.isEmpty)
+        // Both build and lay out without a host.
+        for blocks in [strip.blocks, []] {
+            let host = NSHostingView(rootView: DayPlanRail(blocks: blocks, title: strip.railTitle))
+            host.frame = NSRect(x: 0, y: 0, width: DayPlanRail.width, height: 600)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize.width, DayPlanRail.width, accuracy: 0.5)
+        }
+    }
+
+    func test_overdueDueAndStateDrawAtWeightFiveHundred() {
+        XCTAssertEqual(TaskRowCell.weightAxis(of: TaskRowCell.overdueDueFont), 500)
+        XCTAssertEqual(TaskRowCell.weightAxis(of: TaskRowCell.stateColumnFont), 500)
+        XCTAssertNotEqual(TaskRowCell.weightAxis(of: TaskRowCell.regularDueFont), 500, "ordinary due stays regular")
+        XCTAssertEqual(TaskRowCell.overdueDueFont.pointSize, 13)
+        XCTAssertEqual(TaskRowCell.stateColumnFont.pointSize, 12)
     }
 
     // L9
@@ -328,5 +403,35 @@ final class ManagementLayoutTests: XCTestCase {
     // M20
     func test_theCardShadowBelongsToItsBackgroundShape() {
         XCTAssertTrue(ManagementStyle.shadowOnBackgroundOnly)
+    }
+}
+
+@MainActor
+final class ListRowGeometryTests: XCTestCase {
+    private func cell(meta: String) -> TaskRowCell {
+        let row = TaskList.Row(
+            id: "1", title: "Reply", titleSpans: [InlineSpanModel(text: "Reply")],
+            meta: meta, priority: "P2", started: false, dueLabel: "Today", dueTone: .none)
+        let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
+        cell.configure(.init(row: row, selected: false, completingSince: nil))
+        cell.layoutSubtreeIfNeeded()
+        return cell
+    }
+
+    private func titleMidY(_ cell: TaskRowCell) -> CGFloat {
+        cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Reply" }!.frame.midY
+    }
+
+    func test_aRowWithNoMetaCentresItsTitleOnTheRow() {
+        let bare = cell(meta: "")
+        XCTAssertEqual(titleMidY(bare), bare.bounds.midY, accuracy: 0.5, "level with the ring and the Due cell")
+        let two = cell(meta: "Launch")
+        XCTAssertLessThan(titleMidY(two), two.bounds.midY - 5, "with a meta line the title keeps the top half")
+    }
+
+    func test_sectionHeadingsKeepTheirOldHeightAndTaskRowsStayAtFiftyEight() {
+        let heading = TaskList.Slot.heading(TaskList.HeadingRow(at: 0, section: "s", name: "Next", icon: nil))
+        XCTAssertEqual(TaskTable.Coordinator.height(of: heading), 44)
+        XCTAssertEqual(TaskTable.Coordinator.height(of: .task(0)), 58)
     }
 }

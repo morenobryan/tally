@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import TallyUI
 
@@ -210,5 +212,29 @@ final class FocusTests: XCTestCase {
         XCTAssertEqual(FocusKeyRouting.route(pickerOpen: true, Key(key: "down", characters: "\u{F701}", isRepeat: true)), .run([.pickerDown]))
         XCTAssertEqual(FocusKeyRouting.route(pickerOpen: false, Key(key: "p", isRepeat: true)), .swallow)
         XCTAssertEqual(FocusKeyRouting.route(pickerOpen: true, Key(key: "tab", characters: "\t")), .pass)
+    }
+
+    // MARK: Now strip (calm wayfinding)
+
+    func test_focusHeaderCarriesTheNowStrip() {
+        let snapshot = FocusSnapshot(project: "A", projectName: "Alpha")
+        let strip = NowStrip.canned(.current)
+        let header = FocusScreen.header(snapshot, strip: strip)
+        XCTAssertEqual(header.nowStrip, strip)
+        XCTAssertNil(header.onAdjustWip, "without a host adjust the gauge has no cap menu")
+        var deltas: [Int8] = []
+        let wired = FocusScreen.header(snapshot, strip: strip, adjust: { deltas.append($0) })
+        wired.onAdjustWip?(-1)
+        XCTAssertEqual(deltas, [-1], "R10: the strip's gauge carries the cap menu on Focus, as on the List")
+        XCTAssertTrue(header.texts.contains(strip.lineOne), "the strip's lines replace the header's WIP text")
+        XCTAssertEqual(FocusModel(backend: MockFocusBackend.sample()).nowStrip, .empty, "the host feeds the strip")
+    }
+
+    func test_nextPanelDropsTheBlockHeadingLine() {
+        // No `block:` input: the strip shows where the day is, so the card is only its title and tasks.
+        let item = FocusItem(taskId: "a1", title: "alpha one", explanation: "due today")
+        XCTAssertEqual(FocusNextPanel.headerTexts, ["Next priorities"])
+        let host = NSHostingView(rootView: FocusNextPanel(next: [item], selected: "a1").frame(width: 500))
+        XCTAssertGreaterThan(host.fittingSize.height, 0)
     }
 }

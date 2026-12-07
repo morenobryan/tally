@@ -119,6 +119,14 @@ final class TallyCore {
         revision &+= 1
     }
 
+    /// The WIP gauge's cap menu, from any screen that shows the Now strip. The cap is global,
+    /// so this is the List's own change (`Shell::list_adjust_wip_cap`); a refusal reaches the
+    /// notice line through the shell, and a change reaches every screen through `dataChanged`.
+    func adjustWipCap(_ delta: Int8) {
+        clearNotice()
+        if session.listAdjustWipCap(delta: delta) { dataChanged() } else { refreshShell() }
+    }
+
     /// Kept for callers from wave 2: same as `dataChanged()`.
     func refresh() { dataChanged() }
 

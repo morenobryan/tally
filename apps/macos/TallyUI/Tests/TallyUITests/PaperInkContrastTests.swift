@@ -120,7 +120,7 @@ final class PaperInkContrastTests: XCTestCase {
     func testAlreadyMeasuredPairsStayPassing() {
         let measured: [(String, Color, Color, Double, Double)] = [
             ("muted/panel (sort toggle)", P.muted, P.panel, 5.20, 6.06),
-            ("accent/surface (week-strip bar)", P.accent, P.surface, 4.76, 7.18),
+            ("accent/surface (week-strip bar)", P.accent, P.surface, 4.06, 5.81),
         ]
         for (name, fg, bg, light, dark) in measured {
             XCTAssertGreaterThanOrEqual(ratio(resolve(fg, dark: false), resolve(bg, dark: false)), light - 0.01, name)
@@ -208,10 +208,23 @@ final class PaperInkContrastTests: XCTestCase {
         }
     }
 
+    /// The Day block's selection hairline (the timeline owns the keys) is the accent
+    /// rule; with the `selected` fill inside it, it holds 3:1 against the page
+    /// and the card surface it is drawn between.
+    func testDaySelectedBlockOutlineHolds3To1() {
+        for dark in [false, true] {
+            for (name, bg) in [("background", P.background), ("surface", P.surface)] {
+                let back = resolve(bg, dark: dark)
+                let r = ratio(resolve(P.accent, dark: dark), back)
+                print(String(format: "CONTRAST %@ day selected outline/%@ %.2f", dark ? "dark " : "light", name, r))
+                XCTAssertGreaterThanOrEqual(r, 3, "selected outline on \(name) \(dark ? "dark" : "light") \(r)")
+            }
+        }
+    }
+
     /// The Day block's quiet selection (the Not planned lane owns the keys) is a
-    /// faint accent rule; it is the only cue for the block cursor, so it holds 3:1
-    /// against the page it is drawn against (the fill inside is a tint of the same
-    /// family, so the rule's edge is measured on the outside).
+    /// dimmed accent hairline; it is the only cue for the block cursor, so it holds
+    /// 3:1 against the page and the card surface it is drawn against.
     func testDayQuietBlockOutlineHolds3To1() {
         for dark in [false, true] {
             for (name, bg) in [("background", P.background), ("surface", P.surface)] {
@@ -221,6 +234,112 @@ final class PaperInkContrastTests: XCTestCase {
                 print(String(format: "CONTRAST %@ day quiet outline/%@ %.2f", dark ? "dark " : "light", name, r))
                 XCTAssertGreaterThanOrEqual(r, 3, "quiet outline on \(name) \(dark ? "dark" : "light") \(r)")
             }
+        }
+    }
+
+    // MARK: Pencil & Cream (calm wayfinding, task 1)
+
+    private func hex(_ color: Color, dark: Bool) -> UInt32 {
+        let c = resolve(color, dark: dark)
+        func b(_ v: Double) -> UInt32 { UInt32((v * 255).rounded()) }
+        return b(c.r) << 16 | b(c.g) << 8 | b(c.b)
+    }
+
+    private var fourSurfaces: [(String, Color)] {
+        [("background", P.background), ("panel", P.panel), ("surface", P.surface), ("selected", P.selected)]
+    }
+
+    /// The spec's palette and block-kind tables, verbatim (a value is nudged only to
+    /// meet a floor, and then this table changes with a comment in PaperInk.swift).
+    func testPencilAndCreamValuesArePinned() {
+        let pinned: [(String, Color, UInt32, UInt32)] = [
+            ("background", P.background, 0xF6F1E7, 0x211F1B), ("panel", P.panel, 0xECE5D6, 0x191815),
+            ("surface", P.surface, 0xFBF8F1, 0x2A2722), ("border", P.border, 0xE0D8C8, 0x34312B),
+            ("text", P.text, 0x2F2C28, 0xECE6DA), ("muted", P.muted, 0x625C52, 0xABA397),
+            ("selected", P.selected, 0xF0E3BC, 0x3A3322), ("accent", P.accent, 0x9C7238, 0xC79A5B),
+            ("ribbon", P.ribbon, 0x9C7238, 0xC79A5B),
+            ("mark", P.mark, 0x6E5F3E, 0xD9C48F), ("markText", P.markText, 0xF6F1E7, 0x211F1B), ("danger", P.danger, 0x97492F, 0xE39A82),
+            ("P1", P.priority(1), 0x9A4535, 0xDE7A63), ("P2", P.priority(2), 0x9C6E26, 0xDDB878),
+            ("P3", P.priority(3), 0x45657D, 0x86ABC9), ("P4", P.priority(4), 0x857D6E, 0x8F8679),
+            ("deep", CalendarChrome.kindColor(.deep), 0x5F7A5E, 0x9DB89A),
+            ("reactive", CalendarChrome.kindColor(.reactive), 0xA0603F, 0xD9977A),
+            ("admin", CalendarChrome.kindColor(.admin), 0x7D5A78, 0xC29BBC),
+        ]
+        for (name, color, light, dark) in pinned {
+            XCTAssertEqual(hex(color, dark: false), light, "\(name) light")
+            XCTAssertEqual(hex(color, dark: true), dark, "\(name) dark")
+        }
+    }
+
+    func testTextRolesReachFourPointFiveOnTheFourSurfaces() {
+        for dark in [false, true] {
+            for (role, fg) in [("text", P.text), ("muted", P.muted), ("danger", P.danger), ("selectedText", P.selectedText)] {
+                for (name, bg) in fourSurfaces {
+                    let r = ratio(resolve(fg, dark: dark), resolve(bg, dark: dark))
+                    XCTAssertGreaterThanOrEqual(r, 4.5, "\(role)/\(name) \(dark ? "dark" : "light") \(r)")
+                }
+            }
+        }
+    }
+
+    func testIndicatorRolesReachThreeOnTheFourSurfaces() {
+        var roles: [(String, Color)] = [("accent", P.accent), ("ribbon", P.ribbon), ("mark", P.mark)]
+        for level in 1...4 { roles.append(("P\(level)", P.priority(level))) }
+        for kind in [CalendarBlockKind.deep, .reactive, .admin] { roles.append(("\(kind)", CalendarChrome.kindColor(kind))) }
+        for dark in [false, true] {
+            for (role, fg) in roles {
+                for (name, bg) in fourSurfaces {
+                    let r = ratio(resolve(fg, dark: dark), resolve(bg, dark: dark))
+                    XCTAssertGreaterThanOrEqual(r, 3, "\(role)/\(name) \(dark ? "dark" : "light") \(r)")
+                }
+            }
+        }
+    }
+
+    func testMarkTextOnMarkReachesFourPointFive() {
+        for dark in [false, true] {
+            let r = ratio(resolve(P.markText, dark: dark), resolve(P.mark, dark: dark))
+            print(String(format: "CONTRAST %@ markText/mark %.2f", dark ? "dark " : "light", r))
+            XCTAssertGreaterThanOrEqual(r, 4.5, "markText/mark \(dark ? "dark" : "light") \(r)")
+        }
+    }
+
+    /// Task 4 pairs: the gauge strokes (text filled, muted outline, danger over the cap) and
+    /// the strip's keycap and pill outline sit on the strip card (`selected`) and on the page
+    /// (`background`); the strokes are indicators (3:1), their counts text (4.5:1).
+    func testGaugeAndStripPairsClearTheirFloors() {
+        for dark in [false, true] {
+            for (name, bg) in [("selected", P.selected), ("background", P.background)] {
+                for (role, fg) in [("stroke text", P.text), ("outline muted", P.muted), ("over danger", P.danger)] {
+                    let r = ratio(resolve(fg, dark: dark), resolve(bg, dark: dark))
+                    XCTAssertGreaterThanOrEqual(r, 4.5, "gauge \(role)/\(name) \(dark ? "dark" : "light") \(r)")
+                }
+            }
+        }
+    }
+
+    func testRibbonIsTheAccent() {
+        for dark in [false, true] { XCTAssertEqual(hex(P.ribbon, dark: dark), hex(P.accent, dark: dark)) }
+    }
+}
+
+// MARK: Day-plan rail (calm wayfinding, task 5)
+
+extension PaperInkContrastTests {
+    private func contrast(_ a: Color, _ b: Color, dark: Bool) -> Double {
+        ratio(resolve(a, dark: dark), resolve(b, dark: dark))
+    }
+
+    /// The rail's glyph: an ink ring in `muted` on the page, and on the current block
+    /// the `mark` fill (an indicator, 3:1) under `markText`, inside the `selected` card.
+    /// The row's due and state text reuse text roles already measured on the four surfaces.
+    func testRailGlyphPairsClearTheirFloors() {
+        for dark in [false, true] {
+            XCTAssertGreaterThanOrEqual(contrast(P.muted, P.background, dark: dark), 3, "ring/background")
+            XCTAssertGreaterThanOrEqual(contrast(P.text, P.background, dark: dark), 4.5, "initial/background")
+            XCTAssertGreaterThanOrEqual(contrast(P.mark, P.selected, dark: dark), 3, "mark fill/selected")
+            XCTAssertGreaterThanOrEqual(contrast(P.markText, P.mark, dark: dark), 4.5, "initial/mark")
+            XCTAssertGreaterThanOrEqual(contrast(P.danger, P.selected, dark: dark), 4.5, "overdue due/selected")
         }
     }
 }

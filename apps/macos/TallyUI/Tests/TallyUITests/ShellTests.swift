@@ -97,9 +97,9 @@ final class ShellTests: XCTestCase {
         let rows = MockShellBackend().snapshot.sidebar
         let hiring = rows.first { $0.kind == .project("p-hiring") }!
         let garden = rows.first { $0.kind == .project("p-garden") }!
-        XCTAssertEqual(SidebarRowText.overdue(hiring), "2 overdue")
+        XCTAssertEqual(SidebarRowText.overdue(hiring), "2 late")
         XCTAssertNil(SidebarRowText.overdue(garden), "no overdue text at zero")
-        XCTAssertEqual(SidebarRowText.accessibilityLabel(hiring), "Hiring, 5 open tasks, 2 overdue, 3 waiting")
+        XCTAssertEqual(SidebarRowText.accessibilityLabel(hiring), "Hiring, 5 open tasks, 2 late, 3 waiting")
         XCTAssertEqual(SidebarRowText.accessibilityLabel(garden), "Garden, 6 open tasks")
         XCTAssertEqual(SidebarRowText.tooltip(hiring), SidebarRowText.accessibilityLabel(hiring))
     }
@@ -293,5 +293,52 @@ final class FolderMenuTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.iconPicker?.target, .folder("f1"))
         FolderMenuAction.delete.apply(to: backend, folder: "f1")
         XCTAssertEqual(backend.snapshot.folderConfirm, "f1")
+    }
+}
+
+// MARK: Now strip plumbing
+
+@MainActor
+final class NowStripPlumbingTests: XCTestCase {
+    func testTheMockCarriesOneCannedStripPerState() {
+        let states: [(NowStrip.Canned, NowStripState)] = [
+            (.current, .current), (.between, .between), (.done, .dayDone), (.none, .noPlan),
+        ]
+        for (canned, state) in states {
+            let backend = MockShellBackend(strip: canned)
+            XCTAssertEqual(backend.snapshot.nowStrip.state, state, "\(canned)")
+            XCTAssertEqual(ShellModel(backend: backend).nowStrip, backend.snapshot.nowStrip)
+        }
+    }
+
+    func testTheCurrentStripMarksOneBlockAndTheDoneAndNoneStripsHaveNoPill() {
+        let current = NowStrip.canned(.current)
+        XCTAssertEqual(current.pill, "NOW")
+        XCTAssertEqual(current.blocks.filter(\.isCurrent).count, 1)
+        XCTAssertEqual(current.blocks.map(\.initial), ["D", "R", "D", "A"])
+        XCTAssertEqual(NowStrip.canned(.between).pill, "NEXT")
+        XCTAssertTrue(NowStrip.canned(.done).pill.isEmpty)
+        XCTAssertTrue(NowStrip.canned(.none).pill.isEmpty)
+        XCTAssertTrue(NowStrip.canned(.none).blocks.isEmpty)
+    }
+
+    func testReplacingTheStripReachesTheSnapshot() {
+        let backend = MockShellBackend(strip: .current)
+        backend.nowStrip = .canned(.none)
+        XCTAssertEqual(backend.snapshot.nowStrip.state, .noPlan)
+    }
+
+    func testTheGalleryStripEnvironmentVariableSelectsAStripAndDefaultsToCurrent() {
+        let key = "TALLY_GALLERY_STRIP"
+        let saved = ProcessInfo.processInfo.environment[key]
+        defer { if let saved { setenv(key, saved, 1) } else { unsetenv(key) } }
+        unsetenv(key)
+        XCTAssertEqual(NowStrip.Canned.fromEnvironment, .current)
+        setenv(key, "done", 1)
+        XCTAssertEqual(NowStrip.Canned.fromEnvironment, .done)
+        setenv(key, "none", 1)
+        XCTAssertEqual(NowStrip.Canned.fromEnvironment, .none)
+        setenv(key, "bogus", 1)
+        XCTAssertEqual(NowStrip.Canned.fromEnvironment, .current)
     }
 }

@@ -202,7 +202,7 @@ public struct DayScreen: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            DayHeader(day: day)
+            DayHeader(day: day, adjust: model.adjustWipCap)
             WeekStripView(week: day.week, onOpen: model.openDay)
             HStack(spacing: 0) {
                 DayTimelineColumn(day: day, onAdd: { model.send(.newBlock) })
@@ -260,14 +260,20 @@ struct DayHeader: View {
     static let showsHeldPill = false
 
     let day: DaySnapshot
+    /// The compact gauge's cap adjustment (`DayScreen.adjustWipCap`).
+    var adjust: ((Int8) -> Void)?
 
-    var body: some View {
+    /// No Now strip on Day, so the header's title row draws the compact gauge.
+    var header: ScreenHeader<ScreenTitle, EmptyView> {
         ScreenHeader(
             title: L("Day"),
             side: day.dateLabel,
-            wip: TaskList.Wip(started: UInt32(max(day.wipStarted, 0)), cap: UInt8(clamping: day.wipCap))
+            wip: TaskList.Wip(started: UInt32(max(day.wipStarted, 0)), cap: UInt8(clamping: day.wipCap)),
+            onAdjustWip: adjust
         )
     }
+
+    var body: some View { header }
 }
 
 /// The empty day's copy: it names the weekday (never "today" or "afternoon",
@@ -455,19 +461,36 @@ struct DayBlockCard: View {
         return selected && !isPast ? L("proposed · ↵ accept") : L("proposed")
     }
 
-    /// How the card's outline reads. The selected block keeps the heavy accent
-    /// border while the timeline owns the keys; while the Not planned lane
-    /// owns them it drops to a quiet rule, so two areas never compete.
-    enum Outline: Equatable { case heavyAccent, quiet, plain, plainPast }
+    /// The card radius shared by blocks, week cells and both lanes.
+    static let radius: CGFloat = 12
 
-    /// The quiet selection's accent strength. Against the surface it is still
-    /// 3:1 or more (checked in `PaperInkContrastTests`), since it is the only
-    /// cue for where the block cursor rests.
+    /// How the card's outline reads. A block the cursor rests on keeps an accent
+    /// hairline while the timeline owns the keys; while the Not planned lane owns
+    /// them it dims to a quieter accent hairline (no fill), so two areas never compete.
+    enum Outline: Equatable { case accent, quiet, plain, plainPast }
+
+    /// The quiet selection's accent strength. Against the page it is still 3:1 or
+    /// more (checked in `PaperInkContrastTests`), since it is the only cue for where
+    /// the block cursor rests while the lane owns the keys.
     static let quietAccentOpacity = 0.85
 
     static func outline(selected: Bool, quiet: Bool, past: Bool) -> Outline {
-        if selected { return quiet ? .quiet : .heavyAccent }
+        if selected { return quiet ? .quiet : .accent }
         return past ? .plainPast : .plain
+    }
+
+    /// The running block wears the ribbon.
+    static func showsRibbon(timing: DayBlockTiming) -> Bool { timing == .current }
+
+    /// The `selected` fill: the cursor's block (unless the lane owns the keys) and
+    /// the running block.
+    static func fillsSelected(selected: Bool, quiet: Bool, timing: DayBlockTiming) -> Bool {
+        (selected && !quiet) || timing == .current
+    }
+
+    /// What VoiceOver reads for the card: "Now, ..." on the running block.
+    static func accessibilityName(_ block: DayBlockRow, timing: DayBlockTiming) -> String {
+        timing == .current ? LF("Now, {}", block.label) : block.label
     }
 
     let block: DayBlockRow
@@ -479,10 +502,11 @@ struct DayBlockCard: View {
     var timing: DayBlockTiming = .upcoming
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         let past = timing == .past
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                DayBlockGlyph(kind: block.kind, initial: block.initial, timing: timing)
                 let heading = DayBlockHeading.parts(block.label)
                 Text(heading.time)
                     .font(TallyType.serif(DayBlockHeading.timeSize, weight: TallyType.titleWeight))
@@ -519,8 +543,36 @@ struct DayBlockCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // A block that is over recedes: no raised surface and a faint rule, while
         // its text stays muted (4.5:1), so the chrome is what fades, not legibility.
-        .background(shape.fill(selected ? PaperInk.selectedBlock : (past ? Color.clear : PaperInk.surface)))
+        .ribbonSelection(Self.showsRibbon(timing: timing), radius: Self.radius)
+        .background(shape.fill(Self.fillsSelected(selected: selected, quiet: quiet, timing: timing)
+                               ? PaperInk.selected : (past ? Color.clear : PaperInk.surface)))
         .overlay(outlineView(shape, past: past))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.accessibilityName(block, timing: timing))
+    }
+}
+
+/// The kind's initial in a ring (the kind never rides on colour alone). The ring is
+/// the muted kind colour; the running block fills it in `mark`, as in the rail.
+struct DayBlockGlyph: View {
+    static let size: CGFloat = 26
+
+    static func isFilled(timing: DayBlockTiming) -> Bool { timing == .current }
+
+    let kind: CalendarBlockKind
+    let initial: String
+    let timing: DayBlockTiming
+
+    var body: some View {
+        let filled = Self.isFilled(timing: timing)
+        Text(verbatim: initial)
+            .font(TallyType.sans(TallyType.metaSize, weight: .semibold))
+            .foregroundStyle(filled ? PaperInk.markText : (timing == .past ? PaperInk.muted : PaperInk.text))
+            .frame(width: Self.size, height: Self.size)
+            .background(Circle().fill(filled ? PaperInk.mark : .clear))
+            .overlay(Circle().strokeBorder(filled ? PaperInk.mark : CalendarChrome.kindColor(kind), lineWidth: 1.5))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(CalendarChrome.kindLabel(kind))
     }
 }
 
@@ -528,8 +580,7 @@ extension DayBlockCard {
     @ViewBuilder
     fileprivate func outlineView(_ shape: RoundedRectangle, past: Bool) -> some View {
         switch Self.outline(selected: selected, quiet: quiet, past: past) {
-        case .heavyAccent: shape.strokeBorder(PaperInk.accent, lineWidth: 2)
-        // A faint accent keeps the block findable while the lane owns the keys.
+        case .accent: shape.strokeBorder(PaperInk.accent, lineWidth: 1)
         case .quiet: shape.strokeBorder(PaperInk.accent.opacity(DayBlockCard.quietAccentOpacity), lineWidth: 1)
         case .plain: shape.strokeBorder(PaperInk.border, lineWidth: 1)
         case .plainPast: shape.strokeBorder(PaperInk.border.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
@@ -540,8 +591,10 @@ extension DayBlockCard {
 /// "Now" on the block that is running: a word in a capsule (the link colour,
 /// 4.5:1 on the card), so it never relies on colour alone.
 struct DayNowTag: View {
+    static var text: String { L("Now") }
+
     var body: some View {
-        Text(L("Now"))
+        Text(Self.text)
             .font(TallyType.sans(11, weight: .semibold))
             .foregroundStyle(PaperInk.link)
             .padding(.horizontal, 7)
@@ -747,6 +800,7 @@ struct DayUnplannedRow: View {
     var selected = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 TaskRing(priority: item.priority, started: item.started, selected: selected)
@@ -762,13 +816,17 @@ struct DayUnplannedRow: View {
             DayExplanation(item: item, size: 11)
                 .padding(.leading, TaskRingLook.size + 8)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PaperInk.selected : Color.clear)
-        .overlay(alignment: .bottom) { Rectangle().fill(PaperInk.border).frame(height: 1) }
-        .overlay { if selected { Rectangle().strokeBorder(PaperInk.accent, lineWidth: 2) } }
-        .contentShape(Rectangle())
+        // The lane's rows are cards like the blocks: the selected one takes the
+        // shared ribbon selection, so the cue is not the fill alone.
+        .ribbonSelection(selected, radius: DayBlockCard.radius)
+        .background(shape.fill(PaperInk.surface))
+        .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
+        .contentShape(shape)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
         .proposedMark(item.proposed)
         .draggable(dayDragPayload(item.taskId, title: item.title))
     }
@@ -827,7 +885,7 @@ struct DayHeldCard: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
                 dayTitle(row.titleSpans)
@@ -843,8 +901,9 @@ struct DayHeldCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(selected ? PaperInk.selected : PaperInk.surface))
-        .overlay(shape.strokeBorder(selected ? PaperInk.accent : PaperInk.border, lineWidth: 1))
+        .ribbonSelection(selected, radius: DayBlockCard.radius)
+        .background(shape.fill(PaperInk.surface))
+        .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
         .contentShape(shape)
         .draggable(dayDragPayload(row.taskId, title: row.title))
         .padding(.horizontal, 14)
@@ -859,7 +918,7 @@ struct DayHeldPreviewBox: View {
     let preview: DayHeldPreview
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             Text(LF("Swap into {}", preview.targetLabel))
                 .font(TallyType.serif(Self.titleSize, weight: TallyType.titleWeight))
@@ -884,8 +943,8 @@ struct DayHeldPreviewBox: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(PaperInk.selected))
-        .overlay(shape.strokeBorder(PaperInk.accent, lineWidth: 1))
+        .ribbonSelection(true, radius: DayBlockCard.radius)
+        .overlay(shape.strokeBorder(PaperInk.border, lineWidth: 1))
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 14)

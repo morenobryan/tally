@@ -172,10 +172,12 @@ public struct ShellSnapshot: Hashable, Sendable {
     public var themeMode: ThemeMode
     /// View ▸ Show Snoozed is on (`TaskListViewModel::show_snoozed`).
     public var showSnoozed: Bool
+    /// The Now strip for the List, Focus and Waiting headers (`Shell::now_strip`).
+    public var nowStrip: NowStrip
 
     public init(sidebar: [SidebarItem] = [], sidebarSort: SidebarSort = .manual, viewFilter: ViewFilter = .today,
                 mode: AppMode = .list, notice: String? = nil, noticeStyle: NoticeStyle = .error, canUndo: Bool = false, canRedo: Bool = false,
-                themeMode: ThemeMode = .system, showSnoozed: Bool = false) {
+                themeMode: ThemeMode = .system, showSnoozed: Bool = false, nowStrip: NowStrip = .empty) {
         self.sidebar = sidebar
         self.sidebarSort = sidebarSort
         self.viewFilter = viewFilter
@@ -186,6 +188,7 @@ public struct ShellSnapshot: Hashable, Sendable {
         self.canRedo = canRedo
         self.themeMode = themeMode
         self.showSnoozed = showSnoozed
+        self.nowStrip = nowStrip
     }
 }
 

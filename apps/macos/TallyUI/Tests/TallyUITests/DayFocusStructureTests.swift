@@ -106,6 +106,56 @@ final class DayFocusStructureTests: XCTestCase {
         XCTAssertEqual(StripCell.barHelp, "Committed time: the filled part of the bar.")
     }
 
+    // MARK: Card language (calm wayfinding)
+
+    func test_dayHeaderShowsTheCompactGaugeWithAdjust() {
+        var deltas: [Int8] = []
+        let header = DayHeader(day: DaySnapshot(wipStarted: 2, wipCap: 3), adjust: { deltas.append($0) }).header
+        XCTAssertNil(header.nowStrip, "Day has no Now strip, so the title row carries the gauge")
+        XCTAssertEqual(header.wip?.started, 2)
+        XCTAssertEqual(header.wip?.cap, 3)
+        header.onAdjustWip?(1)
+        XCTAssertEqual(deltas, [1], "the gauge's cap menu reaches DayScreen.adjustWipCap")
+    }
+
+    func test_currentBlockIsStillNamedAsNow() {
+        let block = DayBlockRow(id: "b", startMin: 540, endMin: 660, label: "09:00–11:00 · Deep · Committed",
+                                usedMin: 0, capacityMin: 120, items: [])
+        XCTAssertEqual(DayBlockCard.accessibilityName(block, timing: .current), "Now, 09:00–11:00 · Deep · Committed")
+        XCTAssertEqual(DayBlockCard.accessibilityName(block, timing: .upcoming), "09:00–11:00 · Deep · Committed")
+        XCTAssertEqual(DayNowTag.text, "Now")
+    }
+
+    func test_eachKindGlyphShowsItsInitial() {
+        func row(_ kind: CalendarBlockKind, _ initial: String? = nil) -> DayBlockRow {
+            DayBlockRow(id: "b", startMin: 0, endMin: 60, label: "x", kind: kind, initial: initial, usedMin: 0,
+                        capacityMin: 60, items: [])
+        }
+        XCTAssertEqual(row(.deep).initial, "D")
+        XCTAssertEqual(row(.reactive).initial, "R")
+        XCTAssertEqual(row(.admin).initial, "A")
+        XCTAssertEqual(row(.deep, "P").initial, "P", "the core's localised initial wins")
+    }
+
+    func test_onlyTheCurrentBlockGlyphIsFilledWithMark() {
+        XCTAssertTrue(DayBlockGlyph.isFilled(timing: .current))
+        XCTAssertFalse(DayBlockGlyph.isFilled(timing: .upcoming))
+        XCTAssertFalse(DayBlockGlyph.isFilled(timing: .past))
+    }
+
+    func test_cardsShareTheTwelvePointRadius() {
+        XCTAssertEqual(DayBlockCard.radius, 12)
+        XCTAssertEqual(StripCell.radius, DayBlockCard.radius)
+    }
+
+    func test_currentBlockGetsTheRibbonAndSelectedBlockTheFill() {
+        XCTAssertTrue(DayBlockCard.showsRibbon(timing: .current))
+        XCTAssertFalse(DayBlockCard.showsRibbon(timing: .upcoming))
+        XCTAssertTrue(DayBlockCard.fillsSelected(selected: true, quiet: false, timing: .upcoming))
+        XCTAssertFalse(DayBlockCard.fillsSelected(selected: true, quiet: true, timing: .upcoming))
+        XCTAssertTrue(DayBlockCard.fillsSelected(selected: false, quiet: false, timing: .current))
+    }
+
     // MARK: PL-08 no look-alike held button
 
     func test_theHeldCountLivesOnlyInTheTab() {

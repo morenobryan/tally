@@ -143,7 +143,7 @@ final class DayAdapter: DayBackend {
 
     private static func block(_ row: DayBlock) -> DayBlockRow {
         DayBlockRow(id: row.id, startMin: Int(row.startMin), endMin: Int(row.endMin), label: row.label,
-                    kind: CalendarBlockKind(row.kind), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
+                    kind: CalendarBlockKind(row.kind), initial: row.initial, usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
     }
 
     private static func held(_ row: DayHeld) -> DayHeldRow {

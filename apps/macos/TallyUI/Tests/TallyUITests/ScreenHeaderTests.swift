@@ -7,8 +7,8 @@ final class ScreenHeaderTests: XCTestCase {
     func test_screenHeader_hasNoEyebrow_andShowsWip() {
         let header = ScreenHeader(title: "Day", side: "Saturday 5 December", wip: TaskList.Wip(started: 2, cap: 3))
         let fields = Set(Mirror(reflecting: header).children.compactMap(\.label))
-        XCTAssertEqual(fields, ["titleText", "side", "meta", "metaLink", "wip", "onAdjustWip", "titleView", "accessory"],
-                       "the header's whole content is title, side, meta (with an optional link), wip and an accessory: no eyebrow")
+        XCTAssertEqual(fields, ["titleText", "side", "meta", "metaLink", "wip", "nowStrip", "onAdjustWip", "titleView", "accessory"],
+                       "the header's whole content is title, side, meta (with an optional link), wip, an optional Now strip and an accessory: no eyebrow")
         XCTAssertEqual(header.texts, ["Day", "Saturday 5 December", "2 started · limit 3"],
                        "the title comes first and nothing is drawn above it")
         XCTAssertEqual(header.side, "Saturday 5 December")
@@ -84,8 +84,8 @@ final class ScreenHeaderTests: XCTestCase {
         XCTAssertEqual(look.lineWidth, 1.5, "P1 keeps its outer stroke while highlighted")
     }
 
-    func testAccentBarOnlyOnASelectedRow() {
-        assertSame(TaskRingLook.bar(selected: true), PaperInk.accent)
-        XCTAssertNil(TaskRingLook.bar(selected: false))
+    func testRibbonOnlyOnASelectedRow() {
+        assertSame(TaskRingLook.ribbon(selected: true), PaperInk.accent)
+        XCTAssertNil(TaskRingLook.ribbon(selected: false))
     }
 }

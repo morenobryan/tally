@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use tally_shell::{AppMode, NoticeKind, Shell, ThemeMode};
 
+use tally_viewmodel::now_strip::{NowStrip, NowStripState, RailBlock};
 use tally_viewmodel::view_model::{SidebarKind, SidebarSort};
 
 use crate::common::{
-    BridgeSidebarItem, bridge_sidebar, filter_sidebar_id, iso_date, parse_sidebar_id,
+    BridgeSidebarItem, PlanningBlockKind, PlanningFlexibility, bridge_sidebar, filter_sidebar_id,
+    iso_date, parse_sidebar_id,
 };
 use crate::error::BridgeError;
 use crate::session::{STOPPED, SessionState, TallySession};
@@ -89,6 +91,112 @@ impl From<BridgeSidebarSort> for SidebarSort {
     }
 }
 
+/// Which situation the Now strip describes. Mirrors `NowStripState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeNowStripState {
+    /// A block contains now.
+    Current,
+    /// Before the first block, or in a gap.
+    Between,
+    /// Every planned block is over.
+    DayDone,
+    /// No blocks today.
+    NoPlan,
+}
+
+impl From<NowStripState> for BridgeNowStripState {
+    fn from(state: NowStripState) -> Self {
+        match state {
+            NowStripState::Current => Self::Current,
+            NowStripState::Between => Self::Between,
+            NowStripState::DayDone => Self::DayDone,
+            NowStripState::NoPlan => Self::NoPlan,
+        }
+    }
+}
+
+/// One of today's blocks, as the day-plan rail lists it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeRailBlock {
+    /// The block's id.
+    pub id: String,
+    /// First minute of the block, counted from midnight.
+    pub start_min: u16,
+    /// One past the last minute.
+    pub end_min: u16,
+    /// Kind of work.
+    pub kind: PlanningBlockKind,
+    /// Committed or flexible.
+    pub flexibility: PlanningFlexibility,
+    /// "09:00–11:00 Deep".
+    pub time_label: String,
+    /// "Committed · now", "Flexible · next" or "Committed".
+    pub detail_label: String,
+    /// The kind's glyph: D, R, A (F, R, A in Portuguese).
+    pub initial: String,
+    /// Whether the block contains now.
+    pub is_current: bool,
+}
+
+impl From<&RailBlock> for BridgeRailBlock {
+    fn from(block: &RailBlock) -> Self {
+        Self {
+            id: block.id.to_string(),
+            start_min: block.start_min,
+            end_min: block.end_min,
+            kind: block.kind.into(),
+            flexibility: block.flexibility.into(),
+            time_label: block.time_label.clone(),
+            detail_label: block.detail_label.clone(),
+            initial: block.initial.clone(),
+            is_current: block.is_current,
+        }
+    }
+}
+
+/// The finished Now strip: strings Swift draws as they are.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeNowStrip {
+    /// Which copy the strip carries.
+    pub state: BridgeNowStripState,
+    /// "NOW", "NEXT", or empty.
+    pub pill: String,
+    /// "Deep work · until 11:00 · 47 min left" and its siblings.
+    pub line_one: String,
+    /// "Then Reactive at 11:00 · Deep at 13:00"; empty when nothing follows.
+    pub line_two: String,
+    /// Started tasks, the same count as the List's WIP meter.
+    pub started: u32,
+    /// The WIP cap.
+    pub cap: u8,
+    /// The rail heading, "Day plan · 5 Dec".
+    pub rail_title: String,
+    /// Today's blocks in start order.
+    pub blocks: Vec<BridgeRailBlock>,
+}
+
+impl BridgeNowStrip {
+    /// Converts the strip, taking the counts the List's WIP meter shows so the
+    /// two can never disagree between refreshes.
+    fn new(strip: &NowStrip, wip: (u32, u8)) -> Self {
+        Self {
+            state: strip.state.into(),
+            pill: strip.pill.clone(),
+            line_one: strip.line_one.clone(),
+            line_two: strip.line_two.clone(),
+            started: wip.0,
+            cap: wip.1,
+            rail_title: strip.rail_title.clone(),
+            blocks: strip.blocks.iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The strip of a stopped session: nothing planned, nothing started.
+    fn stopped() -> Self {
+        Self::new(&NowStrip::default(), (0, tally_core::WIP_CAP_DEFAULT))
+    }
+}
+
 /// The window-level state every screen shares.
 #[allow(
     clippy::struct_excessive_bools,
@@ -132,6 +240,9 @@ pub struct ShellSnapshot {
     /// hosts its overlay (it can be opened from the list's project menu and
     /// is closed by every `show_*` but the list's).
     pub management_open: bool,
+    /// The Now strip the List, Focus and Waiting headers draw, cached by the
+    /// shell and rebuilt on refresh and at the clock's next boundary.
+    pub now_strip: BridgeNowStrip,
 }
 
 /// What one wake tick did.
@@ -161,6 +272,7 @@ pub fn shell_snapshot(shell: &Shell) -> ShellSnapshot {
         active_sidebar_id: Some(filter_sidebar_id(shell.view_model.view_filter)),
         closed: shell.controller.is_none(),
         management_open: shell.management.is_open(),
+        now_strip: BridgeNowStrip::new(&shell.now_strip, shell.view_model.wip),
     }
 }
 
@@ -181,6 +293,7 @@ fn stopped_snapshot() -> ShellSnapshot {
         active_sidebar_id: None,
         closed: true,
         management_open: false,
+        now_strip: BridgeNowStrip::stopped(),
     }
 }
 

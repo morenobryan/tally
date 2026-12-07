@@ -1618,3 +1618,55 @@ fn leaving_waiting_by_any_route_drops_its_refusal() {
         "a fresh entry never reuses a refusal"
     );
 }
+
+#[test]
+fn the_now_strip_is_cached_and_follows_writes_and_the_clock() {
+    use tally_viewmodel::now_strip::NowStripState;
+
+    let day = date(2026, 12, 5);
+    let clock = MovableClock::at(day);
+    clock.advance(ts_within(day, 10, 13), day);
+    let (mut app, _dir) = wake_app(clock.clone(), day, AppMode::List);
+    app.refresh_all_screens();
+    assert_eq!(app.now_strip.state, NowStripState::NoPlan);
+    assert_eq!(app.now_strip_wake, None, "no plan, nothing to wake for");
+
+    let controller = app.controller.as_mut().unwrap();
+    for (start_min, end_min) in [(540, 660), (780, 900)] {
+        controller
+            .dispatch(Command::CreateBlock {
+                date: day,
+                start_min,
+                end_min,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+                project: None,
+                section: None,
+            })
+            .unwrap();
+    }
+    app.refresh_after_write();
+    assert_eq!(
+        app.now_strip.line_one,
+        "Deep work · until 11:00 · 47 min left"
+    );
+    assert_eq!(app.now_strip_wake, Some(ts_within(day, 10, 14)));
+
+    // A wake before the boundary leaves the cached strip alone.
+    assert!(!app.check_wakes().changed);
+    // Crossing the minute rebuilds it, and the screen repaints.
+    clock.advance(ts_within(day, 10, 14), day);
+    assert!(app.check_wakes().changed);
+    assert_eq!(
+        app.now_strip.line_one,
+        "Deep work · until 11:00 · 46 min left"
+    );
+    // The block edge moves it to a Between state until the next block.
+    clock.advance(ts_within(day, 11, 0), day);
+    assert!(app.check_wakes().changed);
+    assert_eq!(app.now_strip.state, NowStripState::Between);
+    assert_eq!(
+        app.now_strip.line_one,
+        "Deep work · at 13:00 · in 2 h 00 min"
+    );
+}

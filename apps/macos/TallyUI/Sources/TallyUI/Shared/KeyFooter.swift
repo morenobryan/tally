@@ -4,8 +4,8 @@
 // `x drop`) is drawn in the danger colour and keeps its verb, so the cue is
 // never colour alone.
 //
-// Each hint draws its key in the text colour and its verb muted, so the key
-// reads first. A hint may carry a tooltip (`help`) for the exact rule behind
+// Each hint draws its key in a keycap (a bordered box) and its verb muted, so
+// the key reads first. A hint may carry a tooltip (`help`) for the exact rule behind
 // a short verb.
 //
 // Where a text filter is open (the Triage and Focus pickers), `?` is typed
@@ -49,7 +49,8 @@ struct FooterHint: Hashable, Sendable {
     /// symbol or digit in it ("⌘K", "1–4", "⌥←", "/").
     private static func isKeyToken(_ word: String) -> Bool {
         if word.count == 1 { return true }
-        if ["esc", "tab", "space"].contains(word) { return true }
+        // "space" is translated ("espaço"); esc and tab are the same in every language.
+        if ["esc", "tab", "space", L("space")].contains(word) { return true }
         return word.count <= 4 && word.contains { !($0.isASCII && $0.isLetter) }
     }
 }
@@ -84,7 +85,7 @@ enum FooterHints {
         guard let row else {
             return [FooterHint(L("n new task")), FooterHint(L("⌘K search")), FooterHint(L("tab triage")), keys]
         }
-        var hints = [FooterHint(L("↵ complete"), drop: 1)]
+        var hints = [FooterHint(L("↵ done"), drop: 1)]
         if row.snoozedLabel.isEmpty {
             if !row.started { hints.append(FooterHint(L("space start"), drop: 4)) }
             hints.append(FooterHint(L("s snooze"), drop: 2))
@@ -213,7 +214,7 @@ struct KeyFooter: View {
         .font(TallyType.sans(11))
         .foregroundStyle(PaperInk.muted)
         .padding(.horizontal, PaperInk.gutter)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
         .overlay(alignment: .top) { Rectangle().fill(PaperInk.border).frame(height: 1) }
@@ -234,28 +235,54 @@ struct KeyFooter: View {
     private func hintView(_ hint: FooterHint) -> some View { FooterHintLabel(hint: hint) }
 }
 
-/// One hint: the key in the text colour and semibold, the verb muted; a
-/// destructive hint is all danger, its verb kept so the cue is never colour alone.
+/// A key glyph in its keycap: a box with a 1 pt `border` stroke, a 5 pt radius
+/// and 6 pt of horizontal padding.
+struct FooterKeycap: View {
+    static let radius: CGFloat = 5
+    static let horizontalPadding: CGFloat = 6
+    static let lineWidth: CGFloat = 1
+
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(TallyType.sans(11, weight: .semibold))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, Self.horizontalPadding)
+            .padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+                .strokeBorder(PaperInk.border, lineWidth: Self.lineWidth))
+            .fixedSize()
+    }
+}
+
+/// One hint: the key in a keycap, then its verb muted; a destructive hint is
+/// all danger, its verb kept so the cue is never colour alone.
 struct FooterHintLabel: View {
     let hint: FooterHint
 
-    var body: some View {
+    /// The glyph drawn in the keycap; nil when the hint is all words.
+    var keycapText: String? {
         let key = hint.keyPart
+        return key.isEmpty ? nil : key
+    }
+
+    var body: some View {
         let verb = hint.verbPart
         let keyColor = hint.destructive ? PaperInk.danger : PaperInk.text
         let verbColor = hint.destructive ? PaperInk.danger : PaperInk.muted
-        let label: Text
-        if key.isEmpty {
-            label = Text(verbatim: verb).foregroundStyle(verbColor)
-        } else if verb.isEmpty {
-            label = Text(verbatim: key).font(TallyType.sans(11, weight: .semibold)).foregroundStyle(keyColor)
-        } else {
-            label = Text(verbatim: key).font(TallyType.sans(11, weight: .semibold)).foregroundStyle(keyColor)
-                + Text(verbatim: " " + verb).foregroundStyle(verbColor)
+        return HStack(spacing: 6) {
+            if let key = keycapText {
+                FooterKeycap(text: key, color: keyColor)
+                if !verb.isEmpty { Text(verbatim: verb).foregroundStyle(verbColor) }
+            } else {
+                Text(verbatim: verb).foregroundStyle(verbColor)
+            }
         }
-        return label
-            .lineLimit(1)
-            .fixedSize()
-            .help(hint.help ?? "")
+        .lineLimit(1)
+        .fixedSize()
+        .help(hint.help ?? "")
     }
 }

@@ -20,6 +20,9 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
     /// A clickable tail on the meta line (see `metaLink(_:)`).
     var metaLink: MetaLink?
     let wip: TaskList.Wip?
+    /// The Now strip drawn above the title row (see `nowStrip(_:)`). With a strip
+    /// the gauge lives in it, so the title row drops its WIP status.
+    var nowStrip: NowStrip?
     let onAdjustWip: ((Int8) -> Void)?
     let titleView: Title
     let accessory: Accessory
@@ -40,15 +43,17 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
         self.accessory = accessory()
     }
 
-    /// The texts the header draws, in reading order: title, side, meta, WIP.
+    /// The texts the header draws, in reading order: title, side, meta, then the
+    /// WIP status (or, with a strip, the strip's lines, which carry the gauge).
     var texts: [String] {
-        [titleText, side, meta, metaLink?.text, wip.map(WipStatus.text)].compactMap { $0 }.filter { !$0.isEmpty }
+        let tail: [String?] = nowStrip.map { [$0.lineOne, $0.lineTwo] } ?? [wip.map(WipStatus.text)]
+        return ([titleText, side, meta, metaLink?.text] + tail).compactMap { $0 }.filter { !$0.isEmpty }
     }
 
     /// Whether a hairline stands between the count and the WIP status, so the
     /// two never read as one run-on line.
     var hasMetaWipSeparator: Bool {
-        wip != nil && ((meta?.isEmpty == false) || metaLink != nil)
+        wip != nil && nowStrip == nil && ((meta?.isEmpty == false) || metaLink != nil)
     }
 
     /// The same header with a clickable tail on its meta line.
@@ -58,7 +63,26 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
         return copy
     }
 
+    /// The same header with the Now strip above the title row (nil for none).
+    func nowStrip(_ strip: NowStrip?) -> Self {
+        var copy = self
+        copy.nowStrip = strip
+        return copy
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let nowStrip {
+                NowStripView(strip: nowStrip, adjust: onAdjustWip)
+                    .padding(.horizontal, PaperInk.gutter)
+                    .padding(.top, 12)
+                    .padding(.bottom, 14)
+            }
+            titleRow
+        }
+    }
+
+    private var titleRow: some View {
         HStack(alignment: .lastTextBaseline, spacing: 24) {
             HStack(alignment: .lastTextBaseline, spacing: 12) {
                 titleView
@@ -83,12 +107,12 @@ struct ScreenHeader<Title: View, Accessory: View>: View {
                         if let metaLink { MetaLinkButton(link: metaLink) }
                     }
                 }
-                if let wip {
+                if let wip, nowStrip == nil {
                     if hasMetaWipSeparator {
                         Rectangle().fill(PaperInk.border).frame(width: 1, height: 14)
                             .accessibilityHidden(true)
                     }
-                    WipStatus(wip: wip, adjust: onAdjustWip)
+                    TallyGauge(started: wip.started, cap: wip.cap, style: .compact, adjust: onAdjustWip)
                 }
             }
             .fixedSize()
@@ -137,18 +161,9 @@ extension ScreenHeader where Title == ScreenTitle {
     }
 }
 
-/// The WIP status text: `started of cap in progress`. Where the screen can
-/// change the cap (`adjust`), VoiceOver gets raise/lower actions and a
-/// right-click menu offers the same.
-struct WipStatus: View {
-    let wip: TaskList.Wip
-    let adjust: ((Int8) -> Void)?
-
-    init(wip: TaskList.Wip, adjust: ((Int8) -> Void)? = nil) {
-        self.wip = wip
-        self.adjust = adjust
-    }
-
+/// The WIP status words: the text the header lists, its emphasis and the
+/// tooltip. The gauge (`TallyGauge`) draws it and carries the cap controls.
+enum WipStatus {
     /// "2 started · limit 3".
     static func text(_ wip: TaskList.Wip) -> String {
         LF("{} started · limit {}", String(wip.started), String(wip.cap))
@@ -174,32 +189,6 @@ struct WipStatus: View {
         case .muted: PaperInk.muted
         case .neutral: PaperInk.text
         case .danger: PaperInk.danger
-        }
-    }
-
-    var body: some View {
-        let status = Self.text(wip)
-        let label = Text(status)
-            .font(TallyType.sans(12))
-            .foregroundStyle(Self.color(Self.emphasis(wip)))
-            .monospacedDigit()
-            .lineLimit(1)
-        if let adjust {
-            label
-                .help(Self.help(adjustable: true))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(status)
-                .accessibilityAction(named: L("Raise the WIP cap")) { adjust(1) }
-                .accessibilityAction(named: L("Lower the WIP cap")) { adjust(-1) }
-                .contextMenu {
-                    Button(L("Raise the WIP cap")) { adjust(1) }
-                    Button(L("Lower the WIP cap")) { adjust(-1) }
-                }
-        } else {
-            label
-                .help(Self.help(adjustable: false))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(status)
         }
     }
 }

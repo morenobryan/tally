@@ -46,7 +46,14 @@ public final class MockShellBackend: ShellBackend {
     private var storedWidth: String?
     private var backups = 0
 
-    public init(mode: AppMode = .list, filter: ViewFilter = .today) {
+    /// The strip the snapshot carries. The gallery picks it with `TALLY_GALLERY_STRIP`.
+    public var nowStrip: NowStrip {
+        didSet { refresh() }
+    }
+
+    public init(mode: AppMode = .list, filter: ViewFilter = .today,
+                strip: NowStrip.Canned = .fromEnvironment) {
+        nowStrip = .canned(strip)
         folders = [
             Folder(id: "f-work", name: "Work", icon: "tabler:briefcase"),
             Folder(id: "f-home", name: "Home", icon: "tabler:home"),
@@ -280,6 +287,6 @@ public final class MockShellBackend: ShellBackend {
         }
         snapshot = ShellSnapshot(sidebar: rows, sidebarSort: sidebarSort, viewFilter: filter, mode: mode, notice: notice, noticeStyle: noticeStyle,
                                  canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty, themeMode: theme,
-                                 showSnoozed: showSnoozed)
+                                 showSnoozed: showSnoozed, nowStrip: nowStrip)
     }
 }

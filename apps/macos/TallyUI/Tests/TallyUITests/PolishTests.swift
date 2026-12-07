@@ -382,3 +382,51 @@ final class SelectionContrastTests: XCTestCase {
         }
     }
 }
+
+/// Task 8: the old-language treatments the calm redesign retired must not come back.
+final class RetiredTreatmentTests: XCTestCase {
+    private func sourceFiles() -> [(name: String, lines: [String])] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/TallyUI")
+        var out: [(String, [String])] = []
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return out }
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            out.append((url.lastPathComponent, text.components(separatedBy: "\n")))
+        }
+        XCTAssertFalse(out.isEmpty, "found no sources under \(root.path)")
+        return out
+    }
+
+    private func offenders(_ matches: (String, String) -> Bool) -> [String] {
+        var hits: [String] = []
+        for file in sourceFiles() {
+            for (i, line) in file.lines.enumerated() {
+                let code = line.components(separatedBy: "//").first ?? line
+                if matches(file.name, code) { hits.append("\(file.name):\(i + 1): \(line.trimmingCharacters(in: .whitespaces))") }
+            }
+        }
+        return hits
+    }
+
+    func testNoRetiredBarOrAccentBar() {
+        XCTAssertEqual(offenders { _, l in l.contains("TaskRingLook.bar(") }, [])
+        XCTAssertEqual(offenders { _, l in l.contains("TaskAccentBar") }, [])
+    }
+
+    func testSidebarHasNoAlertCircleGlyph() {
+        XCTAssertEqual(offenders { f, l in f == "SidebarView.swift" && l.contains("tabler:alert-circle") }, [])
+    }
+
+    func testDangerTextIsNeverBold() {
+        let heavy = [".bold", ".semibold", ".heavy", ".black"]
+        XCTAssertEqual(offenders { _, l in l.contains("PaperInk.danger") && heavy.contains { l.contains($0) } }, [])
+    }
+
+    func testNoSageLiteralsRemain() {
+        for literal in ["0x567859", "0x9CBB9C", "567859", "9CBB9C"] {
+            XCTAssertEqual(offenders { _, l in l.uppercased().contains(literal.uppercased()) }, [], literal)
+        }
+    }
+}

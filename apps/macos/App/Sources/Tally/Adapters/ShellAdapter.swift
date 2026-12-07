@@ -35,7 +35,8 @@ final class ShellAdapter: ShellBackend {
             canUndo: shell.canUndo && !blocked,
             canRedo: shell.canRedo && !blocked,
             themeMode: ThemeMode.parse(shell.themeMode),
-            showSnoozed: core.listModel?.showSnoozed ?? false
+            showSnoozed: core.listModel?.showSnoozed ?? false,
+            nowStrip: NowStrip(shell.nowStrip)
         )
     }
 
@@ -58,4 +59,32 @@ final class ShellAdapter: ShellBackend {
     func clearNotice() { core.clearNotice() }
     func loadSidebarWidth() -> Double { core.sidebarWidth }
     func saveSidebarWidth(_ width: Double) { core.saveSidebarWidth(width) }
+}
+
+extension NowStrip {
+    init(_ strip: BridgeNowStrip) {
+        self.init(state: NowStripState(strip.state), pill: strip.pill, lineOne: strip.lineOne,
+                  lineTwo: strip.lineTwo, started: strip.started, cap: strip.cap, railTitle: strip.railTitle,
+                  blocks: strip.blocks.map(RailBlock.init))
+    }
+}
+
+extension NowStripState {
+    init(_ state: BridgeNowStripState) {
+        switch state {
+        case .current: self = .current
+        case .between: self = .between
+        case .dayDone: self = .dayDone
+        case .noPlan: self = .noPlan
+        }
+    }
+}
+
+extension RailBlock {
+    init(_ block: BridgeRailBlock) {
+        self.init(id: block.id, startMin: Int(block.startMin), endMin: Int(block.endMin),
+                  kind: CalendarBlockKind(block.kind), flexibility: CalendarFlexibility(block.flexibility),
+                  timeLabel: block.timeLabel, detailLabel: block.detailLabel, initial: block.initial,
+                  isCurrent: block.isCurrent)
+    }
 }

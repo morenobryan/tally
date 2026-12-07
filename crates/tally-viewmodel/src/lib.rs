@@ -24,4 +24,5 @@ pub mod drag;
 pub mod explain;
 pub mod i18n;
 pub mod markdown;
+pub mod now_strip;
 pub mod view_model;

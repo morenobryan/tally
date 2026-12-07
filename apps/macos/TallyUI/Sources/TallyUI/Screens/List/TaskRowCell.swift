@@ -46,7 +46,10 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let strike = CALayer()
     private let titleField = TaskRowCell.label()
     private let metaField = TaskRowCell.label()
+    private let stateField = TaskRowCell.label()
     private let dueField = TaskRowCell.label()
+    /// The 1 pt hairline under the row (hidden while the row is selected).
+    private let separator = CALayer()
     private let checkMark = TaskRowCell.label()
 
     static let titleSize: CGFloat = 13
@@ -59,46 +62,61 @@ final class TaskRowCell: NSView, NSDraggingSource {
     static let snoozedSelectedAlpha: CGFloat = 0.8
     /// Meta on the selected pill: 0.7 measured 4.36:1; 0.8 clears 4.5:1.
     static let selectedMetaAlpha: CGFloat = 0.8
-    /// Meta never takes more than this share of the row, so a long project or
-    /// person name truncates (tail) instead of cutting the title.
-    static let metaShare: CGFloat = 0.4
+    private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
+    /// The Due column is the body step (13); overdue rises to weight 500, never bold.
+    private static let dueFont = NSFont(name: PaperInk.sans, size: 13) ?? .systemFont(ofSize: 13)
+    private static let dueOverdueFont = medium(dueFont)
+    private static let stateFont = medium(metaFont)
 
-    /// The width meta gets: its text, capped at `metaShare` of the row.
-    static func metaWidth(natural: CGFloat, rowWidth: CGFloat) -> CGFloat {
-        min(natural, rowWidth * metaShare)
+    /// The same face at weight 500. Instrument Sans is a variable font, so a weight trait
+    /// does nothing; the `wght` axis (tag "wght") is set directly.
+    static func medium(_ base: NSFont) -> NSFont {
+        let wght = 0x7767_6874  // "wght"
+        let descriptor = base.fontDescriptor.addingAttributes([
+            .variation: [wght: 500],
+        ])
+        return NSFont(descriptor: descriptor, size: base.pointSize) ?? base
     }
 
-    private static let metaFont = NSFont(name: PaperInk.sans, size: 12) ?? .systemFont(ofSize: 12)
+    /// The `wght` axis value a font was built with, or nil for a static face.
+    static func weightAxis(of font: NSFont) -> Double? {
+        let variation = CTFontCopyVariation(font) as? [Int: Double]
+        return variation?[0x7767_6874]
+    }
 
-    // Geometry from `row_element`, in points.
-    private static let inset = PaperInk.rowInset
-    private static let leading: CGFloat = 14 - PaperInk.rowInset
-    private static let trailing: CGFloat = PaperInk.gutter - PaperInk.rowInset
-    private static let spacing: CGFloat = 12
+    static var overdueDueFont: NSFont { dueOverdueFont }
+    static var stateColumnFont: NSFont { stateFont }
+    static var regularDueFont: NSFont { dueFont }
+
+    // Geometry: the shared column grid is `ListColumns`.
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         guard let layer else { return }
-        pill.cornerRadius = 6
+        pill.cornerRadius = RibbonSelection.radius
         pill.cornerCurve = .continuous
-        marker.cornerRadius = 1
+        // The ribbon is inset in the pill and clipped to its rounded corner.
+        pill.masksToBounds = true
+        pill.addSublayer(marker)
         checkWash.cornerRadius = 12
         circle.lineWidth = 1
         innerRing.fillColor = nil
         innerRing.lineWidth = TaskRingLook.innerRingWidth
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
-        for sublayer in [pill, marker, checkWash, circle, innerRing, startedHalf] { layer.addSublayer(sublayer) }
+        for sublayer in [pill, checkWash, circle, innerRing, startedHalf] { layer.addSublayer(sublayer) }
+        separator.zPosition = -1
+        layer.addSublayer(separator)
         metaField.font = Self.metaFont
-        metaField.alignment = .right
-        dueField.font = Self.metaFont
+        stateField.font = Self.stateFont
+        dueField.font = Self.dueFont
         dueField.alignment = .right
         checkMark.font = .systemFont(ofSize: 11, weight: .bold)
         checkMark.alignment = .center
         checkMark.stringValue = "✓"
-        for view in [titleField, dueField, metaField, checkMark] { addSubview(view) }
+        for view in [titleField, metaField, stateField, dueField, checkMark] { addSubview(view) }
         titleField.wantsLayer = true
         titleField.layer?.addSublayer(strike)
         titleField.layer?.masksToBounds = false
@@ -154,13 +172,13 @@ final class TaskRowCell: NSView, NSDraggingSource {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let pillFrame = bounds.insetBy(dx: Self.inset, dy: 1)
+        let pillFrame = bounds.insetBy(dx: PaperInk.rowInset, dy: 1)
         pill.frame = pillFrame
         let midY = bounds.midY
-        var x = pillFrame.minX + Self.leading
-        marker.frame = CGRect(x: x, y: midY - 13, width: 2, height: 26)
-        x += 2 + Self.spacing
-        checkWash.frame = CGRect(x: x, y: midY - 12, width: 24, height: 24)
+        let columns = ListColumns.make(rowWidth: bounds.width)
+        marker.frame = CGRect(x: 0, y: 0, width: RibbonSelection.ribbonWidth, height: pillFrame.height)
+        let x = columns.taskX
+        checkWash.frame = CGRect(x: columns.ringX, y: midY - 12, width: 24, height: 24)
         circle.frame = checkWash.frame
         circle.path = TaskRingLook.circlePath
         innerRing.frame = checkWash.frame
@@ -168,24 +186,27 @@ final class TaskRowCell: NSView, NSDraggingSource {
         // The started look: the circle's left half, filled.
         startedHalf.frame = checkWash.frame
         startedHalf.path = TaskRingLook.halfPath
-        checkMark.frame = CGRect(x: x, y: midY - 7, width: 24, height: 14)
-        x += 24 + Self.spacing
-        let right = pillFrame.maxX - Self.trailing
-        let metaWidth = Self.metaWidth(natural: Self.textWidth(metaField), rowWidth: pillFrame.width)
-        metaField.frame = CGRect(x: right - metaWidth + 2, y: midY - 8, width: metaWidth, height: 16)
-        let dueWidth = Self.textWidth(dueField)
-        // Meta's text starts 4pt inside its frame; the due text ends flush with it.
-        let dueEnd = (metaWidth > 0 ? right - metaWidth + 4 : right) + 2
-        dueField.frame = CGRect(x: dueEnd - dueWidth, y: midY - 8, width: dueWidth, height: 16)
-        let rightWidth = metaWidth + dueWidth
-        let titleRight = rightWidth > 0 ? right - rightWidth - Self.spacing : right
-        let titleWidth = max(0, min(Self.textWidth(titleField), titleRight - x))
-        // The label sits 2pt left so its text starts on the column; the
-        // strike spans the text only, inside the cell's 2pt padding.
-        titleField.frame = CGRect(x: x - 2, y: midY - 9, width: titleWidth, height: 18)
+        checkMark.frame = CGRect(x: columns.ringX, y: midY - 7, width: 24, height: 14)
+        separator.frame = CGRect(x: pillFrame.minX, y: bounds.height - 1, width: pillFrame.width, height: 1)
+        // Both text labels pad their text by 2 pt, so they sit 2 pt left of the column.
+        let taskWidth = max(0, columns.taskRight - x)
+        let titleWidth = max(0, min(Self.textWidth(titleField), taskWidth))
+        // With no meta line (a project view drops project and section) the title is
+        // centred on the row, level with the ring and the Due cell.
+        let titleY = metaField.stringValue.isEmpty ? midY - 9 : midY - 19
+        titleField.frame = CGRect(x: x - 2, y: titleY, width: titleWidth, height: 18)
+        metaField.frame = CGRect(x: x - 2, y: midY + 1, width: taskWidth + 4, height: 16)
+        stateField.frame = CGRect(x: columns.stateX - 2, y: midY - 8, width: ListColumns.stateWidth + 4, height: 16)
+        dueField.frame = CGRect(x: columns.dueRight - ListColumns.dueWidth + 2, y: midY - 9, width: ListColumns.dueWidth, height: 18)
+        // The strike spans the title text only, inside the cell's 2 pt padding.
         strike.bounds = CGRect(x: 0, y: 0, width: max(0, titleWidth - 4), height: 1.5)
         strike.position = CGPoint(x: 2, y: 9)
         CATransaction.commit()
+    }
+
+    /// The strings the row draws, line one then line two, then State and Due (for tests).
+    var drawnTexts: (title: String, meta: String, state: String, due: String) {
+        (titleField.stringValue, metaField.stringValue, stateField.stringValue, dueField.stringValue)
     }
 
     // MARK: Colours and text
@@ -216,7 +237,17 @@ final class TaskRowCell: NSView, NSDraggingSource {
             )
         }
         metaField.stringValue = metaText(model.row)
+        stateField.stringValue = Self.stateText(model.row)
         applyDueText()
+    }
+
+    /// The State column: "Started" or blank.
+    static func stateText(_ row: TaskList.Row) -> String { row.started ? L("Started") : "" }
+
+    /// The Due column's tone colour: overdue is `danger` (weight 500 in `applyDueText`),
+    /// today is the text colour, everything else the secondary colour.
+    static func dueIsEmphasised(_ row: TaskList.Row) -> Bool {
+        row.dueTone == .overdue && row.snoozedLabel.isEmpty
     }
 
     /// The meta position: a snoozed row leads with "snoozed until Mon 09:00".
@@ -234,10 +265,9 @@ final class TaskRowCell: NSView, NSDraggingSource {
         return NSColor(PaperInk.muted)
     }
 
-    /// The due label in its tone colour, then the " · " separator in the meta
-    /// colour when meta follows. Selected rows keep the danger colour for
-    /// overdue and use the selected meta treatment otherwise; a snoozed
-    /// overdue row dims like the rest of its meta.
+    /// The due label in its tone colour. Selected rows keep the danger colour for
+    /// overdue and use the selected meta treatment otherwise; a snoozed overdue
+    /// row dims like the rest of its meta.
     private func applyDueText() {
         guard let model else { return }
         let row = model.row
@@ -253,23 +283,22 @@ final class TaskRowCell: NSView, NSDraggingSource {
             }
             let secondary = secondaryColor(model)
             let muted = secondary.usingColorSpace(.sRGB) ?? secondary
+            let overdue = Self.dueIsEmphasised(row)
             let tone: NSColor = switch row.dueTone {
             // A snoozed row is not active work: its due label dims with the rest.
-            case .overdue: row.snoozedLabel.isEmpty ? ns(PaperInk.danger) : muted
+            case .overdue: overdue ? ns(PaperInk.danger) : muted
             case .today: selected ? ns(PaperInk.selectedText) : ns(PaperInk.text)
             case .none: muted
             }
-            let text = NSMutableAttributedString(
+            // An attributed string ignores the field's `alignment`, so right-align it here.
+            let style = NSMutableParagraphStyle()
+            style.alignment = .right
+            style.lineBreakMode = .byTruncatingTail
+            dueField.attributedStringValue = NSAttributedString(
                 string: row.dueLabel,
-                attributes: [.font: Self.metaFont, .foregroundColor: tone]
+                attributes: [.font: overdue ? Self.dueOverdueFont : Self.dueFont, .foregroundColor: tone,
+                             .paragraphStyle: style]
             )
-            if !metaText(row).isEmpty {
-                text.append(NSAttributedString(
-                    string: " · ",
-                    attributes: [.font: Self.metaFont, .foregroundColor: muted]
-                ))
-            }
-            dueField.attributedStringValue = text
         }
     }
 
@@ -282,7 +311,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             func cg(_ color: Color) -> CGColor { NSColor(color).cgColor }
             pill.backgroundColor = selected ? cg(PaperInk.selected) : hovered ? cg(PaperInk.hover) : nil
-            marker.backgroundColor = TaskRingLook.bar(selected: selected).map(cg)
+            marker.backgroundColor = TaskRingLook.ribbon(selected: selected).map(cg)
             checkWash.backgroundColor = checkHovered && !completing ? cg(PaperInk.hover) : nil
             let highlighted = completing || checkHovered
             let look = TaskRingLook(
@@ -303,11 +332,14 @@ final class TaskRowCell: NSView, NSDraggingSource {
             startedHalf.fillColor = cg(look.halfFill ?? look.tint)
             startedHalf.isHidden = look.halfFill == nil
             strike.backgroundColor = cg(PaperInk.text)
+            separator.backgroundColor = cg(PaperInk.border)
+            separator.isHidden = selected
         }
         CATransaction.commit()
         checkMark.isHidden = !completing
         checkMark.textColor = NSColor(PaperInk.surface)
         metaField.textColor = secondaryColor(model)
+        stateField.textColor = NSColor(selected ? PaperInk.selectedText : PaperInk.text)
         applyDueText()
     }
 
@@ -487,6 +519,36 @@ final class TaskRowCell: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         actions.endDrag()
     }
+}
+
+/// The List board's column grid, shared by the row cells and the column-header row so
+/// "Task", "State" and "Due" sit over their cells. Positions are in the table's
+/// coordinates: the ring starts at the gutter, the title 12 pt after it, and the Due
+/// column is right-aligned to the gutter. State is 84 pt, Due 150 pt, 12 pt between.
+enum ListColumns {
+    static let stateWidth: CGFloat = 84
+    static let dueWidth: CGFloat = 150
+    static let gap: CGFloat = 12
+    static let ringDiameter: CGFloat = 24
+
+    struct Layout: Equatable {
+        var ringX: CGFloat
+        var taskX: CGFloat
+        var taskRight: CGFloat
+        var stateX: CGFloat
+        var dueRight: CGFloat
+    }
+
+    static func make(rowWidth: CGFloat) -> Layout {
+        let dueRight = rowWidth - PaperInk.gutter
+        let stateX = dueRight - dueWidth - gap - stateWidth
+        let ringX = PaperInk.gutter
+        return Layout(ringX: ringX, taskX: ringX + ringDiameter + gap, taskRight: stateX - gap,
+                      stateX: stateX, dueRight: dueRight)
+    }
+
+    /// The column titles, in order: new strings, so they go through `L`.
+    static var titles: [String] { [L("Task"), L("State"), L("Due")] }
 }
 
 /// `DragPreview`: the pill drawn under the pointer while a task is dragged.
