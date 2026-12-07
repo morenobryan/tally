@@ -27,6 +27,8 @@ public final class TaskListScreenModel {
     /// The date vocabulary for the quick date picker; the app sets it. With
     /// none, t and ⇧T do nothing.
     @ObservationIgnored public var dateService: QuickDateService?
+    /// Planning into blocks for `b`; with none it does nothing.
+    @ObservationIgnored public var blockService: BlockPlanService?
     /// Schedules the commit at the end of a completion animation. Tests
     /// replace it to fire the commit by hand.
     @ObservationIgnored public var scheduleCompletion: (@escaping @MainActor () -> Void) -> Void = { commit in
@@ -97,6 +99,8 @@ public final class TaskListScreenModel {
     }
     /// The quick date picker, while open (t / ⇧T on the selected task).
     public private(set) var datePicker: QuickDatePickerModel?
+    /// The block picker, while open (b on the selected task).
+    public private(set) var blockPicker: BlockPickerModel?
     /// The inline "Add section" field, while open: where the section goes.
     public private(set) var sectionDraft: TaskList.SectionPlace?
     /// What is typed in the section field, kept so a table reload (a wake
@@ -158,6 +162,7 @@ public final class TaskListScreenModel {
     /// run undo/redo (`editing_text` plus the delegate picker gate).
     public var editingText: Bool {
         focus == .search || focus == .composer || delegatePicker != nil || sectionDraft != nil || datePicker != nil
+            || blockPicker != nil
     }
 
     /// Project views (not while searching) offer the hover "Add section" gaps.
@@ -243,7 +248,7 @@ public final class TaskListScreenModel {
         if focus == .search || focus == .composer, !event.command { return false }
         // The inline section field is AppKit: SwiftUI still thinks the list is
         // focused, so let every key through to it (s, x, ↵ and esc included).
-        if sectionDraft != nil || datePicker != nil { return false }
+        if sectionDraft != nil || datePicker != nil || blockPicker != nil { return false }
         return perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
     }
 
@@ -279,6 +284,9 @@ public final class TaskListScreenModel {
             afterDelegatePicker(delegated: false)
         case let .datePicker(kind):
             openDatePicker(kind)
+        case .blockPicker:
+            guard let selected, blockService != nil else { return false }
+            openBlockPicker(for: selected)
         }
         return true
     }
@@ -584,6 +592,33 @@ public final class TaskListScreenModel {
         reload()
         setNotice(refusal)
         if refusal == nil { onIntent(.dataChanged) }
+    }
+
+    // MARK: Block picker
+
+    /// b (or the row menu): opens the picker for `task`.
+    public func openBlockPicker(for task: String) {
+        guard let blockService else { return }
+        clearAppNotice()
+        setNotice(nil)
+        if selected != task { select(task) }
+        let picker = BlockPickerModel(taskID: task, service: blockService)
+        picker.onDone = { [weak self, weak picker] in
+            guard let self, let picker, self.blockPicker === picker else { return }
+            self.blockPicker = nil
+            self.focus = .list
+            self.reload()
+            self.onIntent(.dataChanged)
+        }
+        picker.onCancel = { [weak self] in self?.closeBlockPicker() }
+        blockPicker = picker
+    }
+
+    /// Closes the picker without a change (esc, a click outside).
+    public func closeBlockPicker() {
+        guard blockPicker != nil else { return }
+        blockPicker = nil
+        focus = .list
     }
 
     // MARK: Inline sections

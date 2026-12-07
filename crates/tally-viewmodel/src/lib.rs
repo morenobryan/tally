@@ -19,6 +19,7 @@
 //! No UI toolkit is linked here, so every shell (such as the `SwiftUI` app
 //! through the FFI bridge) shares the same behaviour.
 
+pub mod block_plan;
 pub mod details;
 pub mod drag;
 pub mod explain;

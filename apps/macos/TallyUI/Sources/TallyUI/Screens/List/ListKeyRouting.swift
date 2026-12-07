@@ -31,6 +31,8 @@ public enum ListKeyCommand: Equatable, Sendable {
     /// t / ⇧T: the quick date picker for the selected task's due date or
     /// hard due date.
     case datePicker(QuickDateKind)
+    /// b: the block picker for the selected task.
+    case blockPicker
 }
 
 /// The keys the router distinguishes, decoupled from SwiftUI's `KeyEquivalent`
@@ -124,6 +126,9 @@ public enum ListKeyRouting {
         if event.characters == "n" { return .focusComposer }
         if event.characters == "t" || event.characters == "T" {
             return event.isRepeat ? .swallow : .datePicker(event.characters == "T" ? .deadline : .due)
+        }
+        if event.characters == "b" {
+            return event.isRepeat ? .swallow : .blockPicker
         }
         if let delta = WipKeys.delta(event.characters) {
             return event.isRepeat ? .swallow : .adjustWip(delta)

@@ -41,6 +41,10 @@ public final class TriageScreenModel {
     @ObservationIgnored public var dateService: QuickDateService?
     /// The quick date picker, while open over the card.
     public private(set) var datePicker: QuickDatePickerModel?
+    /// Planning into blocks for `b`; with none it does nothing.
+    @ObservationIgnored public var blockService: BlockPlanService?
+    /// The block picker, while open over the card.
+    public private(set) var blockPicker: BlockPickerModel?
 
     public init(backend: TriageBackend) {
         self.backend = backend
@@ -99,6 +103,12 @@ public final class TriageScreenModel {
         if keystroke.key == "t", !keystroke.control, !keystroke.alt, !snapshot.pickerOpen {
             guard snapshot.current != nil, dateService != nil else { return false }
             if !keystroke.isRepeat { openDatePicker(keystroke.keyChar == "T" ? .deadline : .due) }
+            return true
+        }
+        // `b`: plan the card's task into a Day block (it leaves the inbox).
+        if keystroke.key == "b", !keystroke.control, !keystroke.alt, !snapshot.pickerOpen {
+            guard snapshot.current != nil, blockService != nil else { return false }
+            if !keystroke.isRepeat { openBlockPicker() }
             return true
         }
         switch routeTriageKey(keystroke.key, keyChar: keystroke.keyChar, pickerOpen: snapshot.pickerOpen) {
@@ -194,6 +204,29 @@ public final class TriageScreenModel {
     /// Closes the picker without a change (esc, a click outside).
     public func closeDatePicker() { datePicker = nil }
 
+    // MARK: Block picker
+
+    /// Opens the block picker for the card's task. Planning it accepts it,
+    /// so the queue moves on.
+    public func openBlockPicker() {
+        guard let task = snapshot.current, let blockService else { return }
+        onClearAppNotice()
+        notice = nil
+        infoNotice = nil
+        let picker = BlockPickerModel(taskID: task.id, service: blockService)
+        picker.onDone = { [weak self, weak picker] in
+            guard let self, let picker, self.blockPicker === picker else { return }
+            self.blockPicker = nil
+            self.snapshot = self.backend.refresh()
+            self.infoNotice = L("Planned · ⌘Z")
+        }
+        picker.onCancel = { [weak self] in self?.closeBlockPicker() }
+        blockPicker = picker
+    }
+
+    /// Closes the block picker without a change.
+    public func closeBlockPicker() { blockPicker = nil }
+
     /// `edit_picker`: typing or deleting in an open picker's filter.
     private func editPicker(_ text: String?) {
         let before = snapshot.picker?.query
@@ -233,10 +266,12 @@ public struct TriageScreen: View {
         onGoToToday: @escaping () -> Void = {},
         onOpenDetails: @escaping (String) -> Void = { _ in },
         dateService: QuickDateService? = nil,
+        blockService: BlockPlanService? = nil,
         onExit: @escaping () -> Void = {}
     ) {
         let model = TriageScreenModel(backend: backend)
         model.dateService = dateService
+        model.blockService = blockService
         model.onExit = onExit
         model.onGoToToday = onGoToToday
         model.onOpenDetails = onOpenDetails
@@ -264,6 +299,9 @@ public struct TriageScreen: View {
             TriageStage(task: snapshot.current, picker: snapshot.picker, datePicker: Binding(
                 get: { model.datePicker },
                 set: { if $0 == nil { model.closeDatePicker() } }
+            ), blockPicker: Binding(
+                get: { model.blockPicker },
+                set: { if $0 == nil { model.closeBlockPicker() } }
             ))
                 .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
                                onDismiss: { model.dismissNotice(appNotice: appNotice) })
@@ -277,11 +315,11 @@ public struct TriageScreen: View {
         .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(phases: [.down, .repeat]) { press in
-            // The date picker's field owns the keys while it is open.
-            guard model.datePicker == nil else { return .ignored }
+            // The date and block pickers own the keys while open.
+            guard model.datePicker == nil, model.blockPicker == nil else { return .ignored }
             return model.press(TriageWaitingKeystroke(press)) ? .handled : .ignored
         }
-        .onChange(of: model.datePicker == nil) { _, closed in
+        .onChange(of: model.datePicker == nil && model.blockPicker == nil) { _, closed in
             if closed { focused = true }
         }
         .onAppear {
@@ -323,12 +361,14 @@ struct TriageStage: View {
     let picker: TriagePickerModel?
     /// The quick date picker, anchored to the card's date line.
     var datePicker: Binding<QuickDatePickerModel?> = .constant(nil)
+    /// The block picker, anchored the same way.
+    var blockPicker: Binding<BlockPickerModel?> = .constant(nil)
     var onCardFrame: (CGRect) -> Void = { _ in }
 
     var body: some View {
         Group {
             if let task {
-                TriageCard(task: task, datePicker: datePicker)
+                TriageCard(task: task, datePicker: datePicker, blockPicker: blockPicker)
                     .background(GeometryReader { proxy in
                         Color.clear
                             .onAppear { onCardFrame(proxy.frame(in: .global)) }
@@ -352,6 +392,7 @@ struct TriageStage: View {
 struct TriageCard: View {
     let task: TriageTaskModel
     var datePicker: Binding<QuickDatePickerModel?> = .constant(nil)
+    var blockPicker: Binding<BlockPickerModel?> = .constant(nil)
 
     var body: some View {
         VStack(spacing: 18) {
@@ -378,6 +419,11 @@ struct TriageCard: View {
             // Hangs below the date line, so the title stays in view.
             .popover(item: datePicker, arrowEdge: .top) { picker in
                 QuickDatePickerView(model: picker)
+            }
+            .background {
+                Color.clear.popover(item: blockPicker, arrowEdge: .top) { picker in
+                    BlockPickerView(model: picker)
+                }
             }
             // The first notes line, so the card says there is more; `e` opens it.
             if let notes = task.notesLine, !notes.isEmpty {

@@ -153,6 +153,60 @@ impl Shell {
         self.after_day_action(action)
     }
 
+    /// The block picker's rows for `task` on `date` (`b` in the list and
+    /// triage). An empty today or future day gets its weekday template first,
+    /// as opening it in Day does, so the picker offers the day's real blocks.
+    /// `None` while quitting.
+    pub fn block_choices(
+        &mut self,
+        task: tally_core::TaskId,
+        date: LocalDate,
+    ) -> Option<crate::block_plan::BlockChoices> {
+        let controller = self.controller.as_mut()?;
+        if date >= controller.today() && controller.blocks(date).is_empty() {
+            // A failed template write leaves the day empty: it says so.
+            let _ = controller.materialise_day(date);
+        }
+        Some(crate::block_plan::block_choices(controller, task, date))
+    }
+
+    /// Plans `task` into `block` (the block picker, a drop on a Day block),
+    /// then rebuilds what shows the plan.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal (a full block, another kind, a past day).
+    pub fn plan_task_into(
+        &mut self,
+        task: tally_core::TaskId,
+        block: tally_core::BlockId,
+    ) -> Result<(), String> {
+        self.clear_notice();
+        let controller = self
+            .controller
+            .as_mut()
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
+        crate::block_plan::plan_into(controller, task, block)?;
+        self.refresh_after_write();
+        Ok(())
+    }
+
+    /// Takes `task` out of its block (the block picker's "Not planned").
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal.
+    pub fn unplan_task(&mut self, task: tally_core::TaskId) -> Result<(), String> {
+        self.clear_notice();
+        let controller = self
+            .controller
+            .as_mut()
+            .ok_or_else(|| t("Tally is quitting").to_owned())?;
+        crate::block_plan::unplan(controller, task)?;
+        self.refresh_after_write();
+        Ok(())
+    }
+
     /// The WIP meter's `+` and `−` on the Day screen: moves the cap by
     /// `delta` through the same write as the list's meter and brings the
     /// Day meter along. A refusal becomes the Day notice. `Changed` when the

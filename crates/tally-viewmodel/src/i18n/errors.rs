@@ -133,6 +133,16 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             "No block has room for this task. Make a block longer or add one.",
         )
         .to_owned(),
+        DomainError::BlockFull => t_in(
+            language,
+            "That block has no room for this task. Pick another block or make it longer.",
+        )
+        .to_owned(),
+        DomainError::BlockWrongKind => t_in(
+            language,
+            "That block is committed to another kind of work. Pick another block or make it flexible.",
+        )
+        .to_owned(),
         DomainError::NotPlaceable => t_in(
             language,
             "Only active tasks that are not held can be placed. Pick another task.",
@@ -298,6 +308,8 @@ mod tests {
             DomainError::NotUrgent,
             DomainError::PlanStale,
             DomainError::NoRoom,
+            DomainError::BlockFull,
+            DomainError::BlockWrongKind,
             DomainError::NotPlaceable,
             DomainError::PlacePastDay,
             DomainError::ArchivedProject,

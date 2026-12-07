@@ -59,6 +59,7 @@ private struct TriageHost: View {
                     // `e`: the card's task in the Details modal.
                     onOpenDetails: { core.openDetails(taskID: $0) },
                     dateService: QuickDateAdapter(core: core),
+                    blockService: BlockPlanAdapter(core: core),
                     onExit: { left = true }
                 )
                 .id(entry)

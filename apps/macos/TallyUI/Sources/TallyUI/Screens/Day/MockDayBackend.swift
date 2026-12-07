@@ -194,8 +194,16 @@ public final class MockDayBackend: DayBackend {
                 usedMin: items.reduce(0) { $0 + $1.minutes }, capacityMin: block.duration, items: items
             ))
         }
-        let unplanned = proposal.unplanned.map {
-            DayItemRow(taskId: $0.id, title: $0.title, titleSpans: MockInlineParser.parse($0.title), minutes: $0.minutes, explanation: $0.explanation, proposed: true, hardDeadline: $0.hardDeadline, overdue: $0.hardDeadline && ($0.dueOn ?? "9") < today, priority: $0.priority, started: $0.started)
+        // Every task not yet in a block: the suggested ones (block order,
+        // saying where), then the ones nothing fits, as the core does.
+        let suggested: [(Task, String?)] = dayBlocks.flatMap { block in
+            (proposal.blocks[block.id] ?? []).map { ($0, CalendarChrome.minutes(block.start)) }
+        }
+        let unplanned = (suggested + proposal.unplanned.map { ($0, nil) }).map { task, at in
+            let explanation = at.map { at in
+                [LF("Suggested for {}", at), task.explanation].filter { !$0.isEmpty }.joined(separator: " · ")
+            } ?? task.explanation
+            return DayItemRow(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), minutes: task.minutes, explanation: explanation, proposed: true, hardDeadline: task.hardDeadline, overdue: task.hardDeadline && (task.dueOn ?? "9") < today, priority: task.priority, started: task.started)
         }
         let selectedBlock = Self.selectionAfterRefresh(previous: previous, previousIndex: previousIndex, rows: rows)
         snapshot.selectedTask = Self.taskSelectionAfterRefresh(
@@ -366,6 +374,34 @@ public final class MockDayBackend: DayBackend {
             ? L("Saved as the template for every weekday.")
             : LF("Saved as the template for every {}.", DayEmptyCopy.weekdayName(snapshot.date))
         return .changed
+    }
+
+    /// `PlanInto`: the same refusals the core gives.
+    @discardableResult
+    public func planTask(_ taskId: DayTaskID, into blockId: DayBlockID) -> DayAction? {
+        snapshot.notice = nil
+        return apply(L("Could not plan the task."), "PlanInto(\(taskId), \(blockId))") {
+            guard let task = self.task(taskId), let block = self.blocks.first(where: { $0.id == blockId }) else { return }
+            if block.date < self.today {
+                throw BackendError(message: L("Past days are read-only. Nothing was changed."))
+            }
+            guard self.fits(task, block) else {
+                throw BackendError(message: L("That block is committed to another kind of work. Pick another block or make it flexible."))
+            }
+            let used = self.plannedMinutes(blockId) - (task.blockId == blockId ? task.minutes : 0)
+            guard used + task.minutes <= block.duration else {
+                throw BackendError(message: L("That block has no room for this task. Pick another block or make it longer."))
+            }
+            self.setBlock(of: taskId, to: blockId)
+        }
+    }
+
+    @discardableResult
+    public func unplanTask(_ taskId: DayTaskID) -> DayAction? {
+        snapshot.notice = nil
+        return apply(L("Could not unplan the task."), "UnplanTask(\(taskId))") {
+            self.setBlock(of: taskId, to: nil)
+        }
     }
 
     /// `EditBlock` / `MoveBlock`: the same refusals the core gives.

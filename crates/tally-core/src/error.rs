@@ -202,6 +202,16 @@ pub enum DomainError {
     #[error("No block has room for this task. Make a block longer or add one.")]
     NoRoom,
 
+    /// The chosen block has no room left for the task.
+    #[error("That block has no room for this task. Pick another block or make it longer.")]
+    BlockFull,
+
+    /// The chosen block is committed to another kind of work.
+    #[error(
+        "That block is committed to another kind of work. Pick another block or make it flexible."
+    )]
+    BlockWrongKind,
+
     /// The task is finished, waiting on someone, or held, so it cannot be placed.
     #[error("Only active tasks that are not held can be placed. Pick another task.")]
     NotPlaceable,

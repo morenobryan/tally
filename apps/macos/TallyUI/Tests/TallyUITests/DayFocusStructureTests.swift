@@ -54,7 +54,7 @@ final class DayFocusStructureTests: XCTestCase {
         let help = DaySideTabs.notPlannedHelp(day: saturday)
         XCTAssertTrue(help.contains("no block on Saturday"), help)
         XCTAssertFalse(help.contains("today"), "a future day is not today")
-        XCTAssertEqual(DayUnplannedColumn.emptyText(date: "2026-12-05"), "Everything fits Saturday's blocks.")
+        XCTAssertEqual(DayUnplannedColumn.emptyText(date: "2026-12-05"), "Every active task is in a block.")
     }
 
     // MARK: PL-14 one lane width
@@ -215,9 +215,11 @@ final class DayFocusStructureTests: XCTestCase {
     func test_placePutsTheRowInTheFirstBlockItFitsInOneWrite() {
         let backend = crowded()
         let model = DayScreenModel(backend: backend)
-        XCTAssertEqual(backend.snapshot.timeline.unplanned.map(\.taskId), ["b"])
+        XCTAssertEqual(backend.snapshot.timeline.unplanned.map(\.taskId), ["a", "b"],
+                       "the suggested task, then the one nothing fits")
         XCTAssertNil(model.send(.focusUnplanned))
         XCTAssertTrue(backend.snapshot.unplannedFocused)
+        model.send(.nextUnplanned)
         XCTAssertEqual(backend.snapshot.selectedUnplanned, "b")
         let writes = backend.log.count
         XCTAssertEqual(model.send(.placeTask), .changed)
@@ -333,6 +335,7 @@ final class DayFocusStructureTests: XCTestCase {
         let backend = crowded()
         let model = DayScreenModel(backend: backend)
         model.send(.focusUnplanned)
+        model.send(.nextUnplanned)
         model.send(.placeTask)
         XCTAssertEqual(model.notice?.text, "Placed 'second' in 10:00–11:00. 'first' moved to Not planned. ⌘Z undoes.")
 
@@ -357,7 +360,7 @@ final class DayFocusStructureTests: XCTestCase {
         backend.open(date: "2026-12-04")
         let model = DayScreenModel(backend: backend)
         let lane = backend.snapshot.timeline.unplanned.map(\.taskId)
-        XCTAssertEqual(lane.count, 3)
+        XCTAssertEqual(lane.count, 4, "the suggested task and the three nothing fits")
         model.send(.focusUnplanned)
         model.send(.placeTask)
         let after = backend.snapshot.timeline.unplanned.map(\.taskId)

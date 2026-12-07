@@ -627,6 +627,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Não foi possível posicionar a tarefa.",
     ),
     (
+        "Could not plan the task.",
+        "Não foi possível planejar a tarefa.",
+    ),
+    (
         "Could not push the chase. {}",
         "Não foi possível adiar a cobrança. {}",
     ),
@@ -738,8 +742,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Due today", "Vence hoje"),
     ("Edit block", "Editar bloco"),
     (
-        "Everything fits {}'s blocks.",
-        "Tudo cabe nos blocos de {}.",
+        "Every active task is in a block.",
+        "Toda tarefa ativa está em um bloco.",
     ),
     ("Filter people…", "Filtrar pessoas…"),
     ("Filter projects…", "Filtrar projetos…"),
@@ -758,6 +762,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("For every {}", "Para toda {}"),
     ("Frees {} min", "Libera {} min"),
+    ("Full", "Cheio"),
     ("Global", "Global"),
     ("Graphite", "Grafite"),
     ("Hard due", "Vencimento fixo"),
@@ -824,6 +829,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("New project name", "Nome do novo projeto"),
     ("New section in {}", "Nova seção em {}"),
     ("New task…", "Nova tarefa…"),
+    ("Next day", "Próximo dia"),
     ("Next month", "Próximo mês"),
     ("Next priorities", "Próximas prioridades"),
     ("Next week", "Próxima semana"),
@@ -838,6 +844,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "No block today can take this task.",
         "Nenhum bloco de hoje comporta esta tarefa.",
+    ),
+    (
+        "No blocks on this day. Try another day.",
+        "Nenhum bloco neste dia. Tente outro dia.",
     ),
     ("No blocks planned", "Nenhum bloco planejado"),
     (
@@ -958,6 +968,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Placed '{}' in {}. ⌘Z undoes.",
         "'{}' posicionada em {}. ⌘Z desfaz.",
     ),
+    ("Plan into a block", "Planejar em um bloco"),
+    ("Plan into a block…", "Planejar em um bloco…"),
+    ("Planned here", "Planejada aqui"),
+    ("Planned now: {}", "Planejada agora: {}"),
+    ("Planned · ⌘Z", "Planejada · ⌘Z"),
     ("Plum", "Ameixa"),
     (
         "Press d on a task to hand it to someone and track it here.",
@@ -979,6 +994,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Press ⌥Space anywhere, or type a task below.",
         "Pressione ⌥Space em qualquer lugar ou digite uma tarefa abaixo.",
     ),
+    ("Previous day", "Dia anterior"),
     ("Previous month", "Mês anterior"),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
@@ -1086,11 +1102,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Status: {}", "Situação: {}"),
     ("Suggest: {}", "Sugestão: {}"),
     ("Suggested", "Sugeridos"),
+    ("Suggested for {}", "Sugerida para {}"),
     ("Swap into {}", "Trocar com {}"),
     (
         "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file.",
         "Mude para a cópia do Tally em execução ou feche-a com Command-Q e escolha Tentar de novo. Não apague o arquivo de bloqueio do cofre.",
     ),
+    ("Take it out of its block", "Tirar do bloco"),
     (
         "Tally could not create {}: {}",
         "O Tally não conseguiu criar {}: {}",
@@ -1202,6 +1220,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "As tarefas que você iniciou contam para o seu limite. Clique com o botão direito para mudar o limite.",
     ),
     ("Teal", "Verde-azulado"),
+    (
+        "That block has no room for this task. Pick another block or make it longer.",
+        "Esse bloco não tem espaço para esta tarefa. Escolha outro bloco ou aumente-o.",
+    ),
+    (
+        "That block is committed to another kind of work. Pick another block or make it flexible.",
+        "Esse bloco está reservado para outro tipo de trabalho. Escolha outro bloco ou torne-o flexível.",
+    ),
     (
         "That name is too long: {} characters, limit {}. Shorten it and try again.",
         "O nome está longo demais: {} caracteres, limite de {}. Encurte-o e tente de novo.",
@@ -1359,6 +1385,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
         "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
     ),
+    ("Unplanned · ⌘Z", "Desplanejada · ⌘Z"),
     (
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
@@ -1393,6 +1420,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("accept plan", "aceitar plano"),
     ("accept task", "aceitar tarefa"),
     ("add section (projects)", "adicionar seção (projetos)"),
+    ("already over", "já terminou"),
     ("an open block", "um bloco livre"),
     ("archive project", "arquivar projeto"),
     ("assign project", "atribuir projeto"),
@@ -1435,7 +1463,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("done", "feito"),
     ("drop", "descartar"),
     ("drop task", "descartar tarefa"),
-    ("due date", "data de vencimento"),
+    (
+        "due / hard due date",
+        "data de vencimento / vencimento fixo",
+    ),
     ("due date passed", "data vencida"),
     ("due today", "vence hoje"),
     ("due {}", "vence {}"),
@@ -1520,6 +1551,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("p project", "p projeto"),
     ("person", "pessoa"),
     ("place task", "posicionar tarefa"),
+    ("plan into a block", "planejar em um bloco"),
+    ("planned {}", "planejada {}"),
     ("previous / next block", "bloco anterior / seguinte"),
     ("previous / next day", "dia anterior / seguinte"),
     ("previous / next week", "semana anterior / seguinte"),
@@ -1645,6 +1678,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("{} min", "{} min"),
     ("{} of {}", "{} de {}"),
+    ("{} of {} min planned", "{} de {} min planejados"),
     (
         "{} of {} open tasks planned today",
         "{} de {} tarefas abertas planejadas hoje",
@@ -1667,6 +1701,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} tasks remaining", "{} tarefas para triar"),
     ("{} to chase", "cobrar {}"),
     ("{} waiting", "{} aguardando"),
+    ("{} work only", "só trabalho {}"),
     ("{} · at {} · in {}", "{} · às {} · em {}"),
     ("{} · next", "{} · a seguir"),
     ("{} · now", "{} · agora"),
@@ -1677,6 +1712,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("“{}” is not a date", "“{}” não é uma data"),
     ("‹ Projects", "‹ Projetos"),
     ("← → day", "← → dia"),
+    (
+        "← → day · ↑ ↓ choose · ↵ plan",
+        "← → dia · ↑ ↓ escolher · ↵ planejar",
+    ),
     ("↑ Now", "↑ Agora"),
     ("↑ ↓ choose", "↑ ↓ escolher"),
     ("↑ ↓ rows", "↑ ↓ linhas"),

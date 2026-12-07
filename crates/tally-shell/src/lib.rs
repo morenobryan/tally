@@ -25,7 +25,7 @@
 
 // Imported at the root so `crate::i18n::t`-style paths resolve here as they
 // did in the binary this code came from.
-use tally_viewmodel::{i18n, view_model};
+use tally_viewmodel::{block_plan, i18n, view_model};
 
 pub mod backup;
 pub mod error;

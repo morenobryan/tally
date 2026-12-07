@@ -49,6 +49,10 @@ pub struct TaskListRow {
     /// "snoozed until Mon 09:00" for a task snoozed into the future; empty
     /// when the task is awake.
     pub snoozed_label: String,
+    /// "Today 09:00": the block the task is planned into; empty when none.
+    pub block_label: String,
+    /// The kind of that block, for its colour.
+    pub block_kind: Option<BlockKind>,
 }
 
 /// How urgent a row's due date is, for colouring its label.
@@ -95,6 +99,8 @@ impl TaskListRow {
                 _ => DueTone::None,
             },
             snoozed_label,
+            block_label: String::new(),
+            block_kind: None,
         }
     }
 }
@@ -451,21 +457,7 @@ impl TaskListViewModel {
         }
         self.order_tasks(controller, &mut tasks, now, today);
         // Resolve display names once per rebuild, never per frame.
-        let project_names: HashMap<ProjectId, String> = controller
-            .projects()
-            .into_iter()
-            .map(|project| (project.id, project.name.clone()))
-            .collect();
-        let section_names: HashMap<SectionId, String> = controller
-            .sections()
-            .into_iter()
-            .map(|section| (section.id, section.name.clone()))
-            .collect();
-        let person_names: HashMap<PersonId, String> = controller
-            .persons()
-            .into_iter()
-            .map(|person| (person.id, person.name.clone()))
-            .collect();
+        let (project_names, section_names, person_names) = display_names(controller);
         // A project view already says the project and, in its headings, the
         // section: meta repeats neither.
         let in_project_view = matches!(self.view_filter, ViewFilter::Project(_));
@@ -477,21 +469,26 @@ impl TaskListViewModel {
             tasks
                 .iter()
                 .map(|task| {
-                    TaskListRow::from_task(
+                    with_block(
+                        controller,
                         task,
-                        task.project_id
-                            .filter(|_| !in_project_view)
-                            .and_then(|project| project_names.get(&project))
-                            .map(String::as_str),
-                        task.section_id
-                            .filter(|_| !in_project_view)
-                            .and_then(|section| section_names.get(&section))
-                            .map(String::as_str),
-                        task.assignee_id
-                            .and_then(|person| person_names.get(&person))
-                            .map(String::as_str),
                         today,
-                        snoozed_label(controller, task, now, today),
+                        TaskListRow::from_task(
+                            task,
+                            task.project_id
+                                .filter(|_| !in_project_view)
+                                .and_then(|project| project_names.get(&project))
+                                .map(String::as_str),
+                            task.section_id
+                                .filter(|_| !in_project_view)
+                                .and_then(|section| section_names.get(&section))
+                                .map(String::as_str),
+                            task.assignee_id
+                                .and_then(|person| person_names.get(&person))
+                                .map(String::as_str),
+                            today,
+                            snoozed_label(controller, task, now, today),
+                        ),
                     )
                 })
                 .collect(),
@@ -4446,11 +4443,7 @@ impl DayViewModel {
             .iter()
             .map(|block| day_block_row(block, &proposal, controller))
             .collect();
-        let unplanned = proposal
-            .unplanned
-            .iter()
-            .map(|item| item_from_proposal(item, controller))
-            .collect();
+        let unplanned = unplanned_rows(&proposal, &blocks, controller);
         self.selected_block = selection_after_refresh(previous, previous_index, &rows);
         self.selected_task = task_selection_after_refresh(
             previous,
@@ -5289,6 +5282,86 @@ fn day_block_row<S: TaskSink>(
         capacity_min,
         items,
     }
+}
+
+/// Project, section and person names by id, resolved once per list rebuild.
+type DisplayNames = (
+    HashMap<ProjectId, String>,
+    HashMap<SectionId, String>,
+    HashMap<PersonId, String>,
+);
+
+fn display_names<S: TaskSink>(controller: &Controller<S>) -> DisplayNames {
+    (
+        controller
+            .projects()
+            .into_iter()
+            .map(|project| (project.id, project.name.clone()))
+            .collect(),
+        controller
+            .sections()
+            .into_iter()
+            .map(|section| (section.id, section.name.clone()))
+            .collect(),
+        controller
+            .persons()
+            .into_iter()
+            .map(|person| (person.id, person.name.clone()))
+            .collect(),
+    )
+}
+
+/// Adds the block a task is planned into to its list row ("Today 09:00").
+fn with_block<S: TaskSink>(
+    controller: &Controller<S>,
+    task: &Task,
+    today: LocalDate,
+    mut row: TaskListRow,
+) -> TaskListRow {
+    if let Some(block) = crate::block_plan::task_block(controller, task) {
+        row.block_label = crate::block_plan::short_label(block, today);
+        row.block_kind = Some(block.kind);
+    }
+    row
+}
+
+/// Every task not yet in a block, for the Day's Not planned lane: the ones
+/// the proposal suggests for a block (in block order, saying where), then
+/// the ones it could not fit.
+fn unplanned_rows<S: TaskSink>(
+    proposal: &tally_core::DayProposal,
+    blocks: &[&Block],
+    controller: &Controller<S>,
+) -> Vec<DayItemRow> {
+    proposal
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            let start = blocks
+                .iter()
+                .find(|candidate| candidate.id == block.block_id)
+                .map(|candidate| candidate.start_min);
+            block.items.iter().map(move |item| (item, start))
+        })
+        .map(|(item, start)| {
+            let mut row = item_from_proposal(item, controller);
+            if let Some(start) = start {
+                let suggested = tf("Suggested for {}", &[&clock_time(start)]);
+                row.explanation = if row.explanation.is_empty() {
+                    suggested
+                } else {
+                    format!("{suggested} · {}", row.explanation)
+                };
+            }
+            row
+        })
+        .chain(
+            proposal
+                .unplanned
+                .iter()
+                .map(|item| item_from_proposal(item, controller)),
+        )
+        .collect()
 }
 
 fn item_from_task(task: &Task, today: LocalDate) -> DayItemRow {
@@ -10647,6 +10720,81 @@ mod tests {
     /// A deep block that one proposal fills, so the second deep task is left
     /// in the Not planned lane although the block still has room for accepted
     /// work.
+    #[test]
+    fn the_block_picker_says_which_blocks_can_take_the_task_and_why_not() {
+        use crate::block_plan::{BlockChoiceStatus, block_choices, plan_into, unplan};
+        let day = date(2026, 11, 25);
+        let deep = day_block(day, 600, 660, BlockKind::Deep);
+        let small = day_block(day, 660, 690, BlockKind::Deep);
+        let admin = day_block(day, 720, 780, BlockKind::Admin);
+        let roomy = flexible_day_block(day, 840, 960, BlockKind::Admin);
+        let task = active_day_task(FIRST, "write", Kind::Deep, 45);
+        let ids = (deep.id, small.id, admin.id, roomy.id);
+        let mut controller = day_controller(vec![task.clone()], vec![deep, small, admin, roomy]);
+
+        let choices = block_choices(&controller, task.id, day);
+        let statuses: Vec<BlockChoiceStatus> = choices.blocks.iter().map(|b| b.status).collect();
+        assert_eq!(
+            statuses,
+            vec![
+                BlockChoiceStatus::Open,
+                BlockChoiceStatus::Full,
+                BlockChoiceStatus::WrongKind,
+                BlockChoiceStatus::Open,
+            ],
+            "a flexible block of another kind still takes it"
+        );
+        assert_eq!(choices.blocks[0].title, "10:00–11:00 · Deep");
+        assert_eq!(choices.blocks[0].detail, "0 of 60 min planned");
+        assert_eq!(choices.blocks[2].detail, "Admin work only");
+        assert_eq!(choices.current_label, None);
+
+        plan_into(&mut controller, task.id, ids.3).unwrap();
+        let choices = block_choices(&controller, task.id, day);
+        assert_eq!(choices.blocks[3].status, BlockChoiceStatus::Current);
+        assert_eq!(choices.blocks[3].detail, "Planned here");
+        assert_eq!(choices.current_label.as_deref(), Some("Today 14:00"));
+
+        let refusal = plan_into(&mut controller, task.id, ids.1).unwrap_err();
+        assert!(refusal.starts_with("That block has no room"), "{refusal}");
+        let refusal = plan_into(&mut controller, task.id, ids.2).unwrap_err();
+        assert!(refusal.starts_with("That block is committed"), "{refusal}");
+
+        unplan(&mut controller, task.id).unwrap();
+        assert_eq!(controller.get(task.id).unwrap().block_id, None);
+        let _ = ids.0;
+    }
+
+    #[test]
+    fn a_list_row_names_the_block_its_task_is_planned_into() {
+        let today = date(2026, 11, 25);
+        let block = day_block(today, 540, 600, BlockKind::Deep);
+        let later = day_block(date(2026, 11, 27), 840, 900, BlockKind::Deep);
+        let mut first = active_day_task(FIRST, "first", Kind::Deep, 30);
+        first.block_id = Some(block.id);
+        let mut second = active_day_task(SECOND, "second", Kind::Deep, 30);
+        second.block_id = Some(later.id);
+        let third = active_day_task(THIRD, "third", Kind::Deep, 30);
+        let controller = day_controller(vec![first, second, third], vec![block, later]);
+        let mut list = TaskListViewModel::new();
+        list.view_filter = ViewFilter::All;
+        list.refresh(&controller, controller.now());
+        let labels: Vec<(String, Option<BlockKind>)> = list
+            .display_rows
+            .iter()
+            .map(|row| (row.block_label.clone(), row.block_kind))
+            .collect();
+        assert!(
+            labels.contains(&("Today 09:00".to_owned(), Some(BlockKind::Deep))),
+            "{labels:?}"
+        );
+        assert!(
+            labels.contains(&("Fri 14:00".to_owned(), Some(BlockKind::Deep))),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&(String::new(), None)), "{labels:?}");
+    }
+
     fn crowded_day() -> (Controller<MemSink>, TaskId, TaskId, BlockId) {
         let day = date(2026, 11, 25);
         let block = day_block(day, 600, 660, BlockKind::Deep);
@@ -10676,7 +10824,15 @@ mod tests {
                 .iter()
                 .map(|row| row.task_id)
                 .collect::<Vec<_>>(),
-            vec![second_id]
+            vec![first_id, second_id],
+            "the lane lists the suggested task too, then the one that does not fit"
+        );
+        assert!(
+            day_view.timeline.unplanned[0]
+                .explanation
+                .starts_with("Suggested for 10:00"),
+            "{}",
+            day_view.timeline.unplanned[0].explanation
         );
 
         assert_eq!(
@@ -10684,6 +10840,7 @@ mod tests {
             None
         );
         assert!(day_view.unplanned_focused);
+        day_view.handle(DayKey::NextUnplanned, &mut controller);
         assert_eq!(day_view.selected_unplanned, Some(second_id));
 
         assert_eq!(
@@ -10699,7 +10856,7 @@ mod tests {
         controller.undo().unwrap();
         day_view.refresh(&controller);
         assert_eq!(controller.get(second_id).unwrap().block_id, None);
-        assert_eq!(day_view.timeline.unplanned.len(), 1, "back in the lane");
+        assert_eq!(day_view.timeline.unplanned.len(), 2, "back in the lane");
     }
 
     #[test]
@@ -10719,14 +10876,20 @@ mod tests {
             .iter()
             .map(|r| r.task_id)
             .collect();
-        assert_eq!(lane.len(), 2);
+        assert_eq!(
+            lane.len(),
+            3,
+            "the suggested task and the two that do not fit"
+        );
 
         day_view.handle(DayKey::FocusUnplanned, &mut controller);
         assert_eq!(day_view.selected_unplanned, Some(lane[0]));
         day_view.handle(DayKey::NextUnplanned, &mut controller);
         assert_eq!(day_view.selected_unplanned, Some(lane[1]));
         day_view.handle(DayKey::NextUnplanned, &mut controller);
-        assert_eq!(day_view.selected_unplanned, Some(lane[1]), "clamped");
+        day_view.handle(DayKey::NextUnplanned, &mut controller);
+        assert_eq!(day_view.selected_unplanned, Some(lane[2]), "clamped");
+        day_view.handle(DayKey::PrevUnplanned, &mut controller);
         day_view.handle(DayKey::PrevUnplanned, &mut controller);
         assert_eq!(day_view.selected_unplanned, Some(lane[0]));
 

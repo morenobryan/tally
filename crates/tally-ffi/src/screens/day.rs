@@ -31,6 +31,96 @@ use crate::error::BridgeError;
 use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, TallySession};
 
+/// Whether a block in the picker can take the task (`BlockChoiceStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BlockChoiceState {
+    /// Room, and the right kind.
+    Open,
+    /// The task is planned here already.
+    Current,
+    /// No room left.
+    Full,
+    /// Committed to another kind of work.
+    WrongKind,
+}
+
+/// One block in the picker.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlockChoiceRow {
+    /// The block's ULID.
+    pub id: String,
+    /// First minute from local midnight.
+    pub start_min: u16,
+    /// One past the last minute.
+    pub end_min: u16,
+    /// The kind of work it holds.
+    pub kind: PlanningBlockKind,
+    /// Committed or flexible.
+    pub flexibility: PlanningFlexibility,
+    /// Minutes accepted work takes.
+    pub used_min: u16,
+    /// The block's length.
+    pub capacity_min: u16,
+    /// Whether it can take the task.
+    pub state: BlockChoiceState,
+    /// "09:00–11:00 · Deep".
+    pub title: String,
+    /// "30 of 120 min planned", "Full", "Planned here".
+    pub detail: String,
+    /// Today, and already over.
+    pub is_over: bool,
+}
+
+/// One day of blocks for the picker.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlockChoiceDay {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// The long date ("Today, Monday 7 December").
+    pub date_label: String,
+    /// Before today: read-only.
+    pub is_past: bool,
+    /// The day's blocks by start time.
+    pub blocks: Vec<BlockChoiceRow>,
+    /// Where the task is planned now ("Today 09:00"), on any day.
+    pub current_label: Option<String>,
+}
+
+fn block_choice_day(
+    choices: &tally_viewmodel::block_plan::BlockChoices,
+    today: LocalDate,
+) -> BlockChoiceDay {
+    use tally_viewmodel::block_plan::BlockChoiceStatus;
+    BlockChoiceDay {
+        date: iso_date(choices.date),
+        date_label: day_date_label(choices.date, today),
+        is_past: choices.is_past,
+        blocks: choices
+            .blocks
+            .iter()
+            .map(|choice| BlockChoiceRow {
+                id: choice.id.to_string(),
+                start_min: choice.start_min,
+                end_min: choice.end_min,
+                kind: choice.kind.into(),
+                flexibility: choice.flexibility.into(),
+                used_min: choice.used_min,
+                capacity_min: choice.capacity_min,
+                state: match choice.status {
+                    BlockChoiceStatus::Open => BlockChoiceState::Open,
+                    BlockChoiceStatus::Current => BlockChoiceState::Current,
+                    BlockChoiceStatus::Full => BlockChoiceState::Full,
+                    BlockChoiceStatus::WrongKind => BlockChoiceState::WrongKind,
+                },
+                title: choice.title.clone(),
+                detail: choice.detail.clone(),
+                is_over: choice.is_over,
+            })
+            .collect(),
+        current_label: choices.current_label.clone(),
+    }
+}
+
 /// One task row inside a block or the unplanned column (`DayItemRow`).
 #[allow(clippy::struct_excessive_bools, reason = "independent row flags")]
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -683,6 +773,59 @@ impl TallySession {
             }
         })
         .unwrap_or_else(stopped_outcome)
+    }
+
+    /// The block picker (`b` in the list and triage): `task`'s choices among
+    /// the blocks on `date` (`YYYY-MM-DD`). Empty while quitting or for a
+    /// malformed date.
+    pub fn block_choices(&self, task: String, date: String) -> BlockChoiceDay {
+        let empty = BlockChoiceDay {
+            date: date.clone(),
+            date_label: String::new(),
+            is_past: false,
+            blocks: Vec::new(),
+            current_label: None,
+        };
+        let (Ok(task_id), Ok(day)) = (task.parse(), date.parse::<LocalDate>()) else {
+            return empty;
+        };
+        self.run(move |state| {
+            let today = state
+                .shell
+                .controller
+                .as_ref()
+                .map_or(day, tally_core::Controller::today);
+            state
+                .shell
+                .block_choices(task_id, day)
+                .map(|choices| block_choice_day(&choices, today))
+        })
+        .flatten()
+        .unwrap_or(empty)
+    }
+
+    /// Plans `task` into `block` (the block picker's ↵, a drop on a Day
+    /// block). Returns the refusal, if any.
+    pub fn plan_task_into(&self, task: String, block: String) -> Option<String> {
+        self.run(move |state| {
+            let (Ok(task), Ok(block)) = (task.parse(), block.parse()) else {
+                return Some("not a task or block id".to_owned());
+            };
+            state.shell.plan_task_into(task, block).err()
+        })
+        .unwrap_or_else(|| Some(STOPPED.to_owned()))
+    }
+
+    /// Takes `task` out of its block (the picker's "Not planned"). Returns
+    /// the refusal, if any.
+    pub fn unplan_task(&self, task: String) -> Option<String> {
+        self.run(move |state| {
+            let Ok(task) = task.parse() else {
+                return Some("not a task id".to_owned());
+            };
+            state.shell.unplan_task(task).err()
+        })
+        .unwrap_or_else(|| Some(STOPPED.to_owned()))
     }
 
     /// Replaces the Day view's own notice.
