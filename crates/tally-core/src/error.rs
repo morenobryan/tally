@@ -47,10 +47,6 @@ pub enum DomainError {
         max: usize,
     },
 
-    /// A project or section name contained internal whitespace.
-    #[error("Project and section names cannot contain spaces. Use a dash instead.")]
-    NameContainsWhitespace,
-
     /// A project colour was not `#RRGGBB`.
     #[error("\"{color}\" is not a valid colour. Use a #RRGGBB value such as #3366CC.")]
     InvalidColor {

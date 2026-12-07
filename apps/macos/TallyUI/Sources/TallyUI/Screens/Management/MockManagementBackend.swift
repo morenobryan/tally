@@ -1,6 +1,6 @@
 // An in-memory ManagementBackend that behaves like ManagementViewModel over a
 // tally-core Controller: the same state transitions, the same validation order
-// (tally-core `validate_name` / `validate_token`, duplicate checks folded to
+// (tally-core `validate_name` / `validate_entity_name`, duplicate checks folded to
 // lowercase) and the same refusal messages. Used by the gallery and tests; the
 // real app adapts the Rust view model instead.
 
@@ -606,7 +606,7 @@ public final class MockManagementBackend: ManagementBackend {
     private func renameSection(_ id: String, _ raw: String) -> DomainError? {
         commands.append("RenameSection(\(id), \(raw))")
         guard let index = sections.firstIndex(where: { $0.id == id }) else { return .sectionNotFound(id) }
-        switch attempt({ try Self.validateToken(raw) }) {
+        switch attempt({ try Self.validateEntityName(raw) }) {
         case let .failure(failure): return failure
         case let .success(name):
             let project = sections[index].project
@@ -650,7 +650,6 @@ public final class MockManagementBackend: ManagementBackend {
     enum DomainError: Error, Equatable {
         case emptyName
         case nameTooLong(Int)
-        case nameContainsWhitespace
         case duplicateName(Entity)
         case archivedProject
         case projectNotFound(String)
@@ -666,7 +665,6 @@ public final class MockManagementBackend: ManagementBackend {
             switch self {
             case .emptyName: L("Add a name, then try again.")
             case let .nameTooLong(count): LF("That name is too long: {} characters, limit {}. Shorten it and try again.", String(count), String(MockManagementBackend.maxNameGraphemes))
-            case .nameContainsWhitespace: L("Project and section names cannot contain spaces. Use a dash instead.")
             case let .duplicateName(entity): LF("A {} with that name already exists. Pick another name.", Self.word(entity))
             case .archivedProject: L("That project is archived. Restore it first.")
             case let .projectNotFound(id): LF("no project with id {}", id)
@@ -699,7 +697,7 @@ public final class MockManagementBackend: ManagementBackend {
     /// spaces) reads bare, anything else is prefixed.
     private func createFailure(_ entity: Entity, _ failure: DomainError) -> String {
         switch failure {
-        case .duplicateName, .emptyName, .nameTooLong, .nameContainsWhitespace: return failure.message
+        case .duplicateName, .emptyName, .nameTooLong: return failure.message
         default: break
         }
         switch entity {
@@ -718,14 +716,10 @@ public final class MockManagementBackend: ManagementBackend {
         return trimmed
     }
 
-    /// `validate_token`: a project or section name is a capture token, so no
-    /// internal whitespace.
-    static func validateToken(_ name: String) throws -> String {
-        let trimmed = try validateName(name)
-        if trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) {
-            throw DomainError.nameContainsWhitespace
-        }
-        return trimmed
+    /// `validate_entity_name`: a project or section name may contain spaces;
+    /// each run of inner whitespace collapses to one space.
+    static func validateEntityName(_ name: String) throws -> String {
+        try validateName(name.split(whereSeparator: \.isWhitespace).joined(separator: " "))
     }
 
     private func makeID(_ prefix: String) -> String {
@@ -740,7 +734,7 @@ public final class MockManagementBackend: ManagementBackend {
     private func createProject(_ raw: String) -> Result<String, DomainError> {
         commands.append("CreateProject(\(raw))")
         return attempt {
-            let name = try Self.validateToken(raw)
+            let name = try Self.validateEntityName(raw)
             if projects.contains(where: { !$0.archived && $0.name.lowercased() == name.lowercased() }) {
                 throw DomainError.duplicateName(.project)
             }
@@ -753,7 +747,7 @@ public final class MockManagementBackend: ManagementBackend {
     private func renameProject(_ id: String, _ raw: String) -> DomainError? {
         commands.append("RenameProject(\(id), \(raw))")
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return .projectNotFound(id) }
-        switch attempt({ try Self.validateToken(raw) }) {
+        switch attempt({ try Self.validateEntityName(raw) }) {
         case let .failure(failure): return failure
         case let .success(name):
             if projects.contains(where: { $0.id != id && !$0.archived && $0.name.lowercased() == name.lowercased() }) {
@@ -769,7 +763,7 @@ public final class MockManagementBackend: ManagementBackend {
         return attempt {
             guard let owner = projects.first(where: { $0.id == project }) else { throw DomainError.projectNotFound(project) }
             if owner.archived { throw DomainError.archivedProject }
-            let name = try Self.validateToken(raw)
+            let name = try Self.validateEntityName(raw)
             if sections.contains(where: { $0.project == project && $0.name.lowercased() == name.lowercased() }) {
                 throw DomainError.duplicateName(.section)
             }

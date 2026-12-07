@@ -2249,7 +2249,6 @@ fn create_failure(entity: &str, error: &DomainError) -> String {
         DomainError::DuplicateName { .. }
             | DomainError::EmptyName
             | DomainError::NameTooLong { .. }
-            | DomainError::NameContainsWhitespace
     ) {
         localized_error(error)
     } else {
@@ -8612,7 +8611,7 @@ mod tests {
 
         management.open_sections();
         management.start_rename_section(section, "Ops");
-        management.set_input("two words");
+        management.set_input(&"x".repeat(101));
         let error = management.submit(&mut controller).unwrap_err();
         assert!(
             error.starts_with("Could not rename the section."),

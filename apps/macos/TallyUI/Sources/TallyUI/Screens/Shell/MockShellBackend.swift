@@ -207,7 +207,7 @@ public final class MockShellBackend: ShellBackend {
     public func renameProject(_ id: String, to name: String) -> String? {
         log.append("renameProject(\(id), \(name))")
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return nil }
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let trimmed = MockListBackend.collapsed(name)
         if let refusal = MockListBackend.nameRefusal(trimmed) {
             post(refusal)
             return refusal

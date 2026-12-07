@@ -8,15 +8,19 @@
 //! | `!p1`–`!p4` | priority |
 //! | `/deep`, `/reactive`, `/admin` | kind |
 //! | `/to:name` | assignee, resolved by person name; the name must be one token |
-//! | `@work` | project, resolved by name |
-//! | `#ops` | section, resolved by name |
+//! | `@work`, `@deep work` | project, resolved by name |
+//! | `#ops`, `#next week` | section, resolved by name |
 //! | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 //! | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
 //!
 //! A token is applied only when the whole token parses; otherwise it stays in
 //! the title and is reported in [`CaptureParse::rejected`]. Project, section,
 //! and person tokens are applied only when [`NameResolver`] finds exactly one
-//! active match; unknown and ambiguous names stay in the title. Text is never
+//! active match; unknown and ambiguous names stay in the title. Project and
+//! section names may contain spaces: after `@` or `#` the parser takes the
+//! longest run of plain words (up to the next sigil) that names an entity, so
+//! `@deep work notes` files "notes" in Deep work, and falls back to shorter
+//! runs when a longer one names nothing. Text is never
 //! silently dropped. A token starting with `~~` is markdown strikethrough: it
 //! is never a due date and is never reported as rejected. A person name is a
 //! single token, so a name containing whitespace cannot be addressed from
@@ -181,7 +185,6 @@ pub fn parse_capture_in(
     let mut priority = None;
     let mut kind = None;
     let mut project_id = None;
-    let mut section_id = None;
     let mut due_on = None;
     let mut deadline_on = None;
     let mut assignee_id = None;
@@ -229,12 +232,14 @@ pub fn parse_capture_in(
                 }
             }
             Some('@') => {
-                if let Resolved::Unique(id) = resolver.project(token.get(1..).unwrap_or_default()) {
+                if let Some((last, id)) =
+                    longest_name(&tokens, index, |name| resolver.project(name))
+                {
                     project_id = Some(id);
-                    consumed.insert(index);
+                    consumed.extend(index..=last);
                 }
             }
-            Some('#') => sections.push((index, token.get(1..).unwrap_or_default())),
+            Some('#') => sections.push(index),
             _ => {}
         }
     }
@@ -247,20 +252,8 @@ pub fn parse_capture_in(
     // agree about the section's owner: a missing or mismatched owner would let
     // a section from an archived (or another) project through, so such a
     // token stays in the title and is rejected.
-    let mut section_project = None;
-    for (index, name) in sections {
-        let Resolved::Unique(id) = resolver.section(name, project_id) else {
-            continue;
-        };
-        let owner = resolver.section_project(id);
-        let consistent = project_id.map_or_else(|| owner.is_some(), |wanted| owner == Some(wanted));
-        if !consistent {
-            continue;
-        }
-        section_id = Some(id);
-        consumed.insert(index);
-        section_project = owner;
-    }
+    let (section_id, section_project) =
+        resolve_sections(&tokens, &sections, project_id, resolver, &mut consumed);
 
     let mut words = Vec::new();
     let mut rejected = Vec::new();
@@ -297,6 +290,81 @@ pub fn parse_capture_in(
         },
         rejected,
     })
+}
+
+/// Resolves the deferred `#section` tokens against `project_id`, marking the
+/// tokens each resolved name used. The last section to resolve wins; returns
+/// it and its owning project.
+fn resolve_sections(
+    tokens: &[&str],
+    sections: &[usize],
+    project_id: Option<ProjectId>,
+    resolver: &dyn NameResolver,
+    consumed: &mut HashSet<usize>,
+) -> (Option<SectionId>, Option<ProjectId>) {
+    let mut section_id = None;
+    let mut section_project = None;
+    for &index in sections {
+        let found = longest_name(tokens, index, |name| {
+            match resolver.section(name, project_id) {
+                Resolved::Unique(id) => {
+                    let owner = resolver.section_project(id);
+                    let consistent =
+                        project_id.map_or_else(|| owner.is_some(), |wanted| owner == Some(wanted));
+                    if consistent {
+                        Resolved::Unique((id, owner))
+                    } else {
+                        Resolved::NotFound
+                    }
+                }
+                Resolved::NotFound => Resolved::NotFound,
+                Resolved::Ambiguous => Resolved::Ambiguous,
+            }
+        });
+        let Some((last, (id, owner))) = found else {
+            continue;
+        };
+        section_id = Some(id);
+        consumed.extend(index..=last);
+        section_project = owner;
+    }
+    (section_id, section_project)
+}
+
+/// The most words a spaced `@project` or `#section` name is looked up with.
+const MAX_NAME_WORDS: usize = 12;
+
+/// Resolves the name that starts with the sigil token at `index`: its payload
+/// plus the plain words after it, longest run first. Returns the index of the
+/// name's last token and what it resolved to. A run that is ambiguous stops
+/// the search (a shorter name would be a guess); one that names nothing falls
+/// back to a shorter run.
+fn longest_name<T>(
+    tokens: &[&str],
+    index: usize,
+    resolve: impl Fn(&str) -> Resolved<T>,
+) -> Option<(usize, T)> {
+    let first = tokens.get(index)?.get(1..).unwrap_or_default();
+    if first.is_empty() {
+        return None;
+    }
+    let mut end = index;
+    while end - index + 1 < MAX_NAME_WORDS && next_token_is_plain(tokens, end) {
+        end += 1;
+    }
+    for last in (index..=end).rev() {
+        let mut name = first.to_owned();
+        for word in tokens.get(index + 1..=last).unwrap_or_default() {
+            name.push(' ');
+            name.push_str(word);
+        }
+        match resolve(&name) {
+            Resolved::Unique(found) => return Some((last, found)),
+            Resolved::Ambiguous => return None,
+            Resolved::NotFound => {}
+        }
+    }
+    None
 }
 
 /// Returns person name from a `/to:name` payload, case-insensitively.
@@ -790,6 +858,53 @@ mod tests {
         assert_eq!(p.draft.section_id, Some(r.section_id));
         assert_eq!(p.draft.title, "plan q1");
         assert_eq!(p.rejected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn spaced_project_and_section_names_resolve_word_by_word() {
+        let r = FakeResolver::with("Deep work", "Next week");
+        let p = parse_capture(
+            "@deep work draft the plan #next week !p1",
+            date(2026, 12, 1),
+            &r,
+        )
+        .unwrap();
+        assert_eq!(p.draft.project_id, Some(r.project_id));
+        assert_eq!(p.draft.section_id, Some(r.section_id));
+        assert_eq!(p.draft.title, "draft the plan");
+        assert_eq!(p.rejected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_longest_name_wins_and_shorter_ones_are_the_fallback() {
+        let mut r = FakeResolver::empty();
+        let deep = r.add_project("Deep");
+        let deep_work = r.add_project("Deep work");
+        let p = parse_capture("@deep work notes", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, Some(deep_work));
+        assert_eq!(p.draft.title, "notes");
+        let p = parse_capture("@deep reading notes", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, Some(deep));
+        assert_eq!(p.draft.title, "reading notes");
+    }
+
+    #[test]
+    fn a_name_never_runs_past_the_next_sigil() {
+        let r = FakeResolver::with("Deep work", "Ops");
+        let p = parse_capture("@deep !p2 work", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.project_id, None, "\"deep\" alone names nothing");
+        assert_eq!(p.draft.title, "@deep work");
+        assert_eq!(p.rejected, vec!["@deep".to_string()]);
+    }
+
+    #[test]
+    fn an_ambiguous_longer_section_does_not_fall_back_to_a_shorter_one() {
+        let mut r = FakeResolver::ambiguous_section("Next week");
+        let alpha_next = r.add_project("Gamma");
+        r.add_section("Next", alpha_next);
+        let p = parse_capture("call #next week", date(2026, 12, 1), &r).unwrap();
+        assert_eq!(p.draft.section_id, None);
+        assert_eq!(p.draft.title, "call #next week");
     }
 
     #[test]

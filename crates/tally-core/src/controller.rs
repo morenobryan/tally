@@ -227,7 +227,7 @@ pub enum Command {
     },
     /// Delete a folder, unfiling its projects.
     DeleteFolder(FolderId),
-    /// Rename a project. Names remain capture tokens; spaces are refused.
+    /// Rename a project. Spaces are allowed; capture matches them word by word.
     RenameProject {
         /// Project to rename.
         id: ProjectId,
@@ -264,7 +264,7 @@ pub enum Command {
     },
     /// Create a project.
     CreateProject {
-        /// Name, trimmed by the domain; internal whitespace is refused.
+        /// Name, trimmed by the domain, inner whitespace collapsed to one space.
         name: String,
     },
     /// Archive a project, keeping its tasks attached.
@@ -273,7 +273,7 @@ pub enum Command {
     CreateSection {
         /// Owning project.
         project: ProjectId,
-        /// Name, trimmed by the domain; internal whitespace is refused.
+        /// Name, trimmed by the domain, inner whitespace collapsed to one space.
         name: String,
     },
     /// Create a section at a place in its project's order: right after
@@ -282,7 +282,7 @@ pub enum Command {
     InsertSection {
         /// Owning project.
         project: ProjectId,
-        /// Name, trimmed by the domain; internal whitespace is refused.
+        /// Name, trimmed by the domain, inner whitespace collapsed to one space.
         name: String,
         /// The section the new one follows, or [`None`] for the top.
         after: Option<SectionId>,
@@ -303,7 +303,7 @@ pub enum Command {
     },
     /// Delete a person. Refused while any task is waiting on them.
     DeletePerson(PersonId),
-    /// Rename a section. Names remain capture tokens; spaces are refused.
+    /// Rename a section. Spaces are allowed; capture matches them word by word.
     RenameSection {
         /// Section to rename.
         id: SectionId,
@@ -921,8 +921,8 @@ impl<S: TaskSink> Controller<S> {
     /// before today,
     /// [`DomainError::WipLimit`] when starting or resuming started work would
     /// reach the cap,
-    /// [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::NameContainsWhitespace`] when an entity name is invalid,
+    /// [`DomainError::EmptyName`] or [`DomainError::NameTooLong`] when an
+    /// entity name is invalid,
     /// [`DomainError::DuplicateName`] when it is already used,
     /// [`DomainError::PersonHasWaiting`] when a person with waiting tasks is
     /// deleted,
@@ -5160,24 +5160,49 @@ mod tests {
     }
 
     #[test]
-    fn create_project_and_section_reject_names_with_spaces() {
+    fn create_project_and_section_accept_names_with_spaces() {
         let mut c = empty_controller();
-        assert_eq!(
-            c.dispatch(Command::CreateProject {
-                name: "Deep Work".into(),
-            }),
-            Err(DomainError::NameContainsWhitespace)
-        );
-        let project = add_project(&mut c, "Work");
+        c.dispatch(Command::CreateProject {
+            name: "Deep  Work".into(),
+        })
+        .unwrap();
+        let project = c.projects()[0].id;
+        assert_eq!(c.projects()[0].name, "Deep Work", "inner runs collapse");
+        add_section(&mut c, project, "In Progress");
+        assert_eq!(c.sections()[0].name, "In Progress");
         assert_eq!(
             c.dispatch(Command::CreateSection {
                 project,
-                name: "In Progress".into(),
+                name: "in  progress".into(),
             }),
-            Err(DomainError::NameContainsWhitespace)
+            Err(DomainError::DuplicateName { entity: "section" }),
+            "duplicates compare after collapsing"
         );
-        assert_eq!(c.projects().len(), 1);
-        assert_eq!(c.sections().len(), 0);
+        c.dispatch(Command::RenameProject {
+            id: project,
+            name: "Deep Work 2027".into(),
+        })
+        .unwrap();
+        assert_eq!(c.projects()[0].name, "Deep Work 2027");
+    }
+
+    #[test]
+    fn capture_files_into_spaced_project_and_section_names() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Deep work");
+        let section = add_section(&mut c, project, "Next week");
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture(
+                "@deep work outline the talk #next week".into(),
+            ))
+            .unwrap()
+        else {
+            panic!("expected a capture");
+        };
+        let task = c.get(id).unwrap();
+        assert_eq!(task.title, "outline the talk");
+        assert_eq!(task.project_id, Some(project));
+        assert_eq!(task.section_id, Some(section));
     }
 
     #[test]

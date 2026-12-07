@@ -48,8 +48,10 @@ final class ShellTests: XCTestCase {
         let edits = SidebarView.projectEdits(.project("p-launch"), backend: backend)
         XCTAssertNil(edits?.rename("Liftoff"))
         XCTAssertTrue(backend.snapshot.sidebar.contains { $0.kind == .project("p-launch") && $0.label == "Liftoff" })
-        XCTAssertNotNil(edits?.rename("Lift off"), "spaces are refused")
-        XCTAssertEqual(backend.snapshot.notice, "Project and section names cannot contain spaces. Use a dash instead.")
+        XCTAssertNil(edits?.rename("Lift off"), "spaces are fine")
+        XCTAssertTrue(backend.snapshot.sidebar.contains { $0.kind == .project("p-launch") && $0.label == "Lift off" })
+        XCTAssertNotNil(edits?.rename("   "))
+        XCTAssertEqual(backend.snapshot.notice, "Add a name, then try again.")
         edits?.changeIcon()
         XCTAssertEqual(backend.log.last, "changeProjectIcon(p-launch)")
     }
