@@ -471,14 +471,17 @@ that matter are `command` and `args`. No arguments, environment variables, or
 working directory are required. Like the app, the server resolves `HOME` to
 find `~/Library/Application Support/Tally/tally.db`.
 
-Read tools work while Tally is open or closed. Write tools require Tally to be
-closed: they acquire the exclusive vault lock, reload the vault, and dispatch
-through the domain controller. If Tally holds the lock, a write returns an error
-and changes nothing. Reopen Tally after writing to see the changes.
+Read and write tools work whether Tally is open or closed. While Tally runs it
+holds the vault lock and listens on `app.sock` beside the vault (mode 0600 in
+the 0700 support folder); a write tool is handed to the app over that socket
+and runs on its live controller, so the window updates at once and `⌘Z` in
+Tally undoes it. With Tally closed there is no socket, and `tally-mcp` takes
+the vault lock, reloads the vault and dispatches through the domain controller
+itself.
 
 ### Tools
 
-The eight report and lookup tools are read-only. Each successful
+The nine report and lookup tools are read-only. Each successful
 `tools/call` returns MCP content whose single `text` part is a stable JSON
 payload with `generated_at` and the normalized `filters`; report dates are
 inclusive local dates. List pages are limited to 500 rows, and report
@@ -495,16 +498,24 @@ instead of a payload.
 | `project_health` | Per non-archived project: open, overdue, waiting, and stale-active counts, plus days since its latest block. |
 | `completion_history` | Created, completed, and dropped counts for every local date in a range; reopened is not tracked yet. |
 | `diagnostics` | Deep/reactive/admin planned shares, estimate versus actual, block-based plan survival, raw interruption counts, and follow-up latency. |
+| `day_plan` | One day's blocks with their planned tasks, the active tasks not in a block, and template slots for an unopened day. |
 
 Report ranges may span at most **366 inclusive dates**. `waiting_report.items`
 and `project_health.projects` cap at 500 and set `truncated: true` when more
 exist; the waiting aggregates still count every waiting task.
 
-Write tools require Tally to be closed: `create_task` captures a task from text;
-`update_task` edits title, notes, dates, priority, project, and section; and
-`complete_task`, `drop_task`, `accept_task`, `start_task`, and `resume_task`
-perform the corresponding task actions. Omitted update fields are preserved;
-optional fields can be cleared with `null`. Writes are undoable in Tally.
+Write tools: `create_task` captures a task from text; `update_task` edits
+title, notes, dates, priority, project, and section; `complete_task`,
+`drop_task`, `accept_task`, `start_task`, and `resume_task` perform the
+corresponding task actions; `plan_task` puts a task into a block (by
+`block_id`, or by `date` and the block's `start`, which creates an unopened
+day's template blocks first) and `unplan_task` takes it out. Omitted update
+fields are preserved; optional fields can be cleared with `null`. Writes are
+undoable in Tally.
+
+`day_plan` (read-only) returns one day's blocks with the tasks planned into
+each, the active tasks no block holds yet, and, for a today-or-later day
+without blocks, its template slots.
 
 Each call reads the vault independently. A report is **not** a transaction
 snapshot across separate queries: a write between two calls can change the

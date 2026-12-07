@@ -15,8 +15,10 @@
 //! JSON-RPC over stdio. Read tools use that connection; write tools take the
 //! exclusive vault lock and use the domain controller while the app is closed.
 
+pub mod app_bridge;
 pub mod protocol;
 pub mod tools;
+pub mod writes;
 
 use std::fmt;
 use std::io::{BufRead, Read, Write};

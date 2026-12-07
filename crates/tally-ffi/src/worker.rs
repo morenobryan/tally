@@ -8,7 +8,7 @@
 //! joins the thread, so the state (and the vault lock it holds) is gone
 //! before the drop returns.
 
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use crate::error::StartupError;
@@ -21,6 +21,28 @@ type Job = Box<dyn FnOnce(&mut SessionState) + Send>;
 pub struct Worker {
     jobs: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+    /// The sender other threads (the app bridge) use. Emptied before the
+    /// worker joins, so a handle never keeps the session alive.
+    shared: Arc<Mutex<Option<mpsc::Sender<Job>>>>,
+}
+
+/// Runs jobs on the worker from another thread, until the worker drops.
+#[derive(Debug, Clone)]
+pub struct WorkerHandle(Arc<Mutex<Option<mpsc::Sender<Job>>>>);
+
+impl WorkerHandle {
+    /// Like [`Worker::call`]; `None` once the worker has stopped.
+    pub fn call<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut SessionState) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (reply, result) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |state| {
+            let _ = reply.send(job(state));
+        });
+        self.0.lock().ok()?.as_ref()?.send(job).ok()?;
+        result.recv().ok()
+    }
 }
 
 impl Worker {
@@ -66,9 +88,15 @@ impl Worker {
             )
         })??;
         Ok(Self {
+            shared: Arc::new(Mutex::new(Some(jobs.clone()))),
             jobs: Some(jobs),
             thread: Some(thread),
         })
+    }
+
+    /// A handle for other threads.
+    pub fn handle(&self) -> WorkerHandle {
+        WorkerHandle(Arc::clone(&self.shared))
     }
 
     /// Runs `job` on the worker and waits for its result; `None` when the
@@ -91,6 +119,9 @@ impl Drop for Worker {
         // Closing the channel ends the worker's loop; joining waits for the
         // shell (and the vault lock) to be dropped.
         self.jobs = None;
+        if let Ok(mut shared) = self.shared.lock() {
+            *shared = None;
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

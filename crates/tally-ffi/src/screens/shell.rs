@@ -451,6 +451,7 @@ impl TallySession {
     /// second copy can open the vault while this one finishes quitting.
     /// Every later command reports "Tally is quitting". Safe to call twice.
     pub fn shell_close_for_quit(&self) {
+        self.stop_bridge();
         let _ = self.run(|state| {
             if let Some(lock) = state.shell.close_for_quit() {
                 state.quit_lock = Some(lock);

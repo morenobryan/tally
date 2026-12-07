@@ -53,6 +53,9 @@ impl SessionState {
 /// racing.
 #[derive(Debug, uniffi::Object)]
 pub struct TallySession {
+    /// The MCP bridge; declared first so it stops before the worker joins.
+    bridge: std::sync::Mutex<Option<crate::app_bridge::AppBridge>>,
+    observer: crate::app_bridge::ObserverSlot,
     worker: Worker,
     dev_dir: Option<PathBuf>,
     created: bool,
@@ -91,11 +94,12 @@ impl TallySession {
                 Ok(SessionState::new(shell, Some(dir.join("Backups"))))
             })?
         };
-        Ok(Self {
+        Ok(Self::with_bridge(
             worker,
-            dev_dir: Some(dir),
+            &dev::db_path(&dir),
+            Some(dir),
             created,
-        })
+        ))
     }
 
     /// Opens the real vault in `~/Library/Application Support/Tally` with the
@@ -112,10 +116,11 @@ impl TallySession {
     pub fn open_production() -> Result<Self, StartupError> {
         let started = Instant::now();
         let worker = Worker::open(move || Ok(SessionState::new(Shell::load(started)?, None)))?;
-        Ok(Self {
-            worker,
-            dev_dir: None,
-            created: false,
+        let vault = std::env::var_os("HOME")
+            .map(|home| tally_platform::vault_path(std::path::Path::new(&home)));
+        Ok(match vault {
+            Some(vault) => Self::with_bridge(worker, &vault, None, false),
+            None => Self::without_bridge(worker, None, false),
         })
     }
 
@@ -124,6 +129,15 @@ impl TallySession {
         self.dev_dir
             .as_deref()
             .map(|dir| dev::db_path(dir).display().to_string())
+    }
+
+    /// Registers who hears about vault changes made outside the window (an
+    /// MCP client writing through the bridge). Called from the bridge thread.
+    pub fn set_vault_observer(
+        &self,
+        observer: std::sync::Arc<dyn crate::app_bridge::VaultObserver>,
+    ) {
+        self.observer.set(observer);
     }
 
     /// Whether opening created (and possibly seeded) the dev vault.
@@ -139,6 +153,36 @@ impl TallySession {
 }
 
 impl TallySession {
+    fn with_bridge(worker: Worker, vault: &Path, dev_dir: Option<PathBuf>, created: bool) -> Self {
+        let session = Self::without_bridge(worker, dev_dir, created);
+        let bridge = crate::app_bridge::AppBridge::start(
+            vault,
+            session.worker.handle(),
+            session.observer.clone(),
+        );
+        if let Ok(mut slot) = session.bridge.lock() {
+            *slot = bridge;
+        }
+        session
+    }
+
+    fn without_bridge(worker: Worker, dev_dir: Option<PathBuf>, created: bool) -> Self {
+        Self {
+            bridge: std::sync::Mutex::new(None),
+            observer: crate::app_bridge::ObserverSlot::default(),
+            worker,
+            dev_dir,
+            created,
+        }
+    }
+
+    /// Stops the MCP bridge (quit): later MCP writes wait for the lock.
+    pub fn stop_bridge(&self) {
+        if let Ok(mut slot) = self.bridge.lock() {
+            *slot = None;
+        }
+    }
+
     /// Runs `job` against the session state on the worker thread and waits
     /// for its result. `None` only when the worker has stopped.
     ///
