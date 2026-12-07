@@ -312,7 +312,7 @@ final class ShellTests: XCTestCase {
     func testShortcutReferenceMatchesTheRustTable() {
         let groups = ShortcutReference.groups
         XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus", "Waiting", "Management"])
-        XCTAssertEqual(groups.map(\.rows.count), [10, 15, 16, 13, 5, 6, 7])
+        XCTAssertEqual(groups.map(\.rows.count), [10, 15, 19, 13, 5, 6, 7])
         XCTAssertEqual(groups[0].rows.map(\.keys),
                        ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "? / ⌘/"])
         XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])

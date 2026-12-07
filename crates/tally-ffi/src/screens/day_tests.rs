@@ -477,3 +477,89 @@ fn the_not_planned_lane_takes_the_keys_and_place_is_one_undoable_write() {
     );
     assert!(session.shell_undo(false), "one undo reverses the place");
 }
+
+#[test]
+fn nudges_the_block_editor_and_save_as_template_go_through_the_bridge() {
+    let (_temp, session) = open_seeded(10);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    let mut snap = session.day_snapshot();
+    if snap.selected_block.is_none() {
+        snap = session.day_handle(DayKey::NextBlock).snapshot;
+    }
+    let first = snap
+        .selected_block
+        .clone()
+        .expect("a template block is selected");
+    let times = |snap: &DaySnapshot| {
+        let block = snap.blocks.iter().find(|block| block.id == first).unwrap();
+        (block.start_min, block.end_min)
+    };
+    let (start, end) = times(&snap);
+    let snap = session.day_handle(DayKey::ShiftLater).snapshot;
+    assert_eq!(
+        times(&snap),
+        (start, end),
+        "the next block starts right after: refused"
+    );
+    assert!(snap.notice.is_some(), "and the notice says why");
+    let snap = session.day_handle(DayKey::ShiftEarlier).snapshot;
+    assert_eq!(times(&snap), (start - 15, end - 15));
+    let snap = session.day_handle(DayKey::EndEarlier).snapshot;
+    assert_eq!(times(&snap), (start - 15, end - 30));
+    let snap = session.day_handle(DayKey::EndLater).snapshot;
+    assert_eq!(times(&snap), (start - 15, end - 15));
+
+    let outcome = session.day_edit_block(
+        first.clone(),
+        7 * 60,
+        8 * 60 + 30,
+        PlanningBlockKind::Admin,
+        crate::common::PlanningFlexibility::Flexible,
+    );
+    assert!(outcome.action.is_some(), "{:?}", outcome.snapshot.notice);
+    let block = outcome
+        .snapshot
+        .blocks
+        .iter()
+        .find(|block| block.id == first)
+        .unwrap();
+    assert_eq!((block.start_min, block.end_min), (420, 510));
+    assert_eq!(block.kind, PlanningBlockKind::Admin);
+    assert_eq!(
+        block.flexibility,
+        crate::common::PlanningFlexibility::Flexible
+    );
+
+    let saved = session.day_save_template(false);
+    assert!(
+        saved
+            .snapshot
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.starts_with("Saved as the template")),
+        "{:?}",
+        saved.snapshot.notice
+    );
+    let template = session
+        .run(|state| {
+            state
+                .shell
+                .controller
+                .as_ref()
+                .and_then(|controller| controller.template(jiff::civil::Weekday::Monday))
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|b| (b.start_min, b.end_min))
+                        .collect::<Vec<_>>()
+                })
+        })
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        template.first(),
+        Some(&(420, 510)),
+        "the edited block heads Monday's template"
+    );
+}

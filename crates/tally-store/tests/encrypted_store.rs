@@ -4450,6 +4450,56 @@ fn moved_projects_keep_their_place_and_folder_across_reopen_and_undo() {
 }
 
 #[test]
+fn a_saved_day_template_is_durable_and_its_undo_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let block = |start: u16, end: u16| tally_core::TemplateBlock {
+        start_min: start,
+        end_min: end,
+        kind: BlockKind::Deep,
+        flexibility: Flexibility::Committed,
+        position: 0,
+    };
+    {
+        // This fixture's controller starts with no templates in memory, so
+        // the undo below restores "no template" for Monday.
+        let mut controller = controller_with_created_blocks(&path, date(2026, 11, 25), &[]);
+        controller
+            .dispatch(Command::SetTemplate {
+                weekdays: vec![jiff::civil::Weekday::Tuesday],
+                blocks: vec![block(480, 540)],
+            })
+            .unwrap();
+        controller
+            .dispatch(Command::SetTemplate {
+                weekdays: vec![jiff::civil::Weekday::Monday],
+                blocks: vec![block(600, 720), block(420, 480)],
+            })
+            .unwrap();
+        controller.undo().unwrap();
+    }
+    let store = TaskStore::open(&path, &[3u8; 32]).unwrap();
+    let tuesday: Vec<(u16, u16)> = store
+        .template_for(jiff::civil::Weekday::Tuesday)
+        .unwrap()
+        .iter()
+        .map(|b| (b.start_min, b.end_min))
+        .collect();
+    assert_eq!(tuesday, [(480, 540)]);
+    let monday: Vec<(u16, u16)> = store
+        .template_for(jiff::civil::Weekday::Monday)
+        .unwrap()
+        .iter()
+        .map(|b| (b.start_min, b.end_min))
+        .collect();
+    assert_eq!(
+        monday,
+        Vec::<(u16, u16)>::new(),
+        "the undo rewrote Monday as it was before"
+    );
+}
+
+#[test]
 fn an_inserted_section_and_its_moved_siblings_are_durable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");

@@ -180,6 +180,14 @@ pub enum UndoOp {
         /// Destination folder, or [`None`] to unfile.
         folder: Option<FolderId>,
     },
+    /// Writes `blocks` as the day template of `weekday` (Monday = 1), replacing
+    /// whatever it held ([`crate::Command::SetTemplate`]).
+    RestoreTemplate {
+        /// Weekday number, Monday = 1 through Sunday = 7.
+        weekday: u8,
+        /// The template's blocks, in position order.
+        blocks: Vec<crate::day::TemplateBlock>,
+    },
     /// Writes sidebar positions for projects ([`crate::Command::MoveProject`]).
     SetProjectPositions(Vec<(ProjectId, u32)>),
     /// Sets or clears the icon on one entity.

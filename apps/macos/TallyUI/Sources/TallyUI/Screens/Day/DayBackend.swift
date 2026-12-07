@@ -47,4 +47,16 @@ public protocol DayBackend: AnyObject {
 
     /// Sets the view's notice (the shell's startup template notice).
     func setNotice(_ message: String?)
+
+    /// The block editor's ↵ (`DayViewModel::edit_block`): new times, kind and
+    /// flexibility in one undoable write. A refusal is `snapshot.notice`.
+    @discardableResult
+    func editBlock(_ id: DayBlockID, start: Int, end: Int, kind: CalendarBlockKind,
+                   flexibility: CalendarFlexibility) -> DayAction?
+
+    /// "Save as template" (`DayViewModel::save_template`): the shown day's
+    /// blocks become the template for its weekday, or Monday to Friday when
+    /// `everyWeekday`. `snapshot.notice` confirms it or says why not.
+    @discardableResult
+    func saveTemplate(everyWeekday: Bool) -> DayAction?
 }

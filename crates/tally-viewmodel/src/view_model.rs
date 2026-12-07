@@ -6,11 +6,12 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use jiff::ToSpan as _;
+use jiff::civil::Weekday;
 use tally_core::{
     Block, BlockId, BlockKind, Change, Command, Controller, DayProposal, DomainError, Flexibility,
     FolderId, HeldId, HeldResolution, IconTarget, LocalDate, Person, PersonId, Priority, Project,
     ProjectId, ProjectMeta, ProposedAction, Query, Section, SectionId, State, SwapPreview, Task,
-    TaskId, TaskSink, Timestamp, find_slot, week_days, week_start as monday_of,
+    TaskId, TaskSink, TemplateBlock, Timestamp, find_slot, week_days, week_start as monday_of,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -3972,7 +3973,18 @@ pub enum DayKey {
     PrevUnplanned,
     /// Put the highlighted Not planned task into the first block it fits (↵).
     PlaceTask,
+    /// Move the selected block 15 minutes earlier (⌥↑).
+    ShiftEarlier,
+    /// Move the selected block 15 minutes later (⌥↓).
+    ShiftLater,
+    /// End the selected block 15 minutes earlier (⇧⌥↑).
+    EndEarlier,
+    /// End the selected block 15 minutes later (⇧⌥↓).
+    EndLater,
 }
+
+/// How far one nudge (⌥↑ / ⌥↓, with ⇧ for the end) moves a block.
+pub const BLOCK_NUDGE_MIN: u16 = 15;
 
 impl DayKey {
     /// Days the strip's keys move the shown date by; 0 for every other key.
@@ -4142,6 +4154,8 @@ pub struct DayBlockRow {
     pub label: String,
     /// What kind of work the block holds, for its items' stripe.
     pub kind: BlockKind,
+    /// Whether the planner may move the block (the editor shows it).
+    pub flexibility: Flexibility,
     /// Minutes already committed to the block.
     pub used_min: u16,
     /// The block's whole length in minutes.
@@ -4553,6 +4567,10 @@ impl DayViewModel {
                     | DayKey::ResolveSwap
                     | DayKey::ResolveDefer
                     | DayKey::ResolveDismiss
+                    | DayKey::ShiftEarlier
+                    | DayKey::ShiftLater
+                    | DayKey::EndEarlier
+                    | DayKey::EndLater
             )
         {
             self.notice = Some(t("Past days are read-only. Nothing was changed.").to_owned());
@@ -4650,6 +4668,13 @@ impl DayViewModel {
                     t("Could not delete the block."),
                     Command::DeleteBlock(block),
                 )
+            }
+            DayKey::ShiftEarlier | DayKey::ShiftLater | DayKey::EndEarlier | DayKey::EndLater => {
+                if self.held_focused {
+                    None
+                } else {
+                    self.nudge_selected(controller, key)
+                }
             }
         }
     }
@@ -5022,6 +5047,121 @@ impl DayViewModel {
         )
     }
 
+    /// ⌥↑ / ⌥↓ move the selected block by [`BLOCK_NUDGE_MIN`]; with ⇧ only its
+    /// end moves. A nudge past midnight at either end does nothing.
+    fn nudge_selected<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        key: DayKey,
+    ) -> Option<DayAction> {
+        let block = self.selected_block?;
+        let current = controller
+            .blocks(self.date)
+            .into_iter()
+            .find(|candidate| candidate.id == block)?;
+        let (start, end) = (current.start_min, current.end_min);
+        let step = BLOCK_NUDGE_MIN;
+        let (start_min, end_min) = match key {
+            DayKey::ShiftEarlier => (start.checked_sub(step)?, end.checked_sub(step)?),
+            DayKey::ShiftLater => (start.checked_add(step)?, end.checked_add(step)?),
+            DayKey::EndEarlier => (start, end.checked_sub(step)?),
+            DayKey::EndLater => (start, end.checked_add(step)?),
+            _ => return None,
+        };
+        if end_min > 24 * 60 || start_min >= end_min {
+            return None;
+        }
+        self.apply(
+            controller,
+            t("Could not move the block."),
+            Command::MoveBlock {
+                block,
+                start_min,
+                end_min,
+            },
+        )
+    }
+
+    /// The block editor (`e` on a block): new times, kind and flexibility in
+    /// one write. Past days are read-only.
+    pub fn edit_block<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        block: BlockId,
+        start_min: u16,
+        end_min: u16,
+        kind: BlockKind,
+        flexibility: Flexibility,
+    ) -> Option<DayAction> {
+        self.notice = None;
+        if self.date < controller.today() {
+            self.notice = Some(t("Past days are read-only. Nothing was changed.").to_owned());
+            return None;
+        }
+        self.apply(
+            controller,
+            t("Could not change the block."),
+            Command::EditBlock {
+                block,
+                start_min,
+                end_min,
+                kind,
+                flexibility,
+            },
+        )
+    }
+
+    /// "Save as template": the shown day's blocks become the template for its
+    /// weekday, or for Monday through Friday when `every_weekday`. Days
+    /// already planned keep their blocks; the template applies to days that
+    /// have none yet.
+    pub fn save_template<S: TaskSink>(
+        &mut self,
+        controller: &mut Controller<S>,
+        every_weekday: bool,
+    ) -> Option<DayAction> {
+        self.notice = None;
+        let blocks: Vec<TemplateBlock> = controller
+            .blocks(self.date)
+            .into_iter()
+            .map(|block| TemplateBlock {
+                start_min: block.start_min,
+                end_min: block.end_min,
+                kind: block.kind,
+                flexibility: block.flexibility,
+                position: 0,
+            })
+            .collect();
+        let weekdays = if every_weekday {
+            vec![
+                Weekday::Monday,
+                Weekday::Tuesday,
+                Weekday::Wednesday,
+                Weekday::Thursday,
+                Weekday::Friday,
+            ]
+        } else {
+            vec![self.date.weekday()]
+        };
+        let action = self.apply(
+            controller,
+            t("Could not save the template."),
+            Command::SetTemplate { weekdays, blocks },
+        )?;
+        self.notice = Some(if every_weekday {
+            t("Saved as the template for every weekday.").to_owned()
+        } else {
+            tf(
+                "Saved as the template for every {}.",
+                &[&crate::i18n::weekday_long(
+                    crate::i18n::lang(),
+                    self.date.weekday(),
+                )],
+            )
+        });
+        Some(action)
+    }
+
     /// Toggles the selected block between Committed and Flexible.
     fn toggle_selected_flexibility<S: TaskSink>(
         &mut self,
@@ -5144,6 +5284,7 @@ fn day_block_row<S: TaskSink>(
         end_min: block.end_min,
         label: block_label(block),
         kind: block.kind,
+        flexibility: block.flexibility,
         used_min,
         capacity_min,
         items,

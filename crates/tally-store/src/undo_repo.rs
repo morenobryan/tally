@@ -288,12 +288,13 @@ type Phase = fn(&UndoOp) -> bool;
 /// that `apply_ops_in` runs first: task restores, block deletes, task deletes,
 /// person and section deletes (nothing names them any more), held restores,
 /// held deletes, then setting restores.
-const PHASES: [Phase; 14] = [
+const PHASES: [Phase; 15] = [
     |op| matches!(op, UndoOp::RestoreProject(_)),
     |op| matches!(op, UndoOp::RestoreFolder(_)),
     |op| matches!(op, UndoOp::RestoreTask(_)),
     |op| matches!(op, UndoOp::SetProjectFolder { .. }),
     |op| matches!(op, UndoOp::SetProjectPositions(_)),
+    |op| matches!(op, UndoOp::RestoreTemplate { .. }),
     |op| matches!(op, UndoOp::SetIcon { .. }),
     |op| matches!(op, UndoOp::DeleteBlock(_)),
     |op| matches!(op, UndoOp::DeleteTask(_)),
@@ -392,6 +393,14 @@ fn apply_op(conn: &Connection, op: &UndoOp) -> Result<(), StoreError> {
         }
         UndoOp::SetProjectPositions(positions) => {
             folder_repo::set_project_positions(conn, positions)
+        }
+        UndoOp::RestoreTemplate { weekday, blocks } => {
+            let day =
+                jiff::civil::Weekday::from_monday_one_offset(i8::try_from(*weekday).unwrap_or(1))
+                    .map_err(|_| StoreError::Corrupt {
+                    column: "undo_log.template_weekday",
+                })?;
+            crate::day_repo::replace_template(conn, day, blocks)
         }
         UndoOp::SetIcon { target, icon } => folder_repo::set_icon(conn, *target, icon.as_deref()),
     }

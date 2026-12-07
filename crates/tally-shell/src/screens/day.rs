@@ -124,6 +124,35 @@ impl Shell {
         self.after_day_action(action)
     }
 
+    /// The block editor's ↵ ([`DayViewModel::edit_block`]) with the same
+    /// notice and refresh rules as [`Shell::handle_day`].
+    pub fn edit_day_block(
+        &mut self,
+        block: tally_core::BlockId,
+        start_min: u16,
+        end_min: u16,
+        kind: tally_core::BlockKind,
+        flexibility: tally_core::Flexibility,
+    ) -> Option<DayAction> {
+        self.clear_notice();
+        let action = self.controller.as_mut().and_then(|controller| {
+            self.day
+                .edit_block(controller, block, start_min, end_min, kind, flexibility)
+        });
+        self.after_day_action(action)
+    }
+
+    /// "Save as template" ([`DayViewModel::save_template`]). The Day notice
+    /// confirms it or says why not.
+    pub fn save_day_template(&mut self, every_weekday: bool) -> Option<DayAction> {
+        self.clear_notice();
+        let action = self
+            .controller
+            .as_mut()
+            .and_then(|controller| self.day.save_template(controller, every_weekday));
+        self.after_day_action(action)
+    }
+
     /// The WIP meter's `+` and `−` on the Day screen: moves the cap by
     /// `delta` through the same write as the list's meter and brings the
     /// Day meter along. A refusal becomes the Day notice. `Changed` when the

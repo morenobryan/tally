@@ -190,6 +190,7 @@ public final class MockDayBackend: DayBackend {
             rows.append(DayBlockRow(
                 id: block.id, startMin: block.start, endMin: block.end, label: label(block),
                 kind: Self.calendarKind(block.kind),
+                flexibility: block.flexibility == .committed ? .committed : .flexible,
                 usedMin: items.reduce(0) { $0 + $1.minutes }, capacityMin: block.duration, items: items
             ))
         }
@@ -258,7 +259,8 @@ public final class MockDayBackend: DayBackend {
     public func handle(_ key: DayKey) -> DayAction? {
         snapshot.notice = nil
         let writes: Set<DayKey> = [.acceptAll, .acceptBlock, .newBlock, .unplanTask, .cycleKind, .toggleFlexibility,
-                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss, .placeTask, .focusUnplanned]
+                                   .deleteBlock, .resolveSwap, .resolveDefer, .resolveDismiss, .placeTask, .focusUnplanned,
+                                   .shiftEarlier, .shiftLater, .endEarlier, .endLater]
         if snapshot.date < today && writes.contains(key) {
             snapshot.notice = L("Past days are read-only. Nothing was changed.")
             return nil
@@ -314,7 +316,76 @@ public final class MockDayBackend: DayBackend {
                 }
                 self.blocks.removeAll { $0.id == id }
             }
+        case .shiftEarlier, .shiftLater, .endEarlier, .endLater:
+            guard !snapshot.heldFocused, let id = snapshot.selectedBlock,
+                  let block = blocks.first(where: { $0.id == id }) else { return nil }
+            let (start, end): (Int, Int) = switch key {
+            case .shiftEarlier: (block.start - 15, block.end - 15)
+            case .shiftLater: (block.start + 15, block.end + 15)
+            case .endEarlier: (block.start, block.end - 15)
+            default: (block.start, block.end + 15)
+            }
+            guard start >= 0, end <= 24 * 60, start < end else { return nil }
+            return apply(L("Could not move the block."), "MoveBlock(\(id))") {
+                try self.retime(id, start: start, end: end, kind: block.kind, flexibility: block.flexibility)
+            }
         }
+    }
+
+    @discardableResult
+    public func editBlock(_ id: DayBlockID, start: Int, end: Int, kind: CalendarBlockKind,
+                          flexibility: CalendarFlexibility) -> DayAction? {
+        snapshot.notice = nil
+        if snapshot.date < today {
+            snapshot.notice = L("Past days are read-only. Nothing was changed.")
+            return nil
+        }
+        let mockKind: Kind = switch kind { case .deep: .deep; case .reactive: .reactive; case .admin: .admin }
+        let mockFlexibility: Flexibility = flexibility == .committed ? .committed : .flexible
+        return apply(L("Could not change the block."), "EditBlock(\(id))") {
+            try self.retime(id, start: start, end: end, kind: mockKind, flexibility: mockFlexibility)
+        }
+    }
+
+    /// Templates saved with "Save as template", by weekday (Monday = 1).
+    public private(set) var savedTemplates: [Int: [Block]] = [:]
+
+    @discardableResult
+    public func saveTemplate(everyWeekday: Bool) -> DayAction? {
+        snapshot.notice = nil
+        let dayBlocks = blocks.filter { $0.date == snapshot.date }.sorted { $0.start < $1.start }
+        guard !dayBlocks.isEmpty else {
+            snapshot.notice = LF("Could not save the template. {}", L("Add a block to this day before saving it as a template."))
+            return nil
+        }
+        let weekday = Self.weekdayNumber(snapshot.date)
+        let days = everyWeekday ? Array(1...5) : [weekday]
+        for day in days { savedTemplates[day] = dayBlocks }
+        log.append("SetTemplate(\(days))")
+        snapshot.notice = everyWeekday
+            ? L("Saved as the template for every weekday.")
+            : LF("Saved as the template for every {}.", DayEmptyCopy.weekdayName(snapshot.date))
+        return .changed
+    }
+
+    /// `EditBlock` / `MoveBlock`: the same refusals the core gives.
+    private func retime(_ id: DayBlockID, start: Int, end: Int, kind: Kind, flexibility: Flexibility) throws {
+        guard let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+        guard start >= 0, start < end, end <= 24 * 60 else {
+            throw BackendError(message: L("A block must start before it ends and finish by midnight. Adjust its times."))
+        }
+        let date = blocks[index].date
+        if blocks.contains(where: { $0.id != id && $0.date == date && max($0.start, start) < min($0.end, end) }) {
+            throw BackendError(message: L("Blocks on the same day cannot overlap. Move or shorten one."))
+        }
+        let planned = tasks.filter { $0.blockId == id }.reduce(0) { $0 + $1.minutes }
+        if end - start < planned {
+            throw BackendError(message: L("This block is too small for the work planned in it. Unplan a task or keep the block longer."))
+        }
+        blocks[index].start = start
+        blocks[index].end = end
+        blocks[index].kind = kind
+        blocks[index].flexibility = flexibility
     }
 
     @discardableResult

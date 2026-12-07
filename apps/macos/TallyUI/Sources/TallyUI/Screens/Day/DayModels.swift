@@ -60,6 +60,8 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var kind: CalendarBlockKind
     /// The kind's one-letter glyph (D/R/A; P/R/A in pt-BR), from the core.
     public var initial: String
+    /// Committed or Flexible (the block editor starts from it).
+    public var flexibility: CalendarFlexibility
     /// Minutes already committed to the block.
     public var usedMin: Int
     /// The block's whole length in minutes.
@@ -67,8 +69,10 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     /// Planned work followed by the proposal's items, in plan order.
     public var items: [DayItemRow]
 
-    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, initial: String? = nil, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+    public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, initial: String? = nil,
+                flexibility: CalendarFlexibility = .committed, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
         self.id = id
+        self.flexibility = flexibility
         self.startMin = startMin
         self.endMin = endMin
         self.label = label
@@ -356,11 +360,15 @@ public enum DayKey: String, CaseIterable, Hashable, Sendable {
     /// `p` gives the Not planned lane the keys; its cursor moves with j/k and
     /// ↵ puts the row into the first block it fits (`PlaceTask`).
     case focusUnplanned, nextUnplanned, prevUnplanned, placeTask
+    /// ⌥↑ / ⌥↓ move the selected block 15 minutes; ⇧⌥↑ / ⇧⌥↓ move its end.
+    case shiftEarlier, shiftLater, endEarlier, endLater
 
-    /// `DayKey::accepts_repeat`: only navigation may auto-repeat.
+    /// `DayKey::accepts_repeat`: navigation may auto-repeat, and so may the
+    /// nudges, so holding ⌥↓ walks a block down the day.
     public var acceptsRepeat: Bool {
         switch self {
-        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld, .nextUnplanned, .prevUnplanned: true
+        case .nextBlock, .prevBlock, .nextTask, .prevTask, .nextHeld, .prevHeld, .nextUnplanned, .prevUnplanned,
+             .shiftEarlier, .shiftLater, .endEarlier, .endLater: true
         default: false
         }
     }

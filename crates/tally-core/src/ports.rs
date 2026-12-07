@@ -128,6 +128,9 @@ pub enum EventKind {
     /// A project was filed into a folder or unfiled.
     #[serde(rename = "project_filed")]
     ProjectFiled,
+    /// A weekday's day template was replaced.
+    #[serde(rename = "template_changed")]
+    TemplateChanged,
     /// A project changed place in the sidebar order (and maybe folder).
     #[serde(rename = "project_moved")]
     ProjectMoved,
@@ -336,6 +339,23 @@ pub trait TaskSink {
         folder: Option<FolderId>,
         event: &Event,
     ) -> Result<(), SinkError>;
+
+    /// Replaces each listed weekday's day template ([`crate::Command::SetTemplate`]).
+    ///
+    /// The default keeps templates in memory only; a durable store overrides
+    /// it to rewrite the rows and append the event in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the write fails.
+    fn replace_templates(
+        &mut self,
+        templates: &[(jiff::civil::Weekday, Vec<crate::day::TemplateBlock>)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let _ = (templates, event);
+        Ok(())
+    }
 
     /// Moves a project in the sidebar order ([`crate::Command::MoveProject`]):
     /// files it when `refile` is set, and writes every changed position.

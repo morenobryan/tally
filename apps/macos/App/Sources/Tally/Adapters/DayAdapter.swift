@@ -85,6 +85,29 @@ final class DayAdapter: DayBackend {
 
     func setNotice(_ message: String?) { apply(session.daySetNotice(notice: message)) }
 
+    @discardableResult
+    func editBlock(_ id: DayBlockID, start: Int, end: Int, kind: CalendarBlockKind,
+                   flexibility: CalendarFlexibility) -> TallyUI.DayAction? {
+        let bridgedKind: PlanningBlockKind = switch kind {
+        case .deep: .deep
+        case .reactive: .reactive
+        case .admin: .admin
+        }
+        let outcome = session.dayEditBlock(
+            block: id, startMin: UInt16(clamping: start), endMin: UInt16(clamping: end),
+            kind: bridgedKind, flexibility: flexibility == .committed ? .committed : .flexible
+        )
+        apply(outcome.snapshot)
+        return outcome.action.map(TallyUI.DayAction.init)
+    }
+
+    @discardableResult
+    func saveTemplate(everyWeekday: Bool) -> TallyUI.DayAction? {
+        let outcome = session.daySaveTemplate(everyWeekday: everyWeekday)
+        apply(outcome.snapshot)
+        return outcome.action.map(TallyUI.DayAction.init)
+    }
+
     // MARK: Mapping
 
     private func apply(_ bridged: TallyFFI.DaySnapshot) {
@@ -143,7 +166,8 @@ final class DayAdapter: DayBackend {
 
     private static func block(_ row: DayBlock) -> DayBlockRow {
         DayBlockRow(id: row.id, startMin: Int(row.startMin), endMin: Int(row.endMin), label: row.label,
-                    kind: CalendarBlockKind(row.kind), initial: row.initial, usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
+                    kind: CalendarBlockKind(row.kind), initial: row.initial,
+                    flexibility: CalendarFlexibility(row.flexibility), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
     }
 
     private static func held(_ row: DayHeld) -> DayHeldRow {
@@ -198,6 +222,10 @@ extension TallyFFI.DayKey {
         case .nextUnplanned: self = .nextUnplanned
         case .prevUnplanned: self = .prevUnplanned
         case .placeTask: self = .placeTask
+        case .shiftEarlier: self = .shiftEarlier
+        case .shiftLater: self = .shiftLater
+        case .endEarlier: self = .endEarlier
+        case .endLater: self = .endLater
         }
     }
 }

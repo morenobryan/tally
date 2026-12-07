@@ -414,6 +414,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Active", "Ativa"),
     ("Add a block", "Adicionar um bloco"),
     (
+        "Add a block to this day before saving it as a template.",
+        "Adicione um bloco a este dia antes de salvá-lo como modelo.",
+    ),
+    (
         "Add a name, then try again.",
         "Adicione um nome e tente de novo.",
     ),
@@ -444,6 +448,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Outra seção deste projeto se chama {}. Renomeie-a e desfaça de novo.",
     ),
     ("Appearance", "Aparência"),
+    ("Apply", "Aplicar"),
     ("Archive", "Arquivar"),
     ("Archive {}?", "Arquivar {}?"),
     ("Archive…", "Arquivar…"),
@@ -553,6 +558,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Não foi possível alterar o tipo do bloco..",
     ),
     (
+        "Could not change the block.",
+        "Não foi possível alterar o bloco.",
+    ),
+    (
         "Could not change the priority. {}",
         "Não foi possível mudar a prioridade. {}",
     ),
@@ -610,6 +619,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Não foi possível manter a tarefa.",
     ),
     (
+        "Could not move the block.",
+        "Não foi possível mover o bloco.",
+    ),
+    (
         "Could not place the task.",
         "Não foi possível posicionar a tarefa.",
     ),
@@ -649,6 +662,14 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Could not save the change: {}. Try again.",
         "Não foi possível salvar a alteração: {}. Tente de novo.",
+    ),
+    (
+        "Could not save the template.",
+        "Não foi possível salvar o modelo.",
+    ),
+    (
+        "Could not save the template. {}",
+        "Não foi possível salvar o modelo. {}",
     ),
     (
         "Could not set the due date.",
@@ -715,6 +736,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "O vencimento é quando você pretende trabalhar nela.",
     ),
     ("Due today", "Vence hoje"),
+    ("Edit block", "Editar bloco"),
     (
         "Everything fits {}'s blocks.",
         "Tudo cabe nos blocos de {}.",
@@ -730,6 +752,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Focus", "Foco"),
     ("Folders", "Pastas"),
     ("Follow System", "Seguir o sistema"),
+    (
+        "For every weekday (Monday to Friday)",
+        "Para todos os dias úteis (segunda a sexta)",
+    ),
+    ("For every {}", "Para toda {}"),
     ("Frees {} min", "Libera {} min"),
     ("Global", "Global"),
     ("Graphite", "Grafite"),
@@ -1015,6 +1042,15 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
     ),
     ("Sage", "Sálvia"),
+    ("Save as template", "Salvar como modelo"),
+    (
+        "Saved as the template for every weekday.",
+        "Salvo como modelo para todos os dias úteis.",
+    ),
+    (
+        "Saved as the template for every {}.",
+        "Salvo como modelo para toda {}.",
+    ),
     ("Search icons…", "Buscar ícones…"),
     ("Search tasks…", "Buscar tarefas…"),
     ("Section", "Seção"),
@@ -1115,6 +1151,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Tally couldn't read that date. Try fri, next week or dec 18.",
         "O Tally não entendeu essa data. Tente sex, próxima semana ou 18 dez.",
+    ),
+    (
+        "Tally couldn't read those times. Try 9–11:30.",
+        "O Tally não entendeu esses horários. Tente 9–11:30.",
     ),
     (
         "Tally found a file that is not a Tally vault: {}.",
@@ -1292,6 +1332,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Type a task below to add the first one.",
         "Digite uma tarefa abaixo para adicionar a primeira.",
     ),
+    (
+        "Type a time range: 9–11:30, 13:00 to 14:30",
+        "Digite um horário: 9–11:30, 13:00 até 14:30",
+    ),
     ("Undid: {}", "Desfeito: {}"),
     ("Undo", "Desfazer"),
     (
@@ -1318,6 +1362,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
         "Atualize o Tally para uma versão que entenda este banco de dados ou restaure um backup mais antigo do banco. Não deixe uma versão mais antiga gravar nele.",
+    ),
+    (
+        "Use this day's blocks for days that have none yet",
+        "Usar os blocos deste dia nos dias que ainda não têm nenhum",
     ),
     ("Waiting", "Aguardando"),
     (
@@ -1392,6 +1440,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("due today", "vence hoje"),
     ("due {}", "vence {}"),
     ("due…", "data…"),
+    ("edit block (times, kind)", "editar bloco (horário, tipo)"),
     ("edit task", "editar tarefa"),
     (
         "edit the field to keep them",
@@ -1432,6 +1481,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("list", "lista"),
     ("move", "mover"),
     ("move block", "mover bloco"),
+    ("move block 15 min", "mover bloco 15 min"),
+    ("move block end 15 min", "mover fim do bloco 15 min"),
     ("move folder", "mover pasta"),
     ("move section", "mover seção"),
     ("move task", "mover tarefa"),

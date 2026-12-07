@@ -13,7 +13,7 @@ use crate::ids::{TaskId, next_ulid};
 use crate::time::{LocalDate, Timestamp};
 
 /// The last representable minute in a day: one past 23:59.
-const END_OF_DAY: u16 = 1440;
+pub(crate) const END_OF_DAY: u16 = 1440;
 
 /// A stable, sortable identifier for a time block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

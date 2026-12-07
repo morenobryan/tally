@@ -229,6 +229,30 @@ pub enum Command {
         /// New flexibility.
         flexibility: Flexibility,
     },
+    /// The block editor: new times, kind and flexibility for one block in
+    /// one write and one undo entry. The same rules as [`Command::MoveBlock`]
+    /// and [`Command::SetBlockKind`] apply.
+    EditBlock {
+        /// Block to change.
+        block: BlockId,
+        /// New first minute.
+        start_min: u16,
+        /// New one-past-last minute.
+        end_min: u16,
+        /// New kind.
+        kind: BlockKind,
+        /// New flexibility.
+        flexibility: Flexibility,
+    },
+    /// Replace the stored day template of each of `weekdays` with `blocks`
+    /// ("Save as template"). The blocks must not overlap; an empty list is
+    /// refused, since an empty template table is reseeded with the defaults.
+    SetTemplate {
+        /// Weekdays whose template is replaced.
+        weekdays: Vec<Weekday>,
+        /// The new template, in any order; positions are renumbered by start.
+        blocks: Vec<TemplateBlock>,
+    },
     /// Delete a block that holds no planned tasks.
     DeleteBlock(BlockId),
     /// Move every flexible block on `date` into its earliest free slot.
@@ -483,6 +507,25 @@ impl fmt::Debug for Command {
                 .field("flexibility", flexibility)
                 .finish(),
             Self::DeleteBlock(block) => f.debug_tuple("DeleteBlock").field(block).finish(),
+            Self::EditBlock {
+                block,
+                start_min,
+                end_min,
+                kind,
+                flexibility,
+            } => f
+                .debug_struct("EditBlock")
+                .field("block", block)
+                .field("start_min", start_min)
+                .field("end_min", end_min)
+                .field("kind", kind)
+                .field("flexibility", flexibility)
+                .finish(),
+            Self::SetTemplate { weekdays, blocks } => f
+                .debug_struct("SetTemplate")
+                .field("weekdays", weekdays)
+                .field("blocks", blocks)
+                .finish(),
             Self::ReflowDay(date) => f.debug_struct("ReflowDay").field("date", date).finish(),
             Self::CreateFolder { .. } => f.write_str("CreateFolder(<redacted>)"),
             Self::RenameFolder { id, .. } => f
@@ -586,6 +629,8 @@ impl Command {
             Self::SetBlockKind { .. } => "set block kind",
             Self::SetBlockFlexibility { .. } => "set block flexibility",
             Self::DeleteBlock(_) => "delete block",
+            Self::EditBlock { .. } => "edit block",
+            Self::SetTemplate { .. } => "save day template",
             Self::ReflowDay(_) => "reflow day",
             Self::CreateFolder { .. } => "create folder",
             Self::RenameFolder { .. } => "rename folder",
@@ -671,6 +716,8 @@ pub enum Change {
     BlockMoved(BlockId),
     /// A block's kind or flexibility changed.
     BlockChanged(BlockId),
+    /// A weekday day template was replaced.
+    TemplateChanged,
     /// A block was deleted.
     BlockDeleted(BlockId),
     /// A day's flexible blocks were re-flowed into free time.
@@ -1169,6 +1216,14 @@ impl<S: TaskSink> Controller<S> {
             Command::SetBlockFlexibility { block, flexibility } => {
                 self.set_block_flexibility(block, flexibility, now)
             }
+            Command::EditBlock {
+                block,
+                start_min,
+                end_min,
+                kind,
+                flexibility,
+            } => self.edit_block(block, start_min, end_min, kind, flexibility, now),
+            Command::SetTemplate { weekdays, blocks } => self.set_template(&weekdays, blocks, now),
             Command::DeleteBlock(block) => self.delete_block(block, now),
             Command::ReflowDay(date) => {
                 let (_, stranded) = self.reflow_day_report(date)?;
@@ -1853,6 +1908,12 @@ impl<S: TaskSink> Controller<S> {
             if let UndoOp::SetProjectFolder { project, folder } = op {
                 self.project_meta.entry(*project).or_default().folder = *folder;
             }
+            if let UndoOp::RestoreTemplate { weekday, blocks } = op
+                && let Ok(day) =
+                    Weekday::from_monday_one_offset(i8::try_from(*weekday).unwrap_or(1))
+            {
+                self.store_templates(&[(day, blocks.clone())]);
+            }
             if let UndoOp::SetProjectPositions(positions) = op {
                 for (project, position) in positions {
                     self.project_meta.entry(*project).or_default().position = *position;
@@ -2457,6 +2518,131 @@ impl<S: TaskSink> Controller<S> {
             *slot = moved;
         }
         Ok(Change::BlockMoved(id))
+    }
+
+    /// [`Command::EditBlock`]: times, kind and flexibility in one write. The
+    /// block must keep room for its planned minutes and still fit their kind.
+    fn edit_block(
+        &mut self,
+        id: BlockId,
+        start_min: u16,
+        end_min: u16,
+        kind: BlockKind,
+        flexibility: Flexibility,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.blocks.iter().find(|block| block.id == id) else {
+            return Err(DomainError::BlockNotFound(id));
+        };
+        let before = entity_snapshot(current);
+        let mut edited = current.clone();
+        edited.set_times(start_min, end_min)?;
+        edited.kind = kind;
+        edited.flexibility = flexibility;
+        if edited == *current {
+            return Ok(Change::BlockChanged(id));
+        }
+        if self
+            .blocks
+            .iter()
+            .any(|other| other.id != id && crate::day::blocks_overlap(&edited, other))
+        {
+            return Err(DomainError::BlocksOverlap);
+        }
+        let committed = self.planned_minutes().get(&id).copied().unwrap_or(0);
+        if edited.duration_min() < committed {
+            return Err(DomainError::BlockTooSmall);
+        }
+        if self
+            .tasks_in_block(id)
+            .into_iter()
+            .any(|task| !planner::task_fits(task, &edited))
+        {
+            return Err(DomainError::BlockKindMismatch);
+        }
+        let event = entity_event(
+            EventKind::BlockChanged,
+            now,
+            Some(before),
+            Some(entity_snapshot(&edited)),
+        );
+        self.sink
+            .commit_block(&edited, &event)
+            .map_err(block_failure)?;
+        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+            *slot = edited;
+        }
+        Ok(Change::BlockChanged(id))
+    }
+
+    /// [`Command::SetTemplate`]: validates the blocks once, replaces each
+    /// weekday's template in one write, and journals the old templates.
+    fn set_template(
+        &mut self,
+        weekdays: &[Weekday],
+        mut blocks: Vec<TemplateBlock>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        if blocks.is_empty() {
+            return Err(DomainError::EmptyTemplate);
+        }
+        blocks.sort_by_key(|block| (block.start_min, block.end_min));
+        for block in &blocks {
+            if block.start_min >= block.end_min || block.end_min > crate::day::END_OF_DAY {
+                return Err(DomainError::InvalidBlockTime);
+            }
+        }
+        if blocks
+            .windows(2)
+            .any(|pair| matches!(pair, [earlier, later] if later.start_min < earlier.end_min))
+        {
+            return Err(DomainError::BlocksOverlap);
+        }
+        for (position, block) in blocks.iter_mut().enumerate() {
+            block.position = u16::try_from(position).unwrap_or(u16::MAX);
+        }
+        let mut weekdays = weekdays.to_vec();
+        weekdays.sort_by_key(|day| day.to_monday_one_offset());
+        weekdays.dedup();
+        let previous: Vec<(Weekday, Vec<TemplateBlock>)> = weekdays
+            .iter()
+            .map(|day| {
+                (
+                    *day,
+                    self.template(*day).map_or_else(Vec::new, <[_]>::to_vec),
+                )
+            })
+            .collect();
+        let next: Vec<(Weekday, Vec<TemplateBlock>)> =
+            weekdays.iter().map(|day| (*day, blocks.clone())).collect();
+        if previous == next {
+            return Ok(Change::TemplateChanged);
+        }
+        let event = entity_event(
+            EventKind::TemplateChanged,
+            now,
+            Some(template_snapshot(&previous)),
+            Some(template_snapshot(&next)),
+        );
+        self.sink.replace_templates(&next, &event)?;
+        self.store_templates(&next);
+        self.record_entity_undo(
+            "save day template",
+            previous.into_iter().map(template_op).collect(),
+            next.into_iter().map(template_op).collect(),
+        );
+        Ok(Change::TemplateChanged)
+    }
+
+    /// Replaces the in-memory templates of the given weekdays.
+    fn store_templates(&mut self, templates: &[(Weekday, Vec<TemplateBlock>)]) {
+        for (weekday, blocks) in templates {
+            if let Some(slot) = self.templates.iter_mut().find(|(day, _)| day == weekday) {
+                slot.1.clone_from(blocks);
+            } else {
+                self.templates.push((*weekday, blocks.clone()));
+            }
+        }
     }
 
     /// Changes the selected block's kind, writing one [`EventKind::BlockChanged`].
@@ -4607,6 +4793,23 @@ struct NewBlock {
     flexibility: Flexibility,
     project: Option<ProjectId>,
     section: Option<SectionId>,
+}
+
+/// A templates snapshot for an audit event: weekday number (Monday = 1) and
+/// its blocks.
+fn template_snapshot(templates: &[(Weekday, Vec<TemplateBlock>)]) -> serde_json::Value {
+    serde_json::json!(templates
+        .iter()
+        .map(|(day, blocks)| serde_json::json!({ "weekday": day.to_monday_one_offset(), "blocks": blocks }))
+        .collect::<Vec<_>>())
+}
+
+/// The undo op that writes `blocks` back as `weekday`'s template.
+fn template_op((weekday, blocks): (Weekday, Vec<TemplateBlock>)) -> UndoOp {
+    UndoOp::RestoreTemplate {
+        weekday: u8::try_from(weekday.to_monday_one_offset()).unwrap_or(1),
+        blocks,
+    }
 }
 
 /// Maps a sink failure caused by a block write to the matching domain error.
@@ -8293,6 +8496,133 @@ mod tests {
             c.sink().events().last().unwrap().kind,
             EventKind::BlockCreated
         );
+    }
+
+    #[test]
+    fn edit_block_changes_times_kind_and_flexibility_in_one_undo_step() {
+        let day = date(2026, 11, 25);
+        let morning = block_on(day, 540, 660, BlockKind::Deep);
+        let lunch = block_on(day, 720, 780, BlockKind::Admin);
+        let mut c = controller_with_blocks(Vec::new(), vec![morning.clone(), lunch]);
+        let events = c.sink().events().len();
+        c.dispatch(Command::EditBlock {
+            block: morning.id,
+            start_min: 510,
+            end_min: 690,
+            kind: BlockKind::Reactive,
+            flexibility: Flexibility::Flexible,
+        })
+        .unwrap();
+        let edited = c
+            .blocks(day)
+            .into_iter()
+            .find(|b| b.id == morning.id)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (
+                edited.start_min,
+                edited.end_min,
+                edited.kind,
+                edited.flexibility
+            ),
+            (510, 690, BlockKind::Reactive, Flexibility::Flexible)
+        );
+        assert_eq!(c.sink().events().len(), events + 1, "one write");
+        assert_eq!(
+            c.dispatch(Command::EditBlock {
+                block: morning.id,
+                start_min: 600,
+                end_min: 750,
+                kind: BlockKind::Reactive,
+                flexibility: Flexibility::Flexible,
+            }),
+            Err(DomainError::BlocksOverlap)
+        );
+        assert_eq!(
+            c.dispatch(Command::EditBlock {
+                block: morning.id,
+                start_min: 700,
+                end_min: 690,
+                kind: BlockKind::Deep,
+                flexibility: Flexibility::Committed,
+            }),
+            Err(DomainError::InvalidBlockTime)
+        );
+        assert_eq!(c.undo().unwrap().label, "edit block");
+        let restored = c
+            .blocks(day)
+            .into_iter()
+            .find(|b| b.id == morning.id)
+            .unwrap()
+            .clone();
+        assert_eq!(restored, morning);
+    }
+
+    #[test]
+    fn set_template_replaces_weekdays_refuses_bad_blocks_and_undoes() {
+        let day = date(2026, 11, 25); // Wednesday
+        let mut c = controller_with_templates(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![(
+                Weekday::Wednesday,
+                crate::day::default_template(Weekday::Wednesday),
+            )],
+            SharedClock::at(day),
+        );
+        let template = |start: u16, end: u16, kind: BlockKind| crate::day::TemplateBlock {
+            start_min: start,
+            end_min: end,
+            kind,
+            flexibility: Flexibility::Flexible,
+            position: 9,
+        };
+        assert_eq!(
+            c.dispatch(Command::SetTemplate {
+                weekdays: vec![Weekday::Wednesday],
+                blocks: Vec::new(),
+            }),
+            Err(DomainError::EmptyTemplate)
+        );
+        assert_eq!(
+            c.dispatch(Command::SetTemplate {
+                weekdays: vec![Weekday::Wednesday],
+                blocks: vec![
+                    template(540, 660, BlockKind::Deep),
+                    template(600, 700, BlockKind::Admin)
+                ],
+            }),
+            Err(DomainError::BlocksOverlap)
+        );
+        c.dispatch(Command::SetTemplate {
+            weekdays: vec![Weekday::Wednesday, Weekday::Thursday],
+            blocks: vec![
+                template(840, 960, BlockKind::Admin),
+                template(480, 600, BlockKind::Deep),
+            ],
+        })
+        .unwrap();
+        let saved = c.template(Weekday::Thursday).unwrap().to_vec();
+        assert_eq!(
+            saved
+                .iter()
+                .map(|b| (b.start_min, b.end_min, b.position))
+                .collect::<Vec<_>>(),
+            [(480, 600, 0), (840, 960, 1)],
+            "sorted by start and renumbered"
+        );
+        assert_eq!(c.template(Weekday::Wednesday).unwrap().to_vec(), saved);
+        let created = c.materialise_day(day).unwrap();
+        assert_eq!(created.len(), 2, "an empty day takes the new template");
+
+        assert_eq!(c.undo().unwrap().label, "save day template");
+        assert_eq!(
+            c.template(Weekday::Wednesday).unwrap().to_vec(),
+            crate::day::default_template(Weekday::Wednesday)
+        );
+        assert_eq!(c.template(Weekday::Thursday).unwrap().to_vec(), Vec::new());
     }
 
     #[test]
