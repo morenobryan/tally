@@ -53,7 +53,9 @@ final class TallyCore {
     /// The dev vault's database path, or nil for the real vault.
     let devVaultPath: String?
     /// Window-level state: mode, notices, undo availability, sidebar.
-    private(set) var shell: TallyFFI.ShellSnapshot
+    private(set) var shell: TallyFFI.ShellSnapshot {
+        didSet { if shell.overdueCount != oldValue.overdueCount { DockBadge.show(overdue: shell.overdueCount) } }
+    }
     /// Moves after every change other screens must re-read (see the header).
     private(set) var revision: UInt64 = 0
     /// The modal covering the window, if any.
@@ -79,6 +81,7 @@ final class TallyCore {
         list = ListAdapter(session: opened.session)
         shell = opened.session.shellSnapshot()
         list.refresh()
+        DockBadge.show(overdue: shell.overdueCount)
     }
 
     /// The current screen, as TallyUI's AppMode.
