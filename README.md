@@ -182,14 +182,28 @@ The script runs `scripts/build-ffi.sh` (release), builds the Swift app in
 release, writes the bundle and its `Info.plist` (bundle id `dev.tally`, or
 `dev.tally.dev` for the dev variant), copies the fonts (loaded through
 `ATSApplicationFontsPath`) and the SwiftPM resource bundles, compiles the
-layered icon with `actool`, and ad-hoc signs everything. When `/Applications`
+layered icon with `actool`, and signs everything. When `/Applications`
 is not writable, `--install` uses `~/Applications`.
+
+Signing uses the **Tally Local Code Signing** certificate when it is in your
+login keychain, and ad-hoc signing otherwise. Create it once:
+
+```sh
+scripts/make-signing-cert.sh          # self-signed, this Mac only
+```
+
+With it, every build has the same signature, so the Keychain keeps your
+"Always Allow" for the vault key and Tally opens at once. With ad-hoc signing
+each new build is a new signature: macOS may ask again for the vault key, or
+pause a few seconds at launch while it re-checks. `TALLY_SIGN_IDENTITY`
+overrides the identity (`-` forces ad-hoc).
 
 The two bundles share the same vault and lock, so run one at a time. Both read
 the vault key from the same Keychain item (service `dev.tally`, account
-`db-key`), so a vault created by an earlier Tally build keeps opening. A new
-build changes the ad-hoc signature, so macOS may ask once for keychain access to
-the vault key. A packaged release build opens the real vault unless
+`db-key`), so a vault created by an earlier Tally build keeps opening. An
+ad-hoc signed build changes signature every time, so macOS may ask again for
+keychain access to the vault key; a build signed with the local certificate
+does not (see above). A packaged release build opens the real vault unless
 `TALLY_DEV_VAULT_DIR` is set (see
 [Development runs and the dev vault](#development-runs-and-the-dev-vault)).
 

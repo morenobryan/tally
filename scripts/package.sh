@@ -9,8 +9,12 @@
 #
 # Bundle identifiers stay dev.tally and dev.tally.dev, so the Keychain item
 # (service dev.tally, account db-key, read by tally-shell) stays reachable.
-# The bundle is ad-hoc signed; reinstalling a new build changes its
-# signature, so macOS may ask once for keychain access to the Tally vault key.
+# The bundle is signed with "Tally Local Code Signing" when that identity is
+# in your keychain (create it once with scripts/make-signing-cert.sh), so
+# every build keeps the same signature and the vault key opens without a
+# Keychain re-check. Without it the bundle is ad-hoc signed, and each new
+# build may make macOS ask again (or stall a few seconds) for the vault key.
+# TALLY_SIGN_IDENTITY overrides the identity ("-" forces ad-hoc).
 #
 # A release build opens the real vault unless TALLY_DEV_VAULT_DIR is set. To
 # try a bundle safely:
@@ -154,13 +158,27 @@ PLIST
 rm -f "$bundle/Contents/Resources/icon-partial.plist"
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
-# 6. Ad-hoc signing, inside out: nested resource bundles first, then the app.
+# 6. Signing, inside out: nested resource bundles first, then the app. The
+# local identity when present, else ad-hoc.
+local_identity="Tally Local Code Signing"
+if [[ -n ${TALLY_SIGN_IDENTITY:-} ]]; then
+    identity=$TALLY_SIGN_IDENTITY
+elif security find-certificate -c "$local_identity" >/dev/null 2>&1; then
+    identity=$local_identity
+else
+    identity=-
+fi
 for resource_bundle in "$bundle/Contents/Resources"/*.bundle; do
     [[ -e $resource_bundle ]] || continue
-    codesign --force --sign - "$resource_bundle" >/dev/null
+    codesign --force --sign "$identity" "$resource_bundle" >/dev/null
 done
-codesign --force --sign - "$bundle" >/dev/null
+codesign --force --sign "$identity" "$bundle" >/dev/null
 codesign --verify --strict "$bundle"
+if [[ $identity == - ]]; then
+    echo "signed ad-hoc (run scripts/make-signing-cert.sh for a stable signature)"
+else
+    echo "signed with \"$identity\""
+fi
 
 if $install; then
     destination=/Applications
