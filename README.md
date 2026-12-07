@@ -981,6 +981,9 @@ the block has no planned work.
 | `c` | toggle the selected block between Committed and Flexible |
 | `n` | add a 60-minute Admin/Flexible block at the first free 07:00–21:00 slot |
 | `d` | delete the selected block; refused while it holds planned tasks |
+| `e` / double-click | edit the selected block: times, kind, Committed/Flexible |
+| `⌥↑` / `⌥↓` | move the selected block 15 minutes earlier / later (hold to repeat) |
+| `⇧⌥↑` / `⇧⌥↓` | end the selected block 15 minutes earlier / later |
 | `h` | open or close the held lane |
 | `Esc` | cancel a held preview, close the held lane, then return to the list |
 
@@ -994,9 +997,20 @@ tasks stay unchanged and the notice says why. The change writes one
 are normal Day keys only; while the held lane owns the keys, `j`/`k` still move
 the held selection, `u` does nothing, and `k` never cycles a block's kind.
 
-There is no direct retime key: `[` and `]` select blocks instead of nudging
-them. Block retiming now happens only through re-flow, or by deleting the block
-and recreating it with `n` (the new block starts at the first free hour).
+**Retiming blocks.** `⌥↑` / `⌥↓` move the selected block a quarter-hour at a
+time and `⇧⌥↑` / `⇧⌥↓` move only its end; a move that would overlap another
+block, or squeeze the work planned in it, is refused with a notice. For bigger
+changes press `e` (or double-click the block) to open the block editor: type
+the times the way you would say them (`9–11:30`, `13:00 to 14:30`, `1-3pm`),
+see the range and length it understood, pick the kind and Committed or
+Flexible, and press `Enter`. The edit is one write and one `⌘Z`.
+
+**Your own template.** Arrange a day the way you like it, then use **Save as
+template** above the blocks: **For every Monday** (the shown day's weekday) or
+**For every weekday (Monday to Friday)**. Days that already have blocks keep
+them; the new template applies to every day that has none yet, from the next
+time it is opened. Saving is one `⌘Z` away. An empty day cannot be saved as a
+template.
 
 Accepting is atomic: one accept either writes every assignment it proposes plus
 one `PlanAccepted` event, or writes nothing. If the plan changed underneath the

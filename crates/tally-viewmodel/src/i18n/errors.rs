@@ -93,6 +93,9 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
         DomainError::BlocksOverlap => {
             t_in(language, "Blocks on the same day cannot overlap. Move or shorten one.").to_owned()
         }
+        DomainError::EmptyTemplate => {
+            t_in(language, "Add a block to this day before saving it as a template.").to_owned()
+        }
         DomainError::SectionRequiresProject => {
             t_in(language, "A section needs a project. Pick a project first.").to_owned()
         }
@@ -279,6 +282,7 @@ mod tests {
             DomainError::WipCapOutOfRange { value: 40 },
             DomainError::InvalidBlockTime,
             DomainError::BlocksOverlap,
+            DomainError::EmptyTemplate,
             DomainError::SectionRequiresProject,
             DomainError::SectionProjectMismatch,
             DomainError::ProjectNotFound(ProjectId::new()),

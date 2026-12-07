@@ -266,6 +266,36 @@ pub fn template_for(conn: &Connection, weekday: Weekday) -> Result<Vec<TemplateB
     Ok(templates)
 }
 
+/// Replaces `weekday`'s template rows with `blocks`, in their given order.
+/// `conn` must already be inside a transaction.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the delete or an insert fails.
+pub(crate) fn replace_template(
+    conn: &Connection,
+    weekday: Weekday,
+    blocks: &[TemplateBlock],
+) -> Result<(), StoreError> {
+    let day = weekday.to_monday_one_offset();
+    conn.execute("DELETE FROM day_templates WHERE weekday = ?1", [day])?;
+    for block in blocks {
+        conn.execute(
+            "INSERT INTO day_templates (weekday, position, start_min, end_min, kind, \
+             flexibility) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                day,
+                i64::from(block.position),
+                i64::from(block.start_min),
+                i64::from(block.end_min),
+                block.kind.as_u8(),
+                block.flexibility.as_u8(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// Inserts the default Monday-through-Friday template when the table is empty.
 ///
 /// Existing rows are never changed or replaced, so calling this repeatedly is

@@ -16,6 +16,8 @@ public enum DayKeyRoute: Equatable, Sendable {
     /// g: open today (a Day-screen jump, not a plan edit; `t` is the block
     /// kind, so today has its own key).
     case today
+    /// e: the block editor for the selected block.
+    case editBlock
 }
 
 public enum DayKeyRouting {
@@ -69,6 +71,10 @@ public enum DayKeyRouting {
         case "h": return .holdSelected
         case "n": return .newBlock
         case "d": return .deleteBlock
+        case "alt-up": return .shiftEarlier
+        case "alt-down": return .shiftLater
+        case "shift-alt-up": return .endEarlier
+        case "shift-alt-down": return .endLater
         case "p": return .focusUnplanned
         case "escape": return .escape
         default: return nil
@@ -92,9 +98,16 @@ public enum DayKeyRouting {
         }
         guard var name = keyName(key: key, characters: characters) else { return .pass }
         if name == "g", !modifiers.contains(.option) { return isRepeat ? .swallow : .today }
+        if name == "e", !modifiers.contains(.option), !heldFocused, !unplannedFocused {
+            return isRepeat ? .swallow : .editBlock
+        }
         if modifiers.contains(.option) {
-            guard name == "left" || name == "right" else { return .pass }
-            name = "alt-" + name
+            switch name {
+            case "left", "right": name = "alt-" + name
+            // ⌥↑ / ⌥↓ nudge the selected block; with ⇧ only its end moves.
+            case "up", "down": name = (modifiers.contains(.shift) ? "shift-alt-" : "alt-") + name
+            default: return .pass
+            }
         }
         guard let dayKey = dayKey(heldFocused: heldFocused, unplannedFocused: unplannedFocused, key: name) else { return .pass }
         if isRepeat && !dayKey.acceptsRepeat { return .swallow }

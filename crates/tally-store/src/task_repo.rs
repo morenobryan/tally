@@ -890,6 +890,20 @@ impl TaskSink for TaskStore {
         tx.commit().map_err(|error| sink_error(&error))
     }
 
+    fn replace_templates(
+        &mut self,
+        templates: &[(jiff::civil::Weekday, Vec<tally_core::TemplateBlock>)],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        for (weekday, blocks) in templates {
+            day_repo::replace_template(&tx, *weekday, blocks)
+                .map_err(|error| sink_error(&error))?;
+        }
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
     fn place_project(
         &mut self,
         refile: Option<(ProjectId, Option<tally_core::FolderId>)>,

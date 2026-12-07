@@ -29,6 +29,8 @@ public final class DayScreenModel: ObservableObject {
     /// Called for `DayAction.changed`: the vault changed, so the app
     /// refreshes the sidebar counts and the other screens.
     public var onChanged: () -> Void = {}
+    /// The block editor, while open (`e` or a double-click on a block).
+    @Published public private(set) var blockEditor: BlockEditorModel?
 
     public init(backend: DayBackend, onLeave: @escaping () -> Void = {}) {
         self.backend = backend
@@ -55,6 +57,54 @@ public final class DayScreenModel: ObservableObject {
         }
         return action
     }
+
+    // MARK: Block editor and template
+
+    /// `e`: the editor for the selected block; a double-click names its block.
+    /// A past day is read-only, so nothing opens there.
+    public func openBlockEditor(_ id: DayBlockID? = nil) {
+        guard !snapshot.isPast, let id = id ?? snapshot.selectedBlock,
+              let block = snapshot.timeline.blocks.first(where: { $0.id == id }) else { return }
+        appNotice = nil
+        infoNotice = nil
+        let editor = BlockEditorModel(block: block)
+        editor.onApply = { [weak self, weak editor] range, kind, flexibility in
+            guard let self, let editor, self.blockEditor === editor else { return }
+            let action = self.backend.editBlock(editor.blockID, start: range.start, end: range.end,
+                                                kind: kind, flexibility: flexibility)
+            self.snapshot = self.backend.snapshot
+            if action == nil, let refusal = self.snapshot.notice {
+                // Keep the editor open on the refusal; the banner would repeat it.
+                editor.refuse(refusal)
+                self.backend.setNotice(nil)
+                self.snapshot = self.backend.snapshot
+                return
+            }
+            self.blockEditor = nil
+            if action == .changed { self.onChanged() }
+        }
+        editor.onCancel = { [weak self] in self?.closeBlockEditor() }
+        blockEditor = editor
+    }
+
+    public func closeBlockEditor() { blockEditor = nil }
+
+    /// "Save as template": for this weekday, or every weekday.
+    public func saveTemplate(everyWeekday: Bool) {
+        appNotice = nil
+        infoNotice = nil
+        let action = backend.saveTemplate(everyWeekday: everyWeekday)
+        snapshot = backend.snapshot
+        if action == .changed, let confirmation = snapshot.notice {
+            // A confirmation, not a refusal: show it as one.
+            backend.setNotice(nil)
+            snapshot = backend.snapshot
+            infoNotice = confirmation
+        }
+    }
+
+    /// Whether "Save as template" makes sense: a day with blocks.
+    public var canSaveTemplate: Bool { !snapshot.timeline.blocks.isEmpty }
 
     /// `+` and `−`: moves the WIP cap through the backend, as the List does.
     public func adjustWipCap(_ delta: Int8) {
@@ -167,6 +217,9 @@ public final class DayScreenModel: ObservableObject {
             // Like ←/→ (`step_day`), `g` leaves an open swap preview alone.
             if snapshot.heldPreview == nil { openDay(backend.todayDate) }
             return true
+        case .editBlock:
+            openBlockEditor()
+            return true
         }
     }
 
@@ -205,7 +258,13 @@ public struct DayScreen: View {
             DayHeader(day: day, adjust: model.adjustWipCap)
             WeekStripView(week: day.week, onOpen: model.openDay)
             HStack(spacing: 0) {
-                DayTimelineColumn(day: day, onAdd: { model.send(.newBlock) })
+                DayTimelineColumn(
+                    day: day,
+                    onAdd: { model.send(.newBlock) },
+                    editor: Binding(get: { model.blockEditor }, set: { if $0 == nil { model.closeBlockEditor() } }),
+                    onEdit: { model.openBlockEditor($0) },
+                    onSaveTemplate: model.canSaveTemplate && !day.isPast ? { model.saveTemplate(everyWeekday: $0) } : nil
+                )
                 // The held panel takes the right-hand column while it owns
                 // the keys, as in the original Rust view. Both lanes name
                 // themselves in a tab pair, so the swap is never silent.
@@ -226,8 +285,13 @@ public struct DayScreen: View {
         .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(phases: [.down, .repeat]) { press in
-            model.press(key: press.key, characters: press.characters, modifiers: press.modifiers,
-                        isRepeat: press.phase == .repeat) ? .handled : .ignored
+            // The block editor's field owns the keys while it is open.
+            guard model.blockEditor == nil else { return .ignored }
+            return model.press(key: press.key, characters: press.characters, modifiers: press.modifiers,
+                               isRepeat: press.phase == .repeat) ? .handled : .ignored
+        }
+        .onChange(of: model.blockEditor == nil) { _, closed in
+            if closed { focused = true }
         }
         .onAppear { focused = true }
         .reclaimsFocus($focused)
@@ -347,6 +411,12 @@ private struct NowFrameKey: PreferenceKey {
 struct DayTimelineColumn: View {
     let day: DaySnapshot
     var onAdd: () -> Void = {}
+    /// The open block editor, shown as a popover on its block's card.
+    var editor: Binding<BlockEditorModel?> = .constant(nil)
+    /// A double-click on a block's card.
+    var onEdit: (DayBlockID) -> Void = { _ in }
+    /// "Save as template" (true: every weekday); nil hides the menu.
+    var onSaveTemplate: ((Bool) -> Void)?
     @State private var nowFrame: CGRect?
     @State private var viewport: CGFloat = 0
 
@@ -384,6 +454,9 @@ struct DayTimelineColumn: View {
                         }
                         .padding(.top, 12)
                     } else {
+                        if let onSaveTemplate {
+                            DayTemplateMenu(date: day.date, save: onSaveTemplate)
+                        }
                         // The task cursor shows only while the timeline owns the keys.
                         let cursor = day.heldFocused ? nil : day.selectedTask
                         ForEach(day.timeline.blocks) { block in
@@ -392,6 +465,13 @@ struct DayTimelineColumn: View {
                                          quiet: day.unplannedFocused, isPast: day.isPast,
                                          timing: DayBlockTiming.status(of: block, nowMinute: day.nowMinute))
                                 .id(block.id)
+                                .onTapGesture(count: 2) { onEdit(block.id) }
+                                .popover(item: Binding(
+                                    get: { editor.wrappedValue?.blockID == block.id ? editor.wrappedValue : nil },
+                                    set: { if $0 == nil { editor.wrappedValue = nil } }
+                                ), arrowEdge: .trailing) { model in
+                                    BlockEditorView(model: model)
+                                }
                                 .background {
                                     if block.id == nowBlock?.id {
                                         GeometryReader { g in
@@ -425,6 +505,30 @@ struct DayTimelineColumn: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// "Save as template ▾": the shown day's blocks become the template for its
+/// weekday, or for every weekday. Days that already have blocks keep them.
+struct DayTemplateMenu: View {
+    let date: String
+    let save: (Bool) -> Void
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Menu {
+                Button(LF("For every {}", DayEmptyCopy.weekdayName(date))) { save(false) }
+                Button(L("For every weekday (Monday to Friday)")) { save(true) }
+            } label: {
+                Text(L("Save as template"))
+                    .font(TallyType.caption)
+                    .foregroundStyle(PaperInk.muted)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(L("Use this day's blocks for days that have none yet"))
+        }
     }
 }
 

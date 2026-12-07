@@ -130,6 +130,10 @@ pub enum DomainError {
     #[error("A block must start before it ends and finish by midnight. Adjust its times.")]
     InvalidBlockTime,
 
+    /// "Save as template" on a day with no blocks.
+    #[error("Add a block to this day before saving it as a template.")]
+    EmptyTemplate,
+
     /// Two blocks on the same date shared a minute.
     #[error("Blocks on the same day cannot overlap. Move or shorten one.")]
     BlocksOverlap,

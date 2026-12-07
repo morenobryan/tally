@@ -25,8 +25,8 @@ use tally_viewmodel::view_model::{
     DayKey as ViewDayKey, HeldCost, HeldRow, WeekStrip as ViewWeekStrip,
 };
 
-use crate::common::PlanningBlockKind;
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
+use crate::common::{PlanningBlockKind, PlanningFlexibility};
 use crate::error::BridgeError;
 use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, TallySession};
@@ -72,6 +72,8 @@ pub struct DayBlock {
     pub kind: PlanningBlockKind,
     /// The kind's one-letter glyph (D/R/A; P/R/A in pt-BR), so the kind is not colour alone.
     pub initial: String,
+    /// Committed or Flexible (the block editor shows it).
+    pub flexibility: PlanningFlexibility,
     /// Minutes already committed.
     pub used_min: u16,
     /// The block's length in minutes.
@@ -291,6 +293,14 @@ pub enum DayKey {
     PrevUnplanned,
     /// `↵` in the Not planned lane: put the task into the first block it fits.
     PlaceTask,
+    /// `⌥↑`: the selected block 15 minutes earlier.
+    ShiftEarlier,
+    /// `⌥↓`: the selected block 15 minutes later.
+    ShiftLater,
+    /// `⇧⌥↑`: end the selected block 15 minutes earlier.
+    EndEarlier,
+    /// `⇧⌥↓`: end the selected block 15 minutes later.
+    EndLater,
 }
 
 impl From<DayKey> for ViewDayKey {
@@ -322,6 +332,10 @@ impl From<DayKey> for ViewDayKey {
             DayKey::NextUnplanned => Self::NextUnplanned,
             DayKey::PrevUnplanned => Self::PrevUnplanned,
             DayKey::PlaceTask => Self::PlaceTask,
+            DayKey::ShiftEarlier => Self::ShiftEarlier,
+            DayKey::ShiftLater => Self::ShiftLater,
+            DayKey::EndEarlier => Self::EndEarlier,
+            DayKey::EndLater => Self::EndLater,
         }
     }
 }
@@ -394,6 +408,7 @@ fn block(row: &ViewBlockRow) -> DayBlock {
         kind: row.kind.into(),
         initial: tally_viewmodel::i18n::block_initial(tally_viewmodel::i18n::lang(), row.kind)
             .to_owned(),
+        flexibility: row.flexibility.into(),
         used_min: row.used_min,
         capacity_min: row.capacity_min,
         items: row.items.iter().map(item).collect(),
@@ -611,6 +626,57 @@ impl TallySession {
     pub fn day_adjust_wip_cap(&self, delta: i8) -> DayOutcome {
         self.run(move |state| {
             let action = state.shell.day_adjust_wip_cap(delta).map(bridge_action);
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// The block editor's ↵: new times, kind and flexibility for `block` in
+    /// one undoable write. A refusal is the snapshot's `notice`.
+    pub fn day_edit_block(
+        &self,
+        block: String,
+        start_min: u16,
+        end_min: u16,
+        kind: PlanningBlockKind,
+        flexibility: PlanningFlexibility,
+    ) -> DayOutcome {
+        self.run(move |state| {
+            let action = block.parse().ok().and_then(|block| {
+                let kind = match kind {
+                    PlanningBlockKind::Deep => tally_core::BlockKind::Deep,
+                    PlanningBlockKind::Reactive => tally_core::BlockKind::Reactive,
+                    PlanningBlockKind::Admin => tally_core::BlockKind::Admin,
+                };
+                let flexibility = match flexibility {
+                    PlanningFlexibility::Committed => tally_core::Flexibility::Committed,
+                    PlanningFlexibility::Flexible => tally_core::Flexibility::Flexible,
+                };
+                state
+                    .shell
+                    .edit_day_block(block, start_min, end_min, kind, flexibility)
+                    .map(bridge_action)
+            });
+            DayOutcome {
+                action,
+                snapshot: snapshot(&state.shell),
+            }
+        })
+        .unwrap_or_else(stopped_outcome)
+    }
+
+    /// "Save as template": the shown day's blocks become the template for its
+    /// weekday, or for Monday to Friday when `every_weekday`. The snapshot's
+    /// `notice` confirms or refuses.
+    pub fn day_save_template(&self, every_weekday: bool) -> DayOutcome {
+        self.run(move |state| {
+            let action = state
+                .shell
+                .save_day_template(every_weekday)
+                .map(bridge_action);
             DayOutcome {
                 action,
                 snapshot: snapshot(&state.shell),
