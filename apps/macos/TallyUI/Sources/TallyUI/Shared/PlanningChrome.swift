@@ -115,19 +115,7 @@ enum CalendarChrome {
         }
 
         init(_ press: KeyPress) {
-            let name: String
-            switch press.key {
-            case .leftArrow: name = "left"
-            case .rightArrow: name = "right"
-            case .upArrow: name = "up"
-            case .downArrow: name = "down"
-            case .return: name = "enter"
-            case .escape: name = "escape"
-            case .delete: name = "backspace"
-            case .tab: name = "tab"
-            case .space: name = "space"
-            default: name = String(press.key.character).lowercased()
-            }
+            let name = Self.name(press.key)
             self.init(
                 key: name,
                 characters: press.characters,
@@ -136,6 +124,24 @@ enum CalendarChrome {
                 option: press.modifiers.contains(.option),
                 isRepeat: press.phase == .repeat
             )
+        }
+
+        /// The key's name as the routers spell it ("backspace", "enter", "j").
+        static func name(_ key: KeyEquivalent) -> String {
+            switch key {
+            case .leftArrow: "left"
+            case .rightArrow: "right"
+            case .upArrow: "up"
+            case .downArrow: "down"
+            case .return: "enter"
+            case .escape: "escape"
+            // macOS sends backspace as DEL (U+007F); SwiftUI's `.delete` is
+            // U+0008, so both name the same key.
+            case .delete, KeyEquivalent("\u{7f}"): "backspace"
+            case .tab: "tab"
+            case .space: "space"
+            default: String(key.character).lowercased()
+            }
         }
     }
 
