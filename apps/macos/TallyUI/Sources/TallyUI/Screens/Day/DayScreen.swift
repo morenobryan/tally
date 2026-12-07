@@ -712,7 +712,7 @@ struct DayBlockCard: View {
     }
 }
 
-/// The kind's initial in a ring (the kind never rides on colour alone). The ring is
+/// The kind's icon in a ring (the kind never rides on colour alone). The ring is
 /// the muted kind colour; the running block fills it in `mark`, as in the rail.
 struct DayBlockGlyph: View {
     static let size: CGFloat = 26
@@ -725,9 +725,8 @@ struct DayBlockGlyph: View {
 
     var body: some View {
         let filled = Self.isFilled(timing: timing)
-        Text(verbatim: initial)
-            .font(TallyType.sans(TallyType.metaSize, weight: .semibold))
-            .foregroundStyle(filled ? PaperInk.markText : (timing == .past ? PaperInk.muted : PaperInk.text))
+        TallyIcon(CalendarChrome.kindIcon(kind), size: Self.size * 0.54,
+                  color: filled ? PaperInk.markText : (timing == .past ? PaperInk.muted : PaperInk.text))
             .frame(width: Self.size, height: Self.size)
             .background(Circle().fill(filled ? PaperInk.mark : .clear))
             .overlay(Circle().strokeBorder(filled ? PaperInk.mark : CalendarChrome.kindColor(kind), lineWidth: 1.5))
