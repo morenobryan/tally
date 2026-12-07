@@ -145,7 +145,7 @@ struct TaskTable: NSViewRepresentable {
         /// Flashes the overlay scroller when the list is longer than the window.
         private func flashScrollerIfLong() {
             guard let scroll = table?.enclosingScrollView else { return }
-            let content = slots.reduce(CGFloat(0)) { $0 + Self.height(of: $1) }
+            let content = slots.reduce(CGFloat(0)) { $0 + Self.height(of: $1, rows: rows) }
             let scrollable = content > scroll.contentSize.height
             if ScrollerCue.shouldFlash(contentHeight: content, viewportHeight: scroll.contentSize.height,
                                        wasScrollable: wasScrollable,
@@ -241,19 +241,21 @@ struct TaskTable: NSViewRepresentable {
             }
         }
 
-        /// A task row is two lines tall; a section heading is one; the "Add
-        /// section" gap is a thin strip.
-        static func height(of slot: TaskList.Slot) -> CGFloat {
+        /// A task row fits its lines (one or two); a section heading has air
+        /// above its title; the "Add section" gap is a thin strip.
+        static func height(of slot: TaskList.Slot, rows: [TaskList.Row]) -> CGFloat {
             switch slot {
             case .heading: PaperInk.listHeadingHeight
-            case .task: PaperInk.listRowHeight
+            case let .task(index):
+                rows.indices.contains(index) && !TaskRowCell.hasMetaLine(rows[index])
+                    ? PaperInk.listSingleRowHeight : PaperInk.listRowHeight
             case .addSection: SectionInsertMetrics.gapHeight
             case .sectionDraft: SectionInsertMetrics.draftHeight
             }
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            slots.indices.contains(row) ? Self.height(of: slots[row]) : PaperInk.listRowHeight
+            slots.indices.contains(row) ? Self.height(of: slots[row], rows: rows) : PaperInk.listRowHeight
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }

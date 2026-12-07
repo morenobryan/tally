@@ -49,7 +49,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
     private let stateField = TaskRowCell.label()
     private let dueField = TaskRowCell.label()
     /// The 1 pt hairline under the row (hidden while the row is selected).
-    private let separator = CALayer()
     private let checkMark = TaskRowCell.label()
 
     static let titleSize: CGFloat = 13
@@ -107,8 +106,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
         strike.cornerRadius = 0.75
         strike.anchorPoint = CGPoint(x: 0, y: 0.5)
         for sublayer in [pill, checkWash, circle, innerRing, startedHalf] { layer.addSublayer(sublayer) }
-        separator.zPosition = -1
-        layer.addSublayer(separator)
         metaField.font = Self.metaFont
         stateField.font = Self.stateFont
         dueField.font = Self.dueFont
@@ -187,7 +184,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
         startedHalf.frame = checkWash.frame
         startedHalf.path = TaskRingLook.halfPath
         checkMark.frame = CGRect(x: columns.ringX, y: midY - 7, width: 24, height: 14)
-        separator.frame = CGRect(x: pillFrame.minX, y: bounds.height - 1, width: pillFrame.width, height: 1)
         // Both text labels pad their text by 2 pt, so they sit 2 pt left of the column.
         let taskWidth = max(0, columns.taskRight - x)
         let titleWidth = max(0, min(Self.textWidth(titleField), taskWidth))
@@ -248,6 +244,11 @@ final class TaskRowCell: NSView, NSDraggingSource {
     /// today is the text colour, everything else the secondary colour.
     static func dueIsEmphasised(_ row: TaskList.Row) -> Bool {
         row.dueTone == .overdue && row.snoozedLabel.isEmpty
+    }
+
+    /// Whether the row draws a second line, which decides its height.
+    static func hasMetaLine(_ row: TaskList.Row) -> Bool {
+        !row.snoozedLabel.isEmpty || !row.displayMeta.isEmpty
     }
 
     /// The meta position: a snoozed row leads with "snoozed until Mon 09:00".
@@ -332,8 +333,6 @@ final class TaskRowCell: NSView, NSDraggingSource {
             startedHalf.fillColor = cg(look.halfFill ?? look.tint)
             startedHalf.isHidden = look.halfFill == nil
             strike.backgroundColor = cg(PaperInk.text)
-            separator.backgroundColor = cg(PaperInk.border)
-            separator.isHidden = selected
         }
         CATransaction.commit()
         checkMark.isHidden = !completing
@@ -591,8 +590,22 @@ final class HeadingRowCell: NSView, NSDraggingSource {
     private var dragStarted = false
     private var heading: TaskList.HeadingRow?
     private let field = NSTextField(labelWithString: "")
-    private let rule = CALayer()
     private let wash = CALayer()
+
+    /// Section titles: the screen title's serif, large enough to tell a
+    /// section from the tasks under it without rules between rows.
+    /// Built on use, not cached, so it picks up the bundled serif once
+    /// `TallyFonts.register()` has run.
+    static var titleFont: NSFont {
+        let base = NSFont(name: PaperInk.serif, size: 17) ?? .systemFont(ofSize: 17)
+        let medium = base.fontDescriptor.addingAttributes([
+            .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.medium],
+        ])
+        return NSFont(descriptor: medium, size: base.pointSize) ?? base
+    }
+
+    /// Where the title text starts: in line with the task titles.
+    static var textInset: CGFloat { ListColumns.make(rowWidth: 800).taskX }
     // AppKit: hosts the shared SwiftUI icon view inside the AppKit heading cell.
     private let icon = NSHostingView(rootView: AnyView(EmptyView()))
     private var hovered = false
@@ -600,15 +613,11 @@ final class HeadingRowCell: NSView, NSDraggingSource {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        let base = NSFont(name: PaperInk.sans, size: 11) ?? .systemFont(ofSize: 11)
-        let semibold = base.fontDescriptor.addingAttributes([
-            .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold],
-        ])
-        field.font = NSFont(descriptor: semibold, size: 11) ?? base
+        field.font = Self.titleFont
+        field.lineBreakMode = .byTruncatingTail
         layer?.addSublayer(wash)
         addSubview(icon)
         addSubview(field)
-        layer?.addSublayer(rule)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -622,9 +631,9 @@ final class HeadingRowCell: NSView, NSDraggingSource {
         guard heading != self.heading || dropTarget != self.dropTarget else { return }
         self.heading = heading
         self.dropTarget = dropTarget
-        field.stringValue = heading.name.uppercased()
+        field.stringValue = heading.name
         if let slug = heading.icon {
-            icon.rootView = AnyView(TallyIcon(slug, size: 14, color: PaperInk.muted))
+            icon.rootView = AnyView(TallyIcon(slug, size: 16, color: PaperInk.muted))
             icon.isHidden = false
         } else {
             icon.isHidden = true
@@ -636,13 +645,18 @@ final class HeadingRowCell: NSView, NSDraggingSource {
 
     override func layout() {
         super.layout()
-        // 14pt in, a 14pt icon slot, then a 10pt gap, like `heading_element`.
-        icon.frame = CGRect(x: 14, y: bounds.midY - 7, width: 14, height: 14)
-        field.frame = CGRect(x: 14 + 14 + 10, y: bounds.midY - 7, width: max(0, bounds.width - 38 - PaperInk.gutter), height: 14)
+        // The title sits low in the row, so the air above it separates the
+        // section from the one before; the text lines up with the task titles.
+        let height = field.intrinsicContentSize.height
+        let textY = bounds.height - height - 8
+        // The icon sits in the ring column, centred where task rings are.
+        let ringX = ListColumns.make(rowWidth: bounds.width).ringX
+        icon.frame = CGRect(x: ringX + (ListColumns.ringDiameter - 16) / 2, y: textY + (height - 16) / 2, width: 16, height: 16)
+        field.frame = CGRect(x: Self.textInset - 2, y: textY, width: max(0, bounds.width - Self.textInset - PaperInk.gutter), height: height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        wash.frame = bounds
-        rule.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
+        wash.frame = bounds.insetBy(dx: PaperInk.rowInset, dy: 2)
+        wash.cornerRadius = RibbonSelection.radius
         CATransaction.commit()
     }
 
@@ -652,11 +666,10 @@ final class HeadingRowCell: NSView, NSDraggingSource {
     }
 
     private func applyColors() {
-        field.textColor = NSColor(dropTarget ? PaperInk.accent : PaperInk.muted)
+        field.textColor = NSColor(dropTarget ? PaperInk.accent : PaperInk.text)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            rule.backgroundColor = NSColor(dropTarget ? PaperInk.accent : PaperInk.border).cgColor
             wash.backgroundColor = dropTarget ? NSColor(PaperInk.selected).cgColor
                 : (hovered ? NSColor(PaperInk.hover).cgColor : nil)
         }
