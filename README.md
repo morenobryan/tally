@@ -590,8 +590,8 @@ are removed from the title; anything else stays in the title, word for word.
 | `!p1` … `!p4` | priority |
 | `/deep`, `/reactive`, `/admin` | kind of work |
 | `/to:priya` | assignee, matched by person name in one token |
-| `@work` | project, matched by name |
-| `#ops` | section, matched by name |
+| `@work`, `@deep work` | project, matched by name (spaces allowed) |
+| `#ops`, `#next week` | section, matched by name (spaces allowed) |
 | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
 
@@ -606,8 +606,12 @@ Book the dentist ~fri
 Project and section names match case-insensitively using Unicode
 `to_lowercase` (not full Unicode case folding), and a `#section` is resolved
 within the `@project` token when one is present. Project and section names may
-not contain internal whitespace, so `@deep-work` is addressable while
-`@deep work` is not a name. Person records may contain spaces, but `/to:` is a
+contain spaces: after `@` or `#`, capture takes the longest run of plain words
+(up to the next token such as `!p1`) that names a project or section, so with a
+project called Deep work, `@deep work outline the talk` files “outline the talk”
+there. When a longer run names nothing it falls back to a shorter one (with both
+Deep and Deep work, `@deep reading` files “reading” in Deep); when a longer run is
+ambiguous, the token stays in the title. Person records may contain spaces, but `/to:` is a
 single token, so only a name without spaces can be addressed from capture. A
 `/to:` token followed by a plain word is rejected and stays in the title, so
 `/to:Priya Sharma` never silently becomes Priya plus a leftover “Sharma”; use
@@ -654,12 +658,12 @@ The **Projects** heading has a toggle that sorts each folder's projects by
 - A project selected in the sidebar shows **Add section** and **Archive** in the
   list header. Sections are created inside that project and keep creation order.
 - Names are trimmed, 1–100 Unicode grapheme clusters, and compared using
-  Unicode `to_lowercase`, which is not full Unicode case folding. Project and
-  section names may not contain internal whitespace; person names may contain
-  spaces. Project and person names are unique across the vault; section names
-  are unique only within their project. A duplicate, empty, too-long, or
-  spaced project/section name leaves the panel open with the typed text and an
-  inline message.
+  Unicode `to_lowercase`, which is not full Unicode case folding. Any name may
+  contain spaces; in project and section names each run of inner whitespace is
+  collapsed to one space, so capture can match them word by word. Project and
+  person names are unique across the vault; section names are unique only
+  within their project. A duplicate, empty, or too-long name leaves the panel
+  open with the typed text and an inline message.
 - **Archive, never delete.** Archiving asks for confirmation. The project
   disappears from the sidebar, its existing tasks remain visible under **All**,
   and the name becomes available again for a new project. There is no
@@ -1328,6 +1332,7 @@ pass; the v0–v4 checklists remain the records for their slices, and the extern
 [release notes](docs/release-notes.md) for the slice summary, known limitations,
 and the full keymap.
 
-Capture resolves `@project`, `#section`, and a single-token `/to:person`. A
+Capture resolves `@project` and `#section` (multi-word names included) and a
+single-token `/to:person`. A
 `/to:` token followed by a plain word is left in the title so a multi-word name
 is never silently split; delegate those names from triage.

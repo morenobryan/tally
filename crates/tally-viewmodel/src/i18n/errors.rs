@@ -36,11 +36,6 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             "That name is too long: {} characters, limit {}. Shorten it and try again.",
             &[graphemes, max],
         ),
-        DomainError::NameContainsWhitespace => t_in(
-            language,
-            "Project and section names cannot contain spaces. Use a dash instead.",
-        )
-        .to_owned(),
         DomainError::InvalidColor { color } => {
             tf_in(language, "\"{}\" is not a valid colour. Use a #RRGGBB value such as #3366CC.", &[color])
         }
@@ -257,7 +252,6 @@ mod tests {
                 graphemes: 81,
                 max: 80,
             },
-            DomainError::NameContainsWhitespace,
             DomainError::InvalidColor {
                 color: "red".to_owned(),
             },

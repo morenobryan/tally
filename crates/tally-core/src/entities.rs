@@ -36,23 +36,19 @@ pub fn validate_name(name: &str) -> Result<String, DomainError> {
     Ok(name.to_owned())
 }
 
-/// Trims and validates a project or section name.
+/// Trims and validates a project or section name, collapsing each run of
+/// inner whitespace to one space.
 ///
-/// Project and section names are capture tokens, so they may not contain
-/// internal whitespace: `@deep work` cannot address a name with a space. Person
-/// names are display-only and may contain spaces.
+/// Spaces are allowed: capture addresses a spaced name by its words
+/// (`@deep work` finds "Deep work", see [`crate::capture`]), which works only
+/// when the stored name has single spaces between words.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`validate_name`], or
-/// [`DomainError::NameContainsWhitespace`] when the trimmed name has an
-/// internal whitespace character.
-fn validate_token_name(name: &str) -> Result<String, DomainError> {
-    let name = validate_name(name)?;
-    if name.chars().any(char::is_whitespace) {
-        return Err(DomainError::NameContainsWhitespace);
-    }
-    Ok(name)
+/// Returns the errors of [`validate_name`].
+fn validate_entity_name(name: &str) -> Result<String, DomainError> {
+    let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    validate_name(&collapsed)
 }
 
 macro_rules! define_id {
@@ -290,13 +286,12 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::NameContainsWhitespace`] when the name fails
-    /// [`validate_token_name`].
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`]
+    /// when the name fails [`validate_entity_name`].
     pub fn new(name: &str, now: Timestamp) -> Result<Self, DomainError> {
         Ok(Self {
             id: ProjectId::new(),
-            name: validate_token_name(name)?,
+            name: validate_entity_name(name)?,
             color: None,
             archived_at: None,
             created_at: now,
@@ -307,11 +302,11 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::NameContainsWhitespace`] when the name fails
-    /// [`validate_token_name`]; the current name is left unchanged.
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`]
+    /// when the name fails [`validate_entity_name`]; the current name is left
+    /// unchanged.
     pub fn rename(&mut self, name: &str) -> Result<(), DomainError> {
-        self.name = validate_token_name(name)?;
+        self.name = validate_entity_name(name)?;
         Ok(())
     }
 
@@ -356,14 +351,13 @@ impl Section {
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::NameContainsWhitespace`] when the name fails
-    /// [`validate_token_name`].
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`]
+    /// when the name fails [`validate_entity_name`].
     pub fn new(project_id: ProjectId, name: &str, position: u32) -> Result<Self, DomainError> {
         Ok(Self {
             id: SectionId::new(),
             project_id,
-            name: validate_token_name(name)?,
+            name: validate_entity_name(name)?,
             position,
         })
     }
@@ -372,11 +366,11 @@ impl Section {
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::EmptyName`], [`DomainError::NameTooLong`], or
-    /// [`DomainError::NameContainsWhitespace`] when the name fails
-    /// [`validate_token_name`]; the current name is left unchanged.
+    /// Returns [`DomainError::EmptyName`] or [`DomainError::NameTooLong`]
+    /// when the name fails [`validate_entity_name`]; the current name is left
+    /// unchanged.
     pub fn rename(&mut self, name: &str) -> Result<(), DomainError> {
-        self.name = validate_token_name(name)?;
+        self.name = validate_entity_name(name)?;
         Ok(())
     }
 }
@@ -471,32 +465,29 @@ mod tests {
     }
 
     #[test]
-    fn project_and_section_names_reject_internal_whitespace() {
-        assert!(matches!(
-            Project::new("Deep Work", ts(1)),
-            Err(DomainError::NameContainsWhitespace)
-        ));
-        assert!(matches!(
-            Project::new("Deep\tWork", ts(1)),
-            Err(DomainError::NameContainsWhitespace)
-        ));
+    fn project_and_section_names_allow_spaces_and_collapse_runs() {
+        assert_eq!(Project::new("Deep Work", ts(1)).unwrap().name, "Deep Work");
+        assert_eq!(
+            Project::new("  Deep \t  Work ", ts(1)).unwrap().name,
+            "Deep Work"
+        );
         let mut project = Project::new("Work", ts(1)).unwrap();
-        assert!(matches!(
-            project.rename("Work 2026"),
-            Err(DomainError::NameContainsWhitespace)
-        ));
-        assert_eq!(project.name, "Work");
+        project.rename("Work  2026").unwrap();
+        assert_eq!(project.name, "Work 2026");
 
-        assert!(matches!(
-            Section::new(ProjectId::new(), "In Progress", 0),
-            Err(DomainError::NameContainsWhitespace)
-        ));
+        assert_eq!(
+            Section::new(ProjectId::new(), "In Progress", 0)
+                .unwrap()
+                .name,
+            "In Progress"
+        );
         let mut section = Section::new(ProjectId::new(), "Now", 0).unwrap();
+        section.rename("Next\nweek").unwrap();
+        assert_eq!(section.name, "Next week");
         assert!(matches!(
-            section.rename("In Progress"),
-            Err(DomainError::NameContainsWhitespace)
+            section.rename(" \t "),
+            Err(DomainError::EmptyName)
         ));
-        assert_eq!(section.name, "Now");
     }
 
     #[test]

@@ -677,12 +677,19 @@ fn inline_section_and_rename_go_through_the_shell() {
         .map(|heading| heading.name.clone())
         .collect();
     assert_eq!(names, ["Zinnia", "Quartz"]);
+    assert_eq!(
+        client
+            .session
+            .list_insert_section(project.clone(), "Two words".to_owned(), None),
+        None,
+        "a spaced name is a name"
+    );
     assert!(
         client
             .session
-            .list_insert_section(project.clone(), "two words".to_owned(), None)
+            .list_insert_section(project.clone(), "two  WORDS".to_owned(), None)
             .is_some(),
-        "a spaced name is refused"
+        "duplicates compare after collapsing spaces"
     );
 
     assert_eq!(
@@ -705,11 +712,19 @@ fn inline_section_and_rename_go_through_the_shell() {
             .map(|header| header.name.as_str()),
         Some("House")
     );
-    assert!(
+    assert_eq!(
         client
             .session
-            .list_rename_project(project, "Two words".to_owned())
-            .is_some()
+            .list_rename_project(project, "Our house".to_owned()),
+        None
+    );
+    assert!(
+        client
+            .snapshot()
+            .snap
+            .sidebar
+            .iter()
+            .any(|item| item.id == home && item.label == "Our house")
     );
 }
 

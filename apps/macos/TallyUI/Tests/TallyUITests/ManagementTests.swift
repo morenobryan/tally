@@ -47,7 +47,7 @@ final class ManagementTests: XCTestCase {
         XCTAssertNil(backend.snapshot.error, "works is new")
     }
 
-    func testEmptyOversizedAndSpacedNamesArePrefixedAndKeepInput() {
+    func testEmptyAndOversizedNamesArePrefixedAndKeepInputButSpacesAreFine() {
         let backend = MockManagementBackend()
         backend.openProjects()
         backend.setInput("   ")
@@ -57,10 +57,11 @@ final class ManagementTests: XCTestCase {
         backend.setInput(String(repeating: "é", count: 101))
         _ = backend.handleKey(.enter)
         XCTAssertEqual(backend.snapshot.error, "That name is too long: 101 characters, limit 100. Shorten it and try again.")
-        backend.setInput("deep work")
-        _ = backend.handleKey(.enter)
-        XCTAssertEqual(backend.snapshot.error, "Project and section names cannot contain spaces. Use a dash instead.")
         XCTAssertTrue(backend.snapshot.projects.isEmpty)
+        backend.setInput("deep   work")
+        _ = backend.handleKey(.enter)
+        XCTAssertNil(backend.snapshot.error)
+        XCTAssertEqual(backend.snapshot.projects.map(\.name), ["deep work"], "inner runs collapse")
     }
 
     func testSectionTargetsTheProjectAndRejectsDuplicates() {
@@ -595,9 +596,10 @@ final class ManagementTests: XCTestCase {
         backend.startRename(section: "s-ops")
         XCTAssertEqual(backend.snapshot.renamingSection, "s-ops")
         XCTAssertEqual(backend.snapshot.input, "Ops")
-        backend.setInput("two words")
-        XCTAssertNil(backend.handleKey(.enter))
-        XCTAssertEqual(backend.snapshot.error, "Could not rename the section. Project and section names cannot contain spaces. Use a dash instead.")
+        backend.setInput("Site ops")
+        _ = backend.handleKey(.enter)
+        XCTAssertEqual(names(), ["Hiring", "Site ops"], "a section name may have spaces")
+        backend.startRename(section: "s-ops")
         backend.setInput("Operations")
         _ = backend.handleKey(.enter)
         XCTAssertEqual(names(), ["Hiring", "Operations"])

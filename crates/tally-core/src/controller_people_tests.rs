@@ -186,23 +186,16 @@ fn rename_section_is_undoable() {
         }),
         Err(DomainError::DuplicateName { entity: "section" })
     );
-    assert_eq!(
-        c.dispatch(Command::RenameSection {
-            id: ops,
-            name: "two words".into()
-        }),
-        Err(DomainError::NameContainsWhitespace)
-    );
     c.dispatch(Command::RenameSection {
         id: ops,
-        name: "Operations".into(),
+        name: "Site ops".into(),
     })
     .unwrap();
-    assert_eq!(section_names(&c, project), ["Operations", "Design"]);
+    assert_eq!(section_names(&c, project), ["Site ops", "Design"]);
     assert_eq!(c.undo().unwrap().label, "rename section");
     assert_eq!(section_names(&c, project), ["Ops", "Design"]);
     c.redo().unwrap();
-    assert_eq!(section_names(&c, project), ["Operations", "Design"]);
+    assert_eq!(section_names(&c, project), ["Site ops", "Design"]);
 }
 
 #[test]

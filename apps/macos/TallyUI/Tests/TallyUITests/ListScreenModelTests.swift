@@ -596,14 +596,12 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         model.chooseFilter(.project("pr-planning"))
         model.beginSectionDraft(after: nil)
-        XCTAssertFalse(model.commitSectionDraft("two words"))
-        XCTAssertEqual(model.sectionDraft, TaskList.SectionPlace(after: nil))
-        XCTAssertEqual(model.notice, "Project and section names cannot contain spaces. Use a dash instead.")
         XCTAssertFalse(model.commitSectionDraft("roadmap"), "names are unique ignoring case")
-        XCTAssertNotNil(model.notice)
-        XCTAssertTrue(model.commitSectionDraft("Ops"))
+        XCTAssertEqual(model.sectionDraft, TaskList.SectionPlace(after: nil))
+        XCTAssertEqual(model.notice, "A section with that name already exists. Pick another name.")
+        XCTAssertTrue(model.commitSectionDraft("Next  week"))
         XCTAssertNil(model.notice)
-        XCTAssertEqual(model.headings.first?.name, "Ops")
+        XCTAssertEqual(model.headings.first?.name, "Next week", "spaces are fine; runs collapse")
     }
 
     func testEscapeOrAnEmptyNameClosesTheFieldWithoutASection() {
@@ -642,7 +640,9 @@ final class ListScreenModelTests: XCTestCase {
         makeModel()
         XCTAssertNil(model.renameProject("pr-home", to: " House "))
         XCTAssertEqual(backend.projects.first { $0.id == "pr-home" }?.name, "House")
-        XCTAssertNotNil(model.renameProject("pr-home", to: "Big house"))
+        XCTAssertNil(model.renameProject("pr-home", to: "Big house"))
+        XCTAssertEqual(backend.projects.first { $0.id == "pr-home" }?.name, "Big house")
+        XCTAssertNotNil(model.renameProject("pr-home", to: "   "))
     }
 
     func testFilterTitlesAndSummary() {

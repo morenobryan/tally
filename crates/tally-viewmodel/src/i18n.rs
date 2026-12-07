@@ -953,10 +953,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Previous month", "Mês anterior"),
     ("Priority", "Prioridade"),
     ("Project", "Projeto"),
-    (
-        "Project and section names cannot contain spaces. Use a dash instead.",
-        "Nomes de projetos e seções não podem ter espaços. Use um hífen.",
-    ),
     ("Project name", "Nome do projeto"),
     ("Project: {}", "Projeto: {}"),
     ("Projects", "Projetos"),

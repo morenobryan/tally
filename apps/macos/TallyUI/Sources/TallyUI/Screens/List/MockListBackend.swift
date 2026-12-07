@@ -403,7 +403,7 @@ public final class MockListBackend: ListBackend {
             return L("That project is archived. Restore it first.")
         }
         if let failure = takeFailure() { return failure }
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let trimmed = Self.collapsed(name)
         if let refusal = Self.nameRefusal(trimmed) { return refusal }
         if projects[index].sections.contains(where: { $0.name.lowercased() == trimmed.lowercased() }) {
             return LF("A {} with that name already exists. Pick another name.", "section")
@@ -427,7 +427,7 @@ public final class MockListBackend: ListBackend {
             return LF("no project with id {}", project)
         }
         if let failure = takeFailure() { return failure }
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let trimmed = Self.collapsed(name)
         if let refusal = Self.nameRefusal(trimmed) { return refusal }
         if projects.contains(where: { $0.id != project && $0.name.lowercased() == trimmed.lowercased() }) {
             return LF("A {} with that name already exists. Pick another name.", "project")
@@ -441,10 +441,17 @@ public final class MockListBackend: ListBackend {
 
     private var nextSection = 0
 
-    /// Project and section names are capture tokens: not empty, no spaces.
+    /// `validate_entity_name`: trimmed, inner whitespace runs collapsed to one space.
+    static func collapsed(_ name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Project and section names: not empty, at most 100 characters.
     static func nameRefusal(_ name: String) -> String? {
         if name.isEmpty { return L("Add a name, then try again.") }
-        if name.contains(where: \.isWhitespace) { return L("Project and section names cannot contain spaces. Use a dash instead.") }
+        if name.count > 100 {
+            return LF("That name is too long: {} characters, limit {}. Shorten it and try again.", String(name.count), "100")
+        }
         return nil
     }
 
