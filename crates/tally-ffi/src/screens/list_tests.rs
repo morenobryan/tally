@@ -802,6 +802,61 @@ fn dragged_projects_sections_and_tasks_go_through_the_shell() {
     assert_eq!(client.session.list_assign_section(task, None), None);
 }
 
+#[test]
+fn quick_dates_set_clear_and_refuse_through_the_shell() {
+    let mut client = Client::new(30);
+    let all = client.fresh();
+    let id = all.rows[0].id.clone();
+    let due = |client: &mut Client| {
+        client
+            .session
+            .run({
+                let id = id.clone();
+                move |state| {
+                    let task = state.shell.controller.as_ref()?.get(id.parse().ok()?)?;
+                    Some((task.due_on, task.deadline_on))
+                }
+            })
+            .flatten()
+    };
+    assert_eq!(
+        client
+            .session
+            .list_set_date(id.clone(), false, Some("2030-01-15".to_owned())),
+        None
+    );
+    assert_eq!(
+        due(&mut client),
+        Some((Some("2030-01-15".parse().unwrap()), None))
+    );
+    assert_eq!(
+        client
+            .session
+            .list_set_date(id.clone(), true, Some("2030-01-10".to_owned())),
+        None
+    );
+    assert_eq!(
+        due(&mut client),
+        Some((None, Some("2030-01-10".parse().unwrap()))),
+        "an earlier deadline clears the due date"
+    );
+    assert!(
+        client
+            .session
+            .list_set_date(id.clone(), false, Some("2030-02-01".to_owned()))
+            .is_some(),
+        "a due date after the deadline is refused"
+    );
+    assert!(
+        client
+            .session
+            .list_set_date(id.clone(), false, Some("someday".to_owned()))
+            .is_some()
+    );
+    assert_eq!(client.session.list_set_date(id.clone(), true, None), None);
+    assert_eq!(due(&mut client), Some((None, None)));
+}
+
 /// Splits a completion at 50k rows into its Rust-side phases. Run with
 /// `cargo test --release -p tally-ffi -- --ignored --nocapture phases`.
 #[test]

@@ -52,6 +52,13 @@ final class TriageAdapter: TriageBackend {
         }
     }
 
+    func setDate(id: String, deadline: Bool, date: String?) -> (snapshot: TriageSnapshot, refusal: String?) {
+        let refusal = session.listSetDate(task: id, deadline: deadline, date: date)
+        let next = Self.map(session.triageRefresh())
+        core.refresh()
+        return (next, refusal)
+    }
+
     /// `leave_triage` (a no-op once `triage_handle(Escape)` already left).
     func leave() {
         _ = session.triageLeave()

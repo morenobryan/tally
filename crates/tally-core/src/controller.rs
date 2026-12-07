@@ -124,6 +124,22 @@ pub enum Command {
     },
     /// Set the task's due date to today in the local calendar.
     SetDueToday(TaskId),
+    /// Set or clear the task's soft due date (the quick date picker). A due
+    /// date after the task's deadline is refused.
+    SetDueOn {
+        /// Task to change.
+        id: TaskId,
+        /// New due date, or [`None`] to clear it.
+        due_on: Option<LocalDate>,
+    },
+    /// Set or clear the task's hard deadline (the quick date picker). R17: a
+    /// deadline earlier than the due date clears the due date.
+    SetDeadlineOn {
+        /// Task to change.
+        id: TaskId,
+        /// New deadline, or [`None`] to clear it.
+        deadline_on: Option<LocalDate>,
+    },
     /// Rewrite a task's editable fields in one atomic edit.
     EditTask {
         /// Task to edit.
@@ -395,6 +411,16 @@ impl fmt::Debug for Command {
                 .field("priority", priority)
                 .finish(),
             Self::SetDueToday(id) => f.debug_tuple("SetDueToday").field(id).finish(),
+            Self::SetDueOn { id, due_on } => f
+                .debug_struct("SetDueOn")
+                .field("id", id)
+                .field("due_on", due_on)
+                .finish(),
+            Self::SetDeadlineOn { id, deadline_on } => f
+                .debug_struct("SetDeadlineOn")
+                .field("id", id)
+                .field("deadline_on", deadline_on)
+                .finish(),
             Self::EditTask { id, .. } => f
                 .debug_struct("EditTask")
                 .field("id", id)
@@ -541,7 +567,8 @@ impl Command {
             Self::ResumeWaiting(_) => "resume task",
             Self::PushChase { .. } => "push chase",
             Self::SetPriority { .. } => "set priority",
-            Self::SetDueToday(_) => "set due date",
+            Self::SetDueToday(_) | Self::SetDueOn { .. } => "set due date",
+            Self::SetDeadlineOn { .. } => "set hard due date",
             Self::EditTask { .. } => "edit task",
             Self::Hold(_) => "hold task",
             Self::ResolveHeld { .. } => "resolve held item",
@@ -1077,6 +1104,10 @@ impl<S: TaskSink> Controller<S> {
             Command::PushChase { id, chase_on } => self.push_chase(id, chase_on, now),
             Command::SetPriority { id, priority } => self.set_priority(id, priority, now),
             Command::SetDueToday(id) => self.set_due_today(id, now),
+            Command::SetDueOn { id, due_on } => self.set_due_on(id, due_on, now),
+            Command::SetDeadlineOn { id, deadline_on } => {
+                self.set_deadline_on(id, deadline_on, now)
+            }
             Command::EditTask {
                 id,
                 title,
@@ -3065,6 +3096,72 @@ impl<S: TaskSink> Controller<S> {
                 } else {
                     Some(today)
                 };
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    /// [`Command::SetDueOn`]: one date, refused after the deadline.
+    fn set_due_on(
+        &mut self,
+        id: TaskId,
+        due_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        if let (Some(due), Some(deadline)) = (due_on, current.deadline_on)
+            && due > deadline
+        {
+            return Err(DomainError::DueAfterDeadline {
+                due_on: due,
+                deadline_on: deadline,
+            });
+        }
+        if current.due_on == due_on {
+            return Ok(Change::Updated(id));
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::DueChanged,
+            Change::Updated(id),
+            move |task, now| {
+                task.due_on = due_on;
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    /// [`Command::SetDeadlineOn`]: one date; an earlier deadline wins over the
+    /// due date (R17), as capture and "due today" already do.
+    fn set_deadline_on(
+        &mut self,
+        id: TaskId,
+        deadline_on: Option<LocalDate>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id) else {
+            return Err(DomainError::NotFound(id));
+        };
+        if current.deadline_on == deadline_on {
+            return Ok(Change::Updated(id));
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::TaskEdited,
+            Change::Updated(id),
+            move |task, now| {
+                task.deadline_on = deadline_on;
+                if let (Some(due), Some(deadline)) = (task.due_on, deadline_on)
+                    && deadline < due
+                {
+                    task.due_on = None;
+                }
                 task.updated_at = now;
                 Ok(())
             },
@@ -6181,6 +6278,94 @@ mod tests {
         let task = c.get(future).unwrap();
         assert_eq!(task.due_on, Some(date(2026, 11, 25)));
         assert_eq!(task.deadline_on, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
+    fn set_due_on_sets_clears_refuses_past_the_deadline_and_undoes() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("pay rent ^2026-12-05".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDueOn {
+            id,
+            due_on: Some(date(2026, 12, 3)),
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().due_on, Some(date(2026, 12, 3)));
+        assert_eq!(
+            c.dispatch(Command::SetDueOn {
+                id,
+                due_on: Some(date(2026, 12, 9)),
+            }),
+            Err(DomainError::DueAfterDeadline {
+                due_on: date(2026, 12, 9),
+                deadline_on: date(2026, 12, 5),
+            })
+        );
+        assert_eq!(
+            c.get(id).unwrap().due_on,
+            Some(date(2026, 12, 3)),
+            "a refusal changes nothing"
+        );
+        c.dispatch(Command::SetDueOn { id, due_on: None }).unwrap();
+        assert_eq!(c.get(id).unwrap().due_on, None);
+        assert_eq!(c.undo().unwrap().label, "set due date");
+        assert_eq!(c.get(id).unwrap().due_on, Some(date(2026, 12, 3)));
+
+        let events = c.sink().events().len();
+        c.dispatch(Command::SetDueOn {
+            id,
+            due_on: Some(date(2026, 12, 3)),
+        })
+        .unwrap();
+        assert_eq!(
+            c.sink().events().len(),
+            events,
+            "the same date writes nothing"
+        );
+    }
+
+    #[test]
+    fn set_deadline_on_clears_a_later_due_date_and_can_be_cleared() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("ship ~2026-12-10".into()))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c.dispatch(Command::SetDeadlineOn {
+            id,
+            deadline_on: Some(date(2026, 12, 20)),
+        })
+        .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(
+            (task.due_on, task.deadline_on),
+            (Some(date(2026, 12, 10)), Some(date(2026, 12, 20)))
+        );
+        c.dispatch(Command::SetDeadlineOn {
+            id,
+            deadline_on: Some(date(2026, 12, 4)),
+        })
+        .unwrap();
+        let task = c.get(id).unwrap();
+        assert_eq!(
+            (task.due_on, task.deadline_on),
+            (None, Some(date(2026, 12, 4))),
+            "an earlier deadline wins (R17)"
+        );
+        c.dispatch(Command::SetDeadlineOn {
+            id,
+            deadline_on: None,
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().deadline_on, None);
+        assert_eq!(c.undo().unwrap().label, "set hard due date");
+        assert_eq!(c.get(id).unwrap().deadline_on, Some(date(2026, 12, 4)));
     }
 
     #[test]

@@ -799,6 +799,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("New task…", "Nova tarefa…"),
     ("Next month", "Próximo mês"),
     ("Next priorities", "Próximas prioridades"),
+    ("Next week", "Próxima semana"),
     (
         "No active project matches.",
         "Nenhum projeto ativo corresponde.",
@@ -820,6 +821,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "No compatible block today or tomorrow. Left unplanned.",
         "Nenhum bloco compatível hoje ou amanhã. Ficou fora do plano.",
     ),
+    ("No date", "Sem data"),
     ("No folder", "Sem pasta"),
     (
         "No folders yet. Folders group projects in the sidebar: type a name above and press return.",
@@ -1111,6 +1113,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Tally could not start", "O Tally não conseguiu iniciar"),
     (
+        "Tally couldn't read that date. Try fri, next week or dec 18.",
+        "O Tally não entendeu essa data. Tente sex, próxima semana ou 18 dez.",
+    ),
+    (
         "Tally found a file that is not a Tally vault: {}.",
         "O Tally encontrou um arquivo que não é um cofre do Tally: {}.",
     ),
@@ -1279,6 +1285,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Tente o backup de novo depois que qualquer leitor, como o servidor MCP, ou gravador terminar.",
     ),
     (
+        "Type a date: fri, next week, dec 18",
+        "Digite uma data: sex, próxima semana, 18 dez",
+    ),
+    (
         "Type a task below to add the first one.",
         "Digite uma tarefa abaixo para adicionar a primeira.",
     ),
@@ -1377,6 +1387,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("done", "feito"),
     ("drop", "descartar"),
     ("drop task", "descartar tarefa"),
+    ("due date", "data de vencimento"),
     ("due date passed", "data vencida"),
     ("due today", "vence hoje"),
     ("due {}", "vence {}"),

@@ -104,6 +104,11 @@ public protocol ListBackend: AnyObject {
     /// `Shell::list_assign_section`). Returns the refusal message, if any.
     func assignSection(task: String, section: String?) -> String?
 
+    /// The quick date picker (`Shell::list_set_date`): sets or clears the
+    /// task's due date, or its hard due date when `deadline`. `date` is
+    /// `YYYY-MM-DD`; nil clears. Returns the refusal message, if any.
+    func setDate(task: String, deadline: Bool, date: String?) -> String?
+
     /// The sidebar's inline rename (`Shell::list_rename_project`). Returns
     /// the refusal message, if any.
     func renameProject(_ project: String, to name: String) -> String?

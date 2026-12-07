@@ -711,6 +711,7 @@ Projects keep the order you drag them into (see
 | `s` | snooze the selected task until tomorrow at 09:00 local time |
 | `x` | drop the selected task |
 | `d` | delegate the selected task to a person |
+| `t` / `⇧T` | set the selected task's due date / hard due date (see [Quick dates](#quick-dates)) |
 | `+` / `−` | raise / lower the WIP cap |
 | `?` | the keyboard reference, on every screen, with the current screen's keys first |
 | `Tab` | open the triage screen |
@@ -724,6 +725,19 @@ Projects keep the order you drag them into (see
 | `⌘K` | focus the search field |
 | `⌘↵` / `Esc` | save and close the task details modal (right-click → **Open details…**) |
 | `Esc` | clear the search and return focus to the list |
+
+### Quick dates
+
+`t` on the selected task in the list, or on the card in triage, opens a small
+date picker for its due date; `⇧T` opens it for the hard due date. Type a date
+the way capture reads one (`fri`, `next week`, `in 3 days`, `dec 18`,
+`2026-12-18`) and the line under the field shows the date it understood; or pick
+**Today**, **Tomorrow**, **Next week** or **No date**, or click a day in the
+month grid. With nothing typed, the arrow keys walk the grid (`←`/`→` a day,
+`↑`/`↓` a week). `Enter` applies, `Esc` cancels; typing `none` and `Enter`
+clears the date. Today is the starting choice, so `t` `Enter` sets the task due
+today. A due date after the hard due date is refused; a hard due date before
+the due date clears the due date. Both are one `⌘Z` away.
 
 Search is a case-insensitive substring match over titles and notes, evaluated
 against the in-memory index. Every view shows open tasks (inbox, active,
@@ -1088,7 +1102,7 @@ what remains. Decisions are durable before the next task appears.
 | --- | --- |
 | `Enter` | accept: move the task from inbox to active, without starting it |
 | `1` … `4` | set priority P1 … P4 |
-| `t` | set the due date to today |
+| `t` / `⇧T` | set the due date / hard due date (`t` `Enter` is due today; see [Quick dates](#quick-dates)) |
 | `p` | open the project picker |
 | `g` | open the section picker for the task's project |
 | `d` | delegate to a person (`↑`/`↓`, type to filter, `Enter`) |
