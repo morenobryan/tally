@@ -82,6 +82,7 @@ final class TallyCore {
         shell = opened.session.shellSnapshot()
         list.refresh()
         DockBadge.show(overdue: shell.overdueCount)
+        session.setVaultObserver(observer: VaultChangeRelay(core: self))
     }
 
     /// The current screen, as TallyUI's AppMode.

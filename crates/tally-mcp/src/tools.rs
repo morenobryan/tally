@@ -16,7 +16,7 @@ use jiff::ToSpan as _;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tally_core::{
-    Block, BlockId, BlockKind, Clock, Command, Controller, ControllerSeed, Event, EventKind, Kind,
+    Block, BlockId, BlockKind, Clock, Controller, ControllerSeed, Event, EventKind, Kind,
     LocalDate, PersonId, Priority, ProjectId, State, SystemClock, Task, TaskId, Timestamp,
     UNDO_LIMIT, parse_stored_cap, settings_key,
 };
@@ -193,26 +193,51 @@ impl<'a> ToolService<'a> {
         self
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the write commands share one locked controller lifecycle"
-    )]
+    /// A write tool. While Tally runs it holds the vault lock, so the write
+    /// goes to the app over the bridge and lands on its live controller;
+    /// with Tally closed this process takes the lock and writes itself.
     fn write_task(
         &self,
         name: &str,
         arguments: &Value,
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
-        let object = arguments_object(arguments)?;
+        arguments_object(arguments)?;
         let (path, provider) = self
             .writer
             .ok_or_else(|| ToolError::new("write support is unavailable"))?;
+        let payload = match crate::app_bridge::forward(
+            &crate::app_bridge::socket_path(path),
+            name,
+            arguments,
+        ) {
+            Some(result) => result?,
+            None => Self::write_locked(path, provider, name, arguments)?,
+        };
+        let mut payload = payload;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("generated_at".to_owned(), json!(context.now.to_string()));
+        }
+        Ok(ToolOutcome {
+            payload,
+            rows: 1,
+            audit_filters: json!({}),
+        })
+    }
+
+    /// Tally is closed: take the vault lock, load a controller and write.
+    fn write_locked(
+        path: &Path,
+        provider: &dyn KeyProvider,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<Value, ToolError> {
         if !path.is_file() {
             return Err(ToolError::new("vault does not exist"));
         }
         let vault = VaultLock::acquire(path).map_err(|error| {
             ToolError::new(format!(
-                "cannot acquire vault lock; quit Tally before using write tools: {error}"
+                "Tally holds the vault but did not answer; reopen Tally and try again: {error}"
             ))
         })?;
         let key = vault
@@ -235,105 +260,7 @@ impl<'a> ToolService<'a> {
             templates: store.day_templates()?,
         };
         let mut controller = Controller::new(seed, store, Box::new(SystemClock));
-        let command = match name {
-            "create_task" => {
-                reject_unknown_keys(object, &["text"])?;
-                let text = optional_str(object, "text")?
-                    .ok_or_else(|| ToolError::new("text is required"))?;
-                Command::Capture(text.to_owned())
-            }
-            "update_task" => {
-                reject_unknown_keys(
-                    object,
-                    &[
-                        "id",
-                        "title",
-                        "notes",
-                        "due_on",
-                        "deadline_on",
-                        "priority",
-                        "project_id",
-                        "section_id",
-                    ],
-                )?;
-                let id = required_id(object, "id")?;
-                let task = controller
-                    .get(id)
-                    .ok_or_else(|| ToolError::new(format!("task not found: {id}")))?;
-                let title = optional_str(object, "title")?.map_or(task.title, str::to_owned);
-                let notes = if object.contains_key("notes") {
-                    optional_str(object, "notes")?.map(str::to_owned)
-                } else {
-                    task.notes
-                };
-                let due_on = if object.contains_key("due_on") {
-                    optional_date(object, "due_on")?
-                } else {
-                    task.due_on
-                };
-                let deadline_on = if object.contains_key("deadline_on") {
-                    optional_date(object, "deadline_on")?
-                } else {
-                    task.deadline_on
-                };
-                let priority = match optional_u64(object, "priority")? {
-                    None => task.priority,
-                    Some(1) => Priority::P1,
-                    Some(2) => Priority::P2,
-                    Some(3) => Priority::P3,
-                    Some(4) => Priority::P4,
-                    Some(_) => return Err(ToolError::new("priority must be 1 through 4")),
-                };
-                let project = if object.contains_key("project_id") {
-                    optional_str(object, "project_id")?
-                        .map(|v| v.parse().map_err(|_| ToolError::new("invalid project_id")))
-                        .transpose()?
-                } else {
-                    task.project_id
-                };
-                let section = if object.contains_key("section_id") {
-                    optional_str(object, "section_id")?
-                        .map(|v| v.parse().map_err(|_| ToolError::new("invalid section_id")))
-                        .transpose()?
-                } else {
-                    task.section_id
-                };
-                Command::EditTask {
-                    id,
-                    title,
-                    notes,
-                    due_on,
-                    deadline_on,
-                    priority,
-                    project,
-                    section,
-                }
-            }
-            "complete_task" | "drop_task" | "accept_task" | "start_task" | "resume_task" => {
-                reject_unknown_keys(object, &["id"])?;
-                let id = required_id(object, "id")?;
-                match name {
-                    "complete_task" => Command::Complete(id),
-                    "drop_task" => Command::Drop(id),
-                    "accept_task" => Command::Accept(id),
-                    "start_task" => Command::Start(id),
-                    _ => Command::ResumeWaiting(id),
-                }
-            }
-            _ => return Err(ToolError::new("unknown write tool")),
-        };
-        let change = controller
-            .dispatch(command)
-            .map_err(|error| ToolError::new(error.to_string()))?;
-        let id = match change {
-            tally_core::Change::Captured(id) => Some(id.to_string()),
-            _ => object.get("id").and_then(Value::as_str).map(str::to_owned),
-        };
-        Ok(ToolOutcome {
-            payload: json!({"generated_at": context.now.to_string(), "id": id}),
-            rows: 1,
-            audit_filters: json!({}),
-        })
+        crate::writes::apply_write(&mut controller, name, arguments)
     }
 
     /// Runs one tool and returns its payload and audit metadata.
@@ -349,8 +276,8 @@ impl<'a> ToolService<'a> {
         context: &ToolContext,
     ) -> Result<ToolOutcome, ToolError> {
         match name {
-            "create_task" | "update_task" | "complete_task" | "drop_task" | "accept_task"
-            | "start_task" | "resume_task" => self.write_task(name, arguments, context),
+            name if crate::writes::is_write_tool(name) => self.write_task(name, arguments, context),
+            "day_plan" => self.day_plan(arguments, context),
             "list_tasks" => self.list_tasks(arguments, context),
             "get_task" => self.get_task(arguments, context),
             "search_tasks" => self.search_tasks(arguments, context),
@@ -383,18 +310,7 @@ impl<'a> ToolService<'a> {
         match outcome {
             Ok(outcome) => match audit {
                 Ok(()) => tool_success(&outcome.payload),
-                Err(error)
-                    if matches!(
-                        name,
-                        "create_task"
-                            | "update_task"
-                            | "complete_task"
-                            | "drop_task"
-                            | "accept_task"
-                            | "start_task"
-                            | "resume_task"
-                    ) =>
-                {
+                Err(error) if crate::writes::is_write_tool(name) => {
                     eprintln!("tally-mcp: audit failed after a successful write: {error}");
                     tool_success(&outcome.payload)
                 }
@@ -431,6 +347,128 @@ impl<'a> ToolService<'a> {
         let mut file = open_private_audit(&self.audit_path)?;
         writeln!(file, "{line}")
             .map_err(|error| ToolError::new(format!("could not append the audit line: {error}")))
+    }
+
+    /// The plan for one day: its blocks with the tasks planned into each,
+    /// and the active tasks no block holds yet. A today-or-later day that
+    /// has no blocks lists its weekday template's slots instead; `plan_task`
+    /// with that date and a slot's start creates the day's blocks.
+    fn day_plan(&self, arguments: &Value, context: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        let object = arguments_object(arguments)?;
+        reject_unknown_keys(object, &["date", "limit"])?;
+        let date = optional_date(object, "date")?.unwrap_or(context.today);
+        let limit = parse_limit(object)?;
+        let tasks = self.store.all()?;
+        let held: HashSet<TaskId> = self
+            .store
+            .held_items()?
+            .into_iter()
+            .map(|item| item.task_id)
+            .collect();
+        let blocks: Vec<Block> = self
+            .store
+            .all_blocks()?
+            .into_iter()
+            .filter(|block| block.date == date)
+            .collect();
+        let clock = |minute: u16| format!("{:02}:{:02}", minute / 60, minute % 60);
+        let block_rows: Vec<Value> = blocks
+            .iter()
+            .map(|block| {
+                let planned: Vec<&Task> = tasks
+                    .iter()
+                    .filter(|task| !task.is_terminal() && task.block_id == Some(block.id))
+                    .collect();
+                let used: u32 = planned.iter().map(|task| estimate_of(task)).sum();
+                json!({
+                    "block_id": block.id.to_string(),
+                    "start": clock(block.start_min),
+                    "end": clock(block.end_min),
+                    "kind": block_kind_name(block.kind),
+                    "flexible": matches!(block.flexibility, tally_core::Flexibility::Flexible),
+                    "planned_min": used,
+                    "capacity_min": block.duration_min(),
+                    "tasks": planned.iter().map(|task| json!({
+                        "id": task.id.to_string(),
+                        "title": task.title,
+                        "minutes": estimate_of(task),
+                        "kind": kind_name(task.kind),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let template_slots = if blocks.is_empty() && date >= context.today {
+            self.template_slots(date)
+        } else {
+            Vec::new()
+        };
+        let not_planned: Vec<&Task> = tasks
+            .iter()
+            .filter(|task| {
+                task.state == State::Active
+                    && task.block_id.is_none()
+                    && !held.contains(&task.id)
+                    && task.snooze_until.is_none_or(|until| until <= context.now)
+            })
+            .collect();
+        let total_not_planned = not_planned.len();
+        let not_planned: Vec<Value> = not_planned
+            .iter()
+            .take(limit)
+            .map(|task| {
+                json!({
+                    "id": task.id.to_string(),
+                    "title": task.title,
+                    "minutes": estimate_of(task),
+                    "kind": kind_name(task.kind),
+                    "priority": task.priority as u8,
+                    "due_on": task.due_on.map(|d| d.to_string()),
+                    "deadline_on": task.deadline_on.map(|d| d.to_string()),
+                })
+            })
+            .collect();
+        let rows = block_rows.len() + not_planned.len();
+        let filters = json!({ "date": date.to_string(), "limit": limit });
+        Ok(ToolOutcome {
+            payload: json!({
+                "generated_at": context.now.to_string(),
+                "filters": filters,
+                "date": date.to_string(),
+                "blocks": block_rows,
+                "template_slots": template_slots,
+                "not_planned_total": total_not_planned,
+                "not_planned": not_planned,
+            }),
+            rows,
+            audit_filters: filters,
+        })
+    }
+
+    /// The weekday template's slots for `date`; a vault that never saved a
+    /// template uses the built-in one, as the controller does.
+    fn template_slots(&self, date: LocalDate) -> Vec<Value> {
+        let clock = |minute: u16| format!("{:02}:{:02}", minute / 60, minute % 60);
+        let slots = self
+            .store
+            .day_templates()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(weekday, _)| *weekday == date.weekday())
+            .map_or_else(
+                || tally_core::default_template(date.weekday()),
+                |(_, slots)| slots,
+            );
+        slots
+            .iter()
+            .map(|slot| {
+                json!({
+                    "start": clock(slot.start_min),
+                    "end": clock(slot.end_min),
+                    "kind": block_kind_name(slot.kind),
+                    "flexible": matches!(slot.flexibility, tally_core::Flexibility::Flexible),
+                })
+            })
+            .collect()
     }
 
     fn list_tasks(
@@ -1451,6 +1489,18 @@ pub fn definitions() -> Vec<Value> {
             &range_schema(),
         ),
         tool_definition(
+            "day_plan",
+            "One day's plan: its blocks (id, start, end, kind, flexible, planned and capacity minutes, planned tasks) and the active tasks not in any block yet. A today-or-later day without blocks lists its template_slots; plan_task with that date and a slot's start creates them.",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "format": "date", "description": "YYYY-MM-DD; defaults to today." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT, "description": "Cap on not_planned rows." }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool_definition(
             "diagnostics",
             "Deep/reactive/admin planned shares, estimate versus actual, block-based plan survival (automatic reflow counts as change), raw interruption counts, and follow-up latency.",
             &range_schema(),
@@ -1459,37 +1509,47 @@ pub fn definitions() -> Vec<Value> {
     for (name, description, schema) in [
         (
             "create_task",
-            "Capture a task. Tally must be closed.",
+            "Capture a task.",
             json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
         ),
         (
             "update_task",
-            "Edit task fields; omitted fields stay unchanged, null clears optional fields. Tally must be closed.",
+            "Edit task fields; omitted fields stay unchanged, null clears optional fields.",
             json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"notes":{"type":["string","null"]},"due_on":{"type":["string","null"]},"deadline_on":{"type":["string","null"]},"priority":{"type":"integer","minimum":1,"maximum":4},"project_id":{"type":["string","null"]},"section_id":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "complete_task",
-            "Complete a task. Tally must be closed.",
+            "Complete a task.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "drop_task",
-            "Drop a task. Tally must be closed.",
+            "Drop a task.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "accept_task",
-            "Accept an inbox task. Tally must be closed.",
+            "Accept an inbox task.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "start_task",
-            "Start a task. Tally must be closed.",
+            "Start a task.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "resume_task",
-            "Resume a waiting task. Tally must be closed.",
+            "Resume a waiting task.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "plan_task",
+            "Plan a task into a block: pass block_id (from day_plan), or date plus the block's start (HH:MM). Refused when the block is full, committed to another kind of work, or in the past. An inbox task is accepted too.",
+            json!({"type":"object","properties":{"id":{"type":"string"},"block_id":{"type":"string"},"date":{"type":"string","format":"date"},"start":{"type":"string","description":"HH:MM"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "unplan_task",
+            "Take a task out of its block.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),
     ] {
@@ -1634,7 +1694,7 @@ fn audit_filters(name: &str, arguments: &Value) -> Value {
     }
 }
 
-fn arguments_object(arguments: &Value) -> Result<&Map<String, Value>, ToolError> {
+pub(crate) fn arguments_object(arguments: &Value) -> Result<&Map<String, Value>, ToolError> {
     arguments
         .as_object()
         .ok_or_else(|| ToolError::new("arguments must be a JSON object"))
@@ -1644,7 +1704,7 @@ fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
 }
 
-fn optional_str<'a>(
+pub(crate) fn optional_str<'a>(
     object: &'a Map<String, Value>,
     key: &str,
 ) -> Result<Option<&'a str>, ToolError> {
@@ -1655,7 +1715,10 @@ fn optional_str<'a>(
     }
 }
 
-fn optional_u64(object: &Map<String, Value>, key: &str) -> Result<Option<u64>, ToolError> {
+pub(crate) fn optional_u64(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, ToolError> {
     match field(object, key) {
         None => Ok(None),
         Some(Value::Number(number)) => number
@@ -1676,7 +1739,10 @@ fn optional_bool(object: &Map<String, Value>, key: &str) -> Result<bool, ToolErr
     }
 }
 
-fn optional_date(object: &Map<String, Value>, key: &str) -> Result<Option<LocalDate>, ToolError> {
+pub(crate) fn optional_date(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<LocalDate>, ToolError> {
     optional_str(object, key)?.map_or(Ok(None), |text| {
         text.parse()
             .map(Some)
@@ -1698,7 +1764,7 @@ where
     )
 }
 
-fn required_id<T>(object: &Map<String, Value>, key: &str) -> Result<T, ToolError>
+pub(crate) fn required_id<T>(object: &Map<String, Value>, key: &str) -> Result<T, ToolError>
 where
     T: FromStr,
 {
@@ -1750,7 +1816,10 @@ fn validate_range(from: LocalDate, to: LocalDate) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ToolError> {
+pub(crate) fn reject_unknown_keys(
+    object: &Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), ToolError> {
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(ToolError::new(format!("unknown argument: {key}")));
@@ -1786,6 +1855,14 @@ const fn state_name(state: State) -> &'static str {
         State::Waiting => "waiting",
         State::Done => "done",
         State::Dropped => "dropped",
+    }
+}
+
+const fn block_kind_name(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => "deep",
+        BlockKind::Reactive => "reactive",
+        BlockKind::Admin => "admin",
     }
 }
 
@@ -2265,6 +2342,140 @@ mod tests {
         assert_eq!(
             reader.get(&id.parse().unwrap()).unwrap().unwrap().state,
             State::Done
+        );
+    }
+
+    #[test]
+    fn planning_tools_read_the_day_and_plan_through_a_template_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let key = [7u8; 32];
+        drop(TaskStore::open(&path, &key).unwrap());
+        let reader = TaskStore::open_readonly(&path, &key).unwrap();
+        let provider = tally_store::StaticKeyProvider::some(key);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let now = ToolContext::system();
+        // A Monday at least a week out, so the clock never makes it "past".
+        let mut monday = now.today.checked_add(7.days()).unwrap();
+        while monday.weekday() != jiff::civil::Weekday::Monday {
+            monday = monday.checked_add(1.days()).unwrap();
+        }
+        let created = service
+            .invoke("create_task", &json!({"text":"write the brief"}), &now)
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        service
+            .invoke("accept_task", &json!({"id": id}), &now)
+            .unwrap();
+
+        let plan = service
+            .invoke("day_plan", &json!({"date": monday.to_string()}), &now)
+            .unwrap()
+            .payload;
+        assert_eq!(plan["blocks"], json!([]));
+        let slots = plan["template_slots"].as_array().unwrap();
+        assert!(
+            slots.iter().any(|slot| slot["start"] == "15:00"),
+            "{slots:?}"
+        );
+        assert!(
+            plan["not_planned"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["id"] == id.as_str())
+        );
+
+        let planned = service
+            .invoke(
+                "plan_task",
+                &json!({"id": id, "date": monday.to_string(), "start": "15:00"}),
+                &now,
+            )
+            .unwrap()
+            .payload;
+        let block = planned["block_id"].as_str().unwrap().to_owned();
+        let plan = service
+            .invoke("day_plan", &json!({"date": monday.to_string()}), &now)
+            .unwrap()
+            .payload;
+        let row = plan["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["block_id"] == block.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["start"], "15:00");
+        assert_eq!(row["tasks"][0]["id"], id.as_str());
+        assert_eq!(
+            plan["template_slots"],
+            json!([]),
+            "the day has its blocks now"
+        );
+
+        let error = service
+            .invoke(
+                "plan_task",
+                &json!({"id": id, "date": monday.to_string(), "start": "06:00"}),
+                &now,
+            )
+            .unwrap_err();
+        assert!(
+            error.message().contains("no block starts at 06:00"),
+            "{}",
+            error.message()
+        );
+        service
+            .invoke("unplan_task", &json!({"id": id}), &now)
+            .unwrap();
+        assert_eq!(
+            reader.get(&id.parse().unwrap()).unwrap().unwrap().block_id,
+            None
+        );
+    }
+
+    #[test]
+    fn a_running_app_takes_the_write_over_the_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let key = [7u8; 32];
+        drop(TaskStore::open(&path, &key).unwrap());
+        let reader = TaskStore::open_readonly(&path, &key).unwrap();
+        let provider = tally_store::StaticKeyProvider::some(key);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let socket = crate::app_bridge::socket_path(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // The "app" holds the lock, as Tally does while it runs.
+        let lock = VaultLock::acquire(&path).unwrap();
+        let app = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                crate::app_bridge::serve_connection(stream, |tool, arguments| {
+                    Ok(json!({"id": arguments["id"], "tool": tool}))
+                })
+                .unwrap();
+            }
+        });
+        let result = service
+            .invoke(
+                "complete_task",
+                &json!({"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}),
+                &context(),
+            )
+            .unwrap();
+        assert_eq!(result.payload["tool"], "complete_task", "the app ran it");
+        assert!(result.payload["generated_at"].is_string());
+        let refused = crate::app_bridge::forward(&socket, "list_tasks", &json!({})).unwrap();
+        assert_eq!(refused.unwrap_err().message(), "not a write tool");
+        app.join().unwrap();
+        drop(lock);
+        std::fs::remove_file(&socket).unwrap();
+        assert!(
+            crate::app_bridge::forward(&socket, "complete_task", &json!({})).is_none(),
+            "no app listening: the caller writes itself"
         );
     }
 

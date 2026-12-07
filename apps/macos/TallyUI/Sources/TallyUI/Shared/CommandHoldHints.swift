@@ -10,7 +10,7 @@ public final class CommandHoldHints: ObservableObject {
     public static let shared = CommandHoldHints()
 
     /// How long ⌘ must be held before the digits show.
-    public static let delay: TimeInterval = 0.3
+    public nonisolated static let delay: TimeInterval = 0.3
 
     @Published public private(set) var visible = false
     private var pending: DispatchWorkItem?

@@ -32,6 +32,7 @@
 //!   and its synthetic fixtures. Nothing here touches the real vault or the
 //!   Keychain except [`TallySession::open_production`].
 
+pub mod app_bridge;
 pub mod common;
 pub mod dev;
 pub mod error;

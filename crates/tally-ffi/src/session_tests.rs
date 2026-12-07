@@ -229,3 +229,67 @@ fn a_session_is_send_and_sync() {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<TallySession>();
 }
+
+#[test]
+fn an_mcp_write_while_the_app_runs_lands_on_the_live_controller() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counter(AtomicUsize);
+    impl crate::app_bridge::VaultObserver for Counter {
+        fn vault_changed(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let (temp, session) = open_seeded(0);
+    let counter = Arc::new(Counter(AtomicUsize::new(0)));
+    session.set_vault_observer(counter.clone());
+    let socket = tally_mcp::app_bridge::socket_path(&crate::dev::db_path(temp.path()));
+    assert!(socket.exists(), "the bridge listens beside the vault");
+
+    let payload = tally_mcp::app_bridge::forward(
+        &socket,
+        "create_task",
+        &serde_json::json!({"text": "from claude"}),
+    )
+    .expect("the app answers")
+    .expect("the write succeeds");
+    let id: tally_core::TaskId = payload["id"].as_str().unwrap().parse().unwrap();
+    let title = session
+        .run(move |state| {
+            state
+                .shell
+                .controller
+                .as_ref()?
+                .get(id)
+                .map(|task| task.title)
+        })
+        .flatten();
+    assert_eq!(title.as_deref(), Some("from claude"));
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "the window hears about it"
+    );
+    assert!(
+        session.run(|state| state.shell.can_undo()).unwrap(),
+        "undoable in Tally"
+    );
+
+    let refused = tally_mcp::app_bridge::forward(
+        &socket,
+        "complete_task",
+        &serde_json::json!({"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}),
+    )
+    .unwrap();
+    assert!(refused.is_err());
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "a refusal changes nothing"
+    );
+
+    session.shell_close_for_quit();
+    assert!(!socket.exists(), "quitting stops the bridge");
+}

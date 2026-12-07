@@ -1363,7 +1363,9 @@ name = "tally-ffi"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "serde_json",
  "tally-core",
+ "tally-mcp",
  "tally-platform",
  "tally-shell",
  "tally-store",

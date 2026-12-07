@@ -266,7 +266,7 @@ mod tests {
 
         assert_eq!(responses.len(), 2);
         let listed = responses[0]["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed.len(), 15, "all tools are advertised");
+        assert_eq!(listed.len(), 18, "all tools are advertised");
         let names: Vec<&str> = listed
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -280,6 +280,9 @@ mod tests {
             "project_health",
             "completion_history",
             "diagnostics",
+            "day_plan",
+            "plan_task",
+            "unplan_task",
         ] {
             assert!(names.contains(&expected), "{expected} must be listed");
         }
@@ -291,16 +294,7 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             assert_eq!(
                 tool["annotations"]["readOnlyHint"],
-                !matches!(
-                    name,
-                    "create_task"
-                        | "update_task"
-                        | "complete_task"
-                        | "drop_task"
-                        | "accept_task"
-                        | "start_task"
-                        | "resume_task"
-                )
+                !crate::writes::is_write_tool(name)
             );
         }
         let by_name = |name: &str| listed.iter().find(|tool| tool["name"] == name).unwrap();
