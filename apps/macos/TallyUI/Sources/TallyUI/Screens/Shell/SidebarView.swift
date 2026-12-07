@@ -164,9 +164,9 @@ struct SidebarView: View {
         var item: SidebarItem?
     }
 
-    /// The fixed rows in display order: Today ⌘1, Inbox, All, Day ⌘2, Focus ⌘3,
-    /// Waiting ⌘4. ⌘1 opens the list, so its digit sits on Today, the list's
-    /// default filter. Rows the view model did not send are left out.
+    /// The fixed rows in display order, each with its ⌘ digit (`ShellShortcuts`):
+    /// Today ⌘1, Inbox ⌘2, All ⌘3, Day ⌘4, Focus ⌘5, Waiting ⌘6. Rows the
+    /// view model did not send are left out.
     static func fixedRows(_ items: [SidebarItem]) -> [FixedRow] {
         func item(_ kind: SidebarKind, digit: String? = nil) -> FixedRow? {
             items.first { $0.kind == kind }.map {
@@ -176,13 +176,14 @@ struct SidebarView: View {
         func mode(_ mode: AppMode, _ title: String, digit: String) -> FixedRow {
             FixedRow(entry: .mode(mode), title: title, digit: digit, item: nil)
         }
+        func digit(_ target: ShellShortcuts.Target) -> String { ShellShortcuts.label(for: target) ?? "" }
         return [
-            item(.today, digit: "⌘1"),
-            item(.inbox),
-            item(.all),
-            mode(.day, L("Day"), digit: "⌘2"),
-            mode(.focus, L("Focus"), digit: "⌘3"),
-            item(.waiting, digit: "⌘4"),
+            item(.today, digit: digit(.filter(.today))),
+            item(.inbox, digit: digit(.filter(.inbox))),
+            item(.all, digit: digit(.filter(.all))),
+            mode(.day, L("Day"), digit: digit(.mode(.day))),
+            mode(.focus, L("Focus"), digit: digit(.mode(.focus))),
+            item(.waiting, digit: digit(.mode(.waiting))),
         ].compactMap { $0 }
     }
 
@@ -373,16 +374,23 @@ private struct ModeRow: View {
 
 /// The right-aligned ⌘ digit of a fixed row, in a slot of its own so the counts
 /// above and below line up whether or not a row has one.
+/// It shows only while ⌘ is held (`CommandHoldHints`); otherwise it takes no room.
 private struct DigitSlot: View {
     let digit: String?
     let active: Bool
+    @ObservedObject private var hints = CommandHoldHints.shared
 
     var body: some View {
+        let shown = hints.visible && digit != nil
         Text(verbatim: digit ?? "")
             .font(TallyType.sans(11))
             .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
-            .frame(width: digitSlot, alignment: .trailing)
+            .frame(width: shown ? digitSlot : 0, alignment: .trailing)
+            .opacity(shown ? 1 : 0)
+            .clipped()
+            .animation(.easeOut(duration: 0.12), value: shown)
             .accessibilityHidden(true)
+            .onAppear { hints.install() }
     }
 }
 

@@ -88,22 +88,40 @@ final class ShellTests: XCTestCase {
     func test_sidebar_fixedRows_order_and_digits() {
         let rows = SidebarView.fixedRows(MockShellBackend().snapshot.sidebar)
         XCTAssertEqual(rows.map(\.title), ["Today", "Inbox", "All tasks", "Day", "Focus", "Waiting"])
-        XCTAssertEqual(rows.map(\.digit), ["⌘1", nil, nil, "⌘2", "⌘3", "⌘4"])
+        XCTAssertEqual(rows.map(\.digit), ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6"])
         XCTAssertEqual(rows.map(\.entry), [
             .item(.today), .item(.inbox), .item(.all), .mode(.day), .mode(.focus), .item(.waiting),
         ])
     }
 
-    func test_shortcuts_renumbered() {
-        XCTAssertEqual(ShellShortcuts.mode(forDigit: 1), .list)
-        XCTAssertEqual(ShellShortcuts.mode(forDigit: 2), .day)
-        XCTAssertEqual(ShellShortcuts.mode(forDigit: 3), .focus)
-        XCTAssertEqual(ShellShortcuts.mode(forDigit: 4), .waiting)
-        XCTAssertNil(ShellShortcuts.mode(forDigit: 5), "⌘5 is unbound")
-        XCTAssertNil(ShellShortcuts.mode(forDigit: 6), "⌘6 is unbound")
-        XCTAssertNil(ShellShortcuts.mode(forDigit: 0))
-        XCTAssertEqual(ShellShortcuts.screens.map(\.digit), [1, 2, 3, 4])
-        XCTAssertFalse(ShellShortcuts.screens.contains { $0.mode == .triage }, "Triage has no key")
+    func test_shortcuts_follow_the_sidebar() {
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 1), .filter(.today))
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 2), .filter(.inbox))
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 3), .filter(.all))
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 4), .mode(.day))
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 5), .mode(.focus))
+        XCTAssertEqual(ShellShortcuts.target(forDigit: 6), .mode(.waiting))
+        XCTAssertNil(ShellShortcuts.target(forDigit: 7), "⌘7 is unbound")
+        XCTAssertNil(ShellShortcuts.target(forDigit: 0))
+        XCTAssertFalse(ShellShortcuts.targets.contains { $0.target == .mode(.triage) }, "Triage has no key")
+        // The sidebar labels each fixed row with its digit, top to bottom.
+        let items = [SidebarItem(kind: .today, label: "Today"), SidebarItem(kind: .inbox, label: "Inbox"),
+                     SidebarItem(kind: .all, label: "All tasks"), SidebarItem(kind: .waiting, label: "Waiting")]
+        XCTAssertEqual(SidebarView.fixedRows(items).map(\.digit), ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6"])
+    }
+
+    func test_holding_command_alone_shows_the_digits_and_anything_else_hides_them() {
+        let hints = CommandHoldHints(delay: 0.05)
+        hints.commandChanged(down: true)
+        XCTAssertFalse(hints.visible, "not before the delay")
+        hints.commandChanged(down: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(hints.visible, "a quick ⌘ never shows them")
+        hints.commandChanged(down: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(hints.visible)
+        hints.cancel()
+        XCTAssertFalse(hints.visible, "a key or letting go hides them")
     }
 
     func testTheCalendarAndOverviewScreensAreGone() {
@@ -314,8 +332,8 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(groups.map(\.scope), ["Global", "List", "Day", "Triage", "Focus", "Waiting", "Management"])
         XCTAssertEqual(groups.map(\.rows.count), [10, 15, 19, 13, 5, 6, 7])
         XCTAssertEqual(groups[0].rows.map(\.keys),
-                       ["⌘1", "⌘2", "⌘3", "⌘4", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "? / ⌘/"])
-        XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["task list", "day plan", "project focus", "waiting"])
+                       ["⌘1 ⌘2 ⌘3", "⌘4", "⌘5", "⌘6", "⌥Space", "⇧⌘N", "⌘Z", "⇧⌘Z", "⇧⌘B", "? / ⌘/"])
+        XCTAssertEqual(groups[0].rows.prefix(4).map(\.action), ["today / inbox / all tasks", "day plan", "project focus", "waiting"])
         XCTAssertEqual(groups[1].rows[7], ShortcutRow(keys: "t / ⇧T", action: "due / hard due date"))
         XCTAssertEqual(groups[1].rows[8], ShortcutRow(keys: "b", action: "plan into a block"))
         XCTAssertEqual(groups[1].rows[9], ShortcutRow(keys: "1–4", action: "priority"))
