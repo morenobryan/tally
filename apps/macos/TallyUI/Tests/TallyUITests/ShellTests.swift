@@ -24,6 +24,36 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(kinds[(headings[1] + 1)...].first, .project("p-misc"))
     }
 
+    // MARK: Project row double-click
+
+    func testADoubleClickOnTheIconChangesItAndElsewhereRenames() {
+        let glyph = CGRect(x: 30, y: 8, width: 14, height: 14)
+        XCTAssertEqual(SidebarProjectEdits.target(at: CGPoint(x: 37, y: 15), glyph: glyph), .icon)
+        XCTAssertEqual(SidebarProjectEdits.target(at: CGPoint(x: 27, y: 4), glyph: glyph), .icon, "a little slack around the glyph")
+        XCTAssertEqual(SidebarProjectEdits.target(at: CGPoint(x: 70, y: 15), glyph: glyph), .rename)
+        XCTAssertEqual(SidebarProjectEdits.target(at: CGPoint(x: 12, y: 15), glyph: glyph), .rename)
+    }
+
+    func testOnlyAChangedNonBlankNameRenames() {
+        XCTAssertFalse(SidebarProjectEdits.shouldRename("Launch", current: "Launch"))
+        XCTAssertFalse(SidebarProjectEdits.shouldRename("  Launch ", current: "Launch"))
+        XCTAssertFalse(SidebarProjectEdits.shouldRename("   ", current: "Launch"))
+        XCTAssertTrue(SidebarProjectEdits.shouldRename("Liftoff", current: "Launch"))
+    }
+
+    func testOnlyProjectRowsGetDoubleClickEdits() {
+        let backend = MockShellBackend()
+        XCTAssertNil(SidebarView.projectEdits(.folder("f-work"), backend: backend))
+        XCTAssertNil(SidebarView.projectEdits(.today, backend: backend))
+        let edits = SidebarView.projectEdits(.project("p-launch"), backend: backend)
+        XCTAssertNil(edits?.rename("Liftoff"))
+        XCTAssertTrue(backend.snapshot.sidebar.contains { $0.kind == .project("p-launch") && $0.label == "Liftoff" })
+        XCTAssertNotNil(edits?.rename("Lift off"), "spaces are refused")
+        XCTAssertEqual(backend.snapshot.notice, "Project and section names cannot contain spaces. Use a dash instead.")
+        edits?.changeIcon()
+        XCTAssertEqual(backend.log.last, "changeProjectIcon(p-launch)")
+    }
+
     func test_sidebar_fixedRows_order_and_digits() {
         let rows = SidebarView.fixedRows(MockShellBackend().snapshot.sidebar)
         XCTAssertEqual(rows.map(\.title), ["Today", "Inbox", "All tasks", "Day", "Focus", "Waiting"])

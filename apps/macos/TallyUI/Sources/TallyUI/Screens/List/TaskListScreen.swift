@@ -72,7 +72,7 @@ public struct TaskListScreen: View {
 
     private var rowsArea: some View {
         ZStack {
-            if model.rows.isEmpty {
+            if model.rows.isEmpty, model.headings.isEmpty, model.sectionDraft == nil {
                 EmptyListState(searching: model.searching, filter: model.viewFilter)
             } else if ListGalleryOptions.useSwiftUIList {
                 SwiftUIListProbe(model: model)

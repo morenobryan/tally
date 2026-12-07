@@ -91,6 +91,15 @@ public protocol ListBackend: AnyObject {
     /// `target`.
     func dropTask(_ id: String, on target: TaskList.DropTarget) -> TaskList.DropOutcome
 
+    /// The list's inline "Add section" (`Shell::list_insert_section`):
+    /// creates `name` in `project` right after section `after` (first when
+    /// nil) and rebuilds the rows. Returns the refusal message, if any.
+    func insertSection(project: String, name: String, after: String?) -> String?
+
+    /// The sidebar's inline rename (`Shell::list_rename_project`). Returns
+    /// the refusal message, if any.
+    func renameProject(_ project: String, to name: String) -> String?
+
     /// The project menu's colour row (`Shell::list_set_project_color`).
     /// Returns the refusal message, if any.
     func setProjectColor(_ project: String, color: String?) -> String?

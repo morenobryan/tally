@@ -297,27 +297,106 @@ public enum TaskList {
         }
     }
 
-    /// One visual row: a section heading or a task (`Slot`).
+    /// One visual row: a section heading, a task, or (in a project view) the
+    /// hover gap that adds a section there and the inline field that names it.
     public enum Slot: Hashable, Sendable {
         case heading(HeadingRow)
         case task(Int)
+        /// A thin strip that reveals "Add section" on hover. The new section
+        /// goes right after `after`, or first when nil.
+        case addSection(after: String?)
+        /// The open name field for a section going after `after`.
+        case sectionDraft(after: String?)
+
+        /// Whether this slot is part of the inline "Add section" flow.
+        public var isSectionInsert: Bool {
+            switch self {
+            case .addSection, .sectionDraft: true
+            case .heading, .task: false
+            }
+        }
+    }
+
+    /// Where a new section goes: right after `after`, or first when nil.
+    public struct SectionPlace: Hashable, Sendable {
+        public var after: String?
+        public init(after: String?) { self.after = after }
     }
 
     /// Interleaves headings before the rows they anchor, like `list_panel`.
-    public static func slots(rows: Int, headings: [HeadingRow]) -> [Slot] {
-        guard !headings.isEmpty else { return (0..<rows).map { .task($0) } }
-        let sorted = headings.sorted { $0.at < $1.at }
-        var slots: [Slot] = []
-        slots.reserveCapacity(rows + sorted.count)
+    /// Headings anchored at `rows` (empty sections at the end) close the list.
+    /// Headings sharing an anchor keep the order they came in.
+    ///
+    /// With `sectionGaps`, a project view also gets an "Add section" gap at
+    /// each boundary between sections: before the first section and after
+    /// every section (the last one's gap sits before "No section", or ends
+    /// the list). `draft`, when set, replaces the gap at its place with the
+    /// name field; a draft with no matching gap is added at the end.
+    public static func slots(rows: Int, headings: [HeadingRow], sectionGaps: Bool = false,
+                             draft: SectionPlace? = nil) -> [Slot] {
+        let sorted = headings.enumerated()
+            .sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }
+            .map(\.element)
+        var base: [Slot] = []
+        base.reserveCapacity(rows + sorted.count)
         var next = 0
         for index in 0..<rows {
-            while next < sorted.count, sorted[next].at == index {
-                slots.append(.heading(sorted[next]))
+            while next < sorted.count, sorted[next].at <= index {
+                base.append(.heading(sorted[next]))
                 next += 1
             }
-            slots.append(.task(index))
+            base.append(.task(index))
         }
-        return slots
+        while next < sorted.count {
+            base.append(.heading(sorted[next]))
+            next += 1
+        }
+        guard sectionGaps || draft != nil else { return base }
+
+        func insert(_ place: SectionPlace) -> Slot {
+            draft == place ? .sectionDraft(after: place.after) : .addSection(after: place.after)
+        }
+        var out: [Slot] = []
+        out.reserveCapacity(base.count + headings.count + 2)
+        var placed = false
+        var previous: String?
+        var sawSection = false
+        var closed = false
+        for slot in base {
+            if case let .heading(heading) = slot, !closed {
+                let place = SectionPlace(after: sawSection ? previous : nil)
+                if sectionGaps || draft == place {
+                    out.append(insert(place))
+                    placed = placed || draft == place
+                }
+                if let section = heading.section {
+                    previous = section
+                    sawSection = true
+                } else {
+                    // "No section" comes last: no boundary after it.
+                    closed = true
+                }
+            }
+            out.append(slot)
+        }
+        if !closed {
+            let place = SectionPlace(after: sawSection ? previous : nil)
+            // A project with no sections gets its one gap at the top, so the
+            // first section heads the loose tasks.
+            if !sawSection {
+                if sectionGaps || draft == place {
+                    out.insert(insert(place), at: 0)
+                    placed = placed || draft == place
+                }
+            } else if sectionGaps || draft == place {
+                out.append(insert(place))
+                placed = placed || draft == place
+            }
+        }
+        if let draft, !placed {
+            out.append(.sectionDraft(after: draft.after))
+        }
+        return out
     }
 
     /// `filter_title`: the list title when no project is open.

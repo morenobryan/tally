@@ -42,7 +42,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use tally_core::{Command, Priority, ProjectId, TaskId};
+use tally_core::{Command, Priority, ProjectId, SectionId, TaskId};
 use tally_shell::Shell;
 use tally_shell::screens::list::DropOutcome;
 use tally_viewmodel::drag::DropTarget;
@@ -935,6 +935,40 @@ impl TallySession {
                 },
             };
             shell.list_drop_task(id, target).into()
+        })
+    }
+
+    /// The list's inline "Add section": `name` in `project`, right after
+    /// section `after` (or first when `None`). Returns the refusal, if any.
+    pub fn list_insert_section(
+        &self,
+        project: String,
+        name: String,
+        after: Option<String>,
+    ) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let project = project.parse::<ProjectId>().ok()?;
+            let after = match after {
+                Some(after) => Some(after.parse::<SectionId>().ok()?),
+                None => None,
+            };
+            let refusal = shell.list_insert_section(project, &name, after).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
+        })
+    }
+
+    /// The sidebar's inline project rename. Returns the refusal, if any.
+    pub fn list_rename_project(&self, project: String, name: String) -> Option<String> {
+        self.on_list(Some(STOPPED.to_owned()), move |shell, list| {
+            let project = project.parse::<ProjectId>().ok()?;
+            let refusal = shell.list_rename_project(project, &name).err();
+            if refusal.is_some() {
+                list.notice = None;
+            }
+            refusal
         })
     }
 

@@ -68,7 +68,8 @@ struct SidebarView: View {
                             },
                             onTargetChange: onTargetChange,
                             projectMenu: projectMenu,
-                            folderMenu: folderMenu
+                            folderMenu: folderMenu,
+                            projectEdits: Self.projectEdits(item.kind, backend: model.backend)
                         )
                     }
                 }
@@ -176,6 +177,15 @@ struct SidebarView: View {
                 )
             }
         }
+    }
+
+    /// A project row's double-click edits: rename in place, change icon.
+    static func projectEdits(_ kind: SidebarKind, backend: any ShellBackend) -> SidebarProjectEdits? {
+        guard case let .project(id) = kind else { return nil }
+        return SidebarProjectEdits(
+            rename: { name in backend.renameProject(id, to: name) },
+            changeIcon: { backend.changeProjectIcon(id) }
+        )
     }
 
     /// The row is active in List mode when its filter is the list's, and the
@@ -360,6 +370,29 @@ enum SidebarSortText {
     }
 }
 
+/// What a double-click on a project row can do.
+struct SidebarProjectEdits {
+    /// Renames the project; returns the refusal, if any.
+    let rename: (String) -> String?
+    /// Opens the icon picker for the project.
+    let changeIcon: () -> Void
+
+    /// Which edit a double-click at `point` asks for: on (or right beside)
+    /// the icon slot it is the icon picker, anywhere else the rename.
+    enum Target: Equatable { case icon, rename }
+
+    static func target(at point: CGPoint, glyph: CGRect) -> Target {
+        glyph.insetBy(dx: -4, dy: -6).contains(point) ? .icon : .rename
+    }
+
+    /// What ↵ or leaving the field does with `draft`: nothing for a blank
+    /// or unchanged name, else a rename.
+    static func shouldRename(_ draft: String, current: String) -> Bool {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != current
+    }
+}
+
 private struct SidebarRow: View {
     let item: SidebarItem
     /// The ⌘ digit of a fixed row.
@@ -371,11 +404,65 @@ private struct SidebarRow: View {
     let onTargetChange: (Bool) -> Void
     let projectMenu: ((String) -> AnyView)?
     let folderMenu: ((String) -> AnyView)?
+    var projectEdits: SidebarProjectEdits?
 
     @State private var targeted = false
+    @State private var renaming = false
+    @State private var draft = ""
+    @State private var glyphFrame: CGRect = .zero
+    @FocusState private var fieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var space: String { "sidebar-row-\(item.kind)" }
+
     var body: some View {
+        if renaming {
+            renameRow
+        } else {
+            row
+        }
+    }
+
+    /// The row while its name is being edited: no button around the field, so
+    /// clicks place the caret instead of choosing the row.
+    private var renameRow: some View {
+        content
+            .frame(height: rowHeight)
+            .background(RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous).fill(PaperInk.surface))
+            .overlay {
+                RoundedRectangle(cornerRadius: RibbonSelection.radius, style: .continuous)
+                    .strokeBorder(PaperInk.accent, lineWidth: 1)
+            }
+            .padding(.horizontal, PaperInk.rowInset)
+    }
+
+    private func beginRename() {
+        draft = item.label
+        renaming = true
+        DispatchQueue.main.async { fieldFocused = true }
+    }
+
+    /// ↵ or leaving the field: rename when the name changed; a refusal keeps
+    /// the field open (the notice says why).
+    private func commitRename() {
+        guard renaming else { return }
+        guard SidebarProjectEdits.shouldRename(draft, current: item.label), let projectEdits else {
+            renaming = false
+            return
+        }
+        if projectEdits.rename(draft) == nil {
+            renaming = false
+        } else {
+            DispatchQueue.main.async { fieldFocused = true }
+        }
+    }
+
+    private func cancelRename() {
+        renaming = false
+    }
+
+    @ViewBuilder
+    private var row: some View {
         let target = item.kind.dropTarget
         let button = Button(action: choose) { content }
             .buttonStyle(RowWash(
@@ -385,6 +472,17 @@ private struct SidebarRow: View {
             ))
             .opacity(dragging && target == nil ? dragFade : 1)
             .accessibilityAddTraits(active ? .isSelected : [])
+            .coordinateSpace(.named(space))
+            // The first click still chooses the row at once; the second of a
+            // double-click renames, or opens the icon picker on the icon.
+            .simultaneousGesture(SpatialTapGesture(count: 2, coordinateSpace: .named(space)).onEnded { value in
+                guard let projectEdits, !dragging else { return }
+                switch SidebarProjectEdits.target(at: value.location, glyph: glyphFrame) {
+                case .icon: projectEdits.changeIcon()
+                case .rename: beginRename()
+                }
+            }, including: projectEdits == nil ? .subviews : .all)
+            .accessibilityAction(named: L("Rename…")) { if projectEdits != nil { beginRename() } }
         if let target {
             withMenu(button.dropDestination(for: TaskDragItem.self) { items, _ in
                 guard let first = items.first else { return false }
@@ -435,15 +533,31 @@ private struct SidebarRow: View {
                     }
                 }
                 .frame(width: glyphSlot, height: glyphSlot)
-                Text(item.label)
-                    // One size for every row. Projects stay in the regular weight,
-                    // like folders (user request, fa10826; GPUI had them
-                    // semibold); the active row goes medium so the eye lands on it.
-                    .font(TallyType.sans(13, weight: active ? .medium : .regular))
-                    .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { glyphFrame = $0 }
+                if renaming {
+                    TextField("", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(TallyType.sans(13, weight: .medium))
+                        .foregroundStyle(PaperInk.text)
+                        .focused($fieldFocused)
+                        .onSubmit(commitRename)
+                        .onExitCommand(perform: cancelRename)
+                        .onChange(of: fieldFocused) { _, focused in
+                            if !focused { commitRename() }
+                        }
+                        .accessibilityLabel(L("Rename…"))
+                        .layoutPriority(1)
+                } else {
+                    Text(item.label)
+                        // One size for every row. Projects stay in the regular weight,
+                        // like folders (user request, fa10826; GPUI had them
+                        // semibold); the active row goes medium so the eye lands on it.
+                        .font(TallyType.sans(13, weight: active ? .medium : .regular))
+                        .foregroundStyle(active ? PaperInk.selectedText : PaperInk.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                }
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
@@ -459,7 +573,7 @@ private struct SidebarRow: View {
         }
         .padding(.leading, 8 + CGFloat(item.depth) * indent)
         .padding(.trailing, 8)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: renaming ? .contain : .combine)
         .accessibilityLabel(item.kind.isProject ? SidebarRowText.accessibilityLabel(item) : (isFolder ? SidebarRowText.folderLabel(item) : SidebarRowText.fixedLabel(item)))
         .help(SidebarRowText.tooltip(item, digit: digit))
     }

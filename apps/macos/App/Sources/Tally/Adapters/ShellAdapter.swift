@@ -55,6 +55,19 @@ final class ShellAdapter: ShellBackend {
     func toggleShowSnoozed() { core.listModel?.toggleShowSnoozed() }
     func openManagement(_ tab: ManagementTab) { core.openManagement(tab) }
     func dropTask(_ taskID: String, on target: DropTarget) { core.dropTask(taskID, on: target) }
+    func renameProject(_ id: String, to name: String) -> String? {
+        core.clearNotice()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let refusal = core.session.listRenameProject(project: id, name: trimmed) {
+            core.postNotice(refusal)
+            return refusal
+        }
+        core.dataChanged()
+        return nil
+    }
+
+    func changeProjectIcon(_ id: String) { core.handle(.changeIcon(.project(id))) }
+
     func capture() { captureController?.requestLocal() }
     func clearNotice() { core.clearNotice() }
     func loadSidebarWidth() -> Double { core.sidebarWidth }

@@ -145,6 +145,14 @@ final class ListBackendAdapter: ListBackend {
         }
     }
 
+    func insertSection(project: String, name: String, after: String?) -> String? {
+        timed("insertSection") { session.listInsertSection(project: project, name: name, after: after) }
+    }
+
+    func renameProject(_ project: String, to name: String) -> String? {
+        session.listRenameProject(project: project, name: name)
+    }
+
     func setProjectColor(_ project: String, color: String?) -> String? {
         session.listSetProjectColor(project: project, color: color)
     }

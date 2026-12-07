@@ -243,6 +243,12 @@ public protocol ShellBackend: AnyObject {
     func toggleShowSnoozed()
     /// "+ Project" / "+ Folder" / "People": opens the management panel.
     func openManagement(_ tab: ManagementTab)
+    /// A project row's inline rename (double-click on its name):
+    /// `list_rename_project`. Returns the refusal, if any, which is also
+    /// posted as the app notice; the row keeps its field open then.
+    func renameProject(_ id: String, to name: String) -> String?
+    /// A double-click on a project row's icon: the icon picker for it.
+    func changeProjectIcon(_ id: String)
     /// A dragged task was dropped on a sidebar target (`drop_task`).
     func dropTask(_ taskID: String, on target: DropTarget)
     /// ⇧⌘N: opens the capture window (the Capture agent's panel).

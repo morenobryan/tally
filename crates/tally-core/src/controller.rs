@@ -276,6 +276,17 @@ pub enum Command {
         /// Name, trimmed by the domain; internal whitespace is refused.
         name: String,
     },
+    /// Create a section at a place in its project's order: right after
+    /// `after`, or first when `after` is [`None`]. Later siblings move down
+    /// one place in the same write.
+    InsertSection {
+        /// Owning project.
+        project: ProjectId,
+        /// Name, trimmed by the domain; internal whitespace is refused.
+        name: String,
+        /// The section the new one follows, or [`None`] for the top.
+        after: Option<SectionId>,
+    },
     /// Create a person.
     CreatePerson {
         /// Name, trimmed by the domain.
@@ -457,6 +468,11 @@ impl fmt::Debug for Command {
                 .debug_struct("CreateSection")
                 .field("project", project)
                 .finish_non_exhaustive(),
+            Self::InsertSection { project, after, .. } => f
+                .debug_struct("InsertSection")
+                .field("project", project)
+                .field("after", after)
+                .finish_non_exhaustive(),
             Self::CreatePerson { .. } => f.write_str("CreatePerson(<redacted>)"),
             Self::RenamePerson { id, .. } => f
                 .debug_struct("RenamePerson")
@@ -519,7 +535,7 @@ impl Command {
             Self::SetIcon { .. } => "change icon",
             Self::CreateProject { .. } => "create project",
             Self::ArchiveProject(_) => "archive project",
-            Self::CreateSection { .. } => "create section",
+            Self::CreateSection { .. } | Self::InsertSection { .. } => "create section",
             Self::CreatePerson { .. } => "create person",
             Self::RenamePerson { .. } => "rename person",
             Self::DeletePerson(_) => "delete person",
@@ -1108,6 +1124,11 @@ impl<S: TaskSink> Controller<S> {
             Command::CreateProject { name } => self.create_project(&name, now),
             Command::ArchiveProject(id) => self.archive_project(id, now),
             Command::CreateSection { project, name } => self.create_section(project, &name, now),
+            Command::InsertSection {
+                project,
+                name,
+                after,
+            } => self.insert_section(project, &name, after, now),
             Command::CreatePerson { name, handle } => self.create_person(&name, handle, now),
             Command::RenamePerson { id, name } => self.rename_person(id, &name, now),
             Command::DeletePerson(id) => self.delete_person(id, now),
@@ -3503,6 +3524,70 @@ impl<S: TaskSink> Controller<S> {
             Some(entity_snapshot(&section)),
         );
         self.sink.commit_section(&section, &event)?;
+        let id = section.id;
+        self.sections.push(section);
+        Ok(Change::SectionCreated(id))
+    }
+
+    /// [`Command::InsertSection`]: the new section takes the place after
+    /// `after` (or the top) and every sibling is renumbered densely, so the
+    /// order holds whatever gaps or ties the positions had before.
+    fn insert_section(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        after: Option<SectionId>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        self.require_active_project(project)?;
+        let mut siblings: Vec<Section> = self
+            .sections
+            .iter()
+            .filter(|section| section.project_id == project)
+            .cloned()
+            .collect();
+        siblings.sort_by_key(|section| (section.position, section.id));
+        let index = match after {
+            None => 0,
+            Some(after) => siblings
+                .iter()
+                .position(|section| section.id == after)
+                .map(|found| found.saturating_add(1))
+                .ok_or(DomainError::SectionNotFound(after))?,
+        };
+        let section = Section::new(project, name, u32::try_from(index).unwrap_or(u32::MAX))?;
+        let folded = section.name.to_lowercase();
+        if siblings
+            .iter()
+            .any(|other| other.name.to_lowercase() == folded)
+        {
+            return Err(DomainError::DuplicateName { entity: "section" });
+        }
+        let mut shifted = Vec::new();
+        for (offset, sibling) in siblings.iter_mut().enumerate() {
+            let place = if offset < index {
+                offset
+            } else {
+                offset.saturating_add(1)
+            };
+            let next = u32::try_from(place).unwrap_or(u32::MAX);
+            if sibling.position != next {
+                sibling.position = next;
+                shifted.push(sibling.clone());
+            }
+        }
+        let event = entity_event(
+            EventKind::SectionCreated,
+            now,
+            None,
+            Some(entity_snapshot(&section)),
+        );
+        self.sink.insert_section(&section, &shifted, &event)?;
+        for moved in shifted {
+            if let Some(slot) = self.sections.iter_mut().find(|other| other.id == moved.id) {
+                *slot = moved;
+            }
+        }
         let id = section.id;
         self.sections.push(section);
         Ok(Change::SectionCreated(id))
@@ -6218,6 +6303,84 @@ mod tests {
             }),
             Err(DomainError::ArchivedProject)
         );
+    }
+
+    fn section_names(c: &Controller<MemSink>, project: ProjectId) -> Vec<String> {
+        let mut sections: Vec<&Section> = c
+            .sections()
+            .into_iter()
+            .filter(|section| section.project_id == project)
+            .collect();
+        sections.sort_by_key(|section| (section.position, section.id));
+        sections
+            .iter()
+            .map(|section| section.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn insert_section_places_the_new_section_after_its_neighbour() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        let now = add_section(&mut c, project, "Now");
+        let later = add_section(&mut c, project, "Later");
+
+        c.dispatch(Command::InsertSection {
+            project,
+            name: "Soon".into(),
+            after: Some(now),
+        })
+        .unwrap();
+        assert_eq!(section_names(&c, project), ["Now", "Soon", "Later"]);
+
+        c.dispatch(Command::InsertSection {
+            project,
+            name: "Inbox".into(),
+            after: None,
+        })
+        .unwrap();
+        c.dispatch(Command::InsertSection {
+            project,
+            name: "Someday".into(),
+            after: Some(later),
+        })
+        .unwrap();
+        assert_eq!(
+            section_names(&c, project),
+            ["Inbox", "Now", "Soon", "Later", "Someday"]
+        );
+        let mut positions: Vec<u32> = c
+            .sections()
+            .into_iter()
+            .map(|section| section.position)
+            .collect();
+        positions.sort_unstable();
+        assert_eq!(positions, [0, 1, 2, 3, 4], "renumbered densely");
+    }
+
+    #[test]
+    fn insert_section_refuses_duplicates_and_a_missing_neighbour() {
+        let mut c = empty_controller();
+        let project = add_project(&mut c, "Work");
+        add_section(&mut c, project, "Now");
+        assert_eq!(
+            c.dispatch(Command::InsertSection {
+                project,
+                name: "now".into(),
+                after: None,
+            }),
+            Err(DomainError::DuplicateName { entity: "section" })
+        );
+        let ghost = SectionId::new();
+        assert_eq!(
+            c.dispatch(Command::InsertSection {
+                project,
+                name: "Later".into(),
+                after: Some(ghost),
+            }),
+            Err(DomainError::SectionNotFound(ghost))
+        );
+        assert_eq!(section_names(&c, project), ["Now"]);
     }
 
     #[test]

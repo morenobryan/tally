@@ -4394,6 +4394,51 @@ fn a_failed_backup_copy_leaves_no_final_or_temp_file() {
 }
 
 #[test]
+fn an_inserted_section_and_its_moved_siblings_are_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let mut controller = controller_with_created_blocks(&path, date(2026, 11, 25), &[]);
+    let Change::ProjectCreated(project) = controller
+        .dispatch(Command::CreateProject {
+            name: "Website".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected a project");
+    };
+    let mut first = None;
+    for name in ["Now", "Later"] {
+        let Change::SectionCreated(id) = controller
+            .dispatch(Command::CreateSection {
+                project,
+                name: name.into(),
+            })
+            .unwrap()
+        else {
+            panic!("expected a section");
+        };
+        first.get_or_insert(id);
+    }
+    controller
+        .dispatch(Command::InsertSection {
+            project,
+            name: "Soon".into(),
+            after: first,
+        })
+        .unwrap();
+    drop(controller);
+
+    let store = TaskStore::open(&path, &[3u8; 32]).unwrap();
+    let mut sections = store.all_sections().unwrap();
+    sections.sort_by_key(|section| section.position);
+    let names: Vec<(&str, u32)> = sections
+        .iter()
+        .map(|section| (section.name.as_str(), section.position))
+        .collect();
+    assert_eq!(names, [("Now", 0), ("Soon", 1), ("Later", 2)]);
+}
+
+#[test]
 fn a_real_store_section_and_person_deletes_undo_and_redo() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tally.db");

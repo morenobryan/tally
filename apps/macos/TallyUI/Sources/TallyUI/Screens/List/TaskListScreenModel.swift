@@ -37,6 +37,9 @@ public final class TaskListScreenModel {
     /// `rows` interleaved with `headings`, in draw order.
     public private(set) var slots: [TaskList.Slot] = []
     public private(set) var rowsRevision: UInt64 = .max
+    /// Changes whenever `slots` change: a new row set, or the inline section
+    /// field opening or closing. The table reloads on it.
+    public private(set) var slotsRevision: UInt64 = 0
     public private(set) var selected: String?
     public private(set) var query = ""
     public private(set) var viewFilter: TaskList.ViewFilter = .all
@@ -83,6 +86,11 @@ public final class TaskListScreenModel {
     public var reduceMotion = false
     /// The task being dragged, while a drag is in flight.
     public var draggingTaskID: String?
+    /// The inline "Add section" field, while open: where the section goes.
+    public private(set) var sectionDraft: TaskList.SectionPlace?
+    /// What is typed in the section field, kept so a table reload (a wake
+    /// tick, a completion) does not lose it.
+    @ObservationIgnored public var sectionDraftText = ""
 
     public init(backend: any ListBackend) {
         self.backend = backend
@@ -137,7 +145,12 @@ public final class TaskListScreenModel {
     public var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     /// Whether a list text editor owns the keyboard, so the Shell must not
     /// run undo/redo (`editing_text` plus the delegate picker gate).
-    public var editingText: Bool { focus == .search || focus == .composer || delegatePicker != nil }
+    public var editingText: Bool {
+        focus == .search || focus == .composer || delegatePicker != nil || sectionDraft != nil
+    }
+
+    /// Project views (not while searching) offer the hover "Add section" gaps.
+    var offersSectionGaps: Bool { viewFilter.isProject && !searching }
 
     // MARK: Snapshots
 
@@ -147,18 +160,27 @@ public final class TaskListScreenModel {
     }
 
     func apply(_ snapshot: TaskList.Snapshot) {
+        var relayout = false
         if snapshot.rowsRevision != rowsRevision {
             rowsRevision = snapshot.rowsRevision
             rows = snapshot.rows
             headings = snapshot.headings
-            slots = TaskList.slots(rows: snapshot.rows.count, headings: snapshot.headings)
+            relayout = true
         }
         if snapshot.selected != selected { selected = snapshot.selected }
         if snapshot.query != query {
             query = snapshot.query
             if searchText != query { searchText = query }
+            relayout = true
         }
-        if snapshot.viewFilter != viewFilter { viewFilter = snapshot.viewFilter }
+        if snapshot.viewFilter != viewFilter {
+            viewFilter = snapshot.viewFilter
+            // A draft belongs to the project it was opened in.
+            sectionDraft = nil
+            sectionDraftText = ""
+            relayout = true
+        }
+        if relayout { rebuildSlots() }
         if snapshot.wip != wip { wip = snapshot.wip }
         if snapshot.delegatePicker != delegatePicker { delegatePicker = snapshot.delegatePicker }
         let completingNow = Set(snapshot.completing)
@@ -177,6 +199,13 @@ public final class TaskListScreenModel {
 
     @ObservationIgnored private var lastError: String?
 
+    /// Recomputes `slots` from the rows, headings and the section draft.
+    private func rebuildSlots() {
+        let draft = viewFilter.isProject ? sectionDraft : nil
+        slots = TaskList.slots(rows: rows.count, headings: headings, sectionGaps: offersSectionGaps, draft: draft)
+        slotsRevision &+= 1
+    }
+
     private func clearAppNotice() {
         if appNotice != nil { appNotice = nil }
         onIntent(.clearAppNotice)
@@ -194,6 +223,9 @@ public final class TaskListScreenModel {
     public func handleListKey(_ event: ListKeyEvent) -> Bool {
         // The search field and the composer own their typing (`?`, `+`, `-`, `n`).
         if focus == .search || focus == .composer, !event.command { return false }
+        // The inline section field is AppKit: SwiftUI still thinks the list is
+        // focused, so let every key through to it (s, x, ↵ and esc included).
+        if sectionDraft != nil { return false }
         return perform(ListKeyRouting.routeList(event, pickerOpen: delegatePicker != nil))
     }
 
@@ -494,6 +526,79 @@ public final class TaskListScreenModel {
         reload()
         setNotice(refusal)
         if refusal == nil { onIntent(.dataChanged) }
+    }
+
+    // MARK: Inline sections
+
+    /// The section the end-of-list "Add section" follows: the last section
+    /// heading in the project, or nil when it has none.
+    var lastSectionID: String? {
+        headings.sorted { $0.at < $1.at }.last(where: { $0.section != nil })?.section
+    }
+
+    /// A click on an "Add section" gap (or the header's "+ Add section"):
+    /// opens the inline name field there. Only in a project view.
+    public func beginSectionDraft(after: String?) {
+        guard viewFilter.isProject else { return }
+        clearAppNotice()
+        setNotice(nil)
+        sectionDraft = TaskList.SectionPlace(after: after)
+        sectionDraftText = ""
+        rebuildSlots()
+    }
+
+    /// The header's "+ Add section": the field at the end of the sections.
+    public func beginSectionDraftAtEnd() {
+        beginSectionDraft(after: lastSectionID)
+    }
+
+    /// ↵ (or leaving the field with a name typed): creates the section.
+    /// Returns false when it was refused; the field then stays open with the
+    /// refusal in the notice.
+    @discardableResult
+    public func commitSectionDraft(_ name: String) -> Bool {
+        guard let draft = sectionDraft, let project = viewFilter.projectID else { return true }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            cancelSectionDraft()
+            return true
+        }
+        clearAppNotice()
+        if let refusal = backend.insertSection(project: project, name: trimmed, after: draft.after) {
+            setNotice(refusal)
+            return false
+        }
+        setNotice(nil)
+        sectionDraft = nil
+        sectionDraftText = ""
+        reload()
+        rebuildSlots()
+        onIntent(.dataChanged)
+        focus = .list
+        return true
+    }
+
+    /// esc (or leaving an empty field): closes the field without a section.
+    /// `keepNotice` leaves a refusal showing (a refused name, then a click
+    /// elsewhere: the field closes, the reason stays).
+    public func cancelSectionDraft(keepNotice: Bool = false) {
+        guard sectionDraft != nil else { return }
+        sectionDraft = nil
+        sectionDraftText = ""
+        if !keepNotice { setNotice(nil) }
+        rebuildSlots()
+        focus = .list
+    }
+
+    /// The sidebar's inline rename. Returns the refusal, if any (the
+    /// caller keeps its field open and shows it).
+    @discardableResult
+    public func renameProject(_ project: String, to name: String) -> String? {
+        clearAppNotice()
+        let refusal = backend.renameProject(project, to: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        reload()
+        if refusal == nil { onIntent(.dataChanged) }
+        return refusal
     }
 
     /// Raises an intent for the host (menus and header actions).
