@@ -148,6 +148,27 @@ enum AppLaunch {
         NSApp.activate()
     }
 
+    /// The first time the main window appears: put it in front of every
+    /// other app's windows, then ask to activate. Since macOS 14 activation
+    /// is cooperative, so a launch the system doesn't credit to the user (a
+    /// login item, a launch from another app or a script) is refused and the
+    /// window would open behind whatever is in front. Ordering the window
+    /// front regardless is always allowed, so Tally is at least visible and
+    /// the first click lands in it.
+    static func bringForwardAtLaunch() {
+        guard !broughtForward else { return }
+        broughtForward = true
+        // The window exists once its content appears; wait for that turn to end.
+        DispatchQueue.main.async {
+            guard let window = mainWindow() else { return }
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            NSApp.activate()
+        }
+    }
+
+    private static var broughtForward = false
+
     /// The shell's window, if it exists (closed SwiftUI windows are released).
     static func mainWindow() -> NSWindow? {
         NSApp.windows.first { window in
@@ -198,6 +219,7 @@ private struct MainWindowContent: View {
                    minHeight: ShellWindowMetrics.minimumSize.height)
             .onAppear {
                 AppLaunch.openMainWindow = openWindow
+                AppLaunch.bringForwardAtLaunch()
                 app.core.startWakes()
                 // Like `schedule_prewarm`: let the first frame go out first.
                 DispatchQueue.main.async { app.capture.prewarm() }
