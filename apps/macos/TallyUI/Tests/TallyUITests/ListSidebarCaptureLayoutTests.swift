@@ -58,11 +58,11 @@ final class ListSidebarLayoutTests: XCTestCase {
     func test_anOverdueRowReadsFromYesterdayInTheOverdueToneWithNoPriorityText() {
         let row = TaskList.Row(
             id: "1", title: "Reply", titleSpans: [InlineSpanModel(text: "Reply")],
-            meta: "Launch", priority: "P2", started: true, dueLabel: "◷ From yesterday", dueTone: .overdue)
+            meta: "Launch", priority: "P2", started: true, dueLabel: "From yesterday", dueTone: .overdue)
         let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
         cell.configure(.init(row: row, selected: false, completingSince: nil))
         let texts = cell.drawnTexts
-        XCTAssertEqual(texts.due, "◷ From yesterday")
+        XCTAssertEqual(texts.due, "\u{FFFC} From yesterday", "a clock icon, then the words")
         XCTAssertTrue(TaskRowCell.dueIsEmphasised(row), "overdue draws danger at weight 500")
         XCTAssertEqual(texts.state, "Started")
         XCTAssertEqual(texts.meta, "Launch")

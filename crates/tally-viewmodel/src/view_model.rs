@@ -7060,7 +7060,7 @@ mod tests {
             TaskListRow::from_task(task, Some("Work"), None, None, day, String::new())
         };
         let overdue = row(&overdue);
-        assert_eq!(overdue.due_label, "◷ From yesterday");
+        assert_eq!(overdue.due_label, "From yesterday");
         assert_eq!(overdue.due_tone, DueTone::Overdue);
         assert_eq!(overdue.meta, "Work");
         let today = row(&today);

@@ -688,7 +688,7 @@ private struct SidebarRow: View {
     }
 
     /// The right-hand group: chases, late and count. `compact` swaps the words for
-    /// glyph-led numbers (◷ late, ↻ to chase), still coloured and weighted the same.
+    /// icon- or glyph-led numbers (a clock for late, ↻ to chase), coloured and weighted the same.
     private func trailing(compact: Bool) -> some View {
         HStack(spacing: 4) {
             if item.due > 0 {
@@ -697,11 +697,14 @@ private struct SidebarRow: View {
                     .foregroundStyle(active ? PaperInk.selectedText : PaperInk.muted)
             }
             // Overdue is "3 late" in danger at weight 500, then a dot before the count.
-            // Compact keeps the number behind the ◷ glyph and drops the word.
+            // Compact keeps the number behind a clock icon and drops the word.
             if let late = compact ? SidebarRowText.lateCompact(item) : SidebarRowText.lateLabel(item) {
-                Text(verbatim: late)
-                    .font(TallyType.sans(TallyType.captionSize, weight: .medium))
-                    .foregroundStyle(PaperInk.danger)
+                HStack(spacing: 2) {
+                    if compact { TallyIcon(SidebarRowText.lateIcon, size: 11, color: PaperInk.danger) }
+                    Text(verbatim: late)
+                        .font(TallyType.sans(TallyType.captionSize, weight: .medium))
+                        .foregroundStyle(PaperInk.danger)
+                }
                 if item.count > 0 {
                     Text(verbatim: "·")
                         .font(TallyType.sans(TallyType.captionSize))
@@ -743,11 +746,14 @@ enum SidebarRowText {
         item.overdue > 0 ? LN(Int(item.overdue), "{} late", "{} late") : nil
     }
 
-    /// The late count for a tight row: "◷3". The clock glyph stands in for the
-    /// word, so overdue is never colour alone.
+    /// The late count for a tight row: "3", drawn after `lateIcon`. The clock
+    /// stands in for the word, so overdue is never colour alone.
     static func lateCompact(_ item: SidebarItem) -> String? {
-        item.overdue > 0 ? "◷" + String(item.overdue) : nil
+        item.overdue > 0 ? String(item.overdue) : nil
     }
+
+    /// The clock before a late count, and before a past due date in the list.
+    static let lateIcon = "tabler:clock"
 
     /// The chase count for a tight row: "↻2", so a bare number never reads as an
     /// open count. The words stay in the tooltip and the spoken label.
