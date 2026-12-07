@@ -443,11 +443,17 @@ model provider.
 
 ### Build and client configuration
 
+`scripts/package.sh` builds the server into the app bundle, signed like the
+app, so it always matches the vault version the installed app writes:
+
 ```sh
-cargo build --release -p tally-mcp
+claude mcp add --scope user tally /Applications/Tally.app/Contents/MacOS/tally-mcp
 ```
 
-The binary is `target/release/tally-mcp`. Point a stdio MCP client at its absolute path:
+The first call asks once for Keychain access to the vault key; choose
+**Always Allow**. To run it outside the bundle, `cargo build --release -p
+tally-mcp` produces `target/release/tally-mcp`. Point a stdio MCP client at
+the absolute path of either:
 
 ```json
 {
