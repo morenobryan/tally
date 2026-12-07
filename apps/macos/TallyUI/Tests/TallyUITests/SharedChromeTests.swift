@@ -7,6 +7,17 @@ import XCTest
 final class SharedChromeTests: XCTestCase {
     // MARK: Gauge
 
+    func testTheGaugeCountIsCentredOnItsDigitsNotItsTextBox() {
+        TallyFonts.register()
+        let font = NSFont(name: PaperInk.serif, size: 40)!
+        let shift = TallyGauge.digitCentring(size: 40)
+        XCTAssertGreaterThan(shift, 2, "Newsreader's deep descender leaves the digits high")
+        // After the shift the digits' middle sits where the box's middle was.
+        let boxCentre = (font.ascender + font.descender) / 2
+        XCTAssertEqual(font.capHeight / 2 - shift, boxCentre, accuracy: 0.01)
+        XCTAssertLessThan(TallyGauge.digitCentring(size: 15), shift, "it scales with the size")
+    }
+
     func testGaugeStrokesFollowTheCap() {
         func s(_ started: UInt32, _ cap: UInt8) -> [Int]? {
             TallyGauge.strokes(started: started, cap: cap).map { [$0.filled, $0.empty, $0.over] }
