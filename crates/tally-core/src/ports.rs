@@ -241,6 +241,28 @@ pub trait TaskSink {
     /// event; neither is kept in that case.
     fn commit_section(&mut self, section: &Section, event: &Event) -> Result<(), SinkError>;
 
+    /// Stores a new section and the siblings it moved down, with its event
+    /// ([`crate::Command::InsertSection`]).
+    ///
+    /// The default writes the siblings, then the section, as two commits;
+    /// a durable store overrides it to write all of it in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] when the backing store cannot write a row or the
+    /// event.
+    fn insert_section(
+        &mut self,
+        section: &Section,
+        shifted: &[Section],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        if !shifted.is_empty() {
+            self.commit_sections(shifted, event)?;
+        }
+        self.commit_section(section, event)
+    }
+
     /// Stores a person together with its event.
     ///
     /// The same method records a rename: the sink decides whether the row is

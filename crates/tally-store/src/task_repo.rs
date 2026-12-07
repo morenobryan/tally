@@ -808,6 +808,21 @@ impl TaskSink for TaskStore {
         tx.commit().map_err(|error| sink_error(&error))
     }
 
+    fn insert_section(
+        &mut self,
+        section: &Section,
+        shifted: &[Section],
+        event: &Event,
+    ) -> Result<(), SinkError> {
+        let tx = self.conn.transaction().map_err(sink_error)?;
+        for sibling in shifted {
+            project_repo::rewrite_section(&tx, sibling).map_err(|error| sink_error(&error))?;
+        }
+        project_repo::write_section(&tx, section).map_err(|error| sink_error(&error))?;
+        event_repo::append(&tx, event).map_err(|error| sink_error(&error))?;
+        tx.commit().map_err(|error| sink_error(&error))
+    }
+
     fn commit_person(&mut self, person: &Person, event: &Event) -> Result<(), SinkError> {
         let tx = self.conn.transaction().map_err(sink_error)?;
         person_repo::upsert_person(&tx, person).map_err(|error| sink_error(&error))?;

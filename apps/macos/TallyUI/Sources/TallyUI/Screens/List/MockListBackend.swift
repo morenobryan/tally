@@ -398,6 +398,56 @@ public final class MockListBackend: ListBackend {
         return .moved(notice: nil)
     }
 
+    public func insertSection(project: String, name: String, after: String?) -> String? {
+        guard let index = projects.firstIndex(where: { $0.id == project }), !projects[index].archived else {
+            return L("That project is archived. Restore it first.")
+        }
+        if let failure = takeFailure() { return failure }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if let refusal = Self.nameRefusal(trimmed) { return refusal }
+        if projects[index].sections.contains(where: { $0.name.lowercased() == trimmed.lowercased() }) {
+            return LF("A {} with that name already exists. Pick another name.", "section")
+        }
+        var place = 0
+        if let after {
+            guard let found = projects[index].sections.firstIndex(where: { $0.id == after }) else {
+                return LF("no section with id {}", after)
+            }
+            place = found + 1
+        }
+        nextSection += 1
+        projects[index].sections.insert(("se-new-\(nextSection)", trimmed, nil), at: place)
+        log.append("section \(project) \(trimmed) after \(after ?? "top")")
+        refresh()
+        return nil
+    }
+
+    public func renameProject(_ project: String, to name: String) -> String? {
+        guard let index = projects.firstIndex(where: { $0.id == project }) else {
+            return LF("no project with id {}", project)
+        }
+        if let failure = takeFailure() { return failure }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if let refusal = Self.nameRefusal(trimmed) { return refusal }
+        if projects.contains(where: { $0.id != project && $0.name.lowercased() == trimmed.lowercased() }) {
+            return LF("A {} with that name already exists. Pick another name.", "project")
+        }
+        projects[index].name = trimmed
+        log.append("rename \(project) \(trimmed)")
+        rowCache.removeAll()
+        refresh()
+        return nil
+    }
+
+    private var nextSection = 0
+
+    /// Project and section names are capture tokens: not empty, no spaces.
+    static func nameRefusal(_ name: String) -> String? {
+        if name.isEmpty { return L("Add a name, then try again.") }
+        if name.contains(where: \.isWhitespace) { return L("Project and section names cannot contain spaces. Use a dash instead.") }
+        return nil
+    }
+
     public func setProjectColor(_ project: String, color: String?) -> String? {
         guard let index = projects.firstIndex(where: { $0.id == project }) else {
             return LF("no project with id {}", project)
@@ -583,18 +633,31 @@ public final class MockListBackend: ListBackend {
         rows = visible.map(row(for:))
         rowIDs = rows.map(\.id)
         rowIndex = Dictionary(uniqueKeysWithValues: rowIDs.enumerated().map { ($1, $0) })
+        // `section_headings`: section order, empty sections included (anchored
+        // where their tasks would start) unless a search is running.
         headings = []
-        var emitted = Set<String>()
+        var firstRow: [String: Int] = [:]
         var firstLoose: Int?
         for (index, task) in visible.enumerated() {
-            guard let section = task.section,
-                  let found = projectSections.first(where: { $0.id == section }) else {
-                if firstLoose == nil { firstLoose = index }
+            if let section = task.section, projectSections.contains(where: { $0.id == section }) {
+                if firstRow[section] == nil { firstRow[section] = index }
+            } else if firstLoose == nil {
+                firstLoose = index
+            }
+        }
+        let showEmpty = query.trimmingCharacters(in: .whitespaces).isEmpty
+        var nextAnchor = firstLoose ?? visible.count
+        for section in projectSections.reversed() {
+            let at: Int
+            if let found = firstRow[section.id] {
+                at = found
+            } else if showEmpty {
+                at = nextAnchor
+            } else {
                 continue
             }
-            if emitted.contains(section) { continue }
-            emitted.insert(section)
-            headings.append(TaskList.HeadingRow(at: index, section: section, name: found.name, icon: found.icon))
+            nextAnchor = at
+            headings.insert(TaskList.HeadingRow(at: at, section: section.id, name: section.name, icon: section.icon), at: 0)
         }
         if let at = firstLoose, !headings.isEmpty {
             headings.append(TaskList.HeadingRow(at: at, section: nil, name: L("No section")))

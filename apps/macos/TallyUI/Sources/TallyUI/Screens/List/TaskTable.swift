@@ -94,7 +94,7 @@ struct TaskTable: NSViewRepresentable {
         private var rows: [TaskList.Row] = []
         private var slots: [TaskList.Slot] = []
         private var wasScrollable = false
-        private var rowsRevision: UInt64?
+        private var slotsRevision: UInt64?
         private var selected: String?
         private var selectedSlot: Int?
         private var completing: [String: Date] = [:]
@@ -102,12 +102,12 @@ struct TaskTable: NSViewRepresentable {
         func update() {
             guard let table, let model else { return }
             // Reading these registers the observation dependencies.
-            let revision = model.rowsRevision
+            let revision = model.slotsRevision
             let newSelected = model.selected
             let newCompleting = model.completionStarts
 
-            if revision != rowsRevision {
-                rowsRevision = revision
+            if revision != slotsRevision {
+                slotsRevision = revision
                 rows = model.rows
                 slots = model.slots
                 selected = newSelected
@@ -217,6 +217,18 @@ struct TaskTable: NSViewRepresentable {
                 }
                 cell.configure(heading)
                 return cell
+            case let .addSection(after):
+                let cell = reuse(tableView, SectionGapCell.self, id: "section-gap") { SectionGapCell(frame: .zero) }
+                cell.onActivate = { [weak self] in self?.model?.beginSectionDraft(after: after) }
+                return cell
+            case .sectionDraft:
+                let cell = reuse(tableView, SectionDraftCell.self, id: "section-draft") { SectionDraftCell(frame: .zero) }
+                cell.onCommit = { [weak self] name in self?.model?.commitSectionDraft(name) ?? true }
+                cell.onCancel = { [weak self] keep in self?.model?.cancelSectionDraft(keepNotice: keep) }
+                cell.onChange = { [weak self] text in self?.model?.sectionDraftText = text }
+                let project = model?.projectHeader?.name ?? ""
+                cell.configure(text: model?.sectionDraftText ?? "", placeholder: LF("New section in {}", project))
+                return cell
             case let .task(index):
                 let row = rows[index]
                 let cell = reuse(tableView, TaskRowCell.self, id: "task") { TaskRowCell(frame: .zero) }
@@ -226,10 +238,15 @@ struct TaskTable: NSViewRepresentable {
             }
         }
 
-        /// A task row is two lines tall; a section heading is one.
+        /// A task row is two lines tall; a section heading is one; the "Add
+        /// section" gap is a thin strip.
         static func height(of slot: TaskList.Slot) -> CGFloat {
-            if case .heading = slot { return PaperInk.listHeadingHeight }
-            return PaperInk.listRowHeight
+            switch slot {
+            case .heading: PaperInk.listHeadingHeight
+            case .task: PaperInk.listRowHeight
+            case .addSection: SectionInsertMetrics.gapHeight
+            case .sectionDraft: SectionInsertMetrics.draftHeight
+            }
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {

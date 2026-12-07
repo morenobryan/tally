@@ -528,11 +528,18 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(model.title, "Planning")
         XCTAssertEqual(model.projectHeader?.folder, "Work")
         XCTAssertEqual(titles, ["plan", "hire", "loose"], "section order, unsectioned last")
+        // The empty Reviews section keeps its heading, and an "Add section"
+        // gap sits at every boundary between sections.
         XCTAssertEqual(model.slots, [
+            .addSection(after: nil),
             .heading(TaskList.HeadingRow(at: 0, section: "se-roadmap", name: "Roadmap", icon: "tabler:route")),
             .task(0),
+            .addSection(after: "se-roadmap"),
+            .heading(TaskList.HeadingRow(at: 1, section: "se-reviews", name: "Reviews", icon: "tabler:eye")),
+            .addSection(after: "se-reviews"),
             .heading(TaskList.HeadingRow(at: 1, section: "se-hiring", name: "Hiring", icon: nil)),
             .task(1),
+            .addSection(after: "se-hiring"),
             .heading(TaskList.HeadingRow(at: 2, section: nil, name: "No section", icon: nil)),
             .task(2),
         ])
@@ -547,8 +554,95 @@ final class ListScreenModelTests: XCTestCase {
         backend.addTask("loose", project: "pr-planning")
         makeModel()
         model.chooseFilter(.project("pr-planning"))
-        XCTAssertEqual(model.slots.count, 8, "5 tasks and 3 headings (2 sections and No section)")
+        XCTAssertEqual(model.slots.filter { !$0.isSectionInsert }.count, 9,
+                       "5 tasks and 4 headings (3 sections, one empty, and No section)")
         XCTAssertEqual(model.summary, "5 open tasks")
+    }
+
+    // MARK: Inline sections
+
+    func testSectionGapsShowOnlyInAProjectViewAndNotWhileSearching() {
+        backend.addTask("hire", project: "pr-planning", section: "se-hiring")
+        makeModel()
+        XCTAssertFalse(model.slots.contains { $0.isSectionInsert }, "flat views have no gaps")
+        model.chooseFilter(.project("pr-planning"))
+        XCTAssertTrue(model.slots.contains(.addSection(after: nil)))
+        model.searchTextChanged("hire")
+        XCTAssertFalse(model.slots.contains { $0.isSectionInsert }, "a search hides the gaps")
+        XCTAssertEqual(model.headings.map(\.name), ["Hiring"], "and the empty sections")
+    }
+
+    func testAGapOpensTheFieldAndEnterAddsTheSectionThere() {
+        backend.addTask("hire", project: "pr-planning", section: "se-hiring")
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        let before = model.slotsRevision
+        model.beginSectionDraft(after: "se-roadmap")
+        XCTAssertNotEqual(model.slotsRevision, before, "the table reloads for the field")
+        XCTAssertTrue(model.slots.contains(.sectionDraft(after: "se-roadmap")))
+        XCTAssertFalse(model.slots.contains(.addSection(after: "se-roadmap")), "the field replaces its gap")
+        XCTAssertTrue(model.editingText, "undo stands aside while naming")
+
+        XCTAssertTrue(model.commitSectionDraft("  Budget "))
+        XCTAssertNil(model.sectionDraft)
+        XCTAssertFalse(model.editingText)
+        XCTAssertEqual(model.focus, .list, "the keyboard goes back to the list")
+        XCTAssertEqual(model.headings.compactMap { $0.section == nil ? nil : $0.name },
+                       ["Roadmap", "Budget", "Reviews", "Hiring"])
+        XCTAssertTrue(intents.contains(.dataChanged))
+    }
+
+    func testARefusedNameKeepsTheFieldOpenWithTheReason() {
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        model.beginSectionDraft(after: nil)
+        XCTAssertFalse(model.commitSectionDraft("two words"))
+        XCTAssertEqual(model.sectionDraft, TaskList.SectionPlace(after: nil))
+        XCTAssertEqual(model.notice, "Project and section names cannot contain spaces. Use a dash instead.")
+        XCTAssertFalse(model.commitSectionDraft("roadmap"), "names are unique ignoring case")
+        XCTAssertNotNil(model.notice)
+        XCTAssertTrue(model.commitSectionDraft("Ops"))
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.headings.first?.name, "Ops")
+    }
+
+    func testEscapeOrAnEmptyNameClosesTheFieldWithoutASection() {
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        let count = model.headings.count
+        model.beginSectionDraft(after: nil)
+        model.cancelSectionDraft()
+        XCTAssertNil(model.sectionDraft)
+        model.beginSectionDraft(after: nil)
+        XCTAssertTrue(model.commitSectionDraft("   "))
+        XCTAssertNil(model.sectionDraft)
+        XCTAssertEqual(model.headings.count, count)
+    }
+
+    func testTheHeaderButtonOpensTheFieldAfterTheLastSection() {
+        makeModel()
+        model.chooseFilter(.project("pr-planning"))
+        model.beginSectionDraftAtEnd()
+        XCTAssertEqual(model.sectionDraft, TaskList.SectionPlace(after: "se-hiring"))
+        XCTAssertEqual(model.slots.last, .sectionDraft(after: "se-hiring"))
+        model.chooseFilter(.project("pr-sync"))
+        XCTAssertNil(model.sectionDraft, "a draft belongs to its project")
+    }
+
+    func testAProjectWithoutSectionsGetsOneGapAtTheTop() {
+        backend.addTask("loose", project: "pr-home")
+        makeModel()
+        model.chooseFilter(.project("pr-home"))
+        XCTAssertEqual(model.slots, [.addSection(after: nil), .task(0)])
+        model.beginSectionDraftAtEnd()
+        XCTAssertEqual(model.slots, [.sectionDraft(after: nil), .task(0)])
+    }
+
+    func testRenameProjectGoesThroughTheBackend() {
+        makeModel()
+        XCTAssertNil(model.renameProject("pr-home", to: " House "))
+        XCTAssertEqual(backend.projects.first { $0.id == "pr-home" }?.name, "House")
+        XCTAssertNotNil(model.renameProject("pr-home", to: "Big house"))
     }
 
     func testFilterTitlesAndSummary() {

@@ -792,44 +792,57 @@ impl TaskListViewModel {
 
     /// Builds the section headings a project view interleaves with its tasks.
     ///
-    /// Headings appear only in a project filter, follow section position, and
-    /// disappear with an empty section because they are anchored to a task.
+    /// Headings appear only in a project filter and follow section position.
+    /// A section with no visible task still gets its heading, anchored where
+    /// its tasks would start (so a section added from the list shows at once),
+    /// except while searching, when only sections with matches are named.
     fn section_headings<S: TaskSink>(&self, controller: &Controller<S>) -> Vec<HeadingRow> {
         let ViewFilter::Project(project) = self.view_filter else {
             return Vec::new();
         };
-        let sections: Vec<Section> = controller
+        let mut sections: Vec<Section> = controller
             .sections()
             .into_iter()
             .filter(|section| section.project_id == project)
             .cloned()
             .collect();
-        let mut emitted = Vec::new();
-        let mut headings = Vec::new();
+        sections.sort_by_key(|section| (section.position, section.id));
+        let mut first_row: HashMap<SectionId, usize> = HashMap::new();
         let mut first_loose = None;
         for (index, id) in self.rows.iter().enumerate() {
-            let section = controller.get(*id).and_then(|task| task.section_id);
-            let found = section.and_then(|section| {
-                sections
-                    .iter()
-                    .find(|candidate| candidate.id == section)
-                    .map(|found| (section, found))
-            });
-            let Some((section, found)) = found else {
-                first_loose.get_or_insert(index);
-                continue;
-            };
-            if emitted.contains(&section) {
-                continue;
+            let section = controller
+                .get(*id)
+                .and_then(|task| task.section_id)
+                .filter(|section| sections.iter().any(|candidate| candidate.id == *section));
+            match section {
+                Some(section) => {
+                    first_row.entry(section).or_insert(index);
+                }
+                None => {
+                    first_loose.get_or_insert(index);
+                }
             }
-            emitted.push(section);
+        }
+        let show_empty = self.query.trim().is_empty();
+        // Walk from the end so an empty section anchors on the next section's
+        // first row (or the unsectioned rows, or the end of the list).
+        let mut next_anchor = first_loose.unwrap_or(self.rows.len());
+        let mut headings = Vec::new();
+        for section in sections.iter().rev() {
+            let at = match first_row.get(&section.id) {
+                Some(&at) => at,
+                None if show_empty => next_anchor,
+                None => continue,
+            };
+            next_anchor = at;
             headings.push(HeadingRow {
-                at: index,
-                section: Some(section),
-                name: found.name.clone(),
-                icon: controller.section_icon(section).map(str::to_owned),
+                at,
+                section: Some(section.id),
+                name: section.name.clone(),
+                icon: controller.section_icon(section.id).map(str::to_owned),
             });
         }
+        headings.reverse();
         // Unsectioned work sorts last; without its own heading it would read
         // as part of the final section.
         if let Some(at) = first_loose.filter(|_| !headings.is_empty()) {
@@ -12154,6 +12167,60 @@ mod heading_tests {
                 .collect::<Vec<_>>(),
             [(0, "A"), (2, "B"), (3, "C")],
             "a section holding only a snoozed row keeps its heading in order"
+        );
+    }
+
+    #[test]
+    fn an_empty_section_keeps_its_heading_in_position_order() {
+        let (mut controller, project) = controller();
+        let later = controller
+            .sections()
+            .into_iter()
+            .find(|section| section.name == "Later")
+            .map(|section| section.id)
+            .unwrap();
+        let now = controller
+            .sections()
+            .into_iter()
+            .find(|section| section.name == "Now")
+            .map(|section| section.id)
+            .unwrap();
+        for (name, after) in [("Next", Some(now)), ("Last", Some(later)), ("Top", None)] {
+            controller
+                .dispatch(tally_core::Command::InsertSection {
+                    project,
+                    name: name.into(),
+                    after,
+                })
+                .unwrap();
+        }
+        let mut vm = TaskListViewModel::on_all();
+        vm.view_filter = ViewFilter::Project(project);
+        vm.refresh(&controller, ts(100));
+
+        assert_eq!(
+            vm.headings
+                .iter()
+                .map(|heading| (heading.at, heading.name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "Top"),
+                (0, "Now"),
+                (1, "Next"),
+                (1, "Later"),
+                (3, "Last")
+            ]
+        );
+
+        vm.query = "first".into();
+        vm.refresh(&controller, ts(100));
+        assert_eq!(
+            vm.headings
+                .iter()
+                .map(|heading| heading.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Later"],
+            "a search names only sections with matches"
         );
     }
 

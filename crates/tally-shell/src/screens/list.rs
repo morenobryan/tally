@@ -10,7 +10,7 @@
 //! Every method that the app routes through `clear_app_notice` drops the app
 //! notice ([`Shell::notice`]) first, as the former Rust UI did.
 
-use tally_core::{Command, PersonId, ProjectId, TaskId, default_chase_date};
+use tally_core::{Command, PersonId, ProjectId, SectionId, TaskId, default_chase_date};
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
 use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
 
@@ -315,6 +315,52 @@ impl Shell {
                 self.management.error = Some(message.clone());
                 Err(message)
             }
+        }
+    }
+
+    /// The list's inline "Add section": creates `name` in `project` right
+    /// after `after` (or first), then rebuilds the rows so its heading shows.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal (an empty or spaced name, a duplicate).
+    pub fn list_insert_section(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        after: Option<SectionId>,
+    ) -> Result<(), String> {
+        self.list_dispatch(Command::InsertSection {
+            project,
+            name: name.to_owned(),
+            after,
+        })
+    }
+
+    /// The sidebar's inline rename (a double-click on a project row): the
+    /// rows, header and sidebar are rebuilt with the new name.
+    ///
+    /// # Errors
+    ///
+    /// The localized refusal (an empty or spaced name, a duplicate).
+    pub fn list_rename_project(&mut self, project: ProjectId, name: &str) -> Result<(), String> {
+        self.list_dispatch(Command::RenameProject {
+            id: project,
+            name: name.to_owned(),
+        })
+    }
+
+    /// Runs one list-side edit and rebuilds the rows on success.
+    fn list_dispatch(&mut self, command: Command) -> Result<(), String> {
+        let Some(controller) = self.controller.as_mut() else {
+            return Err(t("Tally is quitting").to_owned());
+        };
+        match controller.dispatch(command) {
+            Ok(_) => {
+                self.refresh_rows();
+                Ok(())
+            }
+            Err(error) => Err(localized_error(&error)),
         }
     }
 

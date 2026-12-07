@@ -640,6 +640,79 @@ fn menu_commands_colour_and_wip_go_through_the_shell() {
     assert_eq!(refusal, Ok(()), "blank text is ignored");
 }
 
+#[test]
+fn inline_section_and_rename_go_through_the_shell() {
+    let mut client = Client::new(100);
+    let all = client.fresh();
+    let home = all.sidebar_id("Home");
+    let project = home.trim_start_matches("project:").to_owned();
+    assert!(client.session.list_choose_sidebar(home.clone()));
+    let before = client.snapshot();
+
+    assert_eq!(
+        client
+            .session
+            .list_insert_section(project.clone(), "Zinnia".to_owned(), None),
+        None
+    );
+    let view = client.snapshot();
+    assert_ne!(view.snap.rows_revision, before.snap.rows_revision);
+    let first = view.snap.headings.first().unwrap();
+    assert_eq!(first.name, "Zinnia", "the empty section heads the list");
+    assert_eq!(first.before_index, 0);
+    let zinnia = first.section_id.clone();
+
+    assert_eq!(
+        client
+            .session
+            .list_insert_section(project.clone(), "Quartz".to_owned(), zinnia),
+        None
+    );
+    let names: Vec<String> = client
+        .snapshot()
+        .snap
+        .headings
+        .iter()
+        .take(2)
+        .map(|heading| heading.name.clone())
+        .collect();
+    assert_eq!(names, ["Zinnia", "Quartz"]);
+    assert!(
+        client
+            .session
+            .list_insert_section(project.clone(), "two words".to_owned(), None)
+            .is_some(),
+        "a spaced name is refused"
+    );
+
+    assert_eq!(
+        client
+            .session
+            .list_rename_project(project.clone(), "House".to_owned()),
+        None
+    );
+    let view = client.snapshot();
+    assert!(
+        view.snap
+            .sidebar
+            .iter()
+            .any(|item| item.id == home && item.label == "House")
+    );
+    assert_eq!(
+        view.snap
+            .project_header
+            .as_ref()
+            .map(|header| header.name.as_str()),
+        Some("House")
+    );
+    assert!(
+        client
+            .session
+            .list_rename_project(project, "Two words".to_owned())
+            .is_some()
+    );
+}
+
 /// Splits a completion at 50k rows into its Rust-side phases. Run with
 /// `cargo test --release -p tally-ffi -- --ignored --nocapture phases`.
 #[test]

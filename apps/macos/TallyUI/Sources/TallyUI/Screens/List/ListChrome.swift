@@ -46,7 +46,8 @@ private struct ProjectTitle: View {
                 .lineLimit(1)
                 .contextMenu { ProjectContextMenu(project: project, model: model) }
             HeaderAction(icon: "tabler:plus", label: L("Add section…"), title: ProjectHeaderActions.addSectionTitle) {
-                model.send(.openSectionEditor(projectID: project.id))
+                // Inline, at the end of the sections, like the gaps in the list.
+                model.beginSectionDraftAtEnd()
             }
         }
     }
@@ -217,7 +218,15 @@ public struct ProjectContextMenu: View {
             Toggle(L("none"), isOn: Binding(get: { project.color == nil }, set: { _ in model.setProjectColor(project.id, color: nil) }))
         }
         Divider()
-        Button(L("Add section…")) { model.send(.openSectionEditor(projectID: project.id)) }
+        Button(L("Add section…")) {
+            // The open project names its section in the list; another
+            // project (from the sidebar) uses the panel.
+            if model.viewFilter == .project(project.id) {
+                model.beginSectionDraftAtEnd()
+            } else {
+                model.send(.openSectionEditor(projectID: project.id))
+            }
+        }
         Button(L("Archive…")) { model.send(.requestArchive(projectID: project.id)) }
     }
 }
