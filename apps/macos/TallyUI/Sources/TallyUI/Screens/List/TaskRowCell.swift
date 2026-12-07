@@ -585,6 +585,8 @@ enum DragPreview {
 /// Clicking it opens the icon picker for the section.
 final class HeadingRowCell: NSView, NSDraggingSource {
     var onClick: ((String) -> Void)?
+    /// A dragged task would join this section: draw the heading as the target.
+    private var dropTarget = false
     private var mouseDownPoint: NSPoint?
     private var dragStarted = false
     private var heading: TaskList.HeadingRow?
@@ -616,9 +618,10 @@ final class HeadingRowCell: NSView, NSDraggingSource {
 
     override var isFlipped: Bool { true }
 
-    func configure(_ heading: TaskList.HeadingRow) {
-        guard heading != self.heading else { return }
+    func configure(_ heading: TaskList.HeadingRow, dropTarget: Bool = false) {
+        guard heading != self.heading || dropTarget != self.dropTarget else { return }
         self.heading = heading
+        self.dropTarget = dropTarget
         field.stringValue = heading.name.uppercased()
         if let slug = heading.icon {
             icon.rootView = AnyView(TallyIcon(slug, size: 14, color: PaperInk.muted))
@@ -649,12 +652,13 @@ final class HeadingRowCell: NSView, NSDraggingSource {
     }
 
     private func applyColors() {
-        field.textColor = NSColor(PaperInk.muted)
+        field.textColor = NSColor(dropTarget ? PaperInk.accent : PaperInk.muted)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            rule.backgroundColor = NSColor(PaperInk.border).cgColor
-            wash.backgroundColor = hovered ? NSColor(PaperInk.hover).cgColor : nil
+            rule.backgroundColor = NSColor(dropTarget ? PaperInk.accent : PaperInk.border).cgColor
+            wash.backgroundColor = dropTarget ? NSColor(PaperInk.selected).cgColor
+                : (hovered ? NSColor(PaperInk.hover).cgColor : nil)
         }
         CATransaction.commit()
     }

@@ -218,7 +218,7 @@ struct TaskTable: NSViewRepresentable {
                 cell.onClick = { [weak self] section in
                     self?.model?.send(.changeIcon(.section(section)))
                 }
-                cell.configure(heading)
+                cell.configure(heading, dropTarget: row == taskDropHeading)
                 return cell
             case let .addSection(after):
                 let cell = reuse(tableView, SectionGapCell.self, id: "section-gap") { SectionGapCell(frame: .zero) }
@@ -260,9 +260,32 @@ struct TaskTable: NSViewRepresentable {
 
         // MARK: Drops (project views only)
 
+        /// The heading slot a dragged task would join, drawn as the target.
+        private var taskDropHeading: Int? {
+            didSet {
+                guard taskDropHeading != oldValue, let table else { return }
+                let rows = IndexSet([oldValue, taskDropHeading].compactMap { $0 }.filter { $0 < slots.count })
+                table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+            }
+        }
+
+        /// The drag left the table or ended: no target heading.
+        func clearDropTarget() { taskDropHeading = nil }
+
+        /// The heading slot at or above `row`.
+        private func headingSlot(atOrAbove row: Int) -> Int? {
+            guard !slots.isEmpty else { return nil }
+            return stride(from: min(row, slots.count - 1), through: 0, by: -1).first { index in
+                if case .heading = slots[index] { true } else { false }
+            }
+        }
+
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                        proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-            guard let model, model.viewFilter.isProject, !model.searching else { return [] }
+            guard let model, model.viewFilter.isProject, !model.searching else {
+                taskDropHeading = nil
+                return []
+            }
             let pasteboard = info.draggingPasteboard
             if let section = pasteboard.string(forType: TaskList.sectionPasteboardType) {
                 guard let drop = TaskList.sectionDrop(slots: slots, proposedRow: row, dragged: section) else { return [] }
@@ -271,9 +294,14 @@ struct TaskTable: NSViewRepresentable {
                 return .move
             }
             if pasteboard.data(forType: TaskList.DraggedTask.pasteboardType) != nil {
-                guard let drop = TaskList.taskDropSection(slots: slots, row: row) else { return [] }
-                tableView.draggingDestinationFeedbackStyle = .regular
+                guard let drop = TaskList.taskDropSection(slots: slots, row: row) else {
+                    taskDropHeading = nil
+                    return []
+                }
+                // The heading lights up instead of AppKit's row outline.
+                tableView.draggingDestinationFeedbackStyle = .none
                 tableView.setDropRow(drop.row, dropOperation: .on)
+                taskDropHeading = headingSlot(atOrAbove: drop.row)
                 return .move
             }
             return []
@@ -281,6 +309,7 @@ struct TaskTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                        dropOperation: NSTableView.DropOperation) -> Bool {
+            taskDropHeading = nil
             guard let model else { return false }
             let pasteboard = info.draggingPasteboard
             if let section = pasteboard.string(forType: TaskList.sectionPasteboardType) {
@@ -360,6 +389,16 @@ struct TaskTable: NSViewRepresentable {
 /// A table that draws and scrolls but never steals the keyboard from SwiftUI.
 final class PassiveTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        (dataSource as? TaskTable.Coordinator)?.clearDropTarget()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        super.draggingEnded(sender)
+        (dataSource as? TaskTable.Coordinator)?.clearDropTarget()
+    }
 }
 
 /// An NSMenuItem that runs a closure.

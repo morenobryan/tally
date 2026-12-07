@@ -88,7 +88,10 @@ public final class TaskListScreenModel {
     /// Mirrors `accessibilityReduceMotion`.
     public var reduceMotion = false
     /// The task being dragged, while a drag is in flight.
-    public var draggingTaskID: String?
+    public var draggingTaskID: String? {
+        // A drag shows (or hides) the "No section" drop zone.
+        didSet { if (draggingTaskID == nil) != (oldValue == nil), viewFilter.isProject { rebuildSlots() } }
+    }
     /// The inline "Add section" field, while open: where the section goes.
     public private(set) var sectionDraft: TaskList.SectionPlace?
     /// What is typed in the section field, kept so a table reload (a wake
@@ -205,6 +208,13 @@ public final class TaskListScreenModel {
     /// Recomputes `slots` from the rows, headings and the section draft.
     private func rebuildSlots() {
         let draft = viewFilter.isProject ? sectionDraft : nil
+        var headings = headings
+        // While a task drags in a project whose tasks all have sections,
+        // "No section" appears at the end so a task can be taken out of one.
+        if draggingTaskID != nil, viewFilter.isProject, !searching,
+           headings.contains(where: { $0.section != nil }), !headings.contains(where: { $0.section == nil }) {
+            headings.append(TaskList.HeadingRow(at: rows.count, section: nil, name: L("No section")))
+        }
         slots = TaskList.slots(rows: rows.count, headings: headings, sectionGaps: offersSectionGaps, draft: draft)
         slotsRevision &+= 1
     }
