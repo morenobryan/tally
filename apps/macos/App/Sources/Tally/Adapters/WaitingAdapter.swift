@@ -76,7 +76,8 @@ final class WaitingAdapter: WaitingBackend {
                     due: row.due,
                     priority: Int(row.priority),
                     started: row.started,
-                    projectName: row.projectName
+                    projectName: row.projectName,
+                    repeatLabel: row.repeatLabel
                 )
             },
             selected: snapshot.selected,

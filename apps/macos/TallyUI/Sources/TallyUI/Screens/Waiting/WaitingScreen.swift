@@ -277,6 +277,9 @@ struct WaitingRowView: View {
     let selected: Bool
     @State private var hovered = false
 
+    /// A repeating task's row shows the repeat icon and rule after its project.
+    static func showsRepeat(_ row: WaitingRowModel) -> Bool { RepeatTag.isShown(row.repeatLabel) }
+
     var body: some View {
         HStack(spacing: 12) {
             TaskRing(priority: row.priority, started: row.started, selected: selected)
@@ -293,6 +296,7 @@ struct WaitingRowView: View {
                         .foregroundStyle(selected ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
                         .lineLimit(1)
                 }
+                RepeatTag(label: row.repeatLabel, color: selected ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
             }
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(verbatim: row.waitedLabel)

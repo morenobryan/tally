@@ -21,8 +21,10 @@ public struct FocusItem: Hashable, Sendable {
     public var started: Bool
     /// Relative due wording ("due Fri"); empty without a due date.
     public var dueLabel: String
+    /// The repeat rule's label ("every 3 days"); empty when it does not repeat.
+    public var repeatLabel: String
 
-    public init(taskId: String, title: String, titleSpans: [InlineSpanModel] = [], explanation: String = "", hardDeadline: Bool = false, priority: Int = 4, started: Bool = false, dueLabel: String = "") {
+    public init(taskId: String, title: String, titleSpans: [InlineSpanModel] = [], explanation: String = "", hardDeadline: Bool = false, priority: Int = 4, started: Bool = false, dueLabel: String = "", repeatLabel: String = "") {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans.isEmpty ? [InlineSpanModel(text: title)] : titleSpans
@@ -31,6 +33,7 @@ public struct FocusItem: Hashable, Sendable {
         self.priority = priority
         self.started = started
         self.dueLabel = dueLabel
+        self.repeatLabel = repeatLabel
     }
 }
 

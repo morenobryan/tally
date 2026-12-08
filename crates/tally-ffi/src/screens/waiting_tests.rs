@@ -194,3 +194,54 @@ fn waiting_rows_carry_priority_started_and_project_name() {
         .unwrap();
     assert!(all_match);
 }
+
+#[test]
+fn waiting_rows_carry_the_repeat_label() {
+    let (_temp, session, snap) = open_waiting();
+    assert!(
+        snap.rows.iter().all(|row| row.repeat_label.is_empty()),
+        "seeded delegations do not repeat"
+    );
+    let target = session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let person = controller.persons().first().expect("a person").id;
+            let task = controller
+                .tasks(&tally_core::Query::new(controller.now()))
+                .into_iter()
+                .find(|task| task.state == tally_core::State::Active)
+                .expect("an open task")
+                .clone();
+            let rule = tally_core::recurrence::parse_rule("every 3 days", controller.today());
+            controller
+                .dispatch(tally_core::Command::SetRecurrence {
+                    id: task.id,
+                    rule,
+                    block: None,
+                })
+                .unwrap();
+            controller
+                .dispatch(tally_core::Command::Delegate {
+                    id: task.id,
+                    person,
+                    chase_on: None,
+                })
+                .unwrap();
+            task.id.to_string()
+        })
+        .unwrap();
+    session.waiting_clear_error();
+    let snap = session.waiting_refresh();
+    let row = snap
+        .rows
+        .iter()
+        .find(|row| row.id == target)
+        .expect("the delegated task waits");
+    assert_eq!(row.repeat_label, "every 3 days");
+    assert!(
+        snap.rows
+            .iter()
+            .filter(|row| row.id != target)
+            .all(|row| row.repeat_label.is_empty())
+    );
+}

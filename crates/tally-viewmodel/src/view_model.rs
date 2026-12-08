@@ -3021,6 +3021,9 @@ pub struct FocusItem {
     pub started: bool,
     /// Relative due wording ("due Fri"); empty when the task has no due date.
     pub due_label: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -3413,6 +3416,7 @@ fn focus_next<S: TaskSink>(
             continue;
         }
         let started = is_started(&task);
+        let repeat_label = repeat_label(&task);
         next.push(FocusItem {
             task_id: item.task_id,
             title_spans: parse_title(&task.title),
@@ -3422,6 +3426,7 @@ fn focus_next<S: TaskSink>(
             priority: task.priority as u8,
             started,
             due_label: focus_due_label(task.due_on, today),
+            repeat_label,
         });
         if next.len() == 3 {
             break;
@@ -3459,6 +3464,7 @@ fn focus_sections<S: TaskSink>(
                 priority: task.priority as u8,
                 started: is_started(task),
                 due_label: focus_due_label(task.due_on, today),
+                repeat_label: repeat_label(task),
             });
         }
     }
@@ -3587,6 +3593,9 @@ pub struct WaitingRow {
     pub started: bool,
     /// The task's project name; empty for Inbox work.
     pub project_name: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// Cached per-person totals for the Waiting screen's headers.
@@ -3699,6 +3708,7 @@ impl WaitingViewModel {
                         .and_then(|id| project_names.get(&id))
                         .cloned()
                         .unwrap_or_default(),
+                    repeat_label: repeat_label(task),
                 }
             })
             .collect();

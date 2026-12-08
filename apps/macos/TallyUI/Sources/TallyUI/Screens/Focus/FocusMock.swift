@@ -40,7 +40,9 @@ public final class MockFocusBackend: FocusBackend {
         public var started: Bool
         public var dueLabel: String
         public var hardDeadline: Bool
-        public init(id: String, title: String, projectId: String?, sectionId: String? = nil, priority: Int = 4, started: Bool = false, dueLabel: String = "", hardDeadline: Bool = false) {
+        public var repeatLabel = ""
+        public init(id: String, title: String, projectId: String?, sectionId: String? = nil, priority: Int = 4, started: Bool = false, dueLabel: String = "", hardDeadline: Bool = false, repeatLabel: String = "") {
+            self.repeatLabel = repeatLabel
             self.id = id
             self.title = title
             self.projectId = projectId
@@ -228,7 +230,7 @@ public final class MockFocusBackend: FocusBackend {
     }
 
     private func item(_ task: Task, explanation: String = "", hardDeadline: Bool = false) -> FocusItem {
-        FocusItem(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), explanation: explanation, hardDeadline: hardDeadline, priority: task.priority, started: task.started, dueLabel: task.dueLabel)
+        FocusItem(taskId: task.id, title: task.title, titleSpans: MockInlineParser.parse(task.title), explanation: explanation, hardDeadline: hardDeadline, priority: task.priority, started: task.started, dueLabel: task.dueLabel, repeatLabel: task.repeatLabel)
     }
 
     private func nextItems(_ project: String) -> [FocusItem] {
@@ -286,9 +288,10 @@ extension MockFocusBackend {
             Task(id: "T4", title: "Collect receipts", projectId: "P2"),
             Task(id: "T5", title: "Sketch the roof pitch", projectId: "P1", sectionId: "S2", priority: 3),
             Task(id: "T6", title: "Pour the concrete footings", projectId: "P1", sectionId: "S1"),
+            Task(id: "T7", title: "Water the seedlings", projectId: "P1", sectionId: "S1", repeatLabel: "every mon"),
         ]
         let blocks = [
-            Block(id: "B1", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed, taskIds: ["T1", "T4", "T6"]),
+            Block(id: "B1", startMin: 540, endMin: 660, kind: .deep, flexibility: .committed, taskIds: ["T1", "T4", "T6", "T7"]),
             Block(id: "B2", startMin: 780, endMin: 840, kind: .admin, taskIds: ["T3"]),
         ]
         let proposal = [
