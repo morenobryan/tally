@@ -46,7 +46,8 @@ use crate::index::TaskIndex;
 use crate::planner::{self, DayProposal};
 use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
-use crate::task::{Priority, State, Task, default_chase_date};
+use crate::recurrence::{PreferredBlock, Recurrence};
+use crate::task::{Kind, Priority, State, Task, default_chase_date};
 use crate::time::{Clock, LocalDate, Timestamp};
 use crate::undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 use crate::wip::{self, WipCap};
@@ -162,6 +163,17 @@ pub enum Command {
         due_on: Option<LocalDate>,
         /// New hard deadline, or [`None`] to clear it.
         deadline_on: Option<LocalDate>,
+    },
+    /// Set, change, or clear a task's repeat rule and preferred block. A new
+    /// rule snaps the due date to the rule's grid and makes it the anchor; the
+    /// same rule changes only the block.
+    SetRecurrence {
+        /// Task to change.
+        id: TaskId,
+        /// New rule, or [`None`] to stop the series.
+        rule: Option<Recurrence>,
+        /// Preferred block; ignored without a rule.
+        block: Option<PreferredBlock>,
     },
     /// Put the task in the held lane explicitly.
     Hold(TaskId),
@@ -463,6 +475,12 @@ impl fmt::Debug for Command {
                 .debug_struct("EditTask")
                 .field("id", id)
                 .finish_non_exhaustive(),
+            Self::SetRecurrence { id, rule, block } => f
+                .debug_struct("SetRecurrence")
+                .field("id", id)
+                .field("rule", rule)
+                .field("block", block)
+                .finish(),
             Self::Hold(id) => f.debug_tuple("Hold").field(id).finish(),
             Self::ResolveHeld { id, action } => f
                 .debug_struct("ResolveHeld")
@@ -631,7 +649,7 @@ impl Command {
             Self::SetPriority { .. } => "set priority",
             Self::SetDueToday(_) | Self::SetDueOn { .. } => "set due date",
             Self::SetDeadlineOn { .. } => "set hard due date",
-            Self::EditTask { .. } => "edit task",
+            Self::EditTask { .. } | Self::SetRecurrence { .. } => "edit task",
             Self::Hold(_) => "hold task",
             Self::ResolveHeld { .. } => "resolve held item",
             Self::AcceptPlan { .. } => "accept plan",
@@ -1195,6 +1213,7 @@ impl<S: TaskSink> Controller<S> {
                 deadline_on,
                 now,
             ),
+            Command::SetRecurrence { id, rule, block } => self.set_recurrence(id, rule, block, now),
             Command::Hold(id) => self.hold(id, now),
             Command::ResolveHeld { id, action } => self.resolve_held(id, action, now),
             Command::AcceptPlan { date } => self.accept_plan(date, now),
@@ -3386,6 +3405,62 @@ impl<S: TaskSink> Controller<S> {
         )
     }
 
+    /// [`Command::SetRecurrence`]: a new rule snaps the due date onto its grid
+    /// and anchors there; the same rule changes only the preferred block.
+    fn set_recurrence(
+        &mut self,
+        id: TaskId,
+        rule: Option<Recurrence>,
+        block: Option<PreferredBlock>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        // A block only means something within a series.
+        let block = rule.and(block);
+        if let Some(block) = block {
+            self.check_preferred_block(current.kind, block)?;
+        }
+        let today = self.clock.local_calendar(now).0;
+        let mut candidate = current.clone();
+        apply_rule(&mut candidate, rule, block, today);
+        if candidate == current {
+            return Ok(Change::Updated(id));
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::TaskEdited,
+            Change::Updated(id),
+            move |task, now| {
+                apply_rule(task, rule, block, today);
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    /// Refuses a preferred block that a stored template commits to a kind of
+    /// work other than `kind`. A pair absent from every template is accepted:
+    /// templates can change later, and it then simply does not match.
+    fn check_preferred_block(&self, kind: Kind, block: PreferredBlock) -> Result<(), DomainError> {
+        let committed_to_other_kind =
+            self.templates
+                .iter()
+                .flat_map(|(_, entries)| entries)
+                .any(|entry| {
+                    entry.start_min == block.start_min
+                        && entry.kind == block.kind
+                        && entry.flexibility == Flexibility::Committed
+                        && entry.kind.as_u8() != kind.as_u8()
+                });
+        if committed_to_other_kind {
+            return Err(DomainError::PreferredBlockWrongKind);
+        }
+        Ok(())
+    }
+
     /// [`Command::SetDueOn`]: one date, refused after the deadline.
     fn set_due_on(
         &mut self,
@@ -3396,6 +3471,9 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        if due_on.is_none() && current.recurrence.is_some() {
+            return Err(DomainError::RecurringNeedsDue);
+        }
         if let (Some(due), Some(deadline)) = (due_on, current.deadline_on)
             && due > deadline
         {
@@ -3471,6 +3549,9 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        if due_on.is_none() && current.recurrence.is_some() {
+            return Err(DomainError::RecurringNeedsDue);
+        }
         if let Some(project_id) = project {
             self.require_active_project(project_id)?;
         }
@@ -4732,6 +4813,35 @@ impl<S: TaskSink> Controller<S> {
         self.index.upsert(updated);
         Ok(change)
     }
+}
+
+/// Sets, changes or clears `task`'s repeat rule and preferred block.
+///
+/// A rule that differs from the stored one snaps the due date (or `today` when
+/// there is none) onto the rule's grid and anchors the series there; the same
+/// rule leaves the due date and anchor alone, so only the block changes.
+/// Clearing the rule clears the anchor and block but keeps the series id for
+/// history. The state is never touched. `block` must already be validated.
+fn apply_rule(
+    task: &mut Task,
+    rule: Option<Recurrence>,
+    block: Option<PreferredBlock>,
+    today: LocalDate,
+) {
+    let Some(rule) = rule else {
+        task.recurrence = None;
+        task.recur_anchor = None;
+        task.pref_block = None;
+        return;
+    };
+    if task.recurrence != Some(rule) {
+        let anchor = rule.snap(task.due_on.unwrap_or(today));
+        task.recurrence = Some(rule);
+        task.recur_anchor = Some(anchor);
+        task.due_on = Some(anchor);
+        task.series_id.get_or_insert(task.id);
+    }
+    task.pref_block = block;
 }
 
 /// Notice returned when a flexible block had no free slot during re-flow.
@@ -11583,3 +11693,7 @@ mod folder_tests {
         assert!(matches!(controller.undo(), Err(DomainError::NothingToUndo)));
     }
 }
+
+#[cfg(test)]
+#[path = "controller_recurrence_tests.rs"]
+mod recurrence_tests;

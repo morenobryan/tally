@@ -394,6 +394,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Existe uma chave de banco de dados, mas o arquivo do banco não foi encontrado.",
     ),
     (
+        "A repeating task needs a due date. Clear Repeat first.",
+        "Uma tarefa recorrente precisa de data. Limpe Repetir primeiro.",
+    ),
+    (
         "A section needs a project. Pick a project first.",
         "Uma seção precisa de um projeto. Escolha um projeto primeiro.",
     ),
@@ -1226,6 +1230,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "That block has no room for this task. Pick another block or make it longer.",
         "Esse bloco não tem espaço para esta tarefa. Escolha outro bloco ou aumente-o.",
+    ),
+    (
+        "That block is committed to another kind of work.",
+        "Esse bloco é reservado para outro tipo de trabalho.",
     ),
     (
         "That block is committed to another kind of work. Pick another block or make it flexible.",
