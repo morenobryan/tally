@@ -3283,6 +3283,7 @@ impl<S: TaskSink> Controller<S> {
         if let Some(person) = draft.assignee_id {
             task.delegate(person, default_chase_date(today), today, now)?;
         }
+        apply_rule(&mut task, draft.recurrence, None, today);
 
         let event = audit_event(
             Some(task.id),
@@ -5735,6 +5736,25 @@ mod tests {
         assert_eq!(t.priority, Priority::P2);
         assert_eq!(t.due_on, Some(date(2026, 11, 26)));
         assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn captured_rule_sets_anchor_and_stays_in_inbox() {
+        // 2026-11-25 is a Wednesday; the weekly Monday rule snaps forward.
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("Review *every mon".into()))
+            .unwrap()
+        else {
+            panic!("wrong change")
+        };
+        let t = c.get(id).unwrap();
+        assert_eq!(t.title, "Review");
+        assert_eq!(t.state, State::Inbox);
+        assert!(t.recurrence.is_some());
+        assert_eq!(t.recur_anchor, Some(date(2026, 11, 30)));
+        assert_eq!(t.due_on, Some(date(2026, 11, 30)));
+        assert_eq!(t.series_id, Some(id));
     }
 
     #[test]
