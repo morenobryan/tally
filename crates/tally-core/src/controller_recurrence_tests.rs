@@ -1290,6 +1290,16 @@ fn hold_due_recurring_leaves_everything_else_alone() {
 }
 
 #[test]
+fn hold_due_recurring_holds_a_copy_whose_snooze_has_elapsed() {
+    let mut copy = urgent_copy(today());
+    copy.snooze_until = Some(FixedClock::at(today()).now);
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring(), [id]);
+}
+
+#[test]
 fn hold_due_recurring_needs_a_day_with_blocks() {
     let mut c = controller(vec![urgent_copy(today())]);
     assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new());
