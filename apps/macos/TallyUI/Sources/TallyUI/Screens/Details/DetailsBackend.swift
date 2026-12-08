@@ -112,11 +112,18 @@ public struct DetailsTask: Hashable, Sendable {
     public var dueRelative: String?
     /// The hard deadline relative to today, worded "due Mon", for a tooltip.
     public var deadlineRelative: String?
+    /// The repeat rule's label ("every 3 days"), empty when it does not repeat.
+    public var `repeat`: String
+    /// The preferred block's start (minutes after midnight) and kind (`deep`,
+    /// `reactive`, `admin`), carried through until the Block field exists.
+    public var repeatBlockStart: UInt16?
+    public var repeatBlockKind: String?
 
     public init(id: String, title: String, notes: String? = nil, dueOn: DetailsDate? = nil,
                 deadlineOn: DetailsDate? = nil, projectID: String? = nil, sectionID: String? = nil,
                 priority: Int = 4, state: DetailsTaskState = .inbox, assigneeID: String? = nil,
-                dueRelative: String? = nil, deadlineRelative: String? = nil) {
+                dueRelative: String? = nil, deadlineRelative: String? = nil, repeat: String = "",
+                repeatBlockStart: UInt16? = nil, repeatBlockKind: String? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -129,6 +136,9 @@ public struct DetailsTask: Hashable, Sendable {
         self.assigneeID = assigneeID
         self.dueRelative = dueRelative
         self.deadlineRelative = deadlineRelative
+        self.repeat = `repeat`
+        self.repeatBlockStart = repeatBlockStart
+        self.repeatBlockKind = repeatBlockKind
     }
 }
 
@@ -165,10 +175,16 @@ public struct DetailsDraft: Hashable, Sendable {
     public var projectID: String?
     public var sectionID: String?
     public var priority: Int
+    /// Repeat field text; empty clears the rule (Rust's `DetailsDraft::repeat`).
+    public var `repeat`: String
+    /// The picked block, or nil for "No block".
+    public var repeatBlockStart: UInt16?
+    public var repeatBlockKind: String?
 
     public init(taskID: String, title: String, notes: String, due: String, deadline: String,
                 originalDue: DetailsDate?, originalDeadline: DetailsDate?, projectID: String?,
-                sectionID: String?, priority: Int) {
+                sectionID: String?, priority: Int, repeat: String = "",
+                repeatBlockStart: UInt16? = nil, repeatBlockKind: String? = nil) {
         self.taskID = taskID
         self.title = title
         self.notes = notes
@@ -179,6 +195,9 @@ public struct DetailsDraft: Hashable, Sendable {
         self.projectID = projectID
         self.sectionID = sectionID
         self.priority = priority
+        self.repeat = `repeat`
+        self.repeatBlockStart = repeatBlockStart
+        self.repeatBlockKind = repeatBlockKind
     }
 }
 

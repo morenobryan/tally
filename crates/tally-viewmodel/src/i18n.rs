@@ -533,6 +533,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Back to projects", "Voltar aos projetos"),
     ("Backed up to {}", "Backup salvo em {}"),
     ("Badges", "Distintivos"),
+    ("Block", "Bloco"),
     (
         "Blocks on the same day cannot overlap. Move or shorten one.",
         "Blocos no mesmo dia não podem se sobrepor. Mova ou encurte um.",
@@ -918,6 +919,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "No active project matches.",
         "Nenhum projeto ativo corresponde.",
     ),
+    ("No block", "Sem bloco"),
     (
         "No block has room for this task. Make a block longer or add one.",
         "Nenhum bloco tem espaço para esta tarefa. Alargue um bloco ou adicione outro.",
@@ -983,6 +985,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "No swap fits today. Defer instead.",
         "Nenhuma troca cabe hoje. Adie em vez disso.",
+    ),
+    (
+        "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.",
+        "Regra inválida. Tente “every 3 days”, “every mon thu”, “monthly on the 1st”.",
     ),
     ("Not planned", "Não planejadas"),
     (
@@ -1114,6 +1120,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Rename project", "Renomear projeto"),
     ("Rename section", "Renomear seção"),
     ("Rename…", "Renomear…"),
+    ("Repeat", "Repetir"),
     (
         "Restore the database from a backup and relaunch Tally.",
         "Restaure o banco de dados a partir de um backup e abra o Tally de novo.",
@@ -1802,6 +1809,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("{} work only", "só trabalho {}"),
     ("{} · at {} · in {}", "{} · às {} · em {}"),
     ("{} · next", "{} · a seguir"),
+    (
+        "{} · next {}, then {}, {}",
+        "{} · próxima em {}, depois {}, {}",
+    ),
     ("{} · now", "{} · agora"),
     ("{} · until {} · {} left", "{} · até {} · faltam {}"),
     ("{} · {} planned today", "{} · {} planejadas hoje"),

@@ -183,7 +183,9 @@ public final class DetailsEditor {
         DetailsDraft(
             taskID: task.id, title: title, notes: notes, due: due, deadline: deadline,
             originalDue: selectedDue, originalDeadline: selectedDeadline,
-            projectID: projectID, sectionID: sectionID, priority: priority
+            projectID: projectID, sectionID: sectionID, priority: priority,
+            repeat: task.repeat, repeatBlockStart: task.repeatBlockStart,
+            repeatBlockKind: task.repeatBlockKind
         )
     }
 

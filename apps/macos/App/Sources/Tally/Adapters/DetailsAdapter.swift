@@ -114,7 +114,9 @@ extension DetailsTask {
             projectID: record.projectId, sectionID: record.sectionId,
             priority: Int(record.priority), state: DetailsTaskState(record.state),
             assigneeID: record.assigneeId,
-            dueRelative: record.dueRelative, deadlineRelative: record.deadlineRelative)
+            dueRelative: record.dueRelative, deadlineRelative: record.deadlineRelative,
+            repeat: record.repeat, repeatBlockStart: record.repeatBlockStart,
+            repeatBlockKind: record.repeatBlockKind)
     }
 }
 
@@ -136,7 +138,9 @@ extension DetailsDraftRecord {
             taskId: draft.taskID, title: draft.title, notes: draft.notes, due: draft.due,
             deadline: draft.deadline, originalDue: draft.originalDue?.description,
             originalDeadline: draft.originalDeadline?.description, projectId: draft.projectID,
-            sectionId: draft.sectionID, priority: UInt8(clamping: draft.priority))
+            sectionId: draft.sectionID, priority: UInt8(clamping: draft.priority),
+            repeat: draft.repeat, repeatBlockStart: draft.repeatBlockStart,
+            repeatBlockKind: draft.repeatBlockKind)
     }
 }
 
