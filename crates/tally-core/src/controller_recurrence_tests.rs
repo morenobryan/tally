@@ -1257,10 +1257,14 @@ fn hold_due_recurring_holds_a_due_urgent_copy_once() {
     let id = copy.id;
     let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
 
-    assert_eq!(c.hold_due_recurring(), [id]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
     assert_eq!(c.held().len(), 1);
     assert_eq!(c.held()[0].task_id, id);
-    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new(), "already held");
+    assert_eq!(
+        c.hold_due_recurring().unwrap(),
+        Vec::<TaskId>::new(),
+        "already held"
+    );
     assert_eq!(c.held().len(), 1);
     assert!(c.sink().journal().is_empty(), "not a user command");
 }
@@ -1271,7 +1275,7 @@ fn hold_due_recurring_holds_an_overdue_copy() {
     let id = copy.id;
     let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
 
-    assert_eq!(c.hold_due_recurring(), [id]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
 }
 
 #[test]
@@ -1295,7 +1299,7 @@ fn hold_due_recurring_leaves_everything_else_alone() {
         vec![block],
     );
 
-    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new());
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
     assert_eq!(c.held(), [] as [&HeldItem; 0]);
 }
 
@@ -1306,13 +1310,91 @@ fn hold_due_recurring_holds_a_copy_whose_snooze_has_elapsed() {
     let id = copy.id;
     let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
 
-    assert_eq!(c.hold_due_recurring(), [id]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+}
+
+#[test]
+fn hold_due_recurring_checks_each_copy_once() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut calm = urgent_copy(today());
+    calm.priority = Priority::P2;
+    let calm_id = calm.id;
+    let mut c = controller_with_blocks(vec![copy, calm], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+    for checked in [id, calm_id] {
+        let task = c.get(checked).unwrap();
+        assert_eq!(
+            task.due_hold_checked_on,
+            Some(today()),
+            "marked when checked"
+        );
+        assert_eq!(c.sink().stored(checked), Some(&task), "and persisted");
+    }
+    assert!(c.sink().journal().is_empty(), "not a user command");
+
+    // Dismissed, it is not held again by the next launch or midnight.
+    let held = c.held()[0].id;
+    c.dispatch(Command::ResolveHeld {
+        id: held,
+        action: HeldResolution::Dismiss,
+    })
+    .unwrap();
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn hold_due_recurring_skips_a_copy_checked_on_an_earlier_day() {
+    let mut copy = urgent_copy(date(2026, 12, 7));
+    copy.due_hold_checked_on = Some(date(2026, 12, 7));
+    let mut c = controller_with_blocks(vec![copy.clone()], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.get(copy.id).unwrap(), copy, "left untouched");
+}
+
+#[test]
+fn hold_due_recurring_leaves_unchecked_what_it_could_not_check() {
+    // No blocks today, an upcoming copy, and a snoozed copy are checked later.
+    let upcoming = urgent_copy(date(2026, 12, 9));
+    let mut snoozed = urgent_copy(today());
+    snoozed.snooze_until = Some(ts_within(today(), 15, 0));
+    let mut c = controller_with_blocks(
+        vec![upcoming.clone(), snoozed.clone()],
+        vec![admin_block_today()],
+    );
+    c.hold_due_recurring().unwrap();
+    assert_eq!(c.get(upcoming.id).unwrap(), upcoming);
+    assert_eq!(c.get(snoozed.id).unwrap(), snoozed);
+
+    let copy = urgent_copy(today());
+    let mut c = controller(vec![copy.clone()]);
+    c.hold_due_recurring().unwrap();
+    assert_eq!(
+        c.get(copy.id).unwrap(),
+        copy,
+        "a day without blocks checks nothing"
+    );
+}
+
+#[test]
+fn the_next_copy_starts_unchecked() {
+    let mut task = urgent_copy(today());
+    task.due_hold_checked_on = Some(today());
+    let id = task.id;
+    let mut c = controller_with_blocks(vec![task], vec![admin_block_today()]);
+
+    let (_, next, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(c.get(next).unwrap().due_hold_checked_on, None);
 }
 
 #[test]
 fn hold_due_recurring_needs_a_day_with_blocks() {
     let mut c = controller(vec![urgent_copy(today())]);
-    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new());
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
 }
 
 #[test]
@@ -1323,7 +1405,7 @@ fn hold_due_recurring_holds_a_copy_near_its_deadline() {
     let id = copy.id;
     let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
 
-    assert_eq!(c.hold_due_recurring(), [id]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
 }
 
 #[test]

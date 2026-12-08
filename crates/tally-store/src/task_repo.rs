@@ -34,7 +34,7 @@ const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, dea
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
      project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
      chase_on, recur_rule, recur_anchor, series_id, pref_block_start_min, pref_block_kind, \
-     pref_block_offered_on";
+     pref_block_offered_on, due_hold_checked_on";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -1250,9 +1250,9 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
          project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
          chase_on, recur_rule, recur_anchor, series_id, pref_block_start_min, pref_block_kind, \
-         pref_block_offered_on) \
+         pref_block_offered_on, due_hold_checked_on) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
         params![
             task.id.to_string(),
             task.title,
@@ -1283,6 +1283,7 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.pref_block.map(|block| block.start_min),
             task.pref_block.map(|block| block_kind_str(block.kind)),
             task.pref_block_offered_on.map(|date| date.to_string()),
+            task.due_hold_checked_on.map(|date| date.to_string()),
         ],
     )?;
     Ok(())
@@ -1301,8 +1302,8 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
          project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
          planned_order = ?19, assignee_id = ?20, delegated_at = ?21, chase_on = ?22, \
          recur_rule = ?23, recur_anchor = ?24, series_id = ?25, pref_block_start_min = ?26, \
-         pref_block_kind = ?27, pref_block_offered_on = ?28 \
-         WHERE id = ?29",
+         pref_block_kind = ?27, pref_block_offered_on = ?28, due_hold_checked_on = ?29 \
+         WHERE id = ?30",
         params![
             task.title,
             task.notes,
@@ -1332,6 +1333,7 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.pref_block.map(|block| block.start_min),
             task.pref_block.map(|block| block_kind_str(block.kind)),
             task.pref_block_offered_on.map(|date| date.to_string()),
+            task.due_hold_checked_on.map(|date| date.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -1398,6 +1400,7 @@ struct RawTask {
     pref_block_start_min: Option<i64>,
     pref_block_kind: Option<String>,
     pref_block_offered_on: Option<String>,
+    due_hold_checked_on: Option<String>,
 }
 
 impl RawTask {
@@ -1432,6 +1435,7 @@ impl RawTask {
             pref_block_start_min: row.get(26)?,
             pref_block_kind: row.get(27)?,
             pref_block_offered_on: row.get(28)?,
+            due_hold_checked_on: row.get(29)?,
         })
     }
 }
@@ -1519,6 +1523,10 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         pref_block_offered_on: decode_date(
             raw.pref_block_offered_on.as_deref(),
             "pref_block_offered_on",
+        )?,
+        due_hold_checked_on: decode_date(
+            raw.due_hold_checked_on.as_deref(),
+            "due_hold_checked_on",
         )?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
@@ -1736,6 +1744,7 @@ mod tests {
         t.series_id = Some(TaskId::new());
         t.pref_block = Some(pref_block);
         t.pref_block_offered_on = Some(offered);
+        t.due_hold_checked_on = Some(offered);
         t
     }
 
@@ -1773,13 +1782,15 @@ mod tests {
             ("pref_block_start_min", "5000"),
             ("pref_block_kind", "'sideways'"),
             ("pref_block_offered_on", "'nope'"),
+            ("due_hold_checked_on", "'2026-02-30'"),
         ] {
             store
                 .conn
                 .execute_batch(&format!(
                     "UPDATE tasks SET recur_rule = NULL, recur_anchor = NULL, series_id = NULL, \
                      pref_block_start_min = 0, pref_block_kind = 'deep', \
-                     pref_block_offered_on = NULL; UPDATE tasks SET {column} = {value}"
+                     pref_block_offered_on = NULL, due_hold_checked_on = NULL; \
+                     UPDATE tasks SET {column} = {value}"
                 ))
                 .unwrap();
             let err = store.get(&t.id).unwrap_err();
@@ -2689,6 +2700,7 @@ mod tests {
             recurrence in recurrence_strategy(),
             anchor in optional_date(),
             offered in optional_date(),
+            checked in optional_date(),
             has_series in any::<bool>(),
             pref in proptest::option::of((0u16..1440, 0u8..3)),
         ) {
@@ -2703,11 +2715,13 @@ mod tests {
                 kind: BlockKind::from_u8(kind).unwrap(),
             });
             t.pref_block_offered_on = offered;
+            t.due_hold_checked_on = checked;
             store.insert(&t).unwrap();
             prop_assert_eq!(store.get(&t.id).unwrap(), Some(t.clone()));
             let mut changed = t.clone();
             changed.recurrence = None;
             changed.pref_block = None;
+            changed.due_hold_checked_on = checked.map_or(Some(date(2026, 12, 8)), |_| None);
             store.update(&changed).unwrap();
             prop_assert_eq!(store.get(&t.id).unwrap(), Some(changed));
         }

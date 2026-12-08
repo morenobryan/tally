@@ -904,7 +904,10 @@ An upcoming copy (active, due after today) is hidden like a future snooze and
 never enters the held lane, even at P1, until it falls due. On its due date
 (at launch or at local midnight) an unplanned, unsnoozed copy that is P1 or
 has a deadline today or tomorrow enters the held lane, as a new urgent task
-would; a copy its preferred block already took is not held. It
+would; a copy its preferred block already took is not held. Each copy is
+checked once (on the first launch or midnight that finds it due on a day with
+blocks), so a dismissed copy does not come back after a relaunch or the next
+midnight. It
 appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
 block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
 Waiting show a repeat icon and the rule label.

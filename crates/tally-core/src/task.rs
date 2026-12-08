@@ -240,6 +240,10 @@ pub struct Task {
     /// Date on which the preferred block was last offered.
     #[serde(default)]
     pub pref_block_offered_on: Option<LocalDate>,
+    /// Date on which this recurring copy, once due, was checked against the
+    /// auto-hold rule at launch or midnight. Each copy is checked once.
+    #[serde(default)]
+    pub due_hold_checked_on: Option<LocalDate>,
     /// Audit instant for creation.
     pub created_at: Timestamp,
     /// Audit instant for the most recent change.
@@ -293,6 +297,7 @@ impl Task {
             series_id: None,
             pref_block: None,
             pref_block_offered_on: None,
+            due_hold_checked_on: None,
             created_at: now,
             updated_at: now,
         })
@@ -660,6 +665,7 @@ mod tests {
             "series_id",
             "pref_block",
             "pref_block_offered_on",
+            "due_hold_checked_on",
         ] {
             assert!(object.remove(key).is_some(), "{key} serialized");
         }
@@ -669,6 +675,7 @@ mod tests {
         assert_eq!(decoded.series_id, None);
         assert_eq!(decoded.pref_block, None);
         assert_eq!(decoded.pref_block_offered_on, None);
+        assert_eq!(decoded.due_hold_checked_on, None);
         assert_eq!(decoded, task);
     }
 

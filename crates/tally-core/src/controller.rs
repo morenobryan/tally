@@ -2398,20 +2398,32 @@ impl<S: TaskSink> Controller<S> {
         Some(PreferredBlockFit::Takes(block.id))
     }
 
-    /// Applies the auto-hold rule to recurring copies that have fallen due,
-    /// returning the ids it held.
+    /// Applies the auto-hold rule once to each recurring copy that has fallen
+    /// due, returning the ids it held.
     ///
     /// An upcoming copy is never held, and nothing re-checks it when its due
     /// date arrives, so startup and every date change call this after
     /// [`Self::plan_recurring`]. A candidate is a recurring task due on or
-    /// before today that is unplanned, not snoozed, and not already held; it
-    /// is held when [`should_hold`] says so and today has blocks, exactly as
-    /// after a command. A full lane or a rejected write leaves it out.
+    /// before today that is unplanned, not snoozed, not already held, and not
+    /// yet checked. Each candidate is marked checked today
+    /// ([`Task::due_hold_checked_on`]) and then held when [`should_hold`] says
+    /// so, exactly as after a command; a full lane or a rejected held write
+    /// leaves it out. A checked copy is never checked again, so a dismissed
+    /// copy stays dismissed across launches and midnights. A day without
+    /// blocks holds nothing, so it checks nothing either.
     ///
     /// The writes are not journalled: they are automatic, like the offer.
-    pub fn hold_due_recurring(&mut self) -> Vec<TaskId> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a marker
+    /// write. Copies handled before the failure stay as written.
+    pub fn hold_due_recurring(&mut self) -> Result<Vec<TaskId>, DomainError> {
         let now = self.now();
         let today = self.clock.local_calendar(now).0;
+        if self.blocks(today).is_empty() {
+            return Ok(Vec::new());
+        }
         let mut due: Vec<(LocalDate, TaskId)> = self
             .index
             .query(&all_tasks_query(now))
@@ -2419,6 +2431,7 @@ impl<S: TaskSink> Controller<S> {
             .filter(|task| {
                 task.recurrence.is_some()
                     && task.block_id.is_none()
+                    && task.due_hold_checked_on.is_none()
                     && task.snooze_until.is_none_or(|until| until <= now)
                     && !self.is_held(task.id)
             })
@@ -2430,12 +2443,28 @@ impl<S: TaskSink> Controller<S> {
         due.sort_unstable();
         let mut held = Vec::new();
         for (_, id) in due {
+            let Some(task) = self.index.get(id).cloned() else {
+                continue;
+            };
+            let before = snapshot(&task);
+            let mut updated = task;
+            updated.due_hold_checked_on = Some(today);
+            updated.updated_at = now;
+            let event = audit_event(
+                Some(id),
+                EventKind::TaskEdited,
+                now,
+                Some(before),
+                Some(snapshot(&updated)),
+            );
+            self.sink.commit_update(&updated, &event)?;
+            self.index.upsert(updated);
             self.maybe_auto_hold(id, now);
             if self.is_held(id) {
                 held.push(id);
             }
         }
-        held
+        Ok(held)
     }
 
     /// Test-only write access to the sink.

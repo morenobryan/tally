@@ -442,3 +442,90 @@ fn startup_holds_an_urgent_copy_that_fell_due_while_closed() {
     assert_eq!(app.today(), today, "the test did not straddle midnight");
     assert_eq!(held_tasks(&app), [id]);
 }
+
+/// Dismisses `task`'s held row through the controller.
+fn dismiss_held(app: &mut Shell, task: TaskId) {
+    let controller = app.controller.as_mut().unwrap();
+    let held = controller
+        .held()
+        .into_iter()
+        .find(|item| item.task_id == task)
+        .map(|item| item.id)
+        .expect("the task is held");
+    controller
+        .dispatch(Command::ResolveHeld {
+            id: held,
+            action: tally_core::HeldResolution::Dismiss,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_dismissed_copy_stays_dismissed_across_the_next_midnight() {
+    let (mut app, clock, _dir, copy) = urgent_copy_due_next(None);
+    clock.advance(ts_within(NEXT, 0, 1), NEXT);
+    app.check_wakes();
+    assert_eq!(held_tasks(&app), [copy]);
+    dismiss_held(&mut app, copy);
+
+    // Still due and unplanned on the next weekday, which has blocks (the
+    // weekend template has none): overdue, but already checked.
+    let after = date(2026, 12, 14);
+    clock.advance(ts_within(after, 0, 1), after);
+    assert!(app.check_wakes().changed);
+    assert_eq!(app.details_task(copy).unwrap().due_on, Some(NEXT));
+    assert_eq!(app.details_task(copy).unwrap().block_id, None);
+    assert!(
+        !app.controller.as_ref().unwrap().blocks(after).is_empty(),
+        "the day has blocks, so only the check keeps it out"
+    );
+    assert_eq!(held_tasks(&app), Vec::<TaskId>::new());
+}
+
+#[test]
+fn a_dismissed_copy_stays_dismissed_after_a_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [13u8; 32];
+    let keys = tally_store::StaticKeyProvider::some(key);
+    let today = tally_core::Clock::local_calendar(&SystemClock, Timestamp::now()).0;
+    let id = {
+        let mut store = TaskStore::open(&path, &key).unwrap();
+        let block = Block::new(
+            today,
+            0,
+            1440,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let mut task = Task::new("Pay the cleaner", ts(1)).unwrap();
+        task.state = State::Active;
+        task.kind = Kind::Admin;
+        task.priority = tally_core::Priority::P1;
+        task.due_on = Some(today);
+        task.recurrence = Some(Recurrence::EveryDays(3));
+        task.recur_anchor = Some(today);
+        task.series_id = Some(task.id);
+        store.insert(&task).unwrap();
+        task.id
+    };
+
+    let mut app = Shell::load_from(&path, &keys, None, Instant::now()).unwrap();
+    assert_eq!(app.today(), today, "the test did not straddle midnight");
+    assert_eq!(held_tasks(&app), [id], "held on the first launch");
+    dismiss_held(&mut app, id);
+    let lock = app.close_for_quit().unwrap();
+    drop(lock);
+    drop(app);
+
+    let app = Shell::load_from(&path, &keys, None, Instant::now()).unwrap();
+    assert_eq!(app.today(), today, "the test did not straddle midnight");
+    assert_eq!(held_tasks(&app), Vec::<TaskId>::new(), "not held again");
+    assert_eq!(
+        app.details_task(id).unwrap().due_hold_checked_on,
+        Some(today)
+    );
+}
