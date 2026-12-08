@@ -2,8 +2,9 @@
 // date and hands the events to the core (`day_set_calendar_events`).
 //
 // - `show(date:)`: the Day adapter calls it when the snapshot's date changes.
-//   The read runs off the main actor; its result lands only if the date is
-//   still the one asked for (the core refuses another date as well).
+//   The read waits 100 ms (holding a key down steps through days quickly),
+//   then runs off the main actor; its result lands only if the date is still
+//   the one asked for (the core refuses another date as well).
 // - `.EKEventStoreChanged` (an event added or moved in Calendar.app, a sync):
 //   refetch the current date, debounced 300 ms.
 // - The app becoming active, or the Settings window's Allow button: re-check
@@ -51,7 +52,7 @@ final class CalendarFeed {
     func show(date: String) {
         guard !date.isEmpty else { return }
         self.date = date
-        fetchCurrent()
+        fetchSoon(after: .milliseconds(100))
     }
 
     /// Re-reads access; acts only when it changed since the last check.
@@ -69,9 +70,14 @@ final class CalendarFeed {
     }
 
     private func storeChanged() {
+        fetchSoon(after: .milliseconds(300))
+    }
+
+    /// Fetches the current date after `delay`, unless asked again before then.
+    private func fetchSoon(after delay: Duration) {
         debounce?.cancel()
         debounce = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.fetchCurrent()
         }
