@@ -26,10 +26,9 @@ pub struct CalendarRef {
 }
 
 impl CalendarRef {
-    /// Whether `self` and `other` name the same calendar: same id, or else
-    /// same account and title.
-    fn matches(&self, other: &Self) -> bool {
-        self.id == other.id || (self.account == other.account && self.title == other.title)
+    /// Whether `self` and `other` have the same account and title.
+    fn same_name(&self, other: &Self) -> bool {
+        self.account == other.account && self.title == other.title
     }
 }
 
@@ -82,16 +81,37 @@ impl CalendarPrefs {
         serde_json::to_string(self).unwrap_or_default()
     }
 
+    /// Whether any stored entry, enabled or known, has `calendar`'s own id.
+    fn stores_id(&self, calendar: &CalendarRef) -> bool {
+        self.enabled
+            .iter()
+            .chain(&self.known)
+            .any(|c| c.id == calendar.id)
+    }
+
+    /// Whether `stored` names `calendar`: the same id, or else (when no
+    /// stored entry has `calendar`'s id, so its id may have changed) the
+    /// same account and title. Two calendars sharing a title in one account
+    /// stay apart once each is stored under its own id.
+    fn names(&self, stored: &CalendarRef, calendar: &CalendarRef) -> bool {
+        if stored.id == calendar.id {
+            return true;
+        }
+        !self.stores_id(calendar) && stored.same_name(calendar)
+    }
+
     /// Whether `calendar` is switched on.
     #[must_use]
     pub fn is_enabled(&self, calendar: &CalendarRef) -> bool {
-        self.enabled.iter().any(|c| c.matches(calendar))
+        self.enabled.iter().any(|c| self.names(c, calendar))
     }
 
-    /// Whether `calendar` has already been offered to the user.
+    /// Whether `calendar` has already been offered to the user, by exact id.
+    /// Callers [`reconcile`](Self::reconcile) first, which refreshes ids that
+    /// changed; a same-title calendar in the same account is still new.
     #[must_use]
     pub fn is_known(&self, calendar: &CalendarRef) -> bool {
-        self.known.iter().any(|c| c.matches(calendar))
+        self.known.iter().any(|c| c.id == calendar.id)
     }
 
     /// Switches `calendar` on or off.
@@ -101,7 +121,9 @@ impl CalendarPrefs {
                 self.enabled.push(calendar.clone());
             }
         } else {
-            self.enabled.retain(|c| !c.matches(calendar));
+            let by_name = !self.stores_id(calendar);
+            self.enabled
+                .retain(|c| c.id != calendar.id && !(by_name && c.same_name(calendar)));
         }
     }
 
@@ -467,6 +489,41 @@ mod tests {
         assert!(!prefs.is_known(&cal("a", "G", "Work")));
         prefs.set_enabled(&cal("b", "G", "Work"), false);
         assert_eq!(prefs.enabled.len(), 0);
+    }
+
+    #[test]
+    fn prefs_keep_same_title_calendars_in_one_account_apart() {
+        let first = cal("a", "G", "Work");
+        let second = cal("b", "G", "Work");
+        let mut prefs = CalendarPrefs {
+            known: vec![first.clone(), second.clone()],
+            ..CalendarPrefs::default()
+        };
+        prefs.set_enabled(&first, true);
+        assert!(prefs.is_enabled(&first));
+        assert!(
+            !prefs.is_enabled(&second),
+            "enabling one leaves the other off"
+        );
+
+        prefs.set_enabled(&second, true);
+        prefs.set_enabled(&first, false);
+        assert!(!prefs.is_enabled(&first));
+        assert!(
+            prefs.is_enabled(&second),
+            "unchecking one leaves the other on"
+        );
+        assert_eq!(prefs.enabled, [second]);
+    }
+
+    #[test]
+    fn prefs_a_same_title_calendar_is_new_when_only_the_other_is_known() {
+        let prefs = CalendarPrefs {
+            known: vec![cal("a", "G", "Work")],
+            ..CalendarPrefs::default()
+        };
+        assert!(prefs.is_known(&cal("a", "G", "Work")));
+        assert!(!prefs.is_known(&cal("b", "G", "Work")));
     }
 
     #[test]

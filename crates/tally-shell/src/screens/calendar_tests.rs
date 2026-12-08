@@ -173,6 +173,33 @@ fn settings_snapshot_updates_a_changed_id() {
 }
 
 #[test]
+fn settings_snapshot_keeps_a_same_title_calendar_apart() {
+    let (mut app, _dir) = app();
+    let first = calendar("first", "iCloud", "Work");
+    enable(&mut app, &first);
+    let mut stored = prefs(&app);
+    stored.known.push(first.clone());
+    app.controller
+        .as_mut()
+        .unwrap()
+        .dispatch(Command::SetCalendarPrefs(stored))
+        .unwrap();
+
+    let second = calendar("second", "iCloud", "Work");
+    let view = app.calendar_settings(vec![
+        available(&first, "#112233"),
+        available(&second, "#445566"),
+    ]);
+    let rows = &view.groups[0].calendars;
+    let row = |id: &str| rows.iter().find(|r| r.calendar.id == id).unwrap();
+    assert!(row("first").on && !row("first").new);
+    assert!(!row("second").on, "the other Work calendar stays off");
+    assert!(row("second").new, "and is offered as new");
+    assert_eq!(prefs(&app).enabled, std::slice::from_ref(&first));
+    assert_eq!(prefs(&app).known, [first, second]);
+}
+
+#[test]
 fn toggling_a_switch_refreshes_the_day() {
     let (mut app, _dir) = app();
     let work = calendar("work", "me@example.com", "Work");

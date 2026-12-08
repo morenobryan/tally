@@ -113,15 +113,20 @@ fn sort_key(text: &str) -> (String, String) {
 }
 
 /// The section for `available` under `prefs`: a calendar is new when `prefs`
-/// does not know it yet.
-fn settings_view(prefs: &CalendarPrefs, available: &[AvailableCalendar]) -> CalendarSettingsView {
+/// does not know it, or when it is in `fresh` (offered for the first time by
+/// this read, though `prefs` already records it as known).
+fn settings_view(
+    prefs: &CalendarPrefs,
+    available: &[AvailableCalendar],
+    fresh: &[CalendarRef],
+) -> CalendarSettingsView {
     let mut groups: Vec<CalendarSettingsGroup> = Vec::new();
     for item in available {
         let row = CalendarSettingsRow {
             calendar: item.calendar.clone(),
             color: item.color.clone(),
             on: prefs.is_enabled(&item.calendar),
-            new: !prefs.is_known(&item.calendar),
+            new: fresh.contains(&item.calendar) || !prefs.is_known(&item.calendar),
         };
         match groups
             .iter_mut()
@@ -158,7 +163,7 @@ impl Shell {
     pub fn calendar_settings(&mut self, available: Vec<AvailableCalendar>) -> CalendarSettingsView {
         self.calendars = available;
         let Some(controller) = &self.controller else {
-            return settings_view(&CalendarPrefs::default(), &self.calendars);
+            return settings_view(&CalendarPrefs::default(), &self.calendars, &[]);
         };
         let mut prefs = controller.calendar_prefs().clone();
         let refs: Vec<CalendarRef> = self
@@ -167,13 +172,15 @@ impl Shell {
             .map(|item| item.calendar.clone())
             .collect();
         let mut changed = prefs.reconcile(&refs);
-        let view = settings_view(&prefs, &self.calendars);
-        for calendar in refs {
-            if !prefs.is_known(&calendar) {
-                prefs.known.push(calendar);
-                changed = true;
-            }
-        }
+        // Known by exact id before the view reads `on`, so a new calendar
+        // sharing a stored one's account and title is not taken for it.
+        let fresh: Vec<CalendarRef> = refs
+            .into_iter()
+            .filter(|calendar| !prefs.is_known(calendar))
+            .collect();
+        prefs.known.extend(fresh.iter().cloned());
+        changed |= !fresh.is_empty();
+        let view = settings_view(&prefs, &self.calendars, &fresh);
         if changed {
             self.write_calendar_prefs(prefs);
         }
@@ -211,8 +218,8 @@ impl Shell {
             self.write_calendar_prefs(prefs);
         }
         match &self.controller {
-            Some(controller) => settings_view(controller.calendar_prefs(), &self.calendars),
-            None => settings_view(&CalendarPrefs::default(), &self.calendars),
+            Some(controller) => settings_view(controller.calendar_prefs(), &self.calendars, &[]),
+            None => settings_view(&CalendarPrefs::default(), &self.calendars, &[]),
         }
     }
 
