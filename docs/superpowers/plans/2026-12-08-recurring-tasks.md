@@ -22,6 +22,7 @@
 - Next due date = first grid date strictly after `max(copy.due_on, today)`.
 - Accessibility rules (contrast, 11 pt floor, no colour-only meaning) and their tests stay green.
 - `./scripts/check.sh` passes at the end of every task that touches Swift, and `cargo nextest run --workspace` after every Rust task.
+- Testing strategy (user requirement): unit tests per task; property tests (`proptest`, already a dev-dependency of tally-core and tally-store) for rule math and round trips; end-to-end integration tests through the shell, the encrypted store and the MCP protocol (Task 13); and mutation testing with `cargo-mutants` that proves both the new code is tested and existing behaviour is still pinned (Task 14). Existing tests are never weakened or deleted to make a change pass.
 
 ## Review Focus
 
@@ -70,6 +71,11 @@
   - `every_two_weeks_crosses_the_year`: anchor Fri 2026-12-25, weeks(2,{Fri}) → `next_after(anchor, 2026-12-25) == 2027-01-08`.
   - `monthly_31st_clamps`: anchor 2027-01-31, `Monthly{31}` → next after 01-31 is 2027-02-28; anchor 2028-01-31 → 2028-02-29; next after 2027-02-28 is 2027-03-31.
   - `snap_moves_to_the_next_listed_weekday`: weeks(1,{Mon}).snap(Wed 2026-12-09) == Mon 2026-12-14; weeks(2,{Mon}) anchored there → next_after(anchor, 2026-12-14) == 2026-12-28.
+  - Property tests (`proptest`), over rules with random N/weekday sets/day, anchors in 2000–2100, and `after` within ±800 days of the anchor:
+    - `prop_next_after_is_strictly_later_and_on_grid`: `next_after(a, x) > x`, `next_after(a, x) >= a`, and `first_on_or_after(a, next_after(a, x)) == next_after(a, x)`.
+    - `prop_no_grid_date_is_skipped`: no `d` in `(x, next_after(a,x))` satisfies `first_on_or_after(a, d) == d`.
+    - `prop_canonical_round_trip`: `from_canonical(to_canonical(r)) == Some(r)`.
+    - `prop_snap_is_idempotent`: `snap(snap(d)) == snap(d)` and `snap(d) >= d`.
 - [ ] **Step 2:** `cargo nextest run -p tally-core recurrence` → FAIL (module missing).
 - [ ] **Step 3:** Implement the types and functions above. Reuse `calendar::parse_weekday` for 3-letter names and `time::week_start`.
 - [ ] **Step 4:** `cargo nextest run -p tally-core recurrence` → PASS; `cargo clippy -p tally-core --all-targets -- -D warnings` clean.
@@ -96,6 +102,7 @@
 - [ ] **Step 1: Failing tests:**
   - `task_repo` `recurring_task_round_trips`: insert a task with every new field set, then reload it: equal.
   - `migrations` `version_eight_adds_nullable_recurrence_columns`: migrate a v7 fixture, check `user_version == 8` and that existing tasks load with all new fields `None`.
+  - `task_repo` property test `prop_recurring_task_round_trips` (proptest over the new fields, including `None`s).
   - `task.rs` `old_json_decodes_without_recurrence`: a serialized task JSON without the keys decodes, because undo-log rows are JSON.
 - [ ] **Step 2:** Run `cargo nextest run -p tally-store -p tally-core` and expect FAIL.
 - [ ] **Step 3:** Add the fields, the migration (`ALTER TABLE tasks ADD COLUMN …` ×6), and the repo read/write. A `recur_rule` that fails `from_canonical` is a `corrupt("recur_rule")` error, like `chase_on`.
@@ -366,3 +373,45 @@ English ordinals: 1st, 2nd, 3rd, Nth. The weekday list uses `weekday_short`, joi
 - [ ] **Step 1:** Make the edits.
 - [ ] **Step 2:** Run `./scripts/check.sh` and expect `==> check passed`.
 - [ ] **Step 3:** Commit `docs: recurring tasks`.
+
+### Task 13: End-to-end integration tests
+
+**Files:**
+- Test: `crates/tally-shell/src/shell/tests.rs` (or a sibling `recurring_tests.rs` registered the same way), driving `Shell` with the existing fixed-clock and vault test helpers.
+- Test: `crates/tally-store/tests/encrypted_store.rs`.
+- Test: `crates/tally-mcp/src/protocol.rs` tests, plus an `insta` JSON snapshot of `get_task` for a recurring task (redact ids and timestamps the way existing mcp snapshots do).
+
+**Interfaces:**
+- Consumes everything from Tasks 1–11. Adds no production code. If a scenario fails, the fix goes in the owning module with a unit test that pins it, and the report names the bug.
+
+- [ ] **Step 1: Write the scenarios:**
+  - shell `recurring_chore_full_loop`:
+    1. Capture `Water the plants *every 3 days ~today`, accept it in triage, and set the preferred block to 15:00 Admin through the Details save path.
+    2. Complete it. The list notice contains `next on`, and the next copy is absent from the Today/All rows but present when Show Snoozed is on.
+    3. Advance the clock to the copy's due date and run the date-change tick. The copy is visible on Today and planned in the 15:00 block.
+    4. Undo the completion from step 2 (a fresh scenario at that point). There's no stray copy, and redo restores it.
+  - shell `overdue_copy_is_offered_today_once`: an overdue copy with a preferred block. Startup plans it. Unplan it, relaunch the same day, and it stays unplanned.
+  - store `schema_seven_vault_upgrades_to_eight_and_keeps_tasks`: build a real encrypted v7 vault file (use the migration helpers to stop at 7), reopen it with the current binary, and check that every task survives, the new columns are `NULL`, and a recurring task written afterwards round-trips through close and reopen.
+  - mcp `json_rpc_create_complete_get_recurring_task`: over the JSON-RPC protocol entry point, `create_task {text, repeat}` → `complete_task` returns `next_id` → `get_task next_id` matches the snapshot.
+- [ ] **Step 2:** Run `cargo nextest run --workspace` and expect PASS. If anything fails, fix it in the owning module with a pinning unit test, then rerun.
+- [ ] **Step 3:** Commit `test: recurring tasks end to end`.
+
+### Task 14: Mutation testing
+
+**Files:**
+- Create: `.cargo/mutants.toml`, only if exclusions are needed. Each exclusion must carry a comment saying why the mutant is equivalent.
+- Modify: test modules where surviving mutants show missing assertions.
+- Create: `docs/superpowers/plans/2026-12-08-recurring-tasks-mutants.md`, the results record.
+
+**Method:**
+- **Existing behaviour baseline.** In a temporary `git worktree` of `main` (remove it afterwards), run `cargo mutants --no-shuffle -j 4` restricted with `--file` and `--re` to the pre-existing functions this branch changed. Name them with `git diff main...HEAD --stat` plus the hunks: at least `Task::complete`, `Task::drop_task`, `Controller::{dispatch_inner, set_due_on, edit_task, capture, materialise_template_with, planning_candidates, rollover}`, `TaskIndex::{query, unscheduled_active, inbox_queue}`, `parse_capture_in`, `meta_line`, `TaskListRow::from_task`, `DetailsDraft::{command(s), is_unchanged}`, the mcp `apply_write`, `update_command` and `ListQuery::matches`. Record caught, missed and timeout counts per function.
+- **Same functions on the branch.** Run the same command on this branch. The pass condition is that no mutant caught on `main` is missed on the branch. A newly missed mutant means the change weakened a pin on existing behaviour, so add or restore the test.
+- **New code.** Run `cargo mutants --in-diff <(git diff main...HEAD)` across the workspace. The pass condition is zero missed mutants in new code. Each survivor is either killed by a new, meaningful assertion, or recorded in the results file as equivalent, with a one-line argument and an exclusion in `.cargo/mutants.toml`. Timeouts get investigated the same way.
+- Swift isn't covered by cargo-mutants. The Swift layer only draws, and its logic comes from Rust, which these runs cover.
+
+- [ ] **Step 1:** Run the baseline on `main` and save the per-function table to the results file.
+- [ ] **Step 2:** Run the same functions on the branch and compare. Fix any regression with a test, then rerun until there are none.
+- [ ] **Step 3:** Run the in-diff pass. Kill or justify every survivor, then rerun until zero are missed.
+- [ ] **Step 4:** Run `./scripts/check.sh` and expect `==> check passed`.
+- [ ] **Step 5:** Commit `test: mutation testing for recurring tasks`, including the results file.
+
