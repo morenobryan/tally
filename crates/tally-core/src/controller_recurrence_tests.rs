@@ -686,6 +686,52 @@ fn next_copy_with_p1_is_not_held_while_upcoming() {
     assert_eq!(c.held().len(), 1);
 }
 
+fn admin_block_today() -> Block {
+    Block::new(
+        today(),
+        540,
+        660,
+        BlockKind::Admin,
+        Flexibility::Committed,
+        FixedClock::at(today()).now,
+    )
+    .unwrap()
+}
+
+#[test]
+fn p1_on_an_upcoming_copy_does_not_hold_it() {
+    let task = recurring("every 3 days", date(2026, 12, 11));
+    let id = task.id;
+    let mut c = controller_with_blocks(vec![task], vec![admin_block_today()]);
+
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+
+    assert_eq!(c.get(id).unwrap().priority, Priority::P1);
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn accepting_a_p1_rule_due_later_does_not_hold_it() {
+    let mut c = controller_with_blocks(Vec::new(), vec![admin_block_today()]);
+
+    let Change::Captured(id) = c
+        .dispatch(Command::Capture("Pay rent *monthly on the 1st !p1".into()))
+        .unwrap()
+    else {
+        panic!("expected Captured");
+    };
+    c.dispatch(Command::Accept(id)).unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.due_on, Some(date(2027, 1, 1)));
+    assert!(task.is_upcoming(today()));
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
 fn arb_rule() -> impl Strategy<Value = Recurrence> {
     let weekdays = [
         Weekday::Monday,

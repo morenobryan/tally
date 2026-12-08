@@ -69,11 +69,16 @@ pub struct ExpireHeldError {
 /// block, and is urgent: its priority is [`Priority::P1`] or its deadline is
 /// today or tomorrow. Waiting work belongs to the chase lane, never the held
 /// lane, so delegation cannot make a task look like an interruption.
+///
+/// A recurring task due after `today` is never held: an upcoming copy stays out
+/// of sight until it falls due, and an inbox capture with such a rule becomes
+/// one when accepted.
 #[must_use]
 pub fn should_hold(task: &Task, today: LocalDate) -> bool {
     !task.is_terminal()
         && task.state != State::Waiting
         && task.block_id.is_none()
+        && !(task.recurrence.is_some() && task.due_on > Some(today))
         && (task.priority == Priority::P1
             || task
                 .deadline_on
@@ -886,6 +891,25 @@ mod tests {
         p1.block_id = Some(BlockId::new());
         p1.planned_order = Some(0);
         assert!(!should_hold(&p1, DAY));
+    }
+
+    #[test]
+    fn should_hold_skips_a_recurring_task_until_it_is_due() {
+        let mut copy = active("chore", Priority::P1, Kind::Admin, 30);
+        copy.recurrence = Some(crate::Recurrence::EveryDays(3));
+        copy.due_on = Some(DAY.saturating_add(1.day()));
+        assert!(!should_hold(&copy, DAY), "upcoming copy");
+
+        copy.state = State::Inbox;
+        assert!(!should_hold(&copy, DAY), "an inbox rule due later");
+
+        copy.state = State::Active;
+        copy.due_on = Some(DAY);
+        assert!(should_hold(&copy, DAY), "due today");
+
+        copy.due_on = Some(DAY.saturating_add(1.day()));
+        copy.recurrence = None;
+        assert!(should_hold(&copy, DAY), "a plain task due later");
     }
 
     proptest! {

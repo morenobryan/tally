@@ -5042,12 +5042,9 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.commit_insert(&next, &event)?;
         let id = next.id;
-        // An upcoming copy is out of sight, so it must not claim a held slot yet.
-        let upcoming = next.is_upcoming(today);
         self.index.upsert(next);
-        if !upcoming {
-            self.maybe_auto_hold(id, now);
-        }
+        // `should_hold` keeps an upcoming copy out of the held lane.
+        self.maybe_auto_hold(id, now);
         // A due date whose blocks already exist will not be materialised
         // again, so the copy is offered its preferred block now. The plan is a
         // convenience after the copy is durable: a failed write leaves it
