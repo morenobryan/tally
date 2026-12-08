@@ -91,6 +91,14 @@ launch-to-interactive measurement also remains unrun (see
   are bundled under the SIL Open Font License. The app icon follows macOS
   Light, Dark, Tinted, and Clear appearances on macOS 26 or later, with a
   static fallback on older systems. No schema change.
+- **Recurring tasks.** A task can repeat every N days, every N weeks on chosen
+  weekdays, or monthly on a day (clamped to short months). Set it with
+  `*every …` in capture or Repeat in Details; completing or dropping creates the
+  next copy in the same undo step, skipping dates already passed. Upcoming
+  copies are hidden like snoozes and listed in `⇧⌘S`. An optional preferred
+  block plans each copy automatically. MCP gains `repeat`, `repeat_block`,
+  `recurrence`, and `next_id`. Schema v8 adds nullable recurrence columns on
+  tasks.
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
