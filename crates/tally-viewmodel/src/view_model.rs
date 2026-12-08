@@ -1377,7 +1377,8 @@ impl TaskListViewModel {
     ) -> Option<ViewAction> {
         let id = self.selected?;
         // An upcoming copy is labelled like a snoozed row but has no snooze to
-        // wake, so the row must also carry a snooze.
+        // wake, so the row must also carry a snooze that has not elapsed.
+        let now = controller.now();
         let snoozed = self
             .rows
             .iter()
@@ -1386,7 +1387,7 @@ impl TaskListViewModel {
             .is_some_and(|row| !row.snoozed_label.is_empty())
             && controller
                 .get(id)
-                .is_some_and(|task| task.snooze_until.is_some());
+                .is_some_and(|task| task.snooze_until.is_some_and(|until| until > now));
         if !snoozed {
             return Some(ViewAction::Snooze(id));
         }
@@ -7739,6 +7740,24 @@ mod tests {
             Some(ViewAction::Snooze(upcoming)),
             "there is no snooze to wake"
         );
+    }
+
+    #[test]
+    fn snooze_key_on_an_upcoming_copy_with_an_elapsed_snooze_asks_to_snooze_it() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        copy.snooze_until = Some(FixedClock::at(date(2026, 12, 1)).now);
+        let mut controller = controller_with(vec![copy], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "an elapsed snooze is nothing to wake"
+        );
+        assert_eq!(vm.error, None);
     }
 
     #[test]
