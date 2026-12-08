@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1baf0f761abf5abf47ad22b499fc00c775309c9314ffb83b1699cac294a9cae2 # shrinks to rule = EveryDays(1), anchor_offset = 0, due_step = 0, drop = false

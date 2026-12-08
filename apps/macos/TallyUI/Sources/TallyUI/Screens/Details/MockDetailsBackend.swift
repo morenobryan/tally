@@ -33,6 +33,14 @@ public final class MockDetailsBackend: DetailsBackend {
     /// When set, the next delegation is refused after any edit before it has
     /// committed: a partial failure.
     public var refuseNextDelegate: String?
+    /// The Block picker's pairs, as the weekday templates would offer them.
+    public var blockChoiceList: [RepeatBlockChoice] = [
+        RepeatBlockChoice(startMin: 540, kind: "deep", label: "09:00 Deep", flexible: false),
+        RepeatBlockChoice(startMin: 660, kind: "reactive", label: "11:00 Reactive", flexible: true),
+        RepeatBlockChoice(startMin: 900, kind: "admin", label: "15:00 Admin", flexible: true),
+    ]
+    /// The Due date the last Repeat preview was asked against.
+    public private(set) var lastPreviewDue: DetailsDate?
 
     public init(today: DetailsDate = .today(), tasks: [DetailsTask]? = nil) {
         self.today = today
@@ -101,6 +109,11 @@ public final class MockDetailsBackend: DetailsBackend {
                 projectID: "work", sectionID: "planning", priority: 3, state: .active
             ),
             DetailsTask(id: "blank", title: "Call the plumber", priority: 4, state: .active),
+            DetailsTask(
+                id: "chore", title: "Water the plants", notes: "The fern by the window takes half a jug.",
+                dueOn: today.adding(days: 2), projectID: "home", priority: 3, state: .active,
+                repeat: "every 3 days", repeatBlockStart: 900, repeatBlockKind: "admin"
+            ),
             DetailsTask(
                 id: "done", title: "Renew the passport", notes: "Booked for Tuesday.",
                 dueOn: today.adding(days: -3), projectID: "home", sectionID: "admin",
@@ -221,6 +234,34 @@ public final class MockDetailsBackend: DetailsBackend {
         MockDetailsMarkdown.blocks(raw)
     }
 
+    // MARK: Repeat
+
+    public var repeatLabels: RepeatFieldLabels {
+        RepeatFieldLabels(repeat: L("Repeat"), block: L("Block"), noBlock: L("No block"))
+    }
+
+    public func blockChoices(taskID: String) -> [RepeatBlockChoice] {
+        tasks[taskID] == nil ? [] : blockChoiceList
+    }
+
+    public func repeatPreview(taskID: String, input: String, due: DetailsDate?) -> RepeatPreview {
+        lastPreviewDue = due
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return .empty }
+        guard let rule = MockRepeatRule(text) else { return RepeatPreview(ok: false, text: MockRepeatRule.refusal) }
+        let dates = rule.next(3, from: due ?? today)
+        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let day = { (date: DetailsDate, previous: DetailsDate?) -> String in
+            let name = names[date.mondayOffset]
+            if let previous, previous.month == date.month { return "\(name) \(date.day)" }
+            return "\(name) \(date.day) \(months[date.month - 1])"
+        }
+        let label = rule.label.prefix(1).uppercased() + rule.label.dropFirst()
+        return RepeatPreview(ok: true, text: LF("{} · next {}, then {}, {}", label, day(dates[0], nil),
+                                                day(dates[1], dates[0]), day(dates[2], dates[1])))
+    }
+
     // MARK: Save and delegate
 
     public func save(_ draft: DetailsDraft) -> DetailsSaveResult {
@@ -287,6 +328,13 @@ public final class MockDetailsBackend: DetailsBackend {
         if let dueOn, let deadlineOn, dueOn > deadlineOn {
             return .failure(BackendError(message: L("The due date is after the hard due date.")))
         }
+        let rule = draft.repeat.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rule.isEmpty && MockRepeatRule(rule) == nil {
+            return .failure(BackendError(message: MockRepeatRule.refusal))
+        }
+        task.repeat = rule.isEmpty ? "" : MockRepeatRule(rule)!.label
+        task.repeatBlockStart = rule.isEmpty ? nil : draft.repeatBlockStart
+        task.repeatBlockKind = rule.isEmpty ? nil : draft.repeatBlockKind
         task.title = text.title
         task.notes = text.notes
         task.projectID = draft.projectID
@@ -339,6 +387,64 @@ public final class MockDetailsBackend: DetailsBackend {
             && draft.projectID == task.projectID
             && draft.sectionID == task.sectionID
             && draft.priority == task.priority
+            && draft.repeat.trimmingCharacters(in: .whitespacesAndNewlines) == task.repeat
+            && draft.repeatBlockStart == task.repeatBlockStart
+            && draft.repeatBlockKind == task.repeatBlockKind
+    }
+}
+
+// MARK: - Mock repeat rules
+
+/// The common shapes of `parse_repeat`: every day, every N days or weeks,
+/// every <weekdays>, weekly, monthly on the Nth. Its label is the
+/// normalised text, as `rule_label` would print it.
+struct MockRepeatRule {
+    static let refusal = L("Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.")
+
+    let label: String
+    private let matches: (DetailsDate, DetailsDate) -> Bool
+
+    init?(_ input: String) {
+        let words = input.lowercased().split(separator: " ").map(String.init)
+        let weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        switch words {
+        case ["daily"], ["every", "day"]:
+            label = "every day"
+            matches = { _, _ in true }
+        case ["weekly"], ["every", "week"]:
+            label = "every week"
+            matches = { start, date in Self.days(start, date) % 7 == 0 }
+        case let w where w.count == 3 && w[0] == "every" && Int(w[1]) != nil && ["days", "weeks"].contains(w[2]):
+            let n = Int(w[1])! * (w[2] == "weeks" ? 7 : 1)
+            guard n > 0 else { return nil }
+            label = "every \(w[1]) \(w[2])"
+            matches = { start, date in Self.days(start, date) % n == 0 }
+        case let w where w.count == 4 && w[0] == "monthly" && w[1] == "on" && w[2] == "the":
+            guard let n = Int(w[3].filter(\.isNumber)), (1...31).contains(n) else { return nil }
+            label = input.lowercased()
+            matches = { _, date in date.day == n }
+        case let w where w.count >= 2 && w[0] == "every" && w.dropFirst().allSatisfy({ weekdays.contains(String($0.prefix(3))) }):
+            let set = Set(w.dropFirst().map { weekdays.firstIndex(of: String($0.prefix(3)))! })
+            label = "every " + w.dropFirst().map { String($0.prefix(3)) }.joined(separator: " ")
+            matches = { _, date in set.contains(date.mondayOffset) }
+        default:
+            return nil
+        }
+    }
+
+    private static func days(_ from: DetailsDate, _ to: DetailsDate) -> Int {
+        DetailsDate.gregorian.dateComponents([.day], from: from.foundationDate, to: to.foundationDate).day ?? 0
+    }
+
+    /// The first `count` dates on or after `start` the rule lands on.
+    func next(_ count: Int, from start: DetailsDate) -> [DetailsDate] {
+        var dates: [DetailsDate] = []
+        var date = start
+        while dates.count < count {
+            if matches(start, date) { dates.append(date) }
+            date = date.adding(days: 1)
+        }
+        return dates
     }
 }
 

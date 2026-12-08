@@ -18,19 +18,28 @@
 //!
 //! The date and markdown helpers need no vault, so they are free functions
 //! (`details_parse_date`, `details_format_date`, `details_format_month_year`,
-//! `details_default_chase_date`, `details_parse_title`, `details_parse_notes`)
-//! that run on the caller's thread. Dates cross as ISO `YYYY-MM-DD`.
+//! `details_default_chase_date`, `details_parse_title`, `details_parse_notes`,
+//! `details_repeat_labels`) that run on the caller's thread. Dates cross as ISO `YYYY-MM-DD`.
+//!
+//! The Repeat field crosses as its text (the rule's label when unchanged) and
+//! the Block field as a start minute plus a kind (`deep`, `reactive`,
+//! `admin`); [`details_block_choices`](TallySession::details_block_choices)
+//! lists the pairs the task's kind may pick.
 //!
 //! Notes blocks nest (quotes, list items), so [`DetailsNotes`] sends them as
 //! a flat table: each block names its children by index.
 
+use jiff::civil::Weekday;
 use tally_core::{
-    LocalDate, PersonId, Priority, ProjectId, SectionId, State, Task, default_chase_date,
+    BlockKind, Flexibility, LocalDate, PersonId, PreferredBlock, Priority, ProjectId, SectionId,
+    State, Task, default_chase_date,
 };
 use tally_shell::Shell;
 use tally_shell::screens::details::DetailsSave;
-use tally_viewmodel::details::DetailsDraft;
-use tally_viewmodel::i18n::{due_label, hard_due_label, lang, numeric_date, parse_date, tf};
+use tally_viewmodel::details::{DetailsDraft, block_choices, repeat_preview};
+use tally_viewmodel::i18n::{
+    due_label, hard_due_label, lang, numeric_date, parse_date, pref_block_label, rule_label, t, tf,
+};
 use tally_viewmodel::markdown::{Block, parse_notes, parse_title};
 use tally_viewmodel::view_model::{filtered_persons, filtered_projects, filtered_sections};
 
@@ -97,6 +106,12 @@ pub struct DetailsTaskRecord {
     pub state: DetailsBridgeState,
     /// The person it is delegated to.
     pub assignee_id: Option<String>,
+    /// The repeat rule's label ("every 3 days"), empty when it does not repeat.
+    pub repeat: String,
+    /// The preferred block's start, minutes after midnight.
+    pub repeat_block_start: Option<u16>,
+    /// The preferred block's kind: `deep`, `reactive` or `admin`.
+    pub repeat_block_kind: Option<String>,
 }
 
 impl DetailsTaskRecord {
@@ -116,8 +131,67 @@ impl DetailsTaskRecord {
             priority: task.priority as u8,
             state: task.state.into(),
             assignee_id: task.assignee_id.map(|id| id.to_string()),
+            repeat: task
+                .recurrence
+                .map_or_else(String::new, |rule| rule_label(lang(), rule)),
+            repeat_block_start: task.pref_block.map(|block| block.start_min),
+            repeat_block_kind: task
+                .pref_block
+                .map(|block| kind_code(block.kind).to_owned()),
         }
     }
+}
+
+/// A block kind as it crosses the bridge.
+const fn kind_code(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => "deep",
+        BlockKind::Reactive => "reactive",
+        BlockKind::Admin => "admin",
+    }
+}
+
+fn kind_of(code: &str) -> Option<BlockKind> {
+    match code {
+        "deep" => Some(BlockKind::Deep),
+        "reactive" => Some(BlockKind::Reactive),
+        "admin" => Some(BlockKind::Admin),
+        _ => None,
+    }
+}
+
+/// The line under the Repeat field: `ok` with the preview text (empty for an
+/// empty field), or not `ok` with the inline refusal.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DetailsRepeatPreview {
+    /// Whether the text is empty or a rule.
+    pub ok: bool,
+    /// The preview, or the refusal when not `ok`.
+    pub text: String,
+}
+
+/// One Block picker row.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DetailsBlockChoice {
+    /// Minutes after midnight.
+    pub start_min: u16,
+    /// `deep`, `reactive` or `admin`.
+    pub kind: String,
+    /// "15:00 Admin".
+    pub label: String,
+    /// Whether no template commits this pair (the planner may move it).
+    pub flexible: bool,
+}
+
+/// The Repeat and Block field labels, localized.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DetailsRepeatLabels {
+    /// "Repeat".
+    pub repeat: String,
+    /// "Block".
+    pub block: String,
+    /// The picker's empty choice, "No block".
+    pub no_block: String,
 }
 
 /// A picker row: a project, section or person.
@@ -153,6 +227,12 @@ pub struct DetailsDraftRecord {
     pub section_id: Option<String>,
     /// 1 (P1) to 4 (P4).
     pub priority: u8,
+    /// Repeat field text; empty clears the rule.
+    pub repeat: String,
+    /// The picked block's start, or `None` for "No block".
+    pub repeat_block_start: Option<u16>,
+    /// The picked block's kind, with `repeat_block_start`.
+    pub repeat_block_kind: Option<String>,
 }
 
 /// What a save did.
@@ -304,6 +384,11 @@ fn draft_of(shell: &Shell, record: &DetailsDraftRecord) -> Option<DetailsDraft> 
         .as_deref()
         .and_then(|id| id.parse::<SectionId>().ok());
     draft.priority = priority_of(record.priority);
+    draft.repeat.clone_from(&record.repeat);
+    draft.repeat_block = record
+        .repeat_block_start
+        .zip(record.repeat_block_kind.as_deref().and_then(kind_of))
+        .map(|(start_min, kind)| PreferredBlock { start_min, kind });
     Some(draft)
 }
 
@@ -464,7 +549,74 @@ impl TallySession {
             .unwrap_or_else(|| Some(STOPPED.to_owned()))
     }
 
-    /// Validates and dispatches the draft. On `Saved` the list rows and
+    /// The Block picker's choices for the task: the saved templates' distinct
+    /// start and kind pairs its kind may use, by start. Empty for a missing task.
+    pub fn details_block_choices(&self, task_id: String) -> Vec<DetailsBlockChoice> {
+        self.run(move |state| {
+            let controller = state.shell.controller.as_ref()?;
+            let task = controller.get(parse_task_id(&task_id)?)?;
+            let templates: Vec<(Weekday, Vec<tally_core::TemplateBlock>)> = WEEKDAYS
+                .into_iter()
+                .filter_map(|day| Some((day, controller.template(day)?.to_vec())))
+                .collect();
+            let choices = block_choices(&templates, task.kind)
+                .into_iter()
+                .map(|pair| DetailsBlockChoice {
+                    start_min: pair.start_min,
+                    kind: kind_code(pair.kind).to_owned(),
+                    label: pref_block_label(lang(), pair),
+                    flexible: !templates
+                        .iter()
+                        .flat_map(|(_, blocks)| blocks)
+                        .any(|entry| {
+                            entry.start_min == pair.start_min
+                                && entry.kind == pair.kind
+                                && entry.flexibility == Flexibility::Committed
+                        }),
+                })
+                .collect();
+            Some(choices)
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The line under the Repeat field for `input`, against the due date the
+    /// field set shows (ISO, `None` when undated) and the controller's today.
+    /// An untouched rule previews from the task's stored anchor. A missing
+    /// task is not `ok`, with the not-found message.
+    pub fn details_repeat_preview(
+        &self,
+        task_id: String,
+        input: String,
+        due: Option<String>,
+    ) -> DetailsRepeatPreview {
+        self.run(move |state| {
+            let Some(task) = parse_task_id(&task_id).and_then(|id| state.shell.details_task(id))
+            else {
+                return DetailsRepeatPreview {
+                    ok: false,
+                    text: gone(&task_id),
+                };
+            };
+            let original = task.recurrence.zip(task.recur_anchor);
+            let due = due.as_deref().and_then(parse_iso);
+            match repeat_preview(&input, due, state.shell.today(), original) {
+                Ok(text) => DetailsRepeatPreview {
+                    ok: true,
+                    text: text.unwrap_or_default(),
+                },
+                Err(text) => DetailsRepeatPreview { ok: false, text },
+            }
+        })
+        .unwrap_or_else(|| DetailsRepeatPreview {
+            ok: false,
+            text: STOPPED.to_owned(),
+        })
+    }
+
+    /// Validates and dispatches the draft as one journal entry (the edit and
+    /// any repeat change, `dispatch_group`). On `Saved` the list rows and
     /// Waiting are rebuilt and the list notice dropped: re-read snapshots.
     pub fn details_save(&self, draft: DetailsDraftRecord) -> DetailsSaveOutcome {
         self.run(move |state| {
@@ -548,6 +700,26 @@ pub fn details_format_month_year(date: String) -> String {
 #[uniffi::export]
 pub fn details_default_chase_date(today: String) -> String {
     parse_iso(&today).map_or(today, |today| iso_date(default_chase_date(today)))
+}
+
+const WEEKDAYS: [Weekday; 7] = [
+    Weekday::Monday,
+    Weekday::Tuesday,
+    Weekday::Wednesday,
+    Weekday::Thursday,
+    Weekday::Friday,
+    Weekday::Saturday,
+    Weekday::Sunday,
+];
+
+/// The Repeat and Block field labels.
+#[uniffi::export]
+pub fn details_repeat_labels() -> DetailsRepeatLabels {
+    DetailsRepeatLabels {
+        repeat: t("Repeat").to_owned(),
+        block: t("Block").to_owned(),
+        no_block: t("No block").to_owned(),
+    }
 }
 
 /// A title's inline markdown.

@@ -8,6 +8,7 @@ use crate::day::BlockId;
 use crate::entities::{PersonId, ProjectId, SectionId};
 use crate::error::DomainError;
 use crate::ids::TaskId;
+use crate::recurrence::{PreferredBlock, Recurrence};
 use crate::time::{LocalDate, Timestamp};
 
 /// Maximum number of Unicode grapheme clusters allowed in a task title.
@@ -222,6 +223,23 @@ pub struct Task {
     /// Rows written before delegation existed decode as [`None`].
     #[serde(default)]
     pub chase_on: Option<LocalDate>,
+    /// How the task repeats, if it is recurring.
+    ///
+    /// Rows and undo entries written before recurrence existed decode as [`None`].
+    #[serde(default)]
+    pub recurrence: Option<Recurrence>,
+    /// The date the recurrence pattern is counted from.
+    #[serde(default)]
+    pub recur_anchor: Option<LocalDate>,
+    /// Id of the first copy in the series, shared by every later copy.
+    #[serde(default)]
+    pub series_id: Option<TaskId>,
+    /// The block the series usually lands in.
+    #[serde(default)]
+    pub pref_block: Option<PreferredBlock>,
+    /// Date on which the preferred block was last offered.
+    #[serde(default)]
+    pub pref_block_offered_on: Option<LocalDate>,
     /// Audit instant for creation.
     pub created_at: Timestamp,
     /// Audit instant for the most recent change.
@@ -270,6 +288,11 @@ impl Task {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: now,
             updated_at: now,
         })
@@ -598,6 +621,16 @@ impl Task {
         self.state == State::Waiting && self.chase_on.is_some_and(|chase_on| chase_on <= today)
     }
 
+    /// Returns whether the task is an upcoming copy of a recurring series: an
+    /// active task with a rule whose due date is after `today`.
+    ///
+    /// Upcoming copies stay out of sight until they fall due, like a future
+    /// snooze, without touching [`Task::snooze_until`].
+    #[must_use]
+    pub fn is_upcoming(&self, today: LocalDate) -> bool {
+        self.state == State::Active && self.recurrence.is_some() && self.due_on > Some(today)
+    }
+
     /// Returns whether the task is done or dropped.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
@@ -614,6 +647,29 @@ mod tests {
 
     fn ts(millis: i64) -> Timestamp {
         Timestamp::from_millisecond(millis).unwrap()
+    }
+
+    #[test]
+    fn old_json_decodes_without_recurrence() {
+        let task = Task::new("old", ts(1)).unwrap();
+        let mut value = serde_json::to_value(&task).unwrap();
+        let object = value.as_object_mut().unwrap();
+        for key in [
+            "recurrence",
+            "recur_anchor",
+            "series_id",
+            "pref_block",
+            "pref_block_offered_on",
+        ] {
+            assert!(object.remove(key).is_some(), "{key} serialized");
+        }
+        let decoded: Task = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.recurrence, None);
+        assert_eq!(decoded.recur_anchor, None);
+        assert_eq!(decoded.series_id, None);
+        assert_eq!(decoded.pref_block, None);
+        assert_eq!(decoded.pref_block_offered_on, None);
+        assert_eq!(decoded, task);
     }
 
     #[test]

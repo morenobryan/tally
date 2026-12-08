@@ -65,6 +65,22 @@ final class DetailsAdapter: DetailsBackend {
         return notes.roots.map { Self.block(at: $0, in: notes.blocks) }
     }
 
+    func repeatPreview(taskID: String, input: String, due: DetailsDate?) -> RepeatPreview {
+        let preview = session.detailsRepeatPreview(taskId: taskID, input: input, due: due?.description)
+        return RepeatPreview(ok: preview.ok, text: preview.text)
+    }
+
+    func blockChoices(taskID: String) -> [RepeatBlockChoice] {
+        session.detailsBlockChoices(taskId: taskID).map {
+            RepeatBlockChoice(startMin: $0.startMin, kind: $0.kind, label: $0.label, flexible: $0.flexible)
+        }
+    }
+
+    var repeatLabels: RepeatFieldLabels {
+        let labels = detailsRepeatLabels()
+        return RepeatFieldLabels(repeat: labels.repeat, block: labels.block, noBlock: labels.noBlock)
+    }
+
     func save(_ draft: DetailsDraft) -> DetailsSaveResult {
         switch session.detailsSave(draft: DetailsDraftRecord(draft)) {
         case .saved: .saved
@@ -114,7 +130,9 @@ extension DetailsTask {
             projectID: record.projectId, sectionID: record.sectionId,
             priority: Int(record.priority), state: DetailsTaskState(record.state),
             assigneeID: record.assigneeId,
-            dueRelative: record.dueRelative, deadlineRelative: record.deadlineRelative)
+            dueRelative: record.dueRelative, deadlineRelative: record.deadlineRelative,
+            repeat: record.repeat, repeatBlockStart: record.repeatBlockStart,
+            repeatBlockKind: record.repeatBlockKind)
     }
 }
 
@@ -136,7 +154,9 @@ extension DetailsDraftRecord {
             taskId: draft.taskID, title: draft.title, notes: draft.notes, due: draft.due,
             deadline: draft.deadline, originalDue: draft.originalDue?.description,
             originalDeadline: draft.originalDeadline?.description, projectId: draft.projectID,
-            sectionId: draft.sectionID, priority: UInt8(clamping: draft.priority))
+            sectionId: draft.sectionID, priority: UInt8(clamping: draft.priority),
+            repeat: draft.repeat, repeatBlockStart: draft.repeatBlockStart,
+            repeatBlockKind: draft.repeatBlockKind)
     }
 }
 

@@ -16,4 +16,5 @@ workspace = true
 
 [dev-dependencies]
 insta = { version = "1.49.0", features = ["json", "redactions"] }
+proptest = "1.12.0"
 tempfile = "3.27.0"

@@ -26,7 +26,19 @@ enum ListGallery {
         if let snoozed = ListGalleryOptions.snoozed, !snoozed.isEmpty, snoozed != "0" {
             return makeView(snoozedBackend(snoozed))
         }
+        addRepeats(backend)
         return makeView(backend)
+    }
+
+    /// Two rows near the top repeat, so the gallery shows the repeat icon
+    /// and rule on the second line.
+    @MainActor
+    static func addRepeats(_ backend: MockListBackend) {
+        let rows = backend.snapshot().rows
+        for (index, label) in [(1, "every 3 days"), (4, "every mon")] where rows.indices.contains(index) {
+            backend.setRepeatLabel(label, for: rows[index].id)
+        }
+        backend.reload()
     }
 
     /// A short list with three snoozed tasks (few rows, so they sit in view).

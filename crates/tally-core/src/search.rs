@@ -19,15 +19,15 @@ pub(crate) fn matches_text(task: &Task, term_lower: &str) -> bool {
 mod tests {
     use crate::index::TaskIndex;
     use crate::task::Task;
-    use crate::test_support::ts;
+    use crate::test_support::{date, ts};
 
     #[test]
     fn search_is_case_insensitive_and_matches_notes() {
         let mut t = Task::new("Reply to Priya", ts(10)).unwrap();
         t.notes = Some("about the MIGRATION plan".into());
         let idx = TaskIndex::new([t]);
-        assert_eq!(idx.search("priya", ts(20)).len(), 1);
-        assert_eq!(idx.search("migration", ts(20)).len(), 1);
+        assert_eq!(idx.search("priya", ts(20), date(1970, 1, 1)).len(), 1);
+        assert_eq!(idx.search("migration", ts(20), date(1970, 1, 1)).len(), 1);
     }
 
     #[test]
@@ -39,13 +39,13 @@ mod tests {
         done.complete(ts(11)).unwrap();
 
         let idx = TaskIndex::new([snoozed, done]);
-        assert_eq!(idx.search("hit", ts(99)).len(), 1);
-        assert_eq!(idx.search("hit", ts(100)).len(), 2);
+        assert_eq!(idx.search("hit", ts(99), date(1970, 1, 1)).len(), 1);
+        assert_eq!(idx.search("hit", ts(100), date(1970, 1, 1)).len(), 2);
     }
 
     #[test]
     fn search_without_a_match_is_empty() {
         let idx = TaskIndex::new([Task::new("Reply to Priya", ts(10)).unwrap()]);
-        assert_eq!(idx.search("migration", ts(20)).len(), 0);
+        assert_eq!(idx.search("migration", ts(20), date(1970, 1, 1)).len(), 0);
     }
 }

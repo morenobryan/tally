@@ -1015,3 +1015,57 @@ fn held_down_at_50k() {
         started.elapsed().as_secs_f64() * 10.0
     );
 }
+
+#[test]
+fn a_repeating_row_carries_its_label_and_a_plain_one_none() {
+    let mut client = Client::new(0);
+    client.fresh();
+    client.capture("water the plants *every 3 days");
+    let view = client.capture("file the taxes");
+    let label = |title: &str| {
+        view.rows
+            .iter()
+            .find(|row| row.title == title)
+            .map(|row| row.repeat_label.clone())
+    };
+    assert_eq!(label("water the plants").as_deref(), Some("every 3 days"));
+    assert_eq!(label("file the taxes").as_deref(), Some(""));
+}
+
+#[test]
+fn completing_or_dropping_a_repeating_row_sets_the_next_on_app_notice() {
+    let mut client = Client::new(0);
+    client.fresh();
+    for (index, key) in [ListKey::Enter, ListKey::Drop].into_iter().enumerate() {
+        let title = format!("water plant {index}");
+        let view = client.capture(&format!("{title} *every 3 days"));
+        let id = view
+            .rows
+            .iter()
+            .find(|row| row.title == title)
+            .unwrap()
+            .id
+            .clone();
+        client.select(&id);
+        let view = client.send(key);
+        let notice = view.snap.app_notice.unwrap_or_default();
+        assert!(notice.contains(&title), "{notice}");
+        assert!(notice.contains(" · next on "), "{notice}");
+        assert_eq!(view.snap.app_notice_kind, BridgeNoticeKind::Info);
+    }
+    // The animated path: begin, then finish 460 ms later.
+    let view = client.capture("water the fern *every 3 days");
+    let id = view
+        .rows
+        .iter()
+        .find(|row| row.title == "water the fern")
+        .unwrap()
+        .id
+        .clone();
+    let view = client.complete(&id);
+    let notice = view.snap.app_notice.unwrap_or_default();
+    assert!(
+        notice.contains("water the fern") && notice.contains(" · next on "),
+        "{notice}"
+    );
+}

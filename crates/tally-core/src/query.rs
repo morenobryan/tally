@@ -3,7 +3,7 @@
 use crate::day::BlockId;
 use crate::entities::{ProjectId, SectionId};
 use crate::task::State;
-use crate::time::Timestamp;
+use crate::time::{LocalDate, Timestamp};
 
 /// A filter over [`TaskIndex`](crate::TaskIndex).
 ///
@@ -18,6 +18,11 @@ pub struct Query {
     pub include_snoozed: bool,
     /// The instant used to decide whether a snooze has expired.
     pub now: Timestamp,
+    /// The local date used to decide whether a recurring copy is upcoming.
+    ///
+    /// [`None`] skips that check; the controller fills it from its clock.
+    /// Upcoming copies are hidden unless [`Query::include_snoozed`] is set.
+    pub today: Option<LocalDate>,
     /// Keep only tasks assigned to this project.
     pub project: Option<ProjectId>,
     /// Keep only tasks assigned to this section.
@@ -37,6 +42,7 @@ impl Query {
             text: None,
             include_snoozed: false,
             now,
+            today: None,
             project: None,
             section: None,
             block: None,
@@ -50,6 +56,7 @@ impl core::fmt::Debug for Query {
             .field("states", &self.states)
             .field("include_snoozed", &self.include_snoozed)
             .field("now", &self.now)
+            .field("today", &self.today)
             .field("project", &self.project)
             .field("section", &self.section)
             .field("block", &self.block)

@@ -46,7 +46,8 @@ use crate::index::TaskIndex;
 use crate::planner::{self, DayProposal};
 use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
-use crate::task::{Priority, State, Task, default_chase_date};
+use crate::recurrence::{PreferredBlock, Recurrence};
+use crate::task::{Kind, Priority, State, Task, default_chase_date};
 use crate::time::{Clock, LocalDate, Timestamp};
 use crate::undo::{UNDO_LIMIT, UndoEntry, UndoId, UndoOp};
 use crate::wip::{self, WipCap};
@@ -162,6 +163,17 @@ pub enum Command {
         due_on: Option<LocalDate>,
         /// New hard deadline, or [`None`] to clear it.
         deadline_on: Option<LocalDate>,
+    },
+    /// Set, change, or clear a task's repeat rule and preferred block. A new
+    /// rule snaps the due date to the rule's grid and makes it the anchor; the
+    /// same rule changes only the block.
+    SetRecurrence {
+        /// Task to change.
+        id: TaskId,
+        /// New rule, or [`None`] to stop the series.
+        rule: Option<Recurrence>,
+        /// Preferred block; ignored without a rule.
+        block: Option<PreferredBlock>,
     },
     /// Put the task in the held lane explicitly.
     Hold(TaskId),
@@ -463,6 +475,12 @@ impl fmt::Debug for Command {
                 .debug_struct("EditTask")
                 .field("id", id)
                 .finish_non_exhaustive(),
+            Self::SetRecurrence { id, rule, block } => f
+                .debug_struct("SetRecurrence")
+                .field("id", id)
+                .field("rule", rule)
+                .field("block", block)
+                .finish(),
             Self::Hold(id) => f.debug_tuple("Hold").field(id).finish(),
             Self::ResolveHeld { id, action } => f
                 .debug_struct("ResolveHeld")
@@ -631,7 +649,7 @@ impl Command {
             Self::SetPriority { .. } => "set priority",
             Self::SetDueToday(_) | Self::SetDueOn { .. } => "set due date",
             Self::SetDeadlineOn { .. } => "set hard due date",
-            Self::EditTask { .. } => "edit task",
+            Self::EditTask { .. } | Self::SetRecurrence { .. } => "edit task",
             Self::Hold(_) => "hold task",
             Self::ResolveHeld { .. } => "resolve held item",
             Self::AcceptPlan { .. } => "accept plan",
@@ -678,6 +696,20 @@ pub enum Change {
     Completed(TaskId),
     /// A task was abandoned.
     Dropped(TaskId),
+    /// A recurring copy was completed or dropped and the next copy created.
+    Recurred {
+        /// The copy that was finished.
+        id: TaskId,
+        /// The new open copy.
+        next: TaskId,
+        /// Due date of the new copy.
+        next_due: LocalDate,
+        /// Whether at least one grid date was passed over because the finished
+        /// copy was late.
+        skipped: bool,
+        /// Whether the finished copy was dropped rather than completed.
+        dropped: bool,
+    },
     /// A task was hidden until a later instant.
     Snoozed(TaskId),
     /// A snoozed task was made visible again.
@@ -1106,6 +1138,47 @@ impl<S: TaskSink> Controller<S> {
         failure.map_or(Ok(changes), Err)
     }
 
+    /// Dispatches `first`, then the commands `follow_up` builds from its
+    /// [`Change`], as one user action with a single journal entry.
+    ///
+    /// For a capture whose follow-up needs the new task's id. Stops at the
+    /// first refusal like [`Self::dispatch_group`]; the entry carries the last
+    /// dispatched command's label.
+    ///
+    /// # Errors
+    ///
+    /// The first refused command's error.
+    pub fn dispatch_then(
+        &mut self,
+        first: Command,
+        follow_up: impl FnOnce(&Change) -> Vec<Command>,
+    ) -> Result<Vec<Change>, DomainError> {
+        let now = self.now();
+        let before = self.journal_snapshot(now);
+        let mut label = first.undo_label();
+        let mut changes = Vec::new();
+        let mut failure = None;
+        match self.dispatch_inner(first, now) {
+            Ok(change) => {
+                let rest = follow_up(&change);
+                changes.push(change);
+                for cmd in rest {
+                    label = cmd.undo_label();
+                    match self.dispatch_inner(cmd, now) {
+                        Ok(change) => changes.push(change),
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(error) => failure = Some(error),
+        }
+        self.record_undo(label, now, &before, failure.is_none());
+        failure.map_or(Ok(changes), Err)
+    }
+
     /// Applies `cmd` at the already-sampled `now`.
     #[allow(
         clippy::too_many_lines,
@@ -1128,21 +1201,26 @@ impl<S: TaskSink> Controller<S> {
                     Change::Completed(id),
                     Task::complete,
                 )?;
+                let next = self.continue_series(id, now);
                 // Completing a planned task can free room. Re-flowing is a
                 // convenience after the completion is already durable, so a
                 // block failure here never turns a completed task into an error.
                 if let Some(date) = day {
                     let _ = self.reflow_day(date);
                 }
-                Ok(change)
+                Ok(next?.map_or(change, |next| recurred(id, next, false)))
             }
-            Command::Drop(id) => self.transition(
-                id,
-                now,
-                EventKind::Dropped,
-                Change::Dropped(id),
-                Task::drop_task,
-            ),
+            Command::Drop(id) => {
+                let change = self.transition(
+                    id,
+                    now,
+                    EventKind::Dropped,
+                    Change::Dropped(id),
+                    Task::drop_task,
+                )?;
+                let next = self.continue_series(id, now)?;
+                Ok(next.map_or(change, |next| recurred(id, next, true)))
+            }
             Command::Snooze { id, until } => self.snooze(id, now, until),
             Command::SnoozeTomorrow(id) => {
                 let (today, zone) = self.clock.local_calendar(now);
@@ -1195,6 +1273,7 @@ impl<S: TaskSink> Controller<S> {
                 deadline_on,
                 now,
             ),
+            Command::SetRecurrence { id, rule, block } => self.set_recurrence(id, rule, block, now),
             Command::Hold(id) => self.hold(id, now),
             Command::ResolveHeld { id, action } => self.resolve_held(id, action, now),
             Command::AcceptPlan { date } => self.accept_plan(date, now),
@@ -1309,14 +1388,27 @@ impl<S: TaskSink> Controller<S> {
 
     /// Returns the tasks matching `q`, in the index's documented order.
     #[must_use]
+    ///
+    /// A query without [`Query::today`] is given the clock's local date, so
+    /// upcoming recurring copies are hidden unless snoozed work is included.
     pub fn tasks(&self, q: &Query) -> Vec<&Task> {
-        self.index.query(q)
+        self.index.query(&self.dated(q))
     }
 
     /// Returns the matching tasks and the next snooze visibility change.
+    ///
+    /// [`Query::today`] is filled as in [`tasks`](Self::tasks).
     #[must_use]
     pub fn tasks_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
-        self.index.query_with_next_wake(q)
+        self.index.query_with_next_wake(&self.dated(q))
+    }
+
+    /// `q` with [`Query::today`] defaulted to the clock's local date.
+    fn dated(&self, q: &Query) -> Query {
+        Query {
+            today: q.today.or_else(|| Some(self.today())),
+            ..q.clone()
+        }
     }
 
     /// Returns the non-terminal tasks planned into `id`, in plan order.
@@ -1325,10 +1417,11 @@ impl<S: TaskSink> Controller<S> {
         self.index.tasks_in_block(id)
     }
 
-    /// Returns the active tasks that have no block, hiding future snoozes.
+    /// Returns the active tasks that have no block, hiding future snoozes and
+    /// upcoming recurring copies.
     #[must_use]
     pub fn unscheduled_active(&self) -> Vec<&Task> {
-        self.index.unscheduled_active(self.now())
+        self.index.unscheduled_active(self.now(), self.today())
     }
 
     /// Returns the inbox tasks, oldest first, hiding future snoozes.
@@ -2170,6 +2263,106 @@ impl<S: TaskSink> Controller<S> {
         Ok(unplanned)
     }
 
+    /// Offers recurring copies their preferred block on `date`, returning the
+    /// ids that were planned.
+    ///
+    /// A candidate is an active, unplanned, non-held copy with a preferred
+    /// block that has not been offered one on `date` yet, due on `date`; on
+    /// today an overdue copy is a candidate too, so a missed chore is offered
+    /// today's block again. Every candidate gets `date` as its offered marker,
+    /// whether or not it is planned, so each copy is offered at most once per
+    /// date. A candidate is planned when `date` has a block with the preferred
+    /// start minute and kind that admits the task's kind and still has room
+    /// for its minutes. A past date plans nothing.
+    ///
+    /// The writes are not journalled: outside a command they are automatic,
+    /// and inside one they belong to that command's entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a write.
+    /// Copies handled before the failure stay as written.
+    pub fn plan_recurring(&mut self, date: LocalDate) -> Result<Vec<TaskId>, DomainError> {
+        let now = self.now();
+        let today = self.clock.local_calendar(now).0;
+        if date < today {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<(LocalDate, TaskId)> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|task| self.offers_preferred_block(task, date))
+            .filter_map(|task| {
+                let due = task.due_on?;
+                (due == date || (due < date && date == today)).then_some((due, task.id))
+            })
+            .collect();
+        candidates.sort_unstable();
+        let mut planned = Vec::new();
+        for (_, id) in candidates {
+            if self.offer_preferred_block(id, date, now)? {
+                planned.push(id);
+            }
+        }
+        Ok(planned)
+    }
+
+    /// Returns whether `task` may be offered its preferred block on `date`:
+    /// active, unplanned, not held, with a preferred block not yet offered on
+    /// `date`.
+    fn offers_preferred_block(&self, task: &Task, date: LocalDate) -> bool {
+        task.state == State::Active
+            && task.pref_block.is_some()
+            && task.block_id.is_none()
+            && task.pref_block_offered_on != Some(date)
+            && !self.is_held(task.id)
+    }
+
+    /// Marks `id` as offered on `date` and plans it into its preferred block
+    /// there when that block exists and can take it. Returns whether it was
+    /// planned. The caller has checked [`Self::offers_preferred_block`].
+    fn offer_preferred_block(
+        &mut self,
+        id: TaskId,
+        date: LocalDate,
+        now: Timestamp,
+    ) -> Result<bool, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Ok(false);
+        };
+        let Some(pref) = task.pref_block else {
+            return Ok(false);
+        };
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        let target = self
+            .blocks(date)
+            .into_iter()
+            .find(|block| block.start_min == pref.start_min && block.kind == pref.kind)
+            .filter(|block| {
+                planner::task_fits(&task, block)
+                    && self.block_used_min(block.id).saturating_add(minutes) <= block.duration_min()
+            })
+            .map(|block| block.id);
+        let before = snapshot(&task);
+        let mut updated = task;
+        updated.pref_block_offered_on = Some(date);
+        let kind = if let Some(block) = target {
+            let order = self.next_order(block, now, &[id]);
+            updated.plan(Some(block), Some(order), now);
+            EventKind::TaskPlanned
+        } else {
+            updated.updated_at = now;
+            EventKind::TaskEdited
+        };
+        let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
+        self.sink.commit_update(&updated, &event)?;
+        self.index.upsert(updated);
+        Ok(target.is_some())
+    }
+
     /// Test-only write access to the sink.
     #[cfg(test)]
     pub(crate) const fn sink_mut(&mut self) -> &mut S {
@@ -2207,6 +2400,7 @@ impl<S: TaskSink> Controller<S> {
     fn planning_candidates(&self, now: Timestamp) -> Vec<&Task> {
         let query = Query {
             states: vec![State::Active],
+            today: Some(self.today()),
             ..Query::new(now)
         };
         self.index
@@ -2868,7 +3062,9 @@ impl<S: TaskSink> Controller<S> {
     /// template, existing history is not evicted, and a persisted redo side
     /// survives. A date that already has any block is left untouched, which
     /// makes this safe to call whenever the Day view opens. An empty template,
-    /// such as a weekend's, creates nothing.
+    /// such as a weekend's, creates nothing. When blocks are created,
+    /// recurring copies due that date are offered their preferred block; see
+    /// [`Controller::plan_recurring`].
     ///
     /// # Errors
     ///
@@ -2933,6 +3129,9 @@ impl<S: TaskSink> Controller<S> {
                 created.push(id);
                 present.push(interval);
             }
+        }
+        if !created.is_empty() {
+            self.plan_recurring(date)?;
         }
         Ok(created)
     }
@@ -3125,6 +3324,7 @@ impl<S: TaskSink> Controller<S> {
         if let Some(person) = draft.assignee_id {
             task.delegate(person, default_chase_date(today), today, now)?;
         }
+        apply_rule(&mut task, draft.recurrence, None, today);
 
         let event = audit_event(
             Some(task.id),
@@ -3374,8 +3574,12 @@ impl<S: TaskSink> Controller<S> {
             Change::Updated(id),
             move |task, now| {
                 // R17: an earlier deadline wins, so a contradictory due date is
-                // cleared rather than written behind the deadline.
+                // cleared rather than written behind the deadline. A recurring
+                // copy must keep its due date, so it refuses instead.
                 task.due_on = if task.deadline_on.is_some_and(|deadline| deadline < today) {
+                    if task.recurrence.is_some() {
+                        return Err(DomainError::RecurringNeedsDue);
+                    }
                     None
                 } else {
                     Some(today)
@@ -3384,6 +3588,70 @@ impl<S: TaskSink> Controller<S> {
                 Ok(())
             },
         )
+    }
+
+    /// [`Command::SetRecurrence`]: a new rule snaps the due date onto its grid
+    /// and anchors there; the same rule changes only the preferred block.
+    fn set_recurrence(
+        &mut self,
+        id: TaskId,
+        rule: Option<Recurrence>,
+        block: Option<PreferredBlock>,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let Some(current) = self.index.get(id).cloned() else {
+            return Err(DomainError::NotFound(id));
+        };
+        // A block only means something within a series.
+        let block = rule.and(block);
+        if let Some(block) = block {
+            self.check_preferred_block(current.kind, block)?;
+        }
+        let today = self.clock.local_calendar(now).0;
+        let mut candidate = current.clone();
+        apply_rule(&mut candidate, rule, block, today);
+        if let (Some(due), Some(deadline)) = (candidate.due_on, candidate.deadline_on)
+            && due > deadline
+        {
+            return Err(DomainError::DueAfterDeadline {
+                due_on: due,
+                deadline_on: deadline,
+            });
+        }
+        if candidate == current {
+            return Ok(Change::Updated(id));
+        }
+        self.transition(
+            id,
+            now,
+            EventKind::TaskEdited,
+            Change::Updated(id),
+            move |task, now| {
+                apply_rule(task, rule, block, today);
+                task.updated_at = now;
+                Ok(())
+            },
+        )
+    }
+
+    /// Refuses a preferred block that a stored template commits to a kind of
+    /// work other than `kind`. A pair absent from every template is accepted:
+    /// templates can change later, and it then simply does not match.
+    fn check_preferred_block(&self, kind: Kind, block: PreferredBlock) -> Result<(), DomainError> {
+        let committed_to_other_kind =
+            self.templates
+                .iter()
+                .flat_map(|(_, entries)| entries)
+                .any(|entry| {
+                    entry.start_min == block.start_min
+                        && entry.kind == block.kind
+                        && entry.flexibility == Flexibility::Committed
+                        && entry.kind.as_u8() != kind.as_u8()
+                });
+        if committed_to_other_kind {
+            return Err(DomainError::PreferredBlockWrongKind);
+        }
+        Ok(())
     }
 
     /// [`Command::SetDueOn`]: one date, refused after the deadline.
@@ -3396,6 +3664,9 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        if due_on.is_none() && current.recurrence.is_some() {
+            return Err(DomainError::RecurringNeedsDue);
+        }
         if let (Some(due), Some(deadline)) = (due_on, current.deadline_on)
             && due > deadline
         {
@@ -3444,6 +3715,10 @@ impl<S: TaskSink> Controller<S> {
                 if let (Some(due), Some(deadline)) = (task.due_on, deadline_on)
                     && deadline < due
                 {
+                    // A recurring copy must keep its due date (R17 would clear it).
+                    if task.recurrence.is_some() {
+                        return Err(DomainError::RecurringNeedsDue);
+                    }
                     task.due_on = None;
                 }
                 task.updated_at = now;
@@ -3471,6 +3746,9 @@ impl<S: TaskSink> Controller<S> {
         let Some(current) = self.index.get(id) else {
             return Err(DomainError::NotFound(id));
         };
+        if due_on.is_none() && current.recurrence.is_some() {
+            return Err(DomainError::RecurringNeedsDue);
+        }
         if let Some(project_id) = project {
             self.require_active_project(project_id)?;
         }
@@ -4698,6 +4976,90 @@ impl<S: TaskSink> Controller<S> {
         Ok(project)
     }
 
+    /// Creates the next copy of the series `id` belongs to, if it repeats.
+    ///
+    /// Runs after `id`'s completion or drop is committed; see
+    /// [`Self::spawn_next_copy`].
+    fn continue_series(
+        &mut self,
+        id: TaskId,
+        now: Timestamp,
+    ) -> Result<Option<(TaskId, LocalDate, bool)>, DomainError> {
+        let Some(finished) = self.index.get(id).cloned() else {
+            return Ok(None);
+        };
+        self.spawn_next_copy(&finished, now)
+    }
+
+    /// Inserts the open copy that follows `finished`, returning its id, due
+    /// date, and whether grid dates were skipped because `finished` was late.
+    ///
+    /// The next due date is the first grid date strictly after the later of
+    /// `finished`'s due date and today. The copy keeps the series' content,
+    /// rule, anchor and preferred block, and the deadline's day offset from the
+    /// due date; it starts active and unstarted with no plan, snooze or
+    /// delegation. It is inserted only after `finished` is committed, so a
+    /// failed insert leaves the completion standing rather than two open
+    /// copies. Returns `Ok(None)` when `finished` does not repeat.
+    fn spawn_next_copy(
+        &mut self,
+        finished: &Task,
+        now: Timestamp,
+    ) -> Result<Option<(TaskId, LocalDate, bool)>, DomainError> {
+        let (Some(rule), Some(anchor), Some(due)) =
+            (finished.recurrence, finished.recur_anchor, finished.due_on)
+        else {
+            return Ok(None);
+        };
+        let today = self.clock.local_calendar(now).0;
+        let next_due = rule.next_after(anchor, due.max(today));
+        let skipped = next_due != rule.next_after(anchor, due);
+
+        let mut next = Task::new(&finished.title, now)?;
+        next.notes.clone_from(&finished.notes);
+        next.priority = finished.priority;
+        next.kind = finished.kind;
+        next.project_id = finished.project_id;
+        next.section_id = finished.section_id;
+        next.estimate_min = finished.estimate_min;
+        next.recurrence = finished.recurrence;
+        next.recur_anchor = finished.recur_anchor;
+        next.series_id = finished.series_id;
+        next.pref_block = finished.pref_block;
+        next.state = State::Active;
+        next.activated_at = Some(now);
+        next.due_on = Some(next_due);
+        next.deadline_on = finished
+            .deadline_on
+            .map(|deadline| next_due.saturating_add(deadline - due));
+
+        let event = audit_event(
+            Some(next.id),
+            EventKind::Captured,
+            now,
+            None,
+            Some(snapshot(&next)),
+        );
+        self.sink.commit_insert(&next, &event)?;
+        let id = next.id;
+        self.index.upsert(next);
+        // `should_hold` keeps an upcoming copy out of the held lane.
+        self.maybe_auto_hold(id, now);
+        // A due date whose blocks already exist will not be materialised
+        // again, so the copy is offered its preferred block now. The plan is a
+        // convenience after the copy is durable: a failed write leaves it
+        // unplanned rather than failing the completion.
+        if !self.blocks(next_due).is_empty()
+            && self
+                .index
+                .get(id)
+                .is_some_and(|copy| self.offers_preferred_block(copy, next_due))
+        {
+            let _ = self.offer_preferred_block(id, next_due, now);
+        }
+        Ok(Some((id, next_due, skipped)))
+    }
+
     fn transition(
         &mut self,
         id: TaskId,
@@ -4732,6 +5094,53 @@ impl<S: TaskSink> Controller<S> {
         self.index.upsert(updated);
         Ok(change)
     }
+}
+
+/// The [`Change::Recurred`] for finishing `id` and creating `next`.
+const fn recurred(id: TaskId, next: (TaskId, LocalDate, bool), dropped: bool) -> Change {
+    let (next, next_due, skipped) = next;
+    Change::Recurred {
+        id,
+        next,
+        next_due,
+        skipped,
+        dropped,
+    }
+}
+
+/// Sets, changes or clears `task`'s repeat rule and preferred block.
+///
+/// A rule that differs from the stored one snaps the due date (or `today` when
+/// there is none) onto the rule's grid and anchors the series there; the same
+/// rule leaves the due date and anchor alone, so only the block changes.
+/// Clearing the rule clears the anchor and block but keeps the series id for
+/// history. A different block (including none) clears the auto-plan marker so
+/// the new block is offered afresh. The state is never touched. `block` must
+/// already be validated.
+fn apply_rule(
+    task: &mut Task,
+    rule: Option<Recurrence>,
+    block: Option<PreferredBlock>,
+    today: LocalDate,
+) {
+    let block = rule.and(block);
+    if task.pref_block != block {
+        task.pref_block_offered_on = None;
+    }
+    let Some(rule) = rule else {
+        task.recurrence = None;
+        task.recur_anchor = None;
+        task.pref_block = None;
+        return;
+    };
+    if task.recurrence != Some(rule) {
+        let anchor = rule.snap(task.due_on.unwrap_or(today));
+        task.recurrence = Some(rule);
+        task.recur_anchor = Some(anchor);
+        task.due_on = Some(anchor);
+        task.series_id.get_or_insert(task.id);
+    }
+    task.pref_block = block;
 }
 
 /// Notice returned when a flexible block had no free slot during re-flow.
@@ -4914,6 +5323,7 @@ const fn all_tasks_query(now: Timestamp) -> Query {
         text: None,
         include_snoozed: true,
         now,
+        today: None,
         project: None,
         section: None,
         block: None,
@@ -5364,6 +5774,25 @@ mod tests {
         assert_eq!(t.priority, Priority::P2);
         assert_eq!(t.due_on, Some(date(2026, 11, 26)));
         assert_eq!(c.sink().events().len(), 1);
+    }
+
+    #[test]
+    fn captured_rule_sets_anchor_and_stays_in_inbox() {
+        // 2026-11-25 is a Wednesday; the weekly Monday rule snaps forward.
+        let mut c = controller_with(vec![], FixedClock::at(date(2026, 11, 25)));
+        let Change::Captured(id) = c
+            .dispatch(Command::Capture("Review *every mon".into()))
+            .unwrap()
+        else {
+            panic!("wrong change")
+        };
+        let t = c.get(id).unwrap();
+        assert_eq!(t.title, "Review");
+        assert_eq!(t.state, State::Inbox);
+        assert!(t.recurrence.is_some());
+        assert_eq!(t.recur_anchor, Some(date(2026, 11, 30)));
+        assert_eq!(t.due_on, Some(date(2026, 11, 30)));
+        assert_eq!(t.series_id, Some(id));
     }
 
     #[test]
@@ -11583,3 +12012,7 @@ mod folder_tests {
         assert!(matches!(controller.undo(), Err(DomainError::NothingToUndo)));
     }
 }
+
+#[cfg(test)]
+#[path = "controller_recurrence_tests.rs"]
+mod recurrence_tests;

@@ -32,6 +32,9 @@ fn draft_of_task(task: &DetailsTaskRecord) -> DetailsDraftRecord {
         project_id: task.project_id.clone(),
         section_id: task.section_id.clone(),
         priority: task.priority,
+        repeat: task.repeat.clone(),
+        repeat_block_start: task.repeat_block_start,
+        repeat_block_kind: task.repeat_block_kind.clone(),
     }
 }
 
@@ -409,5 +412,252 @@ fn relative_dates_use_the_core_vocabulary() {
     assert_eq!(
         details_relative_date("2026-12-08".into(), "2026-12-04".into()),
         "Tue"
+    );
+}
+
+#[test]
+fn details_save_with_repeat_is_one_undo() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    assert_eq!(task.repeat, "");
+    assert_eq!(task.repeat_block_start, None);
+    let draft = DetailsDraftRecord {
+        title: format!("{} (weekly)", task.title),
+        repeat: "every 3 days".into(),
+        repeat_block_start: Some(900),
+        repeat_block_kind: Some("admin".into()),
+        ..draft_of_task(&task)
+    };
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+
+    let saved = session.details_task(task.id.clone()).unwrap();
+    assert_eq!(saved.repeat, "every 3 days");
+    assert_eq!(saved.repeat_block_start, Some(900));
+    assert_eq!(saved.repeat_block_kind.as_deref(), Some("admin"));
+    assert_eq!(
+        saved.due_on,
+        Some(session.details_today()),
+        "undated snaps to today"
+    );
+    assert!(saved.title.ends_with("(weekly)"));
+    assert_eq!(
+        session.details_save(draft_of_task(&saved)),
+        DetailsSaveOutcome::Unchanged,
+        "the reopened draft is unchanged"
+    );
+
+    assert!(session.shell_undo(false));
+    let restored = session.details_task(task.id.clone()).unwrap();
+    assert_eq!(restored, task, "one undo reverses the edit and the rule");
+}
+
+#[test]
+fn details_save_clears_a_rule_and_its_due_date_together() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let draft = DetailsDraftRecord {
+        repeat: "every mon".into(),
+        ..draft_of_task(&task)
+    };
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+    let recurring = session.details_task(task.id.clone()).unwrap();
+    assert_eq!(recurring.repeat, "every Mon");
+
+    let cleared = DetailsDraftRecord {
+        repeat: String::new(),
+        due: String::new(),
+        original_due: None,
+        ..draft_of_task(&recurring)
+    };
+    assert_eq!(session.details_save(cleared), DetailsSaveOutcome::Saved);
+    let saved = session.details_task(task.id).unwrap();
+    assert_eq!(saved.repeat, "");
+    assert_eq!(saved.due_on, None);
+}
+
+#[test]
+fn details_repeat_preview_reports_the_rule_or_the_refusal() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let today: LocalDate = session.details_today().parse().unwrap();
+    let due = today.saturating_add(jiff::ToSpan::days(2));
+    assert_eq!(
+        session.details_repeat_preview(task.id.clone(), "  ".into(), None),
+        DetailsRepeatPreview {
+            ok: true,
+            text: String::new()
+        }
+    );
+    assert_eq!(
+        session.details_repeat_preview(task.id.clone(), "every 3 days".into(), Some(iso_date(due))),
+        DetailsRepeatPreview {
+            ok: true,
+            text: repeat_preview("every 3 days", Some(due), today, None)
+                .unwrap()
+                .unwrap()
+        }
+    );
+    assert_eq!(
+        session.details_repeat_preview(task.id, "every blursday".into(), None),
+        DetailsRepeatPreview {
+            ok: false,
+            text: "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”."
+                .into()
+        }
+    );
+}
+
+#[test]
+fn details_repeat_preview_of_an_untouched_rule_follows_the_stored_anchor() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let draft = DetailsDraftRecord {
+        repeat: "every 3 days".into(),
+        ..draft_of_task(&task)
+    };
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+    let today: LocalDate = session.details_today().parse().unwrap();
+    // Anchored today; the due date moved off the grid to today + 4.
+    let off_grid = today.saturating_add(jiff::ToSpan::days(4));
+    let preview =
+        session.details_repeat_preview(task.id, "every 3 days".into(), Some(iso_date(off_grid)));
+    let anchored = tally_viewmodel::details::anchored_dates(
+        tally_core::Recurrence::EveryDays(3),
+        today,
+        off_grid,
+    );
+    assert_eq!(anchored[0], today.saturating_add(jiff::ToSpan::days(6)));
+    assert_eq!(
+        preview,
+        DetailsRepeatPreview {
+            ok: true,
+            text: repeat_preview(
+                "every 3 days",
+                Some(off_grid),
+                today,
+                Some((tally_core::Recurrence::EveryDays(3), today))
+            )
+            .unwrap()
+            .unwrap()
+        }
+    );
+    assert_ne!(
+        Some(preview.text),
+        repeat_preview("every 3 days", Some(off_grid), today, None).unwrap(),
+        "not re-anchored at the moved due date"
+    );
+    assert!(
+        !session
+            .details_repeat_preview("nope".into(), "every 3 days".into(), None)
+            .ok,
+        "a missing task previews nothing"
+    );
+}
+
+#[test]
+fn details_block_choices_follow_the_task_kind() {
+    let (_temp, session) = open_seeded(30);
+    let admin = session
+        .run(|state| {
+            let controller = state.shell.controller.as_ref()?;
+            state
+                .shell
+                .view_model
+                .rows
+                .iter()
+                .filter_map(|id| controller.get(*id))
+                .find(|task| task.kind == tally_core::Kind::Admin)
+                .map(|task| task.id.to_string())
+        })
+        .flatten()
+        .expect("the seed has an admin task");
+    let choices = session.details_block_choices(admin);
+    let labels: Vec<(u16, &str, &str, bool)> = choices
+        .iter()
+        .map(|c| (c.start_min, c.kind.as_str(), c.label.as_str(), c.flexible))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (660, "reactive", "11:00 Reactive", true),
+            (900, "admin", "15:00 Admin", true)
+        ]
+    );
+    assert_eq!(session.details_block_choices("nope".into()), []);
+}
+
+#[test]
+fn details_block_choices_flag_only_their_own_committed_pair() {
+    let (_temp, session) = open_seeded(30);
+    let admin = session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut()?;
+            let block = |start_min: u16, kind, flexibility| tally_core::TemplateBlock {
+                start_min,
+                end_min: start_min + 60,
+                kind,
+                flexibility,
+                position: 0,
+            };
+            // Monday: a flexible 09:00 Admin and a committed 14:00 Admin.
+            // Every other day: a committed 09:00 Deep. Neither committed
+            // entry makes the 09:00 Admin pair rigid.
+            controller
+                .dispatch(tally_core::Command::SetTemplate {
+                    weekdays: vec![Weekday::Monday],
+                    blocks: vec![
+                        block(540, BlockKind::Admin, Flexibility::Flexible),
+                        block(840, BlockKind::Admin, Flexibility::Committed),
+                    ],
+                })
+                .ok()?;
+            controller
+                .dispatch(tally_core::Command::SetTemplate {
+                    weekdays: WEEKDAYS[1..].to_vec(),
+                    blocks: vec![block(540, BlockKind::Deep, Flexibility::Committed)],
+                })
+                .ok()?;
+            state
+                .shell
+                .view_model
+                .rows
+                .iter()
+                .filter_map(|id| controller.get(*id))
+                .find(|task| task.kind == tally_core::Kind::Admin)
+                .map(|task| task.id.to_string())
+        })
+        .flatten()
+        .expect("the seed has an admin task");
+    let choices: Vec<(u16, String, bool)> = session
+        .details_block_choices(admin)
+        .into_iter()
+        .map(|c| (c.start_min, c.kind, c.flexible))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            (540, "admin".to_owned(), true),
+            (840, "admin".to_owned(), false)
+        ]
+    );
+}
+
+#[test]
+fn block_kind_codes_round_trip() {
+    for kind in [BlockKind::Deep, BlockKind::Reactive, BlockKind::Admin] {
+        assert_eq!(kind_of(kind_code(kind)), Some(kind));
+    }
+    assert_eq!(kind_of("nap"), None);
+}
+
+#[test]
+fn details_repeat_field_labels_come_from_rust() {
+    assert_eq!(
+        details_repeat_labels(),
+        DetailsRepeatLabels {
+            repeat: "Repeat".into(),
+            block: "Block".into(),
+            no_block: "No block".into(),
+        }
     );
 }

@@ -64,6 +64,24 @@ struct DetailsPriorityChip: View {
     }
 }
 
+/// The line under the Repeat field: what the text was understood as and the
+/// next dates in the muted ink, or the refusal in the danger ink (the row
+/// also takes the ⚠ mark, so the cue is not colour alone).
+struct DetailsRepeatLine: View {
+    let preview: RepeatPreview
+
+    static func tone(_ preview: RepeatPreview) -> Color { preview.ok ? PaperInk.muted : PaperInk.danger }
+
+    var body: some View {
+        Text(preview.text)
+            .font(TallyType.sans(12))
+            .foregroundStyle(Self.tone(preview))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isStaticText)
+    }
+}
+
 /// The floating panel look shared by the calendar and the pickers.
 private extension View {
     func detailsPopover(_ fill: Color) -> some View {
@@ -199,7 +217,7 @@ struct DetailsPickerPanel: View {
                     .padding(.vertical, 6)
             }
             ForEach(Array(rows.enumerated().dropFirst(start).prefix(8)), id: \.offset) { index, row in
-                DetailsPickerRowView(label: row.label, selected: index == selected) {
+                DetailsPickerRowView(row: row, selected: index == selected) {
                     editor.choosePicker(index)
                 }
             }
@@ -212,15 +230,27 @@ struct DetailsPickerPanel: View {
 }
 
 private struct DetailsPickerRowView: View {
-    let label: String
+    let row: DetailsPickerRow
     let selected: Bool
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Text(label)
+        HStack(spacing: 7) {
+            // A Block row: its kind's dot; the label names the kind in words.
+            if let kind = row.kind {
+                Circle().fill(CalendarChrome.kindColor(kind)).frame(width: 7, height: 7)
+            }
+            Text(row.label)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let detail = row.detail {
+                Text(detail)
+                    .font(TallyType.sans(11))
+                    .foregroundStyle(selected ? PaperInk.selectedText : PaperInk.muted)
+            }
+        }
             .font(TallyType.sans(13))
-            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)

@@ -627,3 +627,47 @@ fn the_block_picker_plans_and_unplans_through_the_bridge() {
         0
     );
 }
+
+#[test]
+fn day_items_carry_the_repeat_label() {
+    let (_temp, session) = open_seeded(120);
+    let today = today(&session);
+    let monday = next(today, jiff::civil::Weekday::Monday);
+    session.day_open(iso_date(monday)).unwrap();
+    session.day_handle(DayKey::AcceptAll);
+    let snap = session.day_snapshot();
+    let items: Vec<DayItem> = snap
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.clone())
+        .chain(snap.unplanned.clone())
+        .collect();
+    assert!(
+        items.iter().all(|item| item.repeat_label.is_empty()),
+        "seeded work does not repeat"
+    );
+    let id: TaskId = items[0].task_id.parse().unwrap();
+    session
+        .run(move |state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let rule = tally_core::recurrence::parse_rule("every 3 days", today);
+            controller
+                .dispatch(Command::SetRecurrence {
+                    id,
+                    rule,
+                    block: None,
+                })
+                .unwrap();
+        })
+        .unwrap();
+    let snap = session.day_refresh();
+    let labels: Vec<String> = snap
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.clone())
+        .chain(snap.unplanned.clone())
+        .filter(|item| !item.repeat_label.is_empty())
+        .map(|item| item.repeat_label)
+        .collect();
+    assert_eq!(labels, ["every 3 days"]);
+}

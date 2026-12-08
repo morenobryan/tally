@@ -212,6 +212,14 @@ pub enum DomainError {
     )]
     BlockWrongKind,
 
+    /// A due date was cleared on a task that still has a repeat rule.
+    #[error("A repeating task needs a due date. Clear Repeat first.")]
+    RecurringNeedsDue,
+
+    /// A preferred block names a Committed template block of another kind.
+    #[error("That block is committed to another kind of work.")]
+    PreferredBlockWrongKind,
+
     /// The task is finished, waiting on someone, or held, so it cannot be placed.
     #[error("Only active tasks that are not held can be placed. Pick another task.")]
     NotPlaceable,

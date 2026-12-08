@@ -69,6 +69,15 @@
 //! follow it. Existing projects are numbered by name, the order the sidebar
 //! showed before, so an upgrade changes nothing on screen.
 
+//!
+//! # Version 8
+//!
+//! Adds recurring tasks: `recur_rule` (canonical rule text), `recur_anchor`
+//! (civil date), `series_id` (the first copy's task id), the preferred block
+//! (`pref_block_start_min` minutes after midnight and `pref_block_kind`, the
+//! lowercase block kind name) and `pref_block_offered_on` (civil date). Every
+//! column is nullable and existing rows start with all of them `NULL`.
+
 /// Upgrades indexed by target version, starting at 1.
 // `pub(crate)` is the widest visibility that is useful here: the module is
 // private, so `pub` would only widen the crate's public API by accident.
@@ -155,6 +164,14 @@ UPDATE projects SET position = (
      OR (other.name_folded = projects.name_folded AND other.id < projects.id)
 );
 ",
+    r"
+ALTER TABLE tasks ADD COLUMN recur_rule TEXT;
+ALTER TABLE tasks ADD COLUMN recur_anchor TEXT;
+ALTER TABLE tasks ADD COLUMN series_id TEXT;
+ALTER TABLE tasks ADD COLUMN pref_block_start_min INTEGER;
+ALTER TABLE tasks ADD COLUMN pref_block_kind TEXT;
+ALTER TABLE tasks ADD COLUMN pref_block_offered_on TEXT;
+",
 ];
 
 #[cfg(test)]
@@ -192,5 +209,39 @@ mod tests {
                 ("work".into(), 2)
             ]
         );
+    }
+
+    #[test]
+    fn version_eight_adds_nullable_recurrence_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.db");
+        let key = [0x05u8; 32];
+        {
+            // Build a vault at schema 7 by applying only the first seven steps.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "05".repeat(32)))
+                .unwrap();
+            for migration in &MIGRATIONS[..7] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.execute(
+                "INSERT INTO tasks (id, title, state, priority, kind, created_at, updated_at) \
+                 VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'old', 'inbox', 4, 2, \
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let store = crate::TaskStore::open(&path, &key).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 8);
+        let tasks = store.all().unwrap();
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0];
+        assert_eq!(task.recurrence, None);
+        assert_eq!(task.recur_anchor, None);
+        assert_eq!(task.series_id, None);
+        assert_eq!(task.pref_block, None);
+        assert_eq!(task.pref_block_offered_on, None);
     }
 }

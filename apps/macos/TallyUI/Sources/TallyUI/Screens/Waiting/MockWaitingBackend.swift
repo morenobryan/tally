@@ -26,8 +26,10 @@ public final class MockWaitingBackend: WaitingBackend {
         /// 1 (P1) through 4 (P4).
         public var priority: Int
         public var projectName: String
+        public var repeatLabel: String
 
-        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, delegatedOn: TriageWaitingDay?, chaseOn: TriageWaitingDay?, started: Bool = false, priority: Int = 4, projectName: String = "") {
+        public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, delegatedOn: TriageWaitingDay?, chaseOn: TriageWaitingDay?, started: Bool = false, priority: Int = 4, projectName: String = "", repeatLabel: String = "") {
+            self.repeatLabel = repeatLabel
             self.id = id
             self.title = title
             self.titleSpans = titleSpans
@@ -149,7 +151,8 @@ public final class MockWaitingBackend: WaitingBackend {
                 daysWaiting: UInt32(days), waitedLabel: LN(days, "waiting {} day", "waiting {} days"), chase: chase,
                 chaseLabel: task.chaseOn.map { $0.chaseLabel(today: today) } ?? L("no chase date"),
                 due: task.chaseOn.map { $0 <= today } ?? false,
-                priority: task.priority, started: task.started, projectName: task.projectName
+                priority: task.priority, started: task.started, projectName: task.projectName,
+                repeatLabel: task.repeatLabel
             )
         }
         selected = selectionAfterRefresh(previous: previous, previousIndex: previousIndex)
@@ -183,7 +186,7 @@ public extension MockWaitingBackend {
         MockWaitingBackend(
             tasks: [
                 Task(id: "01W0", title: "Contract redlines back from legal", person: "Sam", delegatedOn: today.adding(days: -10), chaseOn: today.adding(days: -2), started: true, priority: 1, projectName: "Launch"),
-                Task(id: "01W2", title: "Venue quote for the offsite", person: "Sam", delegatedOn: today.adding(days: -1), chaseOn: today, priority: 3, projectName: "Offsite"),
+                Task(id: "01W2", title: "Venue quote for the offsite", person: "Sam", delegatedOn: today.adding(days: -1), chaseOn: today, priority: 3, projectName: "Offsite", repeatLabel: "every 2 weeks"),
                 Task(id: "01W1", title: "Review the onboarding doc", person: "Priya", delegatedOn: today.adding(days: -5), chaseOn: today.adding(days: -1), priority: 2, projectName: "Onboarding"),
                 Task(id: "01W3", title: "Design feedback on the settings sheet", person: "Priya", delegatedOn: today.adding(days: -2), chaseOn: today.adding(days: 2), projectName: "Onboarding"),
                 Task(id: "01W4", title: "Invoice for November", person: "Noor", delegatedOn: today.adding(days: -3), chaseOn: today.adding(days: 5)),

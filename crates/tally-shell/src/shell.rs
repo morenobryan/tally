@@ -37,9 +37,11 @@ use tally_viewmodel::now_strip::{NowStrip, now_strip, now_strip_boundary};
 
 use crate::view_model::{
     DayViewModel, FocusViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
-    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
+    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel, recurred_notice,
 };
 
+#[cfg(test)]
+mod recurring_tests;
 #[cfg(test)]
 mod refresh_tests;
 #[cfg(test)]
@@ -301,6 +303,12 @@ impl Shell {
                 notice
             });
         trace.template = template_started.elapsed();
+        // An overdue recurring copy is offered today's preferred block once
+        // today's blocks exist; materialising them already offered copies due
+        // today.
+        if let Err(error) = controller.plan_recurring(last_date) {
+            eprintln!("tally: could not plan recurring tasks: {error}");
+        }
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -589,7 +597,14 @@ impl Shell {
         }
         let controller = self.controller.as_mut()?;
         let result = controller.dispatch(Command::Complete(id));
+        let notice = result
+            .as_ref()
+            .ok()
+            .and_then(|change| recurred_notice(change, controller));
         self.refresh_after_write();
+        if let Some(notice) = notice {
+            self.set_notice(notice, NoticeKind::Info);
+        }
         result.err().map(|error| {
             tf(
                 "Could not complete the task. {}",
@@ -939,6 +954,11 @@ impl Shell {
                     "Could not create today's template blocks. {}",
                     &[&localized_error(&error)],
                 ));
+            }
+            // After the rollover unplans yesterday, an overdue recurring copy
+            // is offered today's preferred block again.
+            if let Err(error) = controller.plan_recurring(today) {
+                eprintln!("tally: could not plan recurring tasks: {error}");
             }
         }
         // Only a Day view opened on today follows the clock. A view pinned to

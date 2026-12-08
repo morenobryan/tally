@@ -155,6 +155,73 @@ fn keys_refresh_after_complete_drop_and_clear_search_and_leave_snooze_to_the_cal
     );
 }
 
+const NEXT_ON: &str = "Completed “water the plants” · next on Saturday, 28 November";
+
+#[test]
+fn completing_a_recurring_copy_by_key_posts_the_next_on_notice() {
+    let (mut shell, _dir) = shell();
+    let id = capture(&mut shell, "water the plants *every 3 days");
+    assert!(shell.list_select(id));
+    assert!(matches!(
+        shell.list_handle_key(ViewKey::Enter, false),
+        Some(ViewAction::Complete(_))
+    ));
+    assert_eq!(shell.notice.as_deref(), Some(NEXT_ON));
+    assert_eq!(shell.notice_kind, NoticeKind::Info);
+    assert_eq!(shell.view_model.error(), None);
+}
+
+#[test]
+fn dropping_a_recurring_copy_by_key_posts_the_next_on_notice() {
+    let (mut shell, _dir) = shell();
+    let id = capture(&mut shell, "water the plants *every 3 days");
+    assert!(shell.list_select(id));
+    assert_eq!(
+        shell.list_handle_key(ViewKey::Drop, false),
+        Some(ViewAction::Drop(id))
+    );
+    assert_eq!(
+        shell.notice.as_deref(),
+        Some("Dropped “water the plants” · next on Saturday, 28 November")
+    );
+    assert_eq!(shell.notice_kind, NoticeKind::Info);
+}
+
+#[test]
+fn finishing_an_animated_recurring_completion_posts_the_next_on_notice() {
+    let (mut shell, _dir) = shell();
+    let id = capture(&mut shell, "water the plants *every 3 days");
+    assert!(shell.begin_completion(id));
+    assert_eq!(shell.finish_completion(id), None);
+    assert_eq!(shell.notice.as_deref(), Some(NEXT_ON));
+    assert_eq!(shell.notice_kind, NoticeKind::Info);
+}
+
+#[test]
+fn completing_a_recurring_copy_from_the_menu_posts_the_next_on_notice() {
+    let (mut shell, _dir) = shell();
+    let id = capture(&mut shell, "water the plants *every 3 days");
+    assert!(shell.list_act_on_task(Command::Complete(id)));
+    assert_eq!(shell.notice.as_deref(), Some(NEXT_ON));
+    assert_eq!(shell.notice_kind, NoticeKind::Info);
+}
+
+#[test]
+fn completing_a_plain_task_posts_no_notice() {
+    let (mut shell, _dir) = shell();
+    let first = capture(&mut shell, "file the taxes");
+    let second = capture(&mut shell, "call the bank");
+    let third = capture(&mut shell, "book the dentist");
+    assert!(shell.list_select(first));
+    shell.list_handle_key(ViewKey::Enter, false);
+    assert_eq!(shell.notice, None);
+    assert!(shell.begin_completion(second));
+    assert_eq!(shell.finish_completion(second), None);
+    assert_eq!(shell.notice, None);
+    assert!(shell.list_act_on_task(Command::Drop(third)));
+    assert_eq!(shell.notice, None);
+}
+
 #[test]
 fn a_refused_start_leaves_the_error_for_the_notice() {
     let (mut shell, _dir) = shell();

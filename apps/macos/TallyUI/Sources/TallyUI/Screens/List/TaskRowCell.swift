@@ -259,7 +259,23 @@ final class TaskRowCell: NSView, NSDraggingSource {
 
     /// Whether the row draws a second line, which decides its height.
     static func hasMetaLine(_ row: TaskList.Row) -> Bool {
-        !row.snoozedLabel.isEmpty || !row.displayMeta.isEmpty || !row.blockLabel.isEmpty
+        !row.snoozedLabel.isEmpty || !row.displayMeta.isEmpty || !row.blockLabel.isEmpty || !row.repeatLabel.isEmpty
+    }
+
+    /// The Tabler icon drawn before a repeating task's rule.
+    static let repeatIcon = "repeat"
+    /// The repeat icon's edge, in points.
+    static let repeatIconSize: CGFloat = 12
+
+    /// A tinted copy of a Tabler icon: an attachment does not take the text colour.
+    private static func tinted(_ slug: String, _ tint: NSColor) -> NSImage? {
+        guard let base = TablerIcons.image(slug) else { return nil }
+        return NSImage(size: base.size, flipped: false) { rect in
+            base.draw(in: rect)
+            tint.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
     }
 
     /// The meta position: a snoozed row leads with "snoozed until Mon 09:00";
@@ -270,15 +286,28 @@ final class TaskRowCell: NSView, NSDraggingSource {
         return [row.snoozedLabel, block, row.displayMeta].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// The meta line in the secondary colour, with the block dot tinted.
+    /// The meta line in the secondary colour, with the block dot tinted and,
+    /// for a repeating task, the repeat icon and its rule last ("↻ every 3 days").
     private func applyMeta() {
         guard let model else { return }
         let text = Self.metaText(model.row)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let secondary = secondaryColor(model)
-            let attributed = NSMutableAttributedString(
-                string: text, attributes: [.font: Self.metaFont, .foregroundColor: secondary]
-            )
+            let attributes: [NSAttributedString.Key: Any] = [.font: Self.metaFont, .foregroundColor: secondary]
+            let attributed = NSMutableAttributedString(string: text, attributes: attributes)
+            let rule = model.row.repeatLabel
+            if !rule.isEmpty {
+                if !text.isEmpty { attributed.append(NSAttributedString(string: " · ", attributes: attributes)) }
+                if let icon = Self.tinted(Self.repeatIcon, secondary.usingColorSpace(.sRGB) ?? secondary) {
+                    let attachment = NSTextAttachment()
+                    attachment.image = icon
+                    let edge = Self.repeatIconSize
+                    attachment.bounds = CGRect(x: 0, y: (Self.metaFont.capHeight - edge) / 2, width: edge, height: edge)
+                    attributed.append(NSAttributedString(attachment: attachment))
+                    attributed.append(NSAttributedString(string: " ", attributes: attributes))
+                }
+                attributed.append(NSAttributedString(string: rule, attributes: attributes))
+            }
             if let kind = model.row.blockKind, !model.row.blockLabel.isEmpty,
                let dot = text.range(of: "● " + model.row.blockLabel) {
                 let tint = NSColor(CalendarChrome.kindColor(kind))
@@ -529,6 +558,7 @@ final class TaskRowCell: NSView, NSDraggingSource {
         if !row.blockLabel.isEmpty { parts.append(LF("planned {}", row.blockLabel)) }
         if !row.dueLabel.isEmpty { parts.append(row.dueLabel) }
         if !row.displayMeta.isEmpty { parts.append(row.displayMeta) }
+        if !row.repeatLabel.isEmpty { parts.append(row.repeatLabel) }
         return parts.joined(separator: ", ")
     }
     override func isAccessibilitySelected() -> Bool { model?.selected ?? false }

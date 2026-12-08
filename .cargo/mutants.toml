@@ -1,0 +1,22 @@
+# cargo-mutants configuration.
+#
+# Each exclusion below is an equivalent mutant: the mutated program behaves
+# exactly like the original, so no test can tell them apart. The patterns name
+# file:line:col so they stop matching (and the mutant shows up again) if the
+# code moves; re-check the argument before updating a line number. The
+# arguments are recorded in
+# docs/superpowers/plans/2026-12-08-recurring-tasks-mutants.md.
+exclude_re = [
+    # parse_capture_in: an emphasis token pushed as a rule candidate never
+    # resolves. Every `*x*` / `**x` token keeps a `*` after the sigil is
+    # stripped, no rule grammar word contains `*`, so parse_rule fails and
+    # the token stays in the title, unrejected, exactly as before.
+    'crates/tally-core/src/capture\.rs:250:26: replace match guard is_marker_token\(token\) with true in parse_capture_in',
+    # plan_recurring: `due == date || (due < date && ...)`; with `<=` the new
+    # case `due == date` is already true through the first disjunct.
+    'crates/tally-core/src/controller\.rs:2298:38: replace < with <= in Controller<S>::plan_recurring',
+    # first_on_or_after: the scan window `interval * 7 + 7` already contains
+    # the first hit (at most interval * 7 + 6 days away); a longer window
+    # finds the same first date.
+    'crates/tally-core/src/recurrence\.rs:465:35: replace \+ with \* in Recurrence::first_on_or_after',
+]

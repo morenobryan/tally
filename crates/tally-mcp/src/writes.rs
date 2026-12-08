@@ -6,8 +6,11 @@
 //! bridge ([`crate::app_bridge`]), so a write is the same domain command
 //! either way and stays undoable in Tally.
 
-use serde_json::{Value, json};
-use tally_core::{BlockId, Change, Command, Controller, LocalDate, Priority, TaskSink};
+use serde_json::{Map, Value, json};
+use tally_core::{
+    BlockId, BlockKind, Change, Command, Controller, LocalDate, PreferredBlock, Priority,
+    Recurrence, TaskSink, parse_rule,
+};
 
 use crate::tools::{
     ToolError, arguments_object, optional_date, optional_str, optional_u64, reject_unknown_keys,
@@ -50,13 +53,12 @@ pub fn apply_write<S: TaskSink>(
     let object = arguments_object(arguments)?;
     let mut block_out: Option<BlockId> = None;
     let command = match name {
-        "create_task" => {
-            reject_unknown_keys(object, &["text"])?;
-            let text =
-                optional_str(object, "text")?.ok_or_else(|| ToolError::new("text is required"))?;
-            Command::Capture(text.to_owned())
+        "create_task" => return create_task(controller, object),
+        "update_task" => {
+            let commands = update_commands(controller, arguments)?;
+            dispatch_all(controller, commands)?;
+            return Ok(json!({ "id": object.get("id").and_then(Value::as_str) }));
         }
-        "update_task" => update_command(controller, arguments)?,
         "complete_task" | "drop_task" | "accept_task" | "start_task" | "resume_task"
         | "unplan_task" => {
             reject_unknown_keys(object, &["id"])?;
@@ -82,21 +84,133 @@ pub fn apply_write<S: TaskSink>(
     let change = controller
         .dispatch(command)
         .map_err(|error| ToolError::new(error.to_string()))?;
-    let id = match change {
-        Change::Captured(id) => Some(id.to_string()),
-        _ => object.get("id").and_then(Value::as_str).map(str::to_owned),
-    };
+    if let Change::Recurred {
+        id, next, next_due, ..
+    } = change
+    {
+        return Ok(json!({
+            "id": id.to_string(),
+            "next_id": next.to_string(),
+            "next_due_on": next_due.to_string(),
+        }));
+    }
+    let id = object.get("id").and_then(Value::as_str).map(str::to_owned);
     Ok(block_out.map_or_else(
         || json!({ "id": id }),
         |block| json!({ "id": id, "block_id": block.to_string() }),
     ))
 }
 
+/// Dispatches `commands` as one undo entry.
+fn dispatch_all<S: TaskSink>(
+    controller: &mut Controller<S>,
+    mut commands: Vec<Command>,
+) -> Result<(), ToolError> {
+    let result = if commands.len() == 1 {
+        controller.dispatch(commands.remove(0)).map(|_| ())
+    } else {
+        controller.dispatch_group(commands).map(|_| ())
+    };
+    result.map_err(|error| ToolError::new(error.to_string()))
+}
+
+/// `create_task`: a capture, plus the repeat rule and block when given, as one
+/// undo entry.
+fn create_task<S: TaskSink>(
+    controller: &mut Controller<S>,
+    object: &Map<String, Value>,
+) -> Result<Value, ToolError> {
+    reject_unknown_keys(object, &["text", "repeat", "repeat_block"])?;
+    let text = optional_str(object, "text")?.ok_or_else(|| ToolError::new("text is required"))?;
+    // A bare "monthly" or "weekly" takes its day from the captured due date,
+    // as `*monthly` in the text does; a capture with no due date uses today.
+    let default_date = controller
+        .capture_preview(text, None)
+        .ok()
+        .and_then(|draft| draft.due_on)
+        .unwrap_or_else(|| controller.today());
+    let rule = optional_str(object, "repeat")?
+        .map(|input| parse_repeat(input, default_date))
+        .transpose()?;
+    let block = repeat_block(object, None)?;
+    if rule.is_none() && block.is_some() {
+        return Err(ToolError::new("repeat_block needs a repeat rule"));
+    }
+    let capture = Command::Capture(text.to_owned());
+    let changes = match rule {
+        None => vec![
+            controller
+                .dispatch(capture)
+                .map_err(|error| ToolError::new(error.to_string()))?,
+        ],
+        Some(rule) => controller
+            .dispatch_then(capture, |change| match change {
+                Change::Captured(id) => vec![Command::SetRecurrence {
+                    id: *id,
+                    rule: Some(rule),
+                    block,
+                }],
+                _ => Vec::new(),
+            })
+            .map_err(|error| ToolError::new(error.to_string()))?,
+    };
+    let id = changes.iter().find_map(|change| match change {
+        Change::Captured(id) => Some(id.to_string()),
+        _ => None,
+    });
+    Ok(json!({ "id": id }))
+}
+
+/// `repeat` text as a rule; `default_date` supplies the day of a bare
+/// "monthly" or "weekly".
+fn parse_repeat(input: &str, default_date: LocalDate) -> Result<Recurrence, ToolError> {
+    parse_rule(input, default_date).ok_or_else(|| ToolError::new("repeat: not a repeat rule"))
+}
+
+/// `repeat_block`: `current` when absent, `None` for `null`, else
+/// `{start: "HH:MM", kind: "deep"|"reactive"|"admin"}`.
+fn repeat_block(
+    object: &Map<String, Value>,
+    current: Option<PreferredBlock>,
+) -> Result<Option<PreferredBlock>, ToolError> {
+    let invalid = || ToolError::new("repeat_block must be {start: \"HH:MM\", kind}");
+    match object.get("repeat_block") {
+        None => Ok(current),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Object(block)) => {
+            reject_unknown_keys(block, &["start", "kind"]).map_err(|_| invalid())?;
+            let start = block
+                .get("start")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let start_min = parse_clock(start)
+                .ok_or_else(|| ToolError::new("repeat_block.start must be HH:MM, such as 09:00"))?;
+            let kind = match block.get("kind").and_then(Value::as_str) {
+                Some("deep") => BlockKind::Deep,
+                Some("reactive") => BlockKind::Reactive,
+                Some("admin") => BlockKind::Admin,
+                _ => {
+                    return Err(ToolError::new(
+                        "repeat_block.kind must be deep, reactive or admin",
+                    ));
+                }
+            };
+            Ok(Some(PreferredBlock { start_min, kind }))
+        }
+        Some(_) => Err(invalid()),
+    }
+}
+
 /// `update_task`: omitted fields keep their value, `null` clears.
-fn update_command<S: TaskSink>(
+///
+/// Ordered like the Details save: `[SetRecurrence(None), EditTask]` when the
+/// rule is cleared (so a cleared due date is not refused as a recurring
+/// task's), `[EditTask, SetRecurrence]` when it is set or changed (so the new
+/// rule snaps the edited due date), and `[EditTask]` when it is unchanged.
+fn update_commands<S: TaskSink>(
     controller: &Controller<S>,
     arguments: &Value,
-) -> Result<Command, ToolError> {
+) -> Result<Vec<Command>, ToolError> {
     let object = arguments_object(arguments)?;
     reject_unknown_keys(
         object,
@@ -109,6 +223,8 @@ fn update_command<S: TaskSink>(
             "priority",
             "project_id",
             "section_id",
+            "repeat",
+            "repeat_block",
         ],
     )?;
     let id = required_id(object, "id")?;
@@ -153,7 +269,7 @@ fn update_command<S: TaskSink>(
     } else {
         task.section_id
     };
-    Ok(Command::EditTask {
+    let edit = Command::EditTask {
         id,
         title,
         notes,
@@ -162,6 +278,27 @@ fn update_command<S: TaskSink>(
         priority,
         project,
         section,
+    };
+    let rule = if object.contains_key("repeat") {
+        optional_str(object, "repeat")?
+            .map(|input| parse_repeat(input, due_on.unwrap_or_else(|| controller.today())))
+            .transpose()?
+    } else {
+        task.recurrence
+    };
+    let block = repeat_block(object, task.pref_block)?;
+    if rule.is_none() && block.is_some() && object.contains_key("repeat_block") {
+        return Err(ToolError::new("repeat_block needs a repeat rule"));
+    }
+    let block = rule.and(block);
+    if rule == task.recurrence && block == task.recurrence.and(task.pref_block) {
+        return Ok(vec![edit]);
+    }
+    let set = Command::SetRecurrence { id, rule, block };
+    Ok(if rule.is_none() {
+        vec![set, edit]
+    } else {
+        vec![edit, set]
     })
 }
 

@@ -321,6 +321,39 @@ mod tests {
     }
 
     #[test]
+    fn tools_list_schemas_include_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(concat!(
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+                "\n"
+            )),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        let listed = response["result"]["tools"].as_array().unwrap();
+        for name in ["create_task", "update_task"] {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let properties = &tool["inputSchema"]["properties"];
+            assert!(properties["repeat"].is_object(), "{name} takes repeat");
+            assert!(
+                properties["repeat_block"]["properties"]["start"].is_object(),
+                "{name} takes repeat_block"
+            );
+        }
+        let update = listed.iter().find(|t| t["name"] == "update_task").unwrap();
+        assert_eq!(
+            update["inputSchema"]["properties"]["repeat"]["type"],
+            serde_json::json!(["string", "null"])
+        );
+    }
+
+    #[test]
     fn malformed_tool_arguments_are_a_tool_error_and_the_loop_continues() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
@@ -384,5 +417,111 @@ mod tests {
         assert_eq!(responses.len(), 1, "only valid notifications stay silent");
         assert_eq!(responses[0]["error"]["code"], -32600);
         assert_eq!(responses[0]["id"], Value::Null);
+    }
+
+    /// Sends one `tools/call` line through [`super::handle_line`] and returns
+    /// the tool's payload, failing the test on a JSON-RPC or tool error.
+    fn call(tools: &ToolService<'_>, id: u32, name: &str, arguments: &Value) -> Value {
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        })
+        .to_string();
+        let response: Value =
+            serde_json::from_str(&super::handle_line(&line, tools).unwrap()).unwrap();
+        assert_eq!(response["id"], id, "{response}");
+        let result = &response["result"];
+        assert_eq!(result["isError"], false, "{name}: {response}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Replaces each string equal to a key of `names` with its value, so a
+    /// snapshot shows which id or date a field holds without the run's
+    /// random ids or the real calendar.
+    fn rename_strings(value: &mut Value, names: &[(String, &str)]) {
+        match value {
+            Value::String(text) => {
+                if let Some((_, name)) = names.iter().find(|(raw, _)| raw == text) {
+                    *value = Value::String((*name).to_owned());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    rename_strings(item, names);
+                }
+            }
+            Value::Object(object) => {
+                for item in object.values_mut() {
+                    rename_strings(item, names);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn json_rpc_create_complete_get_recurring_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tally.db");
+        let key = [7u8; 32];
+        drop(tally_store::TaskStore::open(&path, &key).unwrap());
+        let reader = tally_store::TaskStore::open_readonly(&path, &key).unwrap();
+        let provider = tally_store::StaticKeyProvider::some(key);
+        let tools = ToolService::new(&reader, dir.path().join("mcp-audit.log"))
+            .with_writer(&path, &provider);
+        // Writes run on the system clock, as the server does.
+        let today = crate::tools::ToolContext::system().today;
+
+        let created = call(
+            &tools,
+            1,
+            "create_task",
+            &serde_json::json!({
+                "text": "Water the plants",
+                "repeat": "every 3 days",
+                "repeat_block": { "start": "15:00", "kind": "admin" },
+            }),
+        );
+        let first = created["id"].as_str().unwrap().to_owned();
+
+        let completed = call(
+            &tools,
+            2,
+            "complete_task",
+            &serde_json::json!({ "id": first }),
+        );
+        assert_eq!(completed["id"], first.as_str());
+        let next = completed["next_id"].as_str().unwrap().to_owned();
+        assert_ne!(next, first);
+        let next_due = today.checked_add(jiff::Span::new().days(3)).unwrap();
+        assert_eq!(completed["next_due_on"], next_due.to_string());
+
+        let done = call(&tools, 3, "get_task", &serde_json::json!({ "id": first }));
+        assert_eq!(done["task"]["state"], "done");
+
+        let mut got = call(&tools, 4, "get_task", &serde_json::json!({ "id": next }));
+        assert_eq!(got["task"]["id"], next.as_str());
+        assert_eq!(got["task"]["recurrence"]["series_id"], first.as_str());
+        rename_strings(
+            &mut got,
+            &[
+                (first, "[first copy id]"),
+                (next, "[next copy id]"),
+                (today.to_string(), "[today]"),
+                (next_due.to_string(), "[today + 3]"),
+            ],
+        );
+        insta::assert_json_snapshot!(
+            "json_rpc_get_recurring_task",
+            got,
+            {
+                ".generated_at" => "[timestamp]",
+                ".task.created_at" => "[timestamp]",
+                ".task.updated_at" => "[timestamp]",
+                ".task.activated_at" => "[timestamp]",
+            }
+        );
     }
 }

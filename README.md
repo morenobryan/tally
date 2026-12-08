@@ -14,7 +14,7 @@ overdue count in the sidebar, and back up the vault without quitting — while s
 snoozing and searching the fast list from v0. There are no accounts, no sync,
 and no network calls. The app is native SwiftUI over a Rust core (see
 [Architecture](#architecture)). Vaults created by v0 or v1 are
-upgraded automatically to schema v5 (see
+upgraded automatically to schema v8 (see
 [Upgrading older vaults](#upgrading-older-vaults)). The MCP server is a
 separate process; see
 [Reading Tally with an AI client](#reading-tally-with-an-ai-client-mcp).
@@ -140,7 +140,8 @@ User-visible Swift strings go through `L("…")`, `LF("…", …)` and `LN(n, "�
 
 Tally follows the first preferred macOS language at launch: Portuguese uses
 Brazilian Portuguese, and other languages use English. Relaunch Tally after
-changing the preference. Capture syntax remains English, including `~tomorrow`;
+changing the preference. Capture syntax remains English, including `~tomorrow`,
+except that a `*` repeat rule may also be pt-BR (see [Recurring tasks](#recurring-tasks));
 the date fields also accept English date words, the macOS regional date format, and `YYYY-MM-DD`.
 
 ## Design and appearance
@@ -261,7 +262,7 @@ reference.
 - **Folders and icons:** stored in the same encrypted vault (schema v6) and
   included in backups. Schema v7 adds the sidebar's manual project order
   (`projects.position`); an upgraded vault starts in name order, exactly as
-  before.
+  before. Schema v8 adds the recurrence columns on tasks.
 - **Appearance:** `~/Library/Application Support/Tally/appearance`, one word
   (`system`, `light`, or `dark`). Set by the Tally → Appearance menu.
 - **MCP audit log:** `~/Library/Application Support/Tally/mcp-audit.log`, a
@@ -359,7 +360,7 @@ To restore on the same Mac:
 4. Relaunch Tally. The restored vault opens with the existing Keychain key.
 
 The backup is a point-in-time snapshot: work done after it was written is not
-in it. A v5 backup is schema 5 and needs no migration; an older Tally still
+in it. A backup is restored as it was written and needs no migration; an older Tally still
 refuses a newer schema rather than damaging it.
 
 To restore on another Mac, you need **both** the backup and the `dev.tally` /
@@ -375,10 +376,14 @@ restore on a disposable account or VM before relying on it.
 ## Upgrading older vaults
 
 v0 used **schema version 1**, v1 used **schema version 2**, v2a used **schema
-version 3**, v2b used **schema version 4**, and v3, v4, and v5 use **schema
-version 5**. A v0 vault takes all upgrades on first launch; a v1 vault (schema
-2) takes the last three, a v2a vault (schema 3) takes the last two, and a v2b
-vault (schema 4) takes the last one. The schema 3→4 step adds the `undo_log` journal
+version 3**, v2b used **schema version 4**, v3, v4, and v5 used **schema
+version 5**, folders and icons added **schema 6**, the manual project order
+**schema 7**, and recurring tasks **schema 8**, which this build uses. A vault
+takes every step above its stored version on first launch, so a v0 vault takes
+all of them. The schema 7→8 step adds the nullable `recur_rule`,
+`recur_anchor`, `series_id`, `pref_block_start_min`, `pref_block_kind`, and
+`pref_block_offered_on` columns on tasks; existing tasks are not repeating and
+no row is rewritten. The schema 3→4 step adds the `undo_log` journal
 table and its `seq` index; it rewrites no existing table. The schema 2→3 step
 added the `blocks`, `day_templates`, and `held_items` tables and the nullable
 `block_id`, `planned_order`, and `activated_at` columns on tasks. The schema
@@ -505,13 +510,24 @@ and `project_health.projects` cap at 500 and set `truncated: true` when more
 exist; the waiting aggregates still count every waiting task.
 
 Write tools: `create_task` captures a task from text; `update_task` edits
-title, notes, dates, priority, project, and section; `complete_task`,
+title, notes, dates, priority, project, section, and repeat rule; `complete_task`,
 `drop_task`, `accept_task`, `start_task`, and `resume_task` perform the
 corresponding task actions; `plan_task` puts a task into a block (by
 `block_id`, or by `date` and the block's `start`, which creates an unopened
 day's template blocks first) and `unplan_task` takes it out. Omitted update
 fields are preserved; optional fields can be cleared with `null`. Writes are
 undoable in Tally.
+
+Recurring tasks: `create_task` and `update_task` accept `repeat` (rule text such
+as `every 2 weeks on fri`, or `null` to clear) and `repeat_block`
+(`{"start": "HH:MM", "kind": "admin"}`, or `null`). A bare `monthly` or
+`weekly` takes its day from the task's due date (in `create_task`, the date in
+`text`), or today when there is none. `get_task` and `list_tasks`
+return `recurrence` with `rule` (the stored form, such as `d:3`,
+`w:2:mon,thu`, or `m:15`), `label`, `anchor`, `series_id`, and `block`.
+`complete_task` and `drop_task` return `next_id` and `next_due_on` for the
+created copy. `list_tasks` hides upcoming copies unless `include_snoozed` is
+true.
 
 `day_plan` (read-only) returns one day's blocks with the tasks planned into
 each, the active tasks no block holds yet, and, for a today-or-later day
@@ -604,8 +620,8 @@ with status 1. The client sees the server fail to start, not an empty vault.
 | `The database exists, but its key is missing from the keychain.` | The `dev.tally` / `db-key` item is absent. The server never mints one. | Restore the item, or the whole login keychain, from a backup. |
 | `The keychain key does not unlock the database.` | The stored key belongs to a different vault. | Restore the matching key. Without it the data cannot be read. |
 | A Keychain access prompt, or a Keychain error | The binary's signature is not yet allowed, or the login keychain is locked. | Unlock the keychain and choose **Always Allow**; ad-hoc builds may prompt again after a rebuild. |
-| `The database schema version N is older than this build supports (5).` | The app has not finished updating the vault. | Launch this Tally build once, let it migrate to schema 5, then restart the MCP client. |
-| `The database was written by a newer Tally (schema N; this build supports 5).` | A newer Tally opened the vault. The reader refuses rather than migrating or downgrading. | Update Tally and `tally-mcp`, or restore an older backup. |
+| `The database schema version N is older than this build supports (8).` | The app has not finished updating the vault. | Launch this Tally build once, let it migrate to schema 8, then restart the MCP client. |
+| `The database was written by a newer Tally (schema N; this build supports 8).` | A newer Tally opened the vault. The reader refuses rather than migrating or downgrading. | Update Tally and `tally-mcp`, or restore an older backup. |
 | `not a Tally vault (schema version 0)` | The file is empty or is not a Tally database. | Restore the real `tally.db`; the server leaves the file untouched. |
 | `could not read …: Permission denied` | The database folder or its `-wal`/`-shm` sidecars are unreadable. | Make the folder readable. Open Tally once to recover the WAL; keep the sidecars with the database when copying. |
 | `could not open the audit log at …` | The application-support folder is not writable. | Fix its permissions. The audit line is the only file the server writes. |
@@ -643,6 +659,7 @@ are removed from the title; anything else stays in the title, word for word.
 | `#ops`, `#next week` | section, matched by name (spaces allowed) |
 | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
+| `*every day`, `*every 2 weeks on fri`, `*monthly on the 1st` | repeat rule (see [Recurring tasks](#recurring-tasks)) |
 
 Examples:
 
@@ -671,6 +688,11 @@ project stays in the title word for word, so the task is still filed with its
 text intact and no entity is guessed. A `#section` with no project works only
 when its name is unique across all active projects; the task takes the
 section's owning project.
+
+A `*every …` token takes the longest run of words that parses as a repeat rule,
+as `@project` does; a run that does not parse stays in the title. Markdown
+`*emphasis*` is never a rule. A captured repeating task stays in the inbox, and
+capture cannot set a preferred block.
 
 Titles are trimmed and limited to 500 Unicode grapheme clusters. A rejected
 or failed save leaves the exact draft in the field; Tally closes the panel
@@ -820,11 +842,13 @@ without writing anything.
 | Title | Opens focused with everything selected. Up to 500 graphemes. |
 | Notes | Multiline, five lines tall, wrapping, scrolling to the caret. **Enter** starts a new paragraph; **Home** / **End** jump to the start / end of the whole note; **⌘A**, **⌘C**, **⌘X**, **⌘V** and input-method composition work. Up to 10,000 graphemes. Whitespace-only notes are saved as no notes. |
 | Due (`due…`), Deadline (`by…`) | Type a date or open the calendar dropdown. Dates display in the macOS regional format. Accepts `today`, `tomorrow`, `day after tomorrow`, `in 2 weeks`, English weekdays, `next Friday`, `Dec 18`, `18 December 2027`, and `YYYY-MM-DD`. A yearless month and day means the next occurrence; `next Friday` means Friday in the next Monday-starting week. Empty means no date. Invalid dates and a due date after the deadline are refused inline. |
+| Repeat | Type a rule such as `every 3 days`; a preview line shows the rule and the next few dates ("Every 3 days · next …, then …"). Invalid text is refused inline. See [Recurring tasks](#recurring-tasks). |
+| Block | Appears once Repeat parses. Picks the preferred block (from your weekday templates, limited to blocks the task's kind can use) the task is planned into. |
 | Project, Section | Pickers with **No project** and **No section** rows. Changing the project clears the section. |
 | Person | Inbox and active tasks open a picker; choosing someone saves the draft and delegates with the default chase date as one undo step. Waiting tasks show the assignee read-only. |
 | Priority | **P1**–**P4** chips. |
 
-**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline. **⌘↵** and **Esc**
+**Tab** / **Shift-Tab** cycle Title, Notes, Due, Deadline, Repeat. **⌘↵** and **Esc**
 both save and close. If the draft is invalid (a bad date, or a due date after
 the deadline), the first **Esc** or **⌘↵** keeps the modal open and shows the
 error inline; a second **Esc** discards the draft and shows a "Changes
@@ -837,6 +861,58 @@ Closing the modal is one undoable edit, so one **⌘Z** restores the task as it
 was. Closing without changes writes nothing. As with a
 priority change, setting P1 or a deadline within a day can place the task in the
 held lane, still as a single undo step.
+
+### Recurring tasks
+
+A task can repeat. Give it a rule in Details (**Repeat**) or with `*every …` in
+capture. Rules are typed in English or pt-BR, whatever the app language, and
+shown in the app language:
+
+| Shape | Examples | pt-BR |
+| --- | --- | --- |
+| Every N days (1–365) | `every day`, `daily`, `every 3 days` | `todo dia`, `todos os dias`, `a cada 3 dias` |
+| Every N weeks (1–52) on weekdays | `every week`, `weekly`, `every mon thu`, `every 2 weeks on fri` | `toda semana`, `toda seg qui`, `toda semana: sáb e dom`, `a cada 2 semanas na sex` |
+| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo dia 15` |
+
+pt-BR rules ignore accents (`mes`, `sab`) and accept full weekday names
+(`segunda`, `segunda-feira`, `domingos`), so every label Tally shows, such as
+`a cada 2 semanas: sex`, can be edited and saved as typed.
+
+A month with fewer days uses its last day, so day 31 falls on the 30th in
+April and the 28th or 29th in February.
+
+Setting a rule moves the due date to the first date on the rule's grid on or
+after it (or today, when there is none); that date becomes the anchor. Changing
+only the due date later moves just that copy and keeps the grid; the anchor
+resets only when the rule changes. A repeating task must keep a due date:
+clearing it, whether in Details, with `t` set to none, or through a deadline
+edit that would clear it, is refused with "A repeating task needs a due date.
+Clear Repeat first." Clearing Repeat and the due date together is allowed. A
+snapped due date that falls after the deadline is refused.
+
+Completing or dropping a repeating task (`↵` or `x`) creates the next copy in
+the same undo step, so one `⌘Z` removes the copy and restores the original. The
+next due date is the first grid date strictly after the later of the old due
+date and today, so finishing late skips dates that have already passed. The
+copy is active (it skips the inbox), unstarted and undelegated, and keeps the
+title, notes, priority, kind, project, section, estimate, rule and preferred
+block; a deadline keeps its offset from the due date. The notice reads
+"Completed “…” · next on …", with "(skipped dates already passed)" when dates
+were skipped. A repeating task in the inbox or Waiting is never hidden.
+
+An upcoming copy (active, due after today) is hidden like a future snooze and
+never enters the held lane, even at P1, until it falls due. It
+appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
+block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
+Waiting show a repeat icon and the rule label.
+
+A preferred block (Details → **Block**) plans the copy automatically. It is
+offered on the copy's due date when that day's blocks are created, when the copy
+is created and its day already has blocks, and, for an overdue copy, on today at
+launch and at midnight. Each copy is offered at most once per day, and
+unplanning it by hand is not undone. If the block is missing or full the task
+stays in Not planned with "its 15:00 Admin block is full today" or "no 15:00
+Admin block today".
 
 ### Markdown in titles and notes
 
@@ -1395,7 +1471,6 @@ Deliberately **not** in Tally:
   record, not a user.
 - Any notification to a delegate — no email, push, OS reminder, or network
   message. Chase dates exist only inside Tally.
-- Recurring tasks, automatic re-creation, or a recurrence rule.
 - Undo of entity creation. Creating projects, sections, or people writes no
   undo entry; task, plan, held, delegation, archive, person and section
   rename/delete commands do.
