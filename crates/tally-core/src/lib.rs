@@ -26,6 +26,7 @@ pub mod index;
 pub mod planner;
 pub mod ports;
 pub mod query;
+pub mod recurrence;
 pub mod search;
 pub mod task;
 pub mod time;
@@ -59,6 +60,7 @@ pub use planner::{
 };
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
+pub use recurrence::{Recurrence, WeekdaySet, parse_rule};
 pub use task::{
     Kind, MAX_NOTES_GRAPHEMES, MAX_TITLE_GRAPHEMES, Priority, State, Task, default_chase_date,
 };
