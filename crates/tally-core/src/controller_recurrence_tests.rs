@@ -343,6 +343,111 @@ fn matching_flexible_and_unknown_blocks_are_accepted() {
     }
 }
 
+#[test]
+fn deadline_edits_and_due_today_never_clear_a_recurring_due_date() {
+    let task = active(Kind::Admin, Some(date(2026, 12, 9)));
+    let id = task.id;
+    let mut c = controller(vec![task]);
+    set(&mut c, id, Some(rule("every mon")), None).unwrap();
+    // A deadline that has already passed: "due today" would clear the due date.
+    let mut past = c.get(id).unwrap();
+    past.deadline_on = Some(date(2026, 12, 1));
+    let mut c = controller(vec![past.clone()]);
+    let events = c.sink().events().len();
+
+    assert_eq!(
+        c.dispatch(Command::SetDueToday(id)),
+        Err(DomainError::RecurringNeedsDue)
+    );
+    assert_eq!(c.get(id).unwrap(), past);
+    assert_eq!(
+        c.dispatch(Command::SetDeadlineOn {
+            id,
+            deadline_on: Some(date(2026, 12, 10)),
+        }),
+        Err(DomainError::RecurringNeedsDue),
+        "a deadline before the due date would clear it (R17)"
+    );
+    assert_eq!(c.get(id).unwrap(), past);
+    assert_eq!(c.sink().events().len(), events);
+
+    c.dispatch(Command::SetDeadlineOn {
+        id,
+        deadline_on: Some(date(2026, 12, 20)),
+    })
+    .unwrap();
+    let task = c.get(id).unwrap();
+    assert_eq!(
+        (task.due_on, task.deadline_on),
+        (Some(date(2026, 12, 14)), Some(date(2026, 12, 20))),
+        "a later deadline is fine"
+    );
+}
+
+#[test]
+fn snapping_past_the_deadline_is_refused() {
+    let mut task = active(Kind::Admin, Some(date(2026, 12, 9)));
+    task.deadline_on = Some(date(2026, 12, 11));
+    let id = task.id;
+    let mut c = controller(vec![task.clone()]);
+    let events = c.sink().events().len();
+
+    assert_eq!(
+        set(&mut c, id, Some(rule("every mon")), None),
+        Err(DomainError::DueAfterDeadline {
+            due_on: date(2026, 12, 14),
+            deadline_on: date(2026, 12, 11),
+        })
+    );
+    assert_eq!(c.get(id).unwrap(), task);
+    assert_eq!(c.sink().events().len(), events);
+}
+
+#[test]
+fn changing_the_preferred_block_resets_the_offered_marker() {
+    let task = active(Kind::Admin, Some(date(2026, 12, 9)));
+    let id = task.id;
+    let mut c = controller(vec![task]);
+    let admin = PreferredBlock {
+        start_min: 900,
+        kind: BlockKind::Admin,
+    };
+    let reactive = PreferredBlock {
+        start_min: 660,
+        kind: BlockKind::Reactive,
+    };
+    set(&mut c, id, Some(rule("every mon")), Some(admin)).unwrap();
+    let offered = |c: &Controller<MemSink>| {
+        let mut task = c.get(id).unwrap();
+        task.pref_block_offered_on = Some(today());
+        controller(vec![task])
+    };
+
+    let mut same = offered(&c);
+    set(&mut same, id, Some(rule("every mon")), Some(admin)).unwrap();
+    assert_eq!(
+        same.get(id).unwrap().pref_block_offered_on,
+        Some(today()),
+        "the same block keeps the marker"
+    );
+
+    let mut other = offered(&c);
+    set(&mut other, id, Some(rule("every mon")), Some(reactive)).unwrap();
+    assert_eq!(other.get(id).unwrap().pref_block_offered_on, None);
+
+    let mut cleared = offered(&c);
+    set(&mut cleared, id, Some(rule("every mon")), None).unwrap();
+    assert_eq!(cleared.get(id).unwrap().pref_block_offered_on, None);
+
+    c = offered(&c);
+    set(&mut c, id, None, None).unwrap();
+    assert_eq!(
+        c.get(id).unwrap().pref_block_offered_on,
+        None,
+        "stopping the series"
+    );
+}
+
 fn arb_rule() -> impl Strategy<Value = Recurrence> {
     let weekdays = [
         Weekday::Monday,

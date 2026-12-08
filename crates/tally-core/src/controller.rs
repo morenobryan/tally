@@ -3393,8 +3393,12 @@ impl<S: TaskSink> Controller<S> {
             Change::Updated(id),
             move |task, now| {
                 // R17: an earlier deadline wins, so a contradictory due date is
-                // cleared rather than written behind the deadline.
+                // cleared rather than written behind the deadline. A recurring
+                // copy must keep its due date, so it refuses instead.
                 task.due_on = if task.deadline_on.is_some_and(|deadline| deadline < today) {
+                    if task.recurrence.is_some() {
+                        return Err(DomainError::RecurringNeedsDue);
+                    }
                     None
                 } else {
                     Some(today)
@@ -3425,6 +3429,14 @@ impl<S: TaskSink> Controller<S> {
         let today = self.clock.local_calendar(now).0;
         let mut candidate = current.clone();
         apply_rule(&mut candidate, rule, block, today);
+        if let (Some(due), Some(deadline)) = (candidate.due_on, candidate.deadline_on)
+            && due > deadline
+        {
+            return Err(DomainError::DueAfterDeadline {
+                due_on: due,
+                deadline_on: deadline,
+            });
+        }
         if candidate == current {
             return Ok(Change::Updated(id));
         }
@@ -3522,6 +3534,10 @@ impl<S: TaskSink> Controller<S> {
                 if let (Some(due), Some(deadline)) = (task.due_on, deadline_on)
                     && deadline < due
                 {
+                    // A recurring copy must keep its due date (R17 would clear it).
+                    if task.recurrence.is_some() {
+                        return Err(DomainError::RecurringNeedsDue);
+                    }
                     task.due_on = None;
                 }
                 task.updated_at = now;
@@ -4821,13 +4837,19 @@ impl<S: TaskSink> Controller<S> {
 /// there is none) onto the rule's grid and anchors the series there; the same
 /// rule leaves the due date and anchor alone, so only the block changes.
 /// Clearing the rule clears the anchor and block but keeps the series id for
-/// history. The state is never touched. `block` must already be validated.
+/// history. A different block (including none) clears the auto-plan marker so
+/// the new block is offered afresh. The state is never touched. `block` must
+/// already be validated.
 fn apply_rule(
     task: &mut Task,
     rule: Option<Recurrence>,
     block: Option<PreferredBlock>,
     today: LocalDate,
 ) {
+    let block = rule.and(block);
+    if task.pref_block != block {
+        task.pref_block_offered_on = None;
+    }
     let Some(rule) = rule else {
         task.recurrence = None;
         task.recur_anchor = None;
