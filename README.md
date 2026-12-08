@@ -140,7 +140,8 @@ User-visible Swift strings go through `L("…")`, `LF("…", …)` and `LN(n, "�
 
 Tally follows the first preferred macOS language at launch: Portuguese uses
 Brazilian Portuguese, and other languages use English. Relaunch Tally after
-changing the preference. Capture syntax remains English, including `~tomorrow`;
+changing the preference. Capture syntax remains English, including `~tomorrow`,
+except that a `*` repeat rule may also be pt-BR (see [Recurring tasks](#recurring-tasks));
 the date fields also accept English date words, the macOS regional date format, and `YYYY-MM-DD`.
 
 ## Design and appearance
@@ -519,7 +520,9 @@ undoable in Tally.
 
 Recurring tasks: `create_task` and `update_task` accept `repeat` (rule text such
 as `every 2 weeks on fri`, or `null` to clear) and `repeat_block`
-(`{"start": "HH:MM", "kind": "admin"}`, or `null`). `get_task` and `list_tasks`
+(`{"start": "HH:MM", "kind": "admin"}`, or `null`). A bare `monthly` or
+`weekly` takes its day from the task's due date (in `create_task`, the date in
+`text`), or today when there is none. `get_task` and `list_tasks`
 return `recurrence` with `rule` (the stored form, such as `d:3`,
 `w:2:mon,thu`, or `m:15`), `label`, `anchor`, `series_id`, and `block`.
 `complete_task` and `drop_task` return `next_id` and `next_due_on` for the
@@ -862,13 +865,18 @@ held lane, still as a single undo step.
 ### Recurring tasks
 
 A task can repeat. Give it a rule in Details (**Repeat**) or with `*every …` in
-capture. Rules are typed in English and shown in English or pt-BR:
+capture. Rules are typed in English or pt-BR, whatever the app language, and
+shown in the app language:
 
-| Shape | Examples |
-| --- | --- |
-| Every N days (1–365) | `every day`, `daily`, `every 3 days` |
-| Every N weeks (1–52) on weekdays | `every week`, `weekly`, `every mon thu`, `every 2 weeks on fri` |
-| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` |
+| Shape | Examples | pt-BR |
+| --- | --- | --- |
+| Every N days (1–365) | `every day`, `daily`, `every 3 days` | `todo dia`, `todos os dias`, `a cada 3 dias` |
+| Every N weeks (1–52) on weekdays | `every week`, `weekly`, `every mon thu`, `every 2 weeks on fri` | `toda semana`, `toda seg qui`, `toda semana: sáb e dom`, `a cada 2 semanas na sex` |
+| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo dia 15` |
+
+pt-BR rules ignore accents (`mes`, `sab`) and accept full weekday names
+(`segunda`, `segunda-feira`, `domingos`), so every label Tally shows, such as
+`a cada 2 semanas: sex`, can be edited and saved as typed.
 
 A month with fewer days uses its last day, so day 31 falls on the 30th in
 April and the 28th or 29th in February.
@@ -892,7 +900,8 @@ block; a deadline keeps its offset from the due date. The notice reads
 "Completed “…” · next on …", with "(skipped dates already passed)" when dates
 were skipped. A repeating task in the inbox or Waiting is never hidden.
 
-An upcoming copy (active, due after today) is hidden like a future snooze. It
+An upcoming copy (active, due after today) is hidden like a future snooze and
+never enters the held lane, even at P1, until it falls due. It
 appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
 block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
 Waiting show a repeat icon and the rule label.
