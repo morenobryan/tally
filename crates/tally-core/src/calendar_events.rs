@@ -234,7 +234,14 @@ pub fn place(
             continue;
         }
         let start_min = minute_on(event.start, date, zone);
-        let end_min = minute_on(event.end, date, zone);
+        let mut end_min = minute_on(event.end, date, zone);
+        // On a fall-back day the repeated hour can map a real interval to an
+        // empty or reversed wall-clock range; keep it at least a minute long.
+        let on_day = bounds
+            .is_some_and(|(day_start, day_end)| event.start < day_end && day_start < event.end);
+        if on_day && event.start < event.end && start_min < DAY_MINUTES {
+            end_min = end_min.max(start_min + 1);
+        }
         if start_min >= end_min {
             continue;
         }
@@ -422,6 +429,16 @@ mod tests {
         let e = event(ts("2026-11-01", "14:00"), ts("2026-11-01", "15:00"));
         let out = place(&[e], &[], day, &zone);
         assert_eq!(out.gaps, vec![p(0, 540, 600)]);
+    }
+
+    #[test]
+    fn place_keeps_an_event_inside_the_repeated_dst_hour() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let day: LocalDate = "2026-11-01".parse().unwrap();
+        // 01:30 EDT (05:30Z) to 01:30 EST (06:30Z): an hour long, the same wall clock.
+        let e = event(ts("2026-11-01", "05:30"), ts("2026-11-01", "06:30"));
+        let out = place(&[e], &[], day, &zone);
+        assert_eq!(out.gaps, vec![p(0, 90, 91)]);
     }
 
     #[test]
