@@ -300,6 +300,34 @@ fn clearing_rule_then_due_in_one_group_succeeds() {
 }
 
 #[test]
+fn dispatch_then_captures_and_sets_a_rule_as_one_undo_entry() {
+    let mut c = controller(Vec::new());
+
+    let changes = c
+        .dispatch_then(Command::Capture("water plants".to_owned()), |change| {
+            let Change::Captured(id) = change else {
+                return Vec::new();
+            };
+            vec![Command::SetRecurrence {
+                id: *id,
+                rule: Some(rule("every mon")),
+                block: None,
+            }]
+        })
+        .unwrap();
+
+    let Change::Captured(id) = changes[0] else {
+        panic!("expected Captured, got {:?}", changes[0]);
+    };
+    assert_eq!(c.get(id).unwrap().recurrence, Some(rule("every mon")));
+    c.undo().unwrap();
+    assert!(
+        c.get(id).is_none(),
+        "one undo removes the capture and the rule"
+    );
+}
+
+#[test]
 fn committed_block_of_other_kind_is_refused() {
     let task = active(Kind::Admin, Some(date(2026, 12, 9)));
     let id = task.id;

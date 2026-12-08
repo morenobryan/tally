@@ -1138,6 +1138,47 @@ impl<S: TaskSink> Controller<S> {
         failure.map_or(Ok(changes), Err)
     }
 
+    /// Dispatches `first`, then the commands `follow_up` builds from its
+    /// [`Change`], as one user action with a single journal entry.
+    ///
+    /// For a capture whose follow-up needs the new task's id. Stops at the
+    /// first refusal like [`Self::dispatch_group`]; the entry carries the last
+    /// dispatched command's label.
+    ///
+    /// # Errors
+    ///
+    /// The first refused command's error.
+    pub fn dispatch_then(
+        &mut self,
+        first: Command,
+        follow_up: impl FnOnce(&Change) -> Vec<Command>,
+    ) -> Result<Vec<Change>, DomainError> {
+        let now = self.now();
+        let before = self.journal_snapshot(now);
+        let mut label = first.undo_label();
+        let mut changes = Vec::new();
+        let mut failure = None;
+        match self.dispatch_inner(first, now) {
+            Ok(change) => {
+                let rest = follow_up(&change);
+                changes.push(change);
+                for cmd in rest {
+                    label = cmd.undo_label();
+                    match self.dispatch_inner(cmd, now) {
+                        Ok(change) => changes.push(change),
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(error) => failure = Some(error),
+        }
+        self.record_undo(label, now, &before, failure.is_none());
+        failure.map_or(Ok(changes), Err)
+    }
+
     /// Applies `cmd` at the already-sampled `now`.
     #[allow(
         clippy::too_many_lines,

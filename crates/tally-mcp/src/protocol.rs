@@ -321,6 +321,39 @@ mod tests {
     }
 
     #[test]
+    fn tools_list_schemas_include_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut output = Vec::new();
+        let tools = ToolService::new(&store, dir.path().join("mcp-audit.log"));
+        run_with(
+            Cursor::new(concat!(
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+                "\n"
+            )),
+            &mut output,
+            &tools,
+        )
+        .unwrap();
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        let listed = response["result"]["tools"].as_array().unwrap();
+        for name in ["create_task", "update_task"] {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let properties = &tool["inputSchema"]["properties"];
+            assert!(properties["repeat"].is_object(), "{name} takes repeat");
+            assert!(
+                properties["repeat_block"]["properties"]["start"].is_object(),
+                "{name} takes repeat_block"
+            );
+        }
+        let update = listed.iter().find(|t| t["name"] == "update_task").unwrap();
+        assert_eq!(
+            update["inputSchema"]["properties"]["repeat"]["type"],
+            serde_json::json!(["string", "null"])
+        );
+    }
+
+    #[test]
     fn malformed_tool_arguments_are_a_tool_error_and_the_loop_continues() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
