@@ -2358,10 +2358,11 @@ impl<S: TaskSink> Controller<S> {
     /// `None` when the task has no preferred block.
     ///
     /// The block is the one starting at the preferred minute, preferring one
-    /// of the preferred kind when several start there. On today, a block that
-    /// ends at or before the current local minute has ended. A block of the
-    /// preferred kind takes the task when [`planner::task_fits`] admits it
-    /// and its planned minutes plus the task's estimate fit its length.
+    /// of the preferred kind when several start there. A block of the
+    /// preferred kind that [`planner::task_fits`] refuses says so first, since
+    /// that holds on every day; then, on today, a block that ends at or before
+    /// the current local minute has ended. Otherwise it takes the task when
+    /// its planned minutes plus the task's estimate fit its length.
     #[must_use]
     pub fn preferred_block_fit(&self, task: &Task, date: LocalDate) -> Option<PreferredBlockFit> {
         let pref = task.pref_block?;
@@ -2380,13 +2381,13 @@ impl<S: TaskSink> Controller<S> {
         if block.kind != pref.kind {
             return Some(PreferredBlockFit::OtherKind(block.kind));
         }
+        if !planner::task_fits(task, block) {
+            return Some(PreferredBlockFit::Refuses);
+        }
         let now = self.now();
         let (today, zone) = self.clock.local_calendar(now);
         if date == today && block.end_min <= held::minute_of_day(now, &zone) {
             return Some(PreferredBlockFit::Ended);
-        }
-        if !planner::task_fits(task, block) {
-            return Some(PreferredBlockFit::Refuses);
         }
         let minutes = task
             .estimate_min

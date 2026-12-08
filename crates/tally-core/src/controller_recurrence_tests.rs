@@ -1229,8 +1229,18 @@ fn preferred_block_fit_names_each_reason() {
         kind: BlockKind::Admin,
     });
     assert_eq!(
-        fit(vec![morning], vec![admin_block(540, 600)], id),
+        fit(vec![morning.clone()], vec![admin_block(540, 600)], id),
         Some(PreferredBlockFit::Ended)
+    );
+
+    // The block's kind rule lasts every day; its ending only today.
+    let mut ended_committed = admin_block(540, 600);
+    ended_committed.flexibility = Flexibility::Committed;
+    morning.kind = Kind::Deep;
+    assert_eq!(
+        fit(vec![morning], vec![ended_committed], id),
+        Some(PreferredBlockFit::Refuses),
+        "a refusal wins over an ended block"
     );
 }
 
