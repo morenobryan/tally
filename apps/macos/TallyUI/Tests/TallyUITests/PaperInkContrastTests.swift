@@ -108,6 +108,24 @@ final class PaperInkContrastTests: XCTestCase {
         }
     }
 
+    /// Calendar event rows sit on cards (plain, selected, running) and, between
+    /// cards and in the all-day line, on the page. Every ink they use is text.
+    /// The calendar's dot is decoration (its name carries the meaning), so it is exempt.
+    func testEventRowTextMeetsContrast() {
+        let grounds: [(String, Color)] = [("surface", P.surface), ("selected", P.selected),
+                                          ("selectedBlock", P.selectedBlock), ("background", P.background),
+                                          ("hover", P.hover)]
+        for dark in [false, true] {
+            for (ink, fg) in DayEventLook.textInks {
+                for (ground, bg) in grounds {
+                    let r = ratio(resolve(fg, dark: dark), resolve(bg, dark: dark))
+                    print(String(format: "CONTRAST %@ event %@/%@ %.2f", dark ? "dark " : "light", ink, ground, r))
+                    XCTAssertGreaterThanOrEqual(r, 4.5, "event \(ink)/\(ground) \(dark ? "dark" : "light") \(r)")
+                }
+            }
+        }
+    }
+
     /// PL-17: the selected Day block reads against a card, in dark as well as light.
     func testSelectedBlockSeparatesFromTheCardInBothAppearances() {
         for dark in [false, true] {

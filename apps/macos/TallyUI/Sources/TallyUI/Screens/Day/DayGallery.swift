@@ -1,8 +1,11 @@
 // Gallery entry for the Day screen, running on `MockDayBackend`.
 //
 //   TALLY_GALLERY=day swift run TallyGallery
-//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned|admin|lane   (default: full)
+//   TALLY_DAY_SCENARIO=full|held|preview|empty|past|pinned|admin|lane|events|emptyEvents   (default: full)
 //       admin: the afternoon admin block selected with its work accepted
+//       events: calendar events inside blocks, between them and all day
+//       emptyEvents: the empty Saturday with its events listed under the copy
+//   TALLY_GALLERY_APPEARANCE=dark shows any of them in dark.
 //   TALLY_DAY_NOW=810   the gallery's clock, in minutes from midnight (default 600)
 
 import SwiftUI
@@ -103,6 +106,16 @@ enum DayGallery {
         case "empty":
             let saturday = MockDayBackend.addDays(today, 1)
             backend.open(date: saturday)
+        case "events":
+            backend.events = galleryEvents(today: today)
+            backend.refresh()
+        case "emptyEvents":
+            let saturday = MockDayBackend.addDays(today, 1)
+            backend.events = [
+                .init(date: saturday, start: 600, end: 630, title: "Dentist", calendar: "Personal", color: "#4F9A5B"),
+                .init(date: saturday, start: 1080, end: 1140, title: "Climbing gym", calendar: "Personal", color: "#4F9A5B"),
+            ]
+            backend.open(date: saturday)
         case "past":
             backend.open(date: MockDayBackend.addDays(today, -1))
             backend.handle(.acceptAll)
@@ -120,5 +133,18 @@ enum DayGallery {
             break
         }
         return backend
+    }
+
+    /// The mockup's day against the template's blocks (09–11, 11–12, 13–15, 15–17).
+    static func galleryEvents(today: String) -> [MockDayBackend.Event] {
+        let (work, personal) = ("#3F7BC4", "#4F9A5B")
+        return [
+            .init(date: today, start: 600, end: 630, title: "Standup", calendar: "Work", color: work),
+            .init(date: today, start: 690, end: 750, title: "Lunch with Ana", calendar: "Personal", color: personal),
+            .init(date: today, start: 750, end: 780, title: "Dentist", calendar: "Personal", color: personal),
+            .init(date: today, start: 780, end: 840, title: "Design review: sync protocol", calendar: "Work", color: work),
+            .init(date: today, title: "Ana's birthday", calendar: "Personal", color: personal, allDay: true),
+            .init(date: today, title: "Release freeze", calendar: "Work", color: work, allDay: true),
+        ]
     }
 }
