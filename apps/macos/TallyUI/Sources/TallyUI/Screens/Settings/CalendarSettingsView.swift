@@ -3,6 +3,19 @@
 import AppKit
 import SwiftUI
 
+/// The pane's text inks, in one place so the contrast test reads what the view draws.
+enum CalendarSettingsLook {
+    /// `muted`, not `faint`: the header is text and must reach 4.5:1.
+    static let accountInk = PaperInk.muted
+    static let newInk = PaperInk.muted
+    static let footnoteInk = PaperInk.muted
+    static let explanationInk = PaperInk.muted
+    static var textInks: [(String, Color)] {
+        [("account header", accountInk), ("New tag", newInk), ("footnote", footnoteInk),
+         ("request/denied explanation", explanationInk)]
+    }
+}
+
 public struct CalendarSettingsView: View {
     @State private var model: CalendarSettingsModel
 
@@ -40,8 +53,9 @@ public struct CalendarSettingsView: View {
                     Text(group.account.uppercased())
                         .font(TallyType.label)
                         .tracking(0.9)
-                        .foregroundStyle(PaperInk.faint)
+                        .foregroundStyle(CalendarSettingsLook.accountInk)
                         .padding(.horizontal, 14).padding(.vertical, 8)
+                        .accessibilityAddTraits(.isHeader)
                     ForEach(group.calendars) { row in
                         divider
                         calendarRow(row, labels)
@@ -55,7 +69,7 @@ public struct CalendarSettingsView: View {
             }
             Text(labels.footnote)
                 .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
+                .foregroundStyle(CalendarSettingsLook.footnoteInk)
                 .padding(.horizontal, 2)
         }
     }
@@ -76,7 +90,7 @@ public struct CalendarSettingsView: View {
             if model.isNew(row.id) {
                 Text(labels.new)
                     .font(TallyType.caption)
-                    .foregroundStyle(PaperInk.muted)
+                    .foregroundStyle(CalendarSettingsLook.newInk)
             }
         }
         .font(TallyType.body)
@@ -96,7 +110,7 @@ public struct CalendarSettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(labels.requestExplanation)
                 .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
+                .foregroundStyle(CalendarSettingsLook.explanationInk)
             Button(labels.requestButton) { Task { await model.requestAccess() } }
                 .buttonStyle(CalendarSettingsPillStyle())
         }
@@ -106,7 +120,7 @@ public struct CalendarSettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(labels.deniedExplanation)
                 .font(TallyType.meta)
-                .foregroundStyle(PaperInk.muted)
+                .foregroundStyle(CalendarSettingsLook.explanationInk)
             Button(labels.deniedButton) { model.openPrivacySettings() }
                 .buttonStyle(CalendarSettingsPillStyle())
         }

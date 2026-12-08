@@ -126,6 +126,21 @@ final class PaperInkContrastTests: XCTestCase {
         }
     }
 
+    /// The Calendar settings pane: the account header and New tag sit on the cards
+    /// (`surface`), the footnote and the request/denied explanations on the page
+    /// (`background`). Every one is text, so each ink clears 4.5:1 on both.
+    func testCalendarSettingsTextMeetsContrast() {
+        for dark in [false, true] {
+            for (ink, fg) in CalendarSettingsLook.textInks {
+                for (ground, bg) in [("surface", P.surface), ("background", P.background)] {
+                    let r = ratio(resolve(fg, dark: dark), resolve(bg, dark: dark))
+                    print(String(format: "CONTRAST %@ settings %@/%@ %.2f", dark ? "dark " : "light", ink, ground, r))
+                    XCTAssertGreaterThanOrEqual(r, 4.5, "settings \(ink)/\(ground) \(dark ? "dark" : "light") \(r)")
+                }
+            }
+        }
+    }
+
     /// PL-17: the selected Day block reads against a card, in dark as well as light.
     func testSelectedBlockSeparatesFromTheCardInBothAppearances() {
         for dark in [false, true] {
