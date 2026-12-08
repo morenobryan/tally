@@ -157,7 +157,7 @@ the v0 checklist records an owner acceptance by direct observation on
   `include_notes: true`; ranges are capped at 366 dates and waiting/project
   collections at 500 rows.
 - **Out of scope:** cloud sync, mobile/web clients, accounts/teams, any
-  notification to a delegate, recurrence, and planner undo of entity creation
+  notification to a delegate, and planner undo of entity creation
   or archive.
 
 ## How to run and test
