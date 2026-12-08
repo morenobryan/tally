@@ -2462,6 +2462,9 @@ pub struct TriageViewModel {
     /// Open project or section picker, if any.
     pub picker: Option<Picker>,
     error: Option<String>,
+    /// "Dropped “…” · next on …" after a recurring task left the queue,
+    /// until [`take_notice`](Self::take_notice) hands it to the app notice.
+    notice: Option<String>,
 }
 
 impl core::fmt::Debug for TriageViewModel {
@@ -2483,7 +2486,14 @@ impl TriageViewModel {
             remaining: 0,
             picker: None,
             error: None,
+            notice: None,
         }
+    }
+
+    /// Takes the informational notice the last command left, if any: the
+    /// "next on" line after a recurring task was dropped.
+    pub const fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// Rebuilds the queue from the controller and shows its oldest task.
@@ -2620,7 +2630,8 @@ impl TriageViewModel {
     ) -> Option<TriageAction> {
         let id = self.current?;
         match controller.dispatch(command(id)) {
-            Ok(_) => {
+            Ok(change) => {
+                self.notice = recurred_notice(&change, controller);
                 self.refresh(controller);
                 Some(TriageAction::Changed)
             }
@@ -8029,6 +8040,31 @@ mod tests {
         assert_eq!(dropped.state, State::Dropped);
         assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
         assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn dropping_a_recurring_task_leaves_the_next_on_notice() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        controller
+            .dispatch(Command::SetRecurrence {
+                id: first,
+                rule: Some(tally_core::Recurrence::EveryDays(3)),
+                block: None,
+            })
+            .unwrap();
+        assert_eq!(triage.take_notice(), None);
+
+        triage.handle(TriageKey::Drop, &mut controller);
+
+        let notice = triage.take_notice().unwrap();
+        assert!(notice.starts_with("Dropped “"), "{notice}");
+        assert!(notice.contains(" · next on "), "{notice}");
+        assert_eq!(triage.take_notice(), None, "taken once");
+
+        triage.handle(TriageKey::Drop, &mut controller);
+        assert_eq!(triage.take_notice(), None, "a plain drop says nothing");
     }
 
     #[test]

@@ -249,10 +249,11 @@ fn overdue_copy_is_offered_today_once() {
         let mut store = TaskStore::open(&path, &key).unwrap();
         // A block on today, so the scenario holds on a weekend too (the
         // weekend template is empty); startup leaves a day with blocks alone.
+        // It spans the whole day, so it has not ended whenever the test runs.
         let block = Block::new(
             today,
-            900,
-            1020,
+            0,
+            1440,
             BlockKind::Admin,
             Flexibility::Flexible,
             ts(1),
@@ -266,12 +267,15 @@ fn overdue_copy_is_offered_today_once() {
         task.recurrence = Some(Recurrence::EveryDays(3));
         task.recur_anchor = Some(yesterday);
         task.series_id = Some(task.id);
-        task.pref_block = Some(ADMIN_AT_3);
+        task.pref_block = Some(PreferredBlock {
+            start_min: 0,
+            kind: BlockKind::Admin,
+        });
         store.insert(&task).unwrap();
         (block.id, task.id)
     };
 
-    // Launch: the overdue copy is offered today's 15:00 Admin block.
+    // Launch: the overdue copy is offered today's all-day Admin block.
     let mut app = Shell::load_from(&path, &keys, None, Instant::now()).unwrap();
     assert_eq!(app.today(), today, "the test did not straddle midnight");
     let launched = app.details_task(id).unwrap();
