@@ -116,6 +116,10 @@ pub struct Shell {
     pub notice_kind: NoticeKind,
     /// Shared by the first render and the window setup code on the app thread.
     pub trace: Rc<RefCell<StartupTrace>>,
+    /// The calendars on this Mac as the last
+    /// [`calendar_settings`](Self::calendar_settings) read listed them, so a
+    /// later switch can answer with the whole Settings view.
+    pub calendars: Vec<crate::screens::calendar::AvailableCalendar>,
 }
 
 /// What an app notice says: a confirmation that dismisses itself, or a refusal
@@ -156,6 +160,7 @@ impl Shell {
             notice: None,
             notice_kind: NoticeKind::Error,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+            calendars: Vec::new(),
         }
     }
 

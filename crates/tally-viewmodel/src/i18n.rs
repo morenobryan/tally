@@ -434,6 +434,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("All", "Todas"),
     ("All day", "Dia todo"),
     ("All tasks", "Todas as tarefas"),
+    ("Allow calendar access…", "Permitir acesso ao calendário…"),
     ("Also planned", "Também planejado"),
     ("Animals", "Animais"),
     (
@@ -469,6 +470,11 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Brand", "Marcas"),
     ("Buildings", "Edifícios"),
     ("CAPTURE", "CAPTURAR"),
+    ("Calendar", "Calendário"),
+    (
+        "Calendar access is off. Turn it on in System Settings › Privacy & Security › Calendars.",
+        "O acesso ao calendário está desativado. Ative em Ajustes do Sistema › Privacidade e Segurança › Calendários.",
+    ),
     ("Cancel", "Cancelar"),
     (
         "Cannot {} a task in the {} state. Choose another task or action.",
@@ -743,6 +749,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Due today", "Vence hoje"),
     ("Edit block", "Editar bloco"),
     (
+        "Events are only shown. Tally never changes your calendar, and the planner doesn't count them.",
+        "Os eventos são só exibidos. O Tally nunca altera seu calendário, e o planejador não os conta.",
+    ),
+    (
         "Every active task is in a block.",
         "Toda tarefa ativa está em um bloco.",
     ),
@@ -824,6 +834,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Move up", "Mover para cima"),
     ("NEXT", "A SEGUIR"),
     ("NOW", "AGORA"),
+    ("New", "Novo"),
     ("New folder name", "Nome da nova pasta"),
     ("New person name", "Nome da nova pessoa"),
     ("New project in folder…", "Novo projeto na pasta…"),
@@ -945,6 +956,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Only unplanned, unfinished tasks can be held. Pick another task.",
         "Só tarefas não planejadas e não concluídas podem ser retidas. Escolha outra tarefa.",
     ),
+    ("Open System Settings", "Abrir Ajustes do Sistema"),
     ("Open details…", "Abrir detalhes…"),
     (
         "Past days are read-only. Nothing was changed.",
@@ -1089,6 +1101,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Show Today", "Mostrar Hoje"),
     ("Show Triage", "Mostrar triagem"),
     ("Show Waiting", "Mostrar Aguardando"),
+    ("Show all-day events", "Mostrar eventos de dia todo"),
+    ("Show events I declined", "Mostrar eventos que recusei"),
     (
         "Show or hide snoozed tasks (⇧⌘S)",
         "Mostrar ou ocultar tarefas adiadas (⇧⌘S)",
@@ -1113,6 +1127,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Mude para a cópia do Tally em execução ou feche-a com Command-Q e escolha Tentar de novo. Não apague o arquivo de bloqueio do cofre.",
     ),
     ("Take it out of its block", "Tirar do bloco"),
+    (
+        "Tally can show events from the calendars on this Mac next to your blocks. It only reads them.",
+        "O Tally pode mostrar eventos dos calendários deste Mac ao lado dos seus blocos. Ele só os lê.",
+    ),
     (
         "Tally could not create {}: {}",
         "O Tally não conseguiu criar {}: {}",

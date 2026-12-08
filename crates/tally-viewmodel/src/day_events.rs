@@ -206,23 +206,29 @@ pub(crate) fn note(lang: Lang, event: &CalendarEvent, block: &Block, zone: &Time
 }
 
 /// `HH:MM–HH:MM` for the event's real start and end in `zone`; a side on a
-/// date other than `date` leads with its short weekday.
+/// date other than `date` leads with its short weekday. An end at the next
+/// midnight closes the open day, so it shows a bare `00:00`.
 pub(crate) fn time_label(
     lang: Lang,
     event: &CalendarEvent,
     date: LocalDate,
     zone: &TimeZone,
 ) -> String {
-    let side = |instant: Timestamp| {
+    let side = |instant: Timestamp, same_day: &dyn Fn(DateTime) -> bool| {
         let at = local(instant, zone);
         let clock = format!("{:02}:{:02}", at.hour(), at.minute());
-        if at.date() == date {
+        if same_day(at) {
             clock
         } else {
             format!("{} {clock}", weekday_short(lang, at.weekday()))
         }
     };
-    format!("{}–{}", side(event.start), side(event.end))
+    let next_midnight = date.saturating_add(1.day()).at(0, 0, 0, 0);
+    format!(
+        "{}–{}",
+        side(event.start, &|at| at.date() == date),
+        side(event.end, &|at| at.date() == date || at == next_midnight),
+    )
 }
 
 fn local(instant: Timestamp, zone: &TimeZone) -> DateTime {
@@ -295,6 +301,31 @@ mod tests {
         assert_eq!(
             time_label(Lang::En, &overnight, tuesday, &TimeZone::UTC),
             "23:00–Wed 01:00"
+        );
+    }
+
+    #[test]
+    fn time_label_ending_at_midnight_has_no_weekday() {
+        let tuesday = date(2026, 11, 24);
+        let wednesday = date(2026, 11, 25);
+        let late = event(ts_within(tuesday, 23, 0), ts_within(wednesday, 0, 0));
+        assert_eq!(
+            time_label(Lang::En, &late, tuesday, &TimeZone::UTC),
+            "23:00–00:00"
+        );
+        let past_midnight = event(ts_within(tuesday, 23, 0), ts_within(wednesday, 0, 1));
+        assert_eq!(
+            time_label(Lang::En, &past_midnight, tuesday, &TimeZone::UTC),
+            "23:00–Wed 00:01"
+        );
+        let next_midnight = event(
+            ts_within(tuesday, 23, 0),
+            ts_within(date(2026, 11, 26), 0, 0),
+        );
+        assert_eq!(
+            time_label(Lang::En, &next_midnight, tuesday, &TimeZone::UTC),
+            "23:00–Thu 00:00",
+            "only the open day's own end drops the weekday"
         );
     }
 

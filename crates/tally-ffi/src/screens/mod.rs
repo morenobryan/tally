@@ -25,6 +25,7 @@
 //! Records several screens share belong in [`crate::common`]; agree changes
 //! there with the other screen owners.
 
+pub mod calendar;
 pub mod capture;
 pub mod day;
 pub mod details;
