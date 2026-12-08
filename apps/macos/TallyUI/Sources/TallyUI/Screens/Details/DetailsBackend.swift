@@ -345,6 +345,9 @@ public protocol DetailsBackend: AnyObject {
     func blockChoices(taskID: String) -> [RepeatBlockChoice]
     /// The Repeat and Block field labels (`details_repeat_labels`).
     var repeatLabels: RepeatFieldLabels { get }
+    /// A stored Block pair's label, for one the picker no longer offers
+    /// ("17:00 Deep", `details_block_label`).
+    func blockLabel(startMin: UInt16, kind: String) -> String
 
     /// Validates and dispatches the draft (`TaskListView::save_details`):
     /// unchanged closes, `DetailsDraft::command` errors and dispatch errors refuse.

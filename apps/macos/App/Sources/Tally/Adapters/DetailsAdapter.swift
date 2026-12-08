@@ -76,6 +76,10 @@ final class DetailsAdapter: DetailsBackend {
         }
     }
 
+    func blockLabel(startMin: UInt16, kind: String) -> String {
+        detailsBlockLabel(startMin: startMin, kind: kind)
+    }
+
     var repeatLabels: RepeatFieldLabels {
         let labels = detailsRepeatLabels()
         return RepeatFieldLabels(repeat: labels.repeat, block: labels.block, noBlock: labels.noBlock)

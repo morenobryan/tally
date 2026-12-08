@@ -661,3 +661,22 @@ fn details_repeat_field_labels_come_from_rust() {
         }
     );
 }
+
+#[test]
+fn details_block_label_names_any_stored_pair() {
+    assert_eq!(details_block_label(900, "admin".into()), "15:00 Admin");
+    assert_eq!(details_block_label(545, "deep".into()), "09:05 Deep");
+    assert_eq!(
+        details_block_label(660, "nap".into()),
+        "11:00",
+        "an unknown kind still names the time"
+    );
+}
+
+#[test]
+fn the_block_picker_header_is_in_the_catalog() {
+    assert_eq!(
+        tally_viewmodel::i18n::t_in(tally_viewmodel::i18n::Lang::PtBr, "Block: {}"),
+        "Bloco: {}"
+    );
+}

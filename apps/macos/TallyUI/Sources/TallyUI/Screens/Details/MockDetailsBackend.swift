@@ -39,6 +39,8 @@ public final class MockDetailsBackend: DetailsBackend {
         RepeatBlockChoice(startMin: 660, kind: "reactive", label: "11:00 Reactive", flexible: true),
         RepeatBlockChoice(startMin: 900, kind: "admin", label: "15:00 Admin", flexible: true),
     ]
+    /// Every pair `blockLabel` was asked to name, oldest first.
+    public private(set) var blockLabelRequests: [(startMin: UInt16, kind: String)] = []
     /// The Due date the last Repeat preview was asked against.
     public private(set) var lastPreviewDue: DetailsDate?
 
@@ -238,6 +240,12 @@ public final class MockDetailsBackend: DetailsBackend {
 
     public var repeatLabels: RepeatFieldLabels {
         RepeatFieldLabels(repeat: L("Repeat"), block: L("Block"), noBlock: L("No block"))
+    }
+
+    /// Rust names the pair in the app; the mock echoes it in a fixed shape.
+    public func blockLabel(startMin: UInt16, kind: String) -> String {
+        blockLabelRequests.append((startMin, kind))
+        return "\(kind) block at minute \(startMin)"
     }
 
     public func blockChoices(taskID: String) -> [RepeatBlockChoice] {

@@ -529,6 +529,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Backed up to {}", "Backup salvo em {}"),
     ("Badges", "Distintivos"),
     ("Block", "Bloco"),
+    ("Block: {}", "Bloco: {}"),
     (
         "Blocks on the same day cannot overlap. Move or shorten one.",
         "Blocos no mesmo dia não podem se sobrepor. Mova ou encurte um.",
