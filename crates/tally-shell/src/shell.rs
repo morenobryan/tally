@@ -309,6 +309,9 @@ impl Shell {
         if let Err(error) = controller.plan_recurring(last_date) {
             eprintln!("tally: could not plan recurring tasks: {error}");
         }
+        // A copy that fell due while Tally was closed gets the auto-hold rule
+        // it skipped while upcoming; one planned into its block is not held.
+        controller.hold_due_recurring();
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -960,6 +963,9 @@ impl Shell {
             if let Err(error) = controller.plan_recurring(today) {
                 eprintln!("tally: could not plan recurring tasks: {error}");
             }
+            // A copy that fell due today gets the auto-hold rule it skipped
+            // while upcoming, after the offer so a planned copy is not held.
+            controller.hold_due_recurring();
         }
         // Only a Day view opened on today follows the clock. A view pinned to
         // any other date stays there across any number of midnights.

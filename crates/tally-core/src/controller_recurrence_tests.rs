@@ -1234,6 +1234,78 @@ fn preferred_block_fit_names_each_reason() {
     );
 }
 
+/// A P1 recurring copy due `due` with no preferred block.
+fn urgent_copy(due: LocalDate) -> Task {
+    let mut task = recurring("every 3 days", due);
+    task.priority = Priority::P1;
+    task
+}
+
+#[test]
+fn hold_due_recurring_holds_a_due_urgent_copy_once() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring(), [id]);
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.held()[0].task_id, id);
+    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new(), "already held");
+    assert_eq!(c.held().len(), 1);
+    assert!(c.sink().journal().is_empty(), "not a user command");
+}
+
+#[test]
+fn hold_due_recurring_holds_an_overdue_copy() {
+    let copy = urgent_copy(date(2026, 12, 7));
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring(), [id]);
+}
+
+#[test]
+fn hold_due_recurring_leaves_everything_else_alone() {
+    let upcoming = urgent_copy(date(2026, 12, 9));
+    let mut calm = urgent_copy(today());
+    calm.priority = Priority::P2;
+    let mut plain = urgent_copy(today());
+    plain.recurrence = None;
+    plain.series_id = None;
+    let mut planned = urgent_copy(today());
+    let block = admin_block_today();
+    planned.block_id = Some(block.id);
+    planned.planned_order = Some(0);
+    let mut waiting = urgent_copy(today());
+    waiting.state = State::Waiting;
+    let mut snoozed = urgent_copy(today());
+    snoozed.snooze_until = Some(ts_within(today(), 15, 0));
+    let mut c = controller_with_blocks(
+        vec![upcoming, calm, plain, planned, waiting, snoozed],
+        vec![block],
+    );
+
+    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn hold_due_recurring_needs_a_day_with_blocks() {
+    let mut c = controller(vec![urgent_copy(today())]);
+    assert_eq!(c.hold_due_recurring(), Vec::<TaskId>::new());
+}
+
+#[test]
+fn hold_due_recurring_holds_a_copy_near_its_deadline() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P3;
+    copy.deadline_on = Some(date(2026, 12, 9));
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring(), [id]);
+}
+
 #[test]
 fn past_date_plans_nothing() {
     let yesterday = date(2026, 12, 7);

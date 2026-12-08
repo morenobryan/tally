@@ -901,7 +901,10 @@ block; a deadline keeps its offset from the due date. The notice reads
 were skipped. A repeating task in the inbox or Waiting is never hidden.
 
 An upcoming copy (active, due after today) is hidden like a future snooze and
-never enters the held lane, even at P1, until it falls due. It
+never enters the held lane, even at P1, until it falls due. On its due date
+(at launch or at local midnight) an unplanned, unsnoozed copy that is P1 or
+has a deadline today or tomorrow enters the held lane, as a new urgent task
+would; a copy its preferred block already took is not held. It
 appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
 block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
 Waiting show a repeat icon and the rule label.
@@ -910,9 +913,12 @@ A preferred block (Details → **Block**) plans the copy automatically. It is
 offered on the copy's due date when that day's blocks are created, when the copy
 is created and its day already has blocks, and, for an overdue copy, on today at
 launch and at midnight. Each copy is offered at most once per day, and
-unplanning it by hand is not undone. If the block is missing or full the task
-stays in Not planned with "its 15:00 Admin block is full today" or "no 15:00
-Admin block today".
+unplanning it by hand is not undone. A block that has already ended today is
+never a target. When the block cannot take the copy, the task stays in Not
+planned with the reason, naming the day shown: "no 15:00 Admin block today",
+"the 15:00 block tomorrow is Deep, not Admin", "its 15:00 Admin block today
+does not take Deep tasks" (a committed block of the right kind), "its 15:00
+Admin block is full on Fri", or "its 15:00 Admin block already ended".
 
 ### Markdown in titles and notes
 

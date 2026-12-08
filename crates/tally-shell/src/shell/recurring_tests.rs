@@ -4,7 +4,7 @@
 //! scenario relaunches a real encrypted vault through [`Shell::load_from`].
 
 use super::*;
-use crate::test_support::{MovableClock, wake_app};
+use crate::test_support::{MovableClock, wake_app, wake_app_with};
 use crate::view_model::{SidebarKind, TriageKey, ViewKey};
 use tally_core::test_support::{date, ts, ts_within};
 use tally_core::{
@@ -332,4 +332,113 @@ fn a_day_view_left_open_overnight_shows_the_copy_planned_at_midnight() {
         "{:?}",
         row.items
     );
+}
+
+/// A P1 chore due on `DAY`, completed on `DAY` so its next copy is due on
+/// `NEXT`, preferring `block`. Returns the app at 09:00 on `DAY`, its clock,
+/// and the copy.
+fn urgent_copy_due_next(
+    block: Option<PreferredBlock>,
+) -> (Shell, MovableClock, tempfile::TempDir, TaskId) {
+    let clock = MovableClock::at(DAY);
+    clock.advance(ts_within(DAY, 9, 0), DAY);
+    let mut task = Task::new("Pay the cleaner", ts(1)).unwrap();
+    task.state = State::Active;
+    task.kind = Kind::Admin;
+    task.priority = tally_core::Priority::P1;
+    task.due_on = Some(DAY);
+    task.recurrence = Some(Recurrence::EveryDays(3));
+    task.recur_anchor = Some(DAY);
+    task.series_id = Some(task.id);
+    task.pref_block = block;
+    let id = task.id;
+    let (mut app, dir) = wake_app_with(clock.clone(), DAY, AppMode::List, vec![task], Vec::new());
+    let controller = app.controller.as_mut().unwrap();
+    controller.materialise_day(DAY).unwrap();
+    controller.dispatch(Command::Complete(id)).unwrap();
+    let copy = next_copy(&app, id).expect("completion creates the next copy");
+    assert_eq!(app.details_task(copy).unwrap().due_on, Some(NEXT));
+    assert!(
+        app.controller.as_ref().unwrap().held().is_empty(),
+        "an upcoming P1 copy is not held"
+    );
+    (app, clock, dir, copy)
+}
+
+fn held_tasks(app: &Shell) -> Vec<TaskId> {
+    app.controller
+        .as_ref()
+        .unwrap()
+        .held()
+        .into_iter()
+        .map(|item| item.task_id)
+        .collect()
+}
+
+#[test]
+fn an_urgent_copy_is_held_when_it_falls_due() {
+    let (mut app, clock, _dir, copy) = urgent_copy_due_next(None);
+
+    clock.advance(ts_within(NEXT, 0, 1), NEXT);
+    assert!(app.check_wakes().changed);
+
+    assert_eq!(held_tasks(&app), [copy], "held on its due date");
+    assert_eq!(app.details_task(copy).unwrap().block_id, None);
+    // A second tick on the same day adds nothing.
+    app.check_wakes();
+    assert_eq!(held_tasks(&app), [copy]);
+}
+
+#[test]
+fn an_urgent_copy_planned_into_its_block_is_not_held() {
+    let (mut app, clock, _dir, copy) = urgent_copy_due_next(Some(ADMIN_AT_3));
+
+    clock.advance(ts_within(NEXT, 0, 1), NEXT);
+    assert!(app.check_wakes().changed);
+
+    assert_eq!(
+        app.details_task(copy).unwrap().block_id,
+        Some(admin_block(&app, NEXT)),
+        "planned into 15:00 Admin"
+    );
+    assert_eq!(held_tasks(&app), Vec::<TaskId>::new());
+}
+
+#[test]
+fn startup_holds_an_urgent_copy_that_fell_due_while_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let key = [12u8; 32];
+    let keys = tally_store::StaticKeyProvider::some(key);
+    // The launch reads the system clock; seed around its date.
+    let today = tally_core::Clock::local_calendar(&SystemClock, Timestamp::now()).0;
+    let yesterday = today.yesterday().unwrap();
+    let id = {
+        let mut store = TaskStore::open(&path, &key).unwrap();
+        // An all-day block, so today has blocks whatever the weekday.
+        let block = Block::new(
+            today,
+            0,
+            1440,
+            BlockKind::Deep,
+            Flexibility::Committed,
+            ts(1),
+        )
+        .unwrap();
+        store.insert_block(&block).unwrap();
+        let mut task = Task::new("Pay the cleaner", ts(1)).unwrap();
+        task.state = State::Active;
+        task.kind = Kind::Admin;
+        task.priority = tally_core::Priority::P1;
+        task.due_on = Some(yesterday);
+        task.recurrence = Some(Recurrence::EveryDays(3));
+        task.recur_anchor = Some(yesterday);
+        task.series_id = Some(task.id);
+        store.insert(&task).unwrap();
+        task.id
+    };
+
+    let app = Shell::load_from(&path, &keys, None, Instant::now()).unwrap();
+    assert_eq!(app.today(), today, "the test did not straddle midnight");
+    assert_eq!(held_tasks(&app), [id]);
 }
