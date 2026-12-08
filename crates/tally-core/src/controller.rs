@@ -696,6 +696,20 @@ pub enum Change {
     Completed(TaskId),
     /// A task was abandoned.
     Dropped(TaskId),
+    /// A recurring copy was completed or dropped and the next copy created.
+    Recurred {
+        /// The copy that was finished.
+        id: TaskId,
+        /// The new open copy.
+        next: TaskId,
+        /// Due date of the new copy.
+        next_due: LocalDate,
+        /// Whether at least one grid date was passed over because the finished
+        /// copy was late.
+        skipped: bool,
+        /// Whether the finished copy was dropped rather than completed.
+        dropped: bool,
+    },
     /// A task was hidden until a later instant.
     Snoozed(TaskId),
     /// A snoozed task was made visible again.
@@ -1146,21 +1160,26 @@ impl<S: TaskSink> Controller<S> {
                     Change::Completed(id),
                     Task::complete,
                 )?;
+                let next = self.continue_series(id, now);
                 // Completing a planned task can free room. Re-flowing is a
                 // convenience after the completion is already durable, so a
                 // block failure here never turns a completed task into an error.
                 if let Some(date) = day {
                     let _ = self.reflow_day(date);
                 }
-                Ok(change)
+                Ok(next?.map_or(change, |next| recurred(id, next, false)))
             }
-            Command::Drop(id) => self.transition(
-                id,
-                now,
-                EventKind::Dropped,
-                Change::Dropped(id),
-                Task::drop_task,
-            ),
+            Command::Drop(id) => {
+                let change = self.transition(
+                    id,
+                    now,
+                    EventKind::Dropped,
+                    Change::Dropped(id),
+                    Task::drop_task,
+                )?;
+                let next = self.continue_series(id, now)?;
+                Ok(next.map_or(change, |next| recurred(id, next, true)))
+            }
             Command::Snooze { id, until } => self.snooze(id, now, until),
             Command::SnoozeTomorrow(id) => {
                 let (today, zone) = self.clock.local_calendar(now);
@@ -4795,6 +4814,81 @@ impl<S: TaskSink> Controller<S> {
         Ok(project)
     }
 
+    /// Creates the next copy of the series `id` belongs to, if it repeats.
+    ///
+    /// Runs after `id`'s completion or drop is committed; see
+    /// [`Self::spawn_next_copy`].
+    fn continue_series(
+        &mut self,
+        id: TaskId,
+        now: Timestamp,
+    ) -> Result<Option<(TaskId, LocalDate, bool)>, DomainError> {
+        let Some(finished) = self.index.get(id).cloned() else {
+            return Ok(None);
+        };
+        self.spawn_next_copy(&finished, now)
+    }
+
+    /// Inserts the open copy that follows `finished`, returning its id, due
+    /// date, and whether grid dates were skipped because `finished` was late.
+    ///
+    /// The next due date is the first grid date strictly after the later of
+    /// `finished`'s due date and today. The copy keeps the series' content,
+    /// rule, anchor and preferred block, and the deadline's day offset from the
+    /// due date; it starts active and unstarted with no plan, snooze or
+    /// delegation. It is inserted only after `finished` is committed, so a
+    /// failed insert leaves the completion standing rather than two open
+    /// copies. Returns `Ok(None)` when `finished` does not repeat.
+    fn spawn_next_copy(
+        &mut self,
+        finished: &Task,
+        now: Timestamp,
+    ) -> Result<Option<(TaskId, LocalDate, bool)>, DomainError> {
+        let (Some(rule), Some(anchor), Some(due)) =
+            (finished.recurrence, finished.recur_anchor, finished.due_on)
+        else {
+            return Ok(None);
+        };
+        let today = self.clock.local_calendar(now).0;
+        let next_due = rule.next_after(anchor, due.max(today));
+        let skipped = next_due != rule.next_after(anchor, due);
+
+        let mut next = Task::new(&finished.title, now)?;
+        next.notes.clone_from(&finished.notes);
+        next.priority = finished.priority;
+        next.kind = finished.kind;
+        next.project_id = finished.project_id;
+        next.section_id = finished.section_id;
+        next.estimate_min = finished.estimate_min;
+        next.recurrence = finished.recurrence;
+        next.recur_anchor = finished.recur_anchor;
+        next.series_id = finished.series_id;
+        next.pref_block = finished.pref_block;
+        next.state = State::Active;
+        next.activated_at = Some(now);
+        next.due_on = Some(next_due);
+        next.deadline_on = finished
+            .deadline_on
+            .map(|deadline| next_due.saturating_add(deadline - due));
+
+        let event = audit_event(
+            Some(next.id),
+            EventKind::Captured,
+            now,
+            None,
+            Some(snapshot(&next)),
+        );
+        self.sink.commit_insert(&next, &event)?;
+        let id = next.id;
+        self.index.upsert(next);
+        // Interim stand-in for `Task::is_upcoming`: a copy due after today is
+        // out of sight, so it must not claim a held slot yet.
+        if next_due <= today {
+            self.maybe_auto_hold(id, now);
+        }
+        Ok(Some((id, next_due, skipped)))
+    }
+
     fn transition(
         &mut self,
         id: TaskId,
@@ -4828,6 +4922,18 @@ impl<S: TaskSink> Controller<S> {
         }
         self.index.upsert(updated);
         Ok(change)
+    }
+}
+
+/// The [`Change::Recurred`] for finishing `id` and creating `next`.
+const fn recurred(id: TaskId, next: (TaskId, LocalDate, bool), dropped: bool) -> Change {
+    let (next, next_due, skipped) = next;
+    Change::Recurred {
+        id,
+        next,
+        next_due,
+        skipped,
+        dropped,
     }
 }
 

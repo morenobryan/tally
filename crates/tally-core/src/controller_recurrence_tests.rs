@@ -15,6 +15,11 @@ fn today() -> LocalDate {
 
 /// A controller at [`today`] whose stored templates are the defaults.
 fn controller(tasks: Vec<Task>) -> Controller<MemSink> {
+    controller_with_blocks(tasks, Vec::new())
+}
+
+/// [`controller`] with `blocks` already on the calendar.
+fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
     let templates = [
         Weekday::Monday,
         Weekday::Tuesday,
@@ -35,12 +40,12 @@ fn controller(tasks: Vec<Task>) -> Controller<MemSink> {
             projects: Vec::new(),
             sections: Vec::new(),
             persons: Vec::new(),
-            blocks: Vec::new(),
+            blocks: blocks.clone(),
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
         },
-        MemSink::seeded(tasks, Vec::new()),
+        MemSink::seeded(tasks, blocks),
         Box::new(FixedClock::at(today())),
     )
 }
@@ -448,6 +453,211 @@ fn changing_the_preferred_block_resets_the_offered_marker() {
     );
 }
 
+/// An active copy of a series repeating by `text`, anchored and due on `due`.
+fn recurring(text: &str, due: LocalDate) -> Task {
+    let mut task = active(Kind::Admin, Some(due));
+    task.recurrence = Some(rule(text));
+    task.recur_anchor = Some(due);
+    task.series_id = Some(task.id);
+    task
+}
+
+/// Unpacks a [`Change::Recurred`], failing on any other change.
+fn recurred(change: Change) -> (TaskId, TaskId, LocalDate, bool, bool) {
+    match change {
+        Change::Recurred {
+            id,
+            next,
+            next_due,
+            skipped,
+            dropped,
+        } => (id, next, next_due, skipped, dropped),
+        other => panic!("expected Recurred, got {other:?}"),
+    }
+}
+
+/// Open (non-terminal) copies of `series`, including future ones.
+fn open_copies(c: &Controller<MemSink>, series: TaskId) -> Vec<Task> {
+    let query = Query {
+        include_snoozed: true,
+        ..Query::new(c.now())
+    };
+    c.tasks(&query)
+        .into_iter()
+        .filter(|task| task.series_id == Some(series) && !task.is_terminal())
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn completing_a_recurring_task_creates_the_next_copy() {
+    let mut task = recurring("every 3 days", today());
+    task.notes = Some("the fern too".into());
+    task.priority = Priority::P2;
+    task.estimate_min = Some(15);
+    let id = task.id;
+    let mut c = controller(vec![task]);
+
+    let (done, next, next_due, skipped, dropped) =
+        recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(done, id);
+    assert_ne!(next, id);
+    assert_eq!(next_due, date(2026, 12, 11));
+    assert!(!skipped);
+    assert!(!dropped);
+    assert_eq!(c.get(id).unwrap().state, State::Done);
+
+    let copy = c.get(next).unwrap();
+    assert_eq!(copy.state, State::Active);
+    assert_eq!(copy.activated_at, Some(c.now()));
+    assert_eq!(copy.started_at, None);
+    assert_eq!(copy.due_on, Some(date(2026, 12, 11)));
+    assert_eq!(copy.deadline_on, None);
+    assert_eq!(copy.series_id, Some(id));
+    assert_eq!(copy.recur_anchor, Some(today()));
+    assert_eq!(copy.recurrence, Some(rule("every 3 days")));
+    assert_eq!(copy.title, "water the plants");
+    assert_eq!(copy.notes.as_deref(), Some("the fern too"));
+    assert_eq!(copy.priority, Priority::P2);
+    assert_eq!(copy.estimate_min, Some(15));
+    assert_eq!(c.sink().stored(next), Some(&copy), "the copy is persisted");
+    let captured = c
+        .sink()
+        .events()
+        .iter()
+        .find(|event| event.task_id == Some(next))
+        .unwrap();
+    assert_eq!(captured.kind, EventKind::Captured);
+}
+
+#[test]
+fn late_completion_skips_and_flags() {
+    let task = recurring("every 3 days", date(2026, 12, 1));
+    let id = task.id;
+    let mut c = controller(vec![task]);
+
+    let (_, next, next_due, skipped, _) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(next_due, date(2026, 12, 10));
+    assert!(skipped);
+    assert_eq!(c.get(next).unwrap().due_on, Some(date(2026, 12, 10)));
+}
+
+#[test]
+fn dropping_a_recurring_task_also_continues() {
+    let task = recurring("every 3 days", today());
+    let id = task.id;
+    let mut c = controller(vec![task]);
+
+    let (done, next, next_due, skipped, dropped) = recurred(c.dispatch(Command::Drop(id)).unwrap());
+
+    assert_eq!(done, id);
+    assert!(dropped);
+    assert!(!skipped);
+    assert_eq!(next_due, date(2026, 12, 11));
+    assert_eq!(c.get(id).unwrap().state, State::Dropped);
+    assert_eq!(c.get(next).unwrap().state, State::Active);
+}
+
+#[test]
+fn undo_removes_next_copy_and_restores_the_finished_one() {
+    let task = recurring("every 3 days", today());
+    let id = task.id;
+    let mut c = controller(vec![task.clone()]);
+
+    let (_, next, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+    let copy = c.get(next).unwrap();
+
+    c.undo().unwrap();
+    assert!(c.get(next).is_none());
+    assert!(c.sink().stored(next).is_none());
+    assert_eq!(c.get(id).unwrap(), task, "the original is open again");
+    assert_eq!(open_copies(&c, id).len(), 1);
+
+    c.redo().unwrap();
+    assert_eq!(c.get(next).unwrap(), copy, "the same copy, same id");
+    assert_eq!(c.get(id).unwrap().state, State::Done);
+    assert_eq!(open_copies(&c, id).len(), 1);
+}
+
+#[test]
+fn deadline_offset_is_kept() {
+    let mut task = recurring("every 7 days", today());
+    task.deadline_on = Some(date(2026, 12, 10));
+    let id = task.id;
+    let mut c = controller(vec![task]);
+
+    let (_, next, next_due, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(next_due, date(2026, 12, 15));
+    assert_eq!(c.get(next).unwrap().deadline_on, Some(date(2026, 12, 17)));
+}
+
+#[test]
+fn completing_a_started_waiting_copy_yields_a_plain_active_copy() {
+    let now = FixedClock::at(today()).now;
+    let mut started = recurring("every 3 days", today());
+    started.started_at = Some(now);
+    let mut waiting = recurring("every 3 days", today());
+    waiting
+        .delegate(PersonId::new(), today(), today(), now)
+        .unwrap();
+
+    for task in [started, waiting] {
+        let id = task.id;
+        let mut c = controller(vec![task]);
+        let wip_before = c.wip().0;
+
+        let (_, next, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+        let copy = c.get(next).unwrap();
+        assert_eq!(copy.state, State::Active);
+        assert_eq!(copy.started_at, None);
+        assert_eq!(copy.assignee_id, None);
+        assert_eq!(copy.delegated_at, None);
+        assert_eq!(copy.chase_on, None);
+        assert_eq!(c.wip().0, wip_before.saturating_sub(1));
+    }
+}
+
+#[test]
+fn next_copy_with_p1_is_not_held_while_upcoming() {
+    let block = Block::new(
+        today(),
+        540,
+        660,
+        BlockKind::Admin,
+        Flexibility::Committed,
+        FixedClock::at(today()).now,
+    )
+    .unwrap();
+    let mut task = recurring("every 3 days", today());
+    task.priority = Priority::P1;
+    let id = task.id;
+    let mut c = controller_with_blocks(vec![task], vec![block]);
+
+    let (_, next, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(c.get(next).unwrap().priority, Priority::P1);
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+
+    // Control: the same day does hold the copy once it is made P1 while due.
+    let mut due_today = c.get(next).unwrap();
+    due_today.due_on = Some(today());
+    due_today.priority = Priority::P2;
+    let mut c = controller_with_blocks(
+        vec![due_today],
+        c.blocks(today()).into_iter().cloned().collect(),
+    );
+    c.dispatch(Command::SetPriority {
+        id: next,
+        priority: Priority::P1,
+    })
+    .unwrap();
+    assert_eq!(c.held().len(), 1);
+}
+
 fn arb_rule() -> impl Strategy<Value = Recurrence> {
     let weekdays = [
         Weekday::Monday,
@@ -497,5 +707,35 @@ proptest! {
         prop_assert!(anchor >= due_on.unwrap_or_else(today));
         prop_assert_eq!(rule.first_on_or_after(anchor, anchor), anchor);
         prop_assert_eq!(task.series_id, Some(id));
+    }
+
+    #[test]
+    fn completing_any_copy_leaves_exactly_one_open_copy_on_the_grid(
+        rule in arb_rule(),
+        anchor_offset in -400i32..60,
+        due_step in 0i32..400,
+        drop in any::<bool>(),
+    ) {
+        let anchor = rule.snap(today().saturating_add(anchor_offset.days()));
+        let due = rule.first_on_or_after(anchor, anchor.saturating_add(due_step.days()));
+        let mut task = active(Kind::Admin, Some(due));
+        task.recurrence = Some(rule);
+        task.recur_anchor = Some(anchor);
+        task.series_id = Some(task.id);
+        let id = task.id;
+        let mut c = controller(vec![task]);
+
+        let cmd = if drop { Command::Drop(id) } else { Command::Complete(id) };
+        let (_, next, next_due, skipped, dropped) = recurred(c.dispatch(cmd).unwrap());
+
+        prop_assert!(next_due > due.max(today()));
+        prop_assert_eq!(rule.first_on_or_after(anchor, next_due), next_due);
+        prop_assert_eq!(skipped, next_due != rule.next_after(anchor, due));
+        prop_assert_eq!(dropped, drop);
+        let open = open_copies(&c, id);
+        prop_assert_eq!(open.len(), 1);
+        prop_assert_eq!(open[0].id, next);
+        prop_assert_eq!(open[0].due_on, Some(next_due));
+        prop_assert_eq!(open[0].recur_anchor, Some(anchor));
     }
 }
