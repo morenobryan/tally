@@ -432,6 +432,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Admin", "Administrativo"),
     ("Admin work", "Trabalho administrativo"),
     ("All", "Todas"),
+    ("All day", "Dia todo"),
     ("All tasks", "Todas as tarefas"),
     ("Also planned", "Também planejado"),
     ("Animals", "Animais"),
@@ -1446,6 +1447,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("close", "fechar"),
     ("commit", "confirmar"),
     ("complete task", "concluir tarefa"),
+    ("continued", "continuação"),
+    ("continues after", "continua depois"),
     ("create block", "criar bloco"),
     ("create folder", "criar pasta"),
     ("create person", "criar pessoa"),
@@ -2497,6 +2500,13 @@ mod tests {
                 "stale key {old:?} still in the catalog"
             );
         }
+    }
+
+    #[test]
+    fn calendar_strings_have_pt_br() {
+        assert_eq!(t_in(Lang::PtBr, "continued"), "continuação");
+        assert_eq!(t_in(Lang::PtBr, "continues after"), "continua depois");
+        assert_eq!(t_in(Lang::PtBr, "All day"), "Dia todo");
     }
 
     #[test]

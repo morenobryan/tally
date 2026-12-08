@@ -20,6 +20,7 @@
 //! through the FFI bridge) shares the same behaviour.
 
 pub mod block_plan;
+pub mod day_events;
 pub mod details;
 pub mod drag;
 pub mod explain;
