@@ -306,7 +306,7 @@ impl Recurrence {
 mod tests {
     use super::{Recurrence, WeekdaySet, parse_rule};
     use crate::test_support::date;
-    use crate::time::LocalDate;
+    use crate::time::{LocalDate, week_start};
     use jiff::ToSpan;
     use jiff::civil::Weekday::{self, Friday, Monday, Thursday};
     use proptest::prelude::*;
@@ -460,7 +460,52 @@ mod tests {
         (0i32..36_500).prop_map(|n| date(2000, 1, 1).saturating_add(n.days()))
     }
 
+    /// Checks `d` against the rule definition directly, without the grid code.
+    fn on_grid(r: Recurrence, a: LocalDate, d: LocalDate) -> bool {
+        if d < a {
+            return false;
+        }
+        match r {
+            Recurrence::EveryDays(n) => (d - a).get_days() % i32::from(n) == 0,
+            Recurrence::EveryWeeks { interval, days } => {
+                let weeks = (week_start(d) - week_start(a)).get_days() / 7;
+                days.contains(d.weekday()) && weeks % i32::from(interval) == 0
+            }
+            Recurrence::Monthly { day } => {
+                i32::from(d.day()) == i32::from(day).min(i32::from(d.days_in_month()))
+            }
+        }
+    }
+
+    #[test]
+    fn weekly_with_mid_week_anchor_and_from_before_it() {
+        // Anchor Wed 2026-12-09; every 2 weeks on Mon and Fri.
+        let a = date(2026, 12, 9);
+        let r = weeks(2, &[Monday, Friday]);
+        // Before the anchor: first hit is Fri 12-11 (same week as the anchor).
+        assert_eq!(
+            r.first_on_or_after(a, date(2026, 11, 1)),
+            date(2026, 12, 11)
+        );
+        // The Monday of the anchor week is before the anchor and never returned.
+        assert_eq!(
+            r.first_on_or_after(a, date(2026, 12, 7)),
+            date(2026, 12, 11)
+        );
+        // Next week is skipped; the following Monday is two weeks on.
+        assert_eq!(r.next_after(a, date(2026, 12, 11)), date(2026, 12, 21));
+        assert_eq!(r.next_after(a, date(2026, 12, 21)), date(2026, 12, 25));
+    }
+
     proptest! {
+        #[test]
+        fn prop_next_after_matches_the_rule_definition(
+            r in arb_rule(), a in arb_date(), off in -800i32..800
+        ) {
+            let n = r.next_after(a, a.saturating_add(off.days()));
+            prop_assert!(on_grid(r, a, n), "{r:?} {a} -> {n}");
+        }
+
         #[test]
         fn prop_next_after_is_strictly_later_and_on_grid(
             r in arb_rule(), a in arb_date(), off in -800i32..800
@@ -480,7 +525,7 @@ mod tests {
             let n = r.next_after(a, x);
             let mut d = x.saturating_add(1.day());
             while d < n {
-                prop_assert_ne!(r.first_on_or_after(a, d), d);
+                prop_assert!(!on_grid(r, a, d), "{r:?} {a}: {d} is on the grid");
                 d = d.saturating_add(1.day());
             }
         }
