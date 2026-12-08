@@ -122,9 +122,15 @@ fn create_task<S: TaskSink>(
 ) -> Result<Value, ToolError> {
     reject_unknown_keys(object, &["text", "repeat", "repeat_block"])?;
     let text = optional_str(object, "text")?.ok_or_else(|| ToolError::new("text is required"))?;
-    let today = controller.today();
+    // A bare "monthly" or "weekly" takes its day from the captured due date,
+    // as `*monthly` in the text does; a capture with no due date uses today.
+    let default_date = controller
+        .capture_preview(text, None)
+        .ok()
+        .and_then(|draft| draft.due_on)
+        .unwrap_or_else(|| controller.today());
     let rule = optional_str(object, "repeat")?
-        .map(|input| parse_repeat(input, today))
+        .map(|input| parse_repeat(input, default_date))
         .transpose()?;
     let block = repeat_block(object, None)?;
     if rule.is_none() && block.is_some() {
@@ -155,9 +161,10 @@ fn create_task<S: TaskSink>(
     Ok(json!({ "id": id }))
 }
 
-/// `repeat` text as a rule; `today` anchors a bare "monthly".
-fn parse_repeat(input: &str, today: LocalDate) -> Result<Recurrence, ToolError> {
-    parse_rule(input, today).ok_or_else(|| ToolError::new("repeat: not a repeat rule"))
+/// `repeat` text as a rule; `default_date` supplies the day of a bare
+/// "monthly" or "weekly".
+fn parse_repeat(input: &str, default_date: LocalDate) -> Result<Recurrence, ToolError> {
+    parse_rule(input, default_date).ok_or_else(|| ToolError::new("repeat: not a repeat rule"))
 }
 
 /// `repeat_block`: `current` when absent, `None` for `null`, else

@@ -2444,6 +2444,34 @@ mod tests {
     }
 
     #[test]
+    fn create_task_with_a_bare_repeat_anchors_on_the_captured_due_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        // A week out never shares today's day of month or misses its weekday.
+        let due = ToolContext::system().today.checked_add(7.days()).unwrap();
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text": format!("Pay rent ~{due}"), "repeat": "monthly"}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader
+            .get(&created.payload["id"].as_str().unwrap().parse().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.due_on, Some(due));
+        assert_eq!(
+            task.recurrence,
+            Some(Recurrence::Monthly {
+                day: u8::try_from(due.day()).unwrap()
+            })
+        );
+    }
+
+    #[test]
     fn update_task_null_repeat_and_due_clears_both() {
         let dir = tempfile::tempdir().unwrap();
         let (reader, path, provider) = repeat_service(&dir);
