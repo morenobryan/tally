@@ -97,4 +97,26 @@ final class CalendarSettingsTests: XCTestCase {
         XCTAssertEqual(backend.loadCount, 1)
         XCTAssertTrue(model.isNew("gym"), "throwaway constructions did not spend the New flags")
     }
+
+    func testRefreshingAccessReloadsOnlyWhenAccessChanged() {
+        let backend = MockCalendarSettingsBackend.sample(access: .denied)
+        let model = CalendarSettingsModel(backend: backend)
+        model.refreshAccess()
+        XCTAssertEqual(backend.loadCount, 0, "nothing loads before start()")
+        model.start()
+        model.refreshAccess()
+        XCTAssertEqual(backend.loadCount, 1, "same access: no reload")
+
+        // Granted in System Settings, then back to the app: the first real load.
+        backend.access = .granted
+        model.refreshAccess()
+        XCTAssertEqual(backend.loadCount, 2)
+        XCTAssertEqual(model.state, .granted)
+        XCTAssertFalse(model.groups.isEmpty)
+        XCTAssertTrue(model.isNew("gym"))
+
+        model.refreshAccess()
+        XCTAssertEqual(backend.loadCount, 2)
+        XCTAssertTrue(model.isNew("gym"), "an unchanged reactivation keeps the New tags")
+    }
 }

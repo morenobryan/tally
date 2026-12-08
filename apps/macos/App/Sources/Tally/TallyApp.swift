@@ -3,7 +3,8 @@
 //   2. fonts (unless the bundle's ATSApplicationFontsPath already did it),
 //   3. the session (dev vault or, in release, the real vault),
 //   4. the global capture panel (hotkey, ⇧⌘N),
-// then one window: the app, or the startup error.
+// then one window: the app, or the startup error, plus the Settings window
+// (⌘,) with its Calendar pane, empty when startup failed.
 //
 // See Core/SessionLauncher.swift for TALLY_DEV_VAULT_DIR and the DEBUG guard.
 // TALLY_DEV_QUIT_AFTER=<seconds> quits on a timer, for scripted runs.
@@ -40,6 +41,10 @@ struct TallyApp: App {
         .commands {
             if AppLaunch.app != nil { ShellCommands() }
         }
+
+        Settings {
+            SettingsContent()
+        }
     }
 }
 
@@ -49,10 +54,13 @@ final class RunningApp {
     let core: TallyCore
     let shell: ShellAdapter
     let capture: CaptureController
+    /// The Settings window's Calendar pane.
+    let calendarSettings: CalendarSettingsAdapter
 
     init(core: TallyCore) {
         self.core = core
         shell = ShellAdapter(core: core)
+        calendarSettings = CalendarSettingsAdapter(core: core)
         let hotkey = CaptureHotkeyChoice.spelling(devVault: core.devVaultPath != nil)
         capture = CaptureController.install(
             backend: CaptureAdapter(core: core),
@@ -252,6 +260,18 @@ private struct MainWindowContent: View {
             AppLaunch.log("capture hotkey unavailable (\(reason)); ⇧⌘N still opens capture")
         case .none:
             AppLaunch.log("no capture hotkey; ⇧⌘N opens capture")
+        }
+    }
+}
+
+/// The Settings window: the Calendar pane, or nothing when startup failed.
+private struct SettingsContent: View {
+    var body: some View {
+        if let app = AppLaunch.app {
+            CalendarSettingsView(backend: app.calendarSettings)
+                .frame(width: 520, height: 560)
+        } else {
+            EmptyView()
         }
     }
 }

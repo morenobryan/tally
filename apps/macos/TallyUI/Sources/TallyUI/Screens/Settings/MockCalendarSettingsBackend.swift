@@ -14,7 +14,8 @@ public final class MockCalendarSettingsBackend: CalendarSettingsBackend {
         }
     }
 
-    public private(set) var access: CalendarAccess
+    /// Tests set it to stand for a change made in System Settings.
+    public var access: CalendarAccess
     /// What `requestAccess()` resolves to.
     public var accessAfterRequest: CalendarAccess = .granted
     public private(set) var groups: [CalendarSettingsGroup]
@@ -91,7 +92,8 @@ public final class MockCalendarSettingsBackend: CalendarSettingsBackend {
             },
             showAllDay: showAllDay, showDeclined: showDeclined, labels: labels)
         // Once a load has reported a calendar as new, it is no longer new.
-        if keepingNew {
+        // Without access the core is passed no calendars, so none are spent.
+        if keepingNew, access == .granted {
             groups = groups.map { group in
                 var group = group
                 group.calendars = group.calendars.map { row in

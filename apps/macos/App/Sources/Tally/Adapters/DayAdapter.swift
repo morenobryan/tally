@@ -5,7 +5,11 @@
 // Swift decides nothing here: Rust opens dates (templates, pinning, the
 // startup notice), applies keys, resolves held items, and translates every
 // string (block labels, planner explanations, cost lines, the preview text,
-// the header date).
+// the header date, calendar event rows).
+//
+// Calendar events: whenever a snapshot shows a date the feed was not yet
+// asked for, the adapter asks `CalendarFeed` to read it. The feed hands the
+// events to the core and bumps the core's revision, which reloads this screen.
 
 import Foundation
 import TallyFFI
@@ -20,13 +24,18 @@ final class DayAdapter: DayBackend {
     private(set) var appNotice: String?
     /// The kind of `appNotice`, as the core posted it.
     private(set) var appNoticeStyle: NoticeStyle = .error
+    private let calendarFeed: CalendarFeed?
+    /// The date last handed to `calendarFeed`.
+    private var feedDate: String?
 
-    init(session: TallySession) {
+    init(session: TallySession, calendarFeed: CalendarFeed? = nil) {
         self.session = session
+        self.calendarFeed = calendarFeed
         let bridged = session.daySnapshot()
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
         appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
+        feedIfDateChanged(bridged.date)
     }
 
     /// Re-reads the Day cache without changing it (after the shell moved:
@@ -134,6 +143,13 @@ final class DayAdapter: DayBackend {
         snapshot = Self.map(bridged)
         appNotice = bridged.appNotice
         appNoticeStyle = NoticeStyle(bridged.appNoticeKind)
+        feedIfDateChanged(bridged.date)
+    }
+
+    private func feedIfDateChanged(_ date: String) {
+        guard date != feedDate else { return }
+        feedDate = date
+        calendarFeed?.show(date: date)
     }
 
     static func map(_ day: TallyFFI.DaySnapshot) -> TallyUI.DaySnapshot {
@@ -151,7 +167,9 @@ final class DayAdapter: DayBackend {
             selectedHeld: day.selectedHeld,
             heldPreview: day.heldPreview.map(preview),
             notice: day.notice,
-            timeline: DayTimeline(blocks: day.blocks.map(block), unplanned: day.unplanned.map(item)),
+            timeline: DayTimeline(blocks: day.blocks.map(block), unplanned: day.unplanned.map(item),
+                                  gapEvents: day.gapEvents.map(gapEvent), allDay: day.allDay,
+                                  allDayLabel: day.allDayLabel),
             wipStarted: Int(day.wipStarted),
             wipCap: Int(day.wipCap),
             week: week(day.week),
@@ -187,7 +205,21 @@ final class DayAdapter: DayBackend {
     private static func block(_ row: DayBlock) -> DayBlockRow {
         DayBlockRow(id: row.id, startMin: Int(row.startMin), endMin: Int(row.endMin), label: row.label,
                     kind: CalendarBlockKind(row.kind), initial: row.initial,
-                    flexibility: CalendarFlexibility(row.flexibility), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item))
+                    flexibility: CalendarFlexibility(row.flexibility), usedMin: Int(row.usedMin), capacityMin: Int(row.capacityMin), items: row.items.map(item),
+                    events: row.events.map(blockEvent))
+    }
+
+    private static func event(_ event: DayEvent) -> DayEventRow {
+        DayEventRow(timeLabel: event.timeLabel, title: event.title, calendarName: event.calendarName,
+                    calendarColor: event.calendarColor, note: event.note)
+    }
+
+    private static func blockEvent(_ row: TallyFFI.DayBlockEvent) -> TallyUI.DayBlockEvent {
+        TallyUI.DayBlockEvent(beforeItem: Int(row.beforeItem), row: event(row.event))
+    }
+
+    private static func gapEvent(_ row: TallyFFI.DayGapEvent) -> TallyUI.DayGapEvent {
+        TallyUI.DayGapEvent(afterBlock: row.afterBlock, row: event(row.event))
     }
 
     private static func held(_ row: DayHeld) -> DayHeldRow {

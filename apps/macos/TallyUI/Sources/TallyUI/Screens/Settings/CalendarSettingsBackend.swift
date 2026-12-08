@@ -38,6 +38,14 @@ public final class CalendarSettingsModel {
         load()
     }
 
+    /// Re-reads access (the app became active, perhaps back from System
+    /// Settings) and reloads only when it changed since the last load, so an
+    /// unchanged window keeps its "New" tags.
+    public func refreshAccess() {
+        guard snapshot != nil, backend.access != state else { return }
+        load()
+    }
+
     public var groups: [CalendarSettingsGroup] { snapshot?.groups ?? [] }
     public var labels: CalendarSettingsLabels? { snapshot?.labels }
     public var showAllDay: Bool { snapshot?.showAllDay ?? false }

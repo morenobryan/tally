@@ -1,5 +1,6 @@
 // The Calendar pane of the Settings window (⌘,), after the approved mockup.
 
+import AppKit
 import SwiftUI
 
 public struct CalendarSettingsView: View {
@@ -27,6 +28,9 @@ public struct CalendarSettingsView: View {
         .background(PaperInk.background)
         .frame(minWidth: 420)
         .task { model.start() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshAccess()
+        }
     }
 
     private func list(_ labels: CalendarSettingsLabels) -> some View {
