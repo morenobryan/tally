@@ -78,6 +78,15 @@ public final class MockCalendarSettingsBackend: CalendarSettingsBackend {
 
     public func openPrivacySettings() { privacyOpened += 1 }
 
+    /// Tests call it to stand for a calendar added on this Mac.
+    public func add(_ row: CalendarSettingsRow, to account: String) {
+        groups = groups.map { group in
+            var group = group
+            if group.account == account { group.calendars.append(row) }
+            return group
+        }
+    }
+
     private func snapshot(keepingNew: Bool) -> CalendarSettingsSnapshot {
         let shown = access == .granted ? groups : []
         let result = CalendarSettingsSnapshot(

@@ -40,7 +40,8 @@ public struct CalendarSettingsView: View {
         }
         .background(PaperInk.background)
         .frame(minWidth: 420)
-        .task { model.start() }
+        .onAppear { model.appear() }
+        .onDisappear { model.disappear() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccess()
         }

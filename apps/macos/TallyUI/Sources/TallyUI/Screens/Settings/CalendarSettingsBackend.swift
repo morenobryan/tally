@@ -14,35 +14,43 @@ public protocol CalendarSettingsBackend: AnyObject {
     func openPrivacySettings()
 }
 
-/// The pane's state. It remembers which calendars were new at load, because
-/// later snapshots say `new = false` while the window should keep the tag.
+/// The pane's state. It remembers which calendars were new at this
+/// appearance's first load, because later snapshots say `new = false` while
+/// the window should keep the tag until it closes.
 @MainActor
 @Observable
 public final class CalendarSettingsModel {
     @ObservationIgnored private let backend: CalendarSettingsBackend
     public private(set) var state: CalendarAccess
-    /// `nil` until `start()` has loaded; nothing is read from the backend before that.
+    /// `nil` until `appear()` has loaded; nothing is read from the backend before that.
     public private(set) var snapshot: CalendarSettingsSnapshot?
     private var newIds: Set<String> = []
+    /// Between `appear()` and `disappear()`.
+    @ObservationIgnored private var visible = false
 
     /// Cheap: a view's init may run many times, and `load()` is not idempotent
-    /// (it spends the "new" flags), so loading waits for `start()`.
+    /// (it spends the "new" flags), so loading waits for `appear()`.
     public init(backend: CalendarSettingsBackend) {
         self.backend = backend
         state = .notDetermined
     }
 
-    /// Loads once per model; later calls do nothing.
-    public func start() {
-        guard snapshot == nil else { return }
-        load()
+    /// The window appeared: reads the calendars once per appearance (the
+    /// Settings scene may keep this model across close and reopen), and
+    /// shows only this read's "New" tags.
+    public func appear() {
+        guard !visible else { return }
+        visible = true
+        load(firstOfAppearance: true)
     }
+
+    public func disappear() { visible = false }
 
     /// Re-reads access (the app became active, perhaps back from System
     /// Settings) and reloads only when it changed since the last load, so an
     /// unchanged window keeps its "New" tags.
     public func refreshAccess() {
-        guard snapshot != nil, backend.access != state else { return }
+        guard visible, backend.access != state else { return }
         load()
     }
 
@@ -53,13 +61,17 @@ public final class CalendarSettingsModel {
 
     public func isNew(_ id: String) -> Bool { newIds.contains(id) }
 
-    private func load() {
+    private func load(firstOfAppearance: Bool = false) {
         state = backend.access
         let loaded = backend.load()
         snapshot = loaded
-        // Only grows: a second load in this window (the grant noticed both by
-        // `refreshAccess()` and by `requestAccess()`) reports nothing as new.
-        newIds.formUnion(Self.newIds(in: loaded))
+        if firstOfAppearance {
+            newIds = Self.newIds(in: loaded)
+        } else {
+            // Only grows within one appearance: a second load (the grant noticed
+            // both by `refreshAccess()` and by `requestAccess()`) reports nothing as new.
+            newIds.formUnion(Self.newIds(in: loaded))
+        }
     }
 
     /// Asks for access, then reloads unless `refreshAccess()` already did.

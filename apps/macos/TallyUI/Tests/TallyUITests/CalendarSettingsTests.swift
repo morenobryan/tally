@@ -8,7 +8,7 @@ final class CalendarSettingsTests: XCTestCase {
     private func model(_ access: CalendarAccess) -> (CalendarSettingsModel, MockCalendarSettingsBackend) {
         let backend = MockCalendarSettingsBackend.sample(access: access)
         let model = CalendarSettingsModel(backend: backend)
-        model.start()
+        model.appear()
         return (model, backend)
     }
 
@@ -84,7 +84,7 @@ final class CalendarSettingsTests: XCTestCase {
         XCTAssertFalse(model.isNew("family"))
     }
 
-    func testConstructingTheViewOrModelNeverLoadsAndStartLoadsOnce() {
+    func testConstructingNeverLoadsAndEachAppearanceLoadsOnce() {
         let backend = MockCalendarSettingsBackend.sample(access: .granted)
         for _ in 0..<5 {
             _ = CalendarSettingsView(backend: backend)
@@ -92,16 +92,34 @@ final class CalendarSettingsTests: XCTestCase {
         }
         XCTAssertEqual(backend.loadCount, 0)
         let model = CalendarSettingsModel(backend: backend)
-        model.start()
-        model.start()
+        model.appear()
+        model.appear()
         XCTAssertEqual(backend.loadCount, 1)
         XCTAssertTrue(model.isNew("gym"), "throwaway constructions did not spend the New flags")
+        // The Settings scene keeps the model across close and reopen.
+        model.disappear()
+        model.appear()
+        model.appear()
+        XCTAssertEqual(backend.loadCount, 2, "a reopened window reads the calendars again")
+    }
+
+    func testReopeningShowsOnlyTheSecondLoadsNewTags() {
+        let backend = MockCalendarSettingsBackend.sample(access: .granted)
+        let model = CalendarSettingsModel(backend: backend)
+        model.appear()
+        XCTAssertTrue(model.isNew("gym"))
+        model.disappear()
+        backend.add(CalendarSettingsRow(id: "chess", title: "Chess", color: "#336699", on: false, new: true), to: "iCloud")
+        model.appear()
+        XCTAssertFalse(model.isNew("gym"), "Gym was new in the last window, not this one")
+        XCTAssertTrue(model.isNew("chess"))
+        XCTAssertEqual(model.groups[1].calendars.map(\.id), ["personal", "family", "gym", "chess"])
     }
 
     func testGrantRaceKeepsNewTags() async {
         let backend = MockCalendarSettingsBackend.sample(access: .notDetermined)
         let model = CalendarSettingsModel(backend: backend)
-        model.start()
+        model.appear()
         // The prompt's grant reaches the app's activation before `requestAccess` resumes.
         backend.access = .granted
         model.refreshAccess()
@@ -115,8 +133,8 @@ final class CalendarSettingsTests: XCTestCase {
         let backend = MockCalendarSettingsBackend.sample(access: .denied)
         let model = CalendarSettingsModel(backend: backend)
         model.refreshAccess()
-        XCTAssertEqual(backend.loadCount, 0, "nothing loads before start()")
-        model.start()
+        XCTAssertEqual(backend.loadCount, 0, "nothing loads before the window appears")
+        model.appear()
         model.refreshAccess()
         XCTAssertEqual(backend.loadCount, 1, "same access: no reload")
 
