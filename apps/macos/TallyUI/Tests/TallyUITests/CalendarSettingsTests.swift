@@ -98,6 +98,19 @@ final class CalendarSettingsTests: XCTestCase {
         XCTAssertTrue(model.isNew("gym"), "throwaway constructions did not spend the New flags")
     }
 
+    func testGrantRaceKeepsNewTags() async {
+        let backend = MockCalendarSettingsBackend.sample(access: .notDetermined)
+        let model = CalendarSettingsModel(backend: backend)
+        model.start()
+        // The prompt's grant reaches the app's activation before `requestAccess` resumes.
+        backend.access = .granted
+        model.refreshAccess()
+        await model.requestAccess()
+        XCTAssertEqual(model.state, .granted)
+        XCTAssertTrue(model.isNew("gym"))
+        XCTAssertFalse(model.isNew("family"))
+    }
+
     func testRefreshingAccessReloadsOnlyWhenAccessChanged() {
         let backend = MockCalendarSettingsBackend.sample(access: .denied)
         let model = CalendarSettingsModel(backend: backend)

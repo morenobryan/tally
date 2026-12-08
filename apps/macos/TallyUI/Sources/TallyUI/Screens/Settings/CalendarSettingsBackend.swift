@@ -57,11 +57,15 @@ public final class CalendarSettingsModel {
         state = backend.access
         let loaded = backend.load()
         snapshot = loaded
-        newIds = Self.newIds(in: loaded)
+        // Only grows: a second load in this window (the grant noticed both by
+        // `refreshAccess()` and by `requestAccess()`) reports nothing as new.
+        newIds.formUnion(Self.newIds(in: loaded))
     }
 
+    /// Asks for access, then reloads unless `refreshAccess()` already did.
     public func requestAccess() async {
         _ = await backend.requestAccess()
+        guard backend.access != state else { return }
         load()
     }
 
