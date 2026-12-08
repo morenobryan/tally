@@ -1508,6 +1508,45 @@ fn a_command_that_holds_a_due_copy_marks_it_checked() {
 }
 
 #[test]
+fn a_command_that_holds_an_overdue_copy_marks_it_checked() {
+    let mut copy = urgent_copy(date(2026, 12, 7));
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+}
+
+#[test]
+fn a_copy_already_checked_today_is_not_marked_twice() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+    let marks = |c: &Controller<MemSink>| {
+        c.sink()
+            .events()
+            .iter()
+            .filter(|event| event.task_id == Some(id) && event.kind == EventKind::TaskEdited)
+            .count()
+    };
+    assert_eq!(marks(&c), 1);
+
+    // A command that finds it still urgent and held writes no second marker.
+    c.dispatch(Command::SetDueToday(id)).unwrap();
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+    assert_eq!(marks(&c), 1);
+}
+
+#[test]
 fn undoing_the_holding_command_clears_the_due_check() {
     let mut copy = urgent_copy(today());
     copy.priority = Priority::P2;
