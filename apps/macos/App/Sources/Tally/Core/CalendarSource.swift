@@ -20,8 +20,20 @@ protocol CalendarReading: AnyObject {
 
 /// EventKit over one `EKEventStore`. The store is safe to read from any
 /// thread; `events(on:)` runs off the main actor.
+///
+/// A store made before access was granted can keep answering with no
+/// calendars when the grant happens in System Settings while Tally runs, so
+/// the first query after such a grant resets the store. A grant through
+/// `requestAccess()` needs no reset.
 final class CalendarSource: CalendarReading, @unchecked Sendable {
     private let store = EKEventStore()
+    private let lock = NSLock()
+    /// The access the store last saw; guarded by `lock`.
+    private var storeAccess = CalendarAccess.notDetermined
+
+    init() {
+        storeAccess = access
+    }
 
     var access: CalendarAccess {
         switch EKEventStore.authorizationStatus(for: .event) {
@@ -34,18 +46,32 @@ final class CalendarSource: CalendarReading, @unchecked Sendable {
 
     func requestAccess() async -> CalendarAccess {
         _ = try? await store.requestFullAccessToEvents()
-        return access
+        let now = access
+        lock.withLock { storeAccess = now }
+        return now
+    }
+
+    /// Resets the store once, on the first query after access turned granted
+    /// outside `requestAccess()`. Returns whether access is granted.
+    private func readyToRead() -> Bool {
+        let now = access
+        let reset = lock.withLock {
+            defer { storeAccess = now }
+            return now == .granted && storeAccess != .granted
+        }
+        if reset { store.reset() }
+        return now == .granted
     }
 
     func calendars() -> [CalendarInfo] {
-        guard access == .granted else { return [] }
+        guard readyToRead() else { return [] }
         return store.calendars(for: .event).map(Self.info)
     }
 
     /// Every event that overlaps `date` (`YYYY-MM-DD`), local midnight to the
     /// next; empty without access or for a malformed date.
     func events(on date: String) async -> [CalendarEventInput] {
-        guard access == .granted, let start = Self.midnight(date),
+        guard readyToRead(), let start = Self.midnight(date),
               let end = Calendar.current.date(byAdding: .day, value: 1, to: start) else { return [] }
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
         return store.events(matching: predicate).map { event in
