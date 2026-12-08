@@ -1080,6 +1080,11 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
+        if matches!(cmd, Command::SetCalendarPrefs(_)) {
+            // Settings are not task history: leave both undo and redo as they
+            // were, so toggling a calendar never costs the user their redo.
+            return self.dispatch_inner(cmd, now);
+        }
         let before = self.journal_snapshot(now);
         let label = cmd.undo_label();
         let result = self.dispatch_inner(cmd, now);
@@ -7526,6 +7531,20 @@ mod tests {
         );
         c.undo().unwrap();
         assert_eq!(c.calendar_prefs(), &prefs);
+    }
+
+    #[test]
+    fn set_calendar_prefs_keeps_redo() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c.dispatch(Command::Capture("first".into())).unwrap() else {
+            unreachable!()
+        };
+        c.undo().unwrap();
+        assert!(c.get(id).is_none());
+        c.dispatch(Command::SetCalendarPrefs(sample_calendar_prefs()))
+            .unwrap();
+        c.redo().unwrap();
+        assert!(c.get(id).is_some());
     }
 
     #[test]
