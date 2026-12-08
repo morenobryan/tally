@@ -14,7 +14,9 @@ use tally_core::{
     Command, FolderId, LocalDate, PersonId, ProjectId, SectionId, TaskId, default_chase_date,
 };
 use tally_viewmodel::drag::{DropTarget, drop_command, inbox_drop_notice};
-use tally_viewmodel::view_model::{DelegatePickerKey, SidebarKind, ViewAction, ViewKey};
+use tally_viewmodel::view_model::{
+    DelegatePickerKey, SidebarKind, ViewAction, ViewKey, recurred_notice,
+};
 
 use crate::i18n::{localized_error, numeric_date, t};
 use crate::shell::{AppMode, NoticeKind, Shell};
@@ -87,6 +89,9 @@ impl Shell {
         ) {
             self.refresh_rows();
         }
+        if let Some(notice) = self.view_model.take_notice() {
+            self.set_notice(notice, NoticeKind::Info);
+        }
         action
     }
 
@@ -131,16 +136,21 @@ impl Shell {
     }
 
     /// `TaskListView::act_on_task`: one context-menu command, then the rows
-    /// rebuilt. Refusals are silent, as in the former Rust UI. Returns whether it ran.
+    /// rebuilt. Refusals are silent, as in the former Rust UI. Completing or
+    /// dropping a recurring copy posts the next-on notice. Returns whether it
+    /// ran.
     pub fn list_act_on_task(&mut self, command: Command) -> bool {
-        let done = self
-            .controller
-            .as_mut()
-            .is_some_and(|controller| controller.dispatch(command).is_ok());
-        if done {
-            self.refresh_rows();
+        let Some(controller) = self.controller.as_mut() else {
+            return false;
+        };
+        let Ok(change) = controller.dispatch(command) else {
+            return false;
+        };
+        if let Some(notice) = recurred_notice(&change, controller) {
+            self.set_notice(notice, NoticeKind::Info);
         }
-        done
+        self.refresh_rows();
+        true
     }
 
     /// `TaskListView::select`: a click selects a visible row only. Returns

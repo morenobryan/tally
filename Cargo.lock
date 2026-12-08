@@ -1430,6 +1430,7 @@ name = "tally-viewmodel"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "proptest",
  "pulldown-cmark",
  "tally-core",
  "tally-platform",

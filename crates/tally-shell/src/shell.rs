@@ -37,7 +37,7 @@ use tally_viewmodel::now_strip::{NowStrip, now_strip, now_strip_boundary};
 
 use crate::view_model::{
     DayViewModel, FocusViewModel, ManagementViewModel, TaskListViewModel, TriageViewModel,
-    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel,
+    ViewFilter, WaitingAction, WaitingKey, WaitingViewModel, recurred_notice,
 };
 
 #[cfg(test)]
@@ -595,7 +595,14 @@ impl Shell {
         }
         let controller = self.controller.as_mut()?;
         let result = controller.dispatch(Command::Complete(id));
+        let notice = result
+            .as_ref()
+            .ok()
+            .and_then(|change| recurred_notice(change, controller));
         self.refresh_after_write();
+        if let Some(notice) = notice {
+            self.set_notice(notice, NoticeKind::Info);
+        }
         result.err().map(|error| {
             tf(
                 "Could not complete the task. {}",

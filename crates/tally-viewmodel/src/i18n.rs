@@ -287,6 +287,70 @@ pub const fn block_initial(lang: Lang, kind: tally_core::BlockKind) -> &'static 
     }
 }
 
+/// A repeat rule's short label: "every 3 days" / "every Mon Thu" / "every 2 weeks on Fri" /
+/// "monthly on the 1st", or "a cada 3 dias" / "toda seg e qui" / "a cada 2 semanas: sex" /
+/// "todo mês no dia 1".
+pub fn rule_label(lang: Lang, rule: tally_core::Recurrence) -> String {
+    use tally_core::Recurrence;
+    match rule {
+        Recurrence::EveryDays(1) => t_in(lang, "every day").to_owned(),
+        Recurrence::EveryDays(days) => tf_in(lang, "every {} days", &[&days]),
+        Recurrence::EveryWeeks { interval: 1, days } => {
+            tf_in(lang, "every {}", &[&weekday_list(lang, days)])
+        }
+        Recurrence::EveryWeeks { interval, days } => tf_in(
+            lang,
+            "every {} weeks on {}",
+            &[&interval, &weekday_list(lang, days)],
+        ),
+        Recurrence::Monthly { day } => {
+            let day = match lang {
+                Lang::En => english_ordinal(day),
+                Lang::PtBr => day.to_string(),
+            };
+            tf_in(lang, "monthly on the {}", &[&day])
+        }
+    }
+}
+
+/// Short weekday names, Monday first: "Mon Thu" in English, "seg, qua e sex" in Portuguese.
+fn weekday_list(lang: Lang, days: tally_core::WeekdaySet) -> String {
+    let names: Vec<&str> = days.iter().map(|day| weekday_short(lang, day)).collect();
+    match (lang, names.split_last()) {
+        (Lang::PtBr, Some((last, rest))) if !rest.is_empty() => {
+            format!("{} e {last}", rest.join(", "))
+        }
+        _ => names.join(" "),
+    }
+}
+
+/// "1st", "2nd", "3rd", "4th", "11th", "21st".
+fn english_ordinal(day: u8) -> String {
+    let suffix = match (day % 10, day % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{day}{suffix}")
+}
+
+/// A preferred block as its start time and kind: "15:00 Admin" / "15:00 Administrativo".
+pub fn pref_block_label(lang: Lang, pref: tally_core::PreferredBlock) -> String {
+    use tally_core::BlockKind;
+    let kind = match pref.kind {
+        BlockKind::Deep => t_in(lang, "Deep"),
+        BlockKind::Reactive => t_in(lang, "Reactive"),
+        BlockKind::Admin => t_in(lang, "Admin"),
+    };
+    format!(
+        "{:02}:{:02} {kind}",
+        pref.start_min / 60,
+        pref.start_min % 60
+    )
+}
+
 /// "chase today" / "chase tomorrow" / "chase Fri" / "chase 12 Dec" / "to chase since Tue":
 /// the Waiting and Triage chase label.
 pub fn chase_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
@@ -361,6 +425,10 @@ pub fn week_totals_label(lang: Lang, committed_min: u32, flexible_min: u32) -> S
 /// Keep it sorted by English key in plain byte order of `&str` (so `{` sorts after letters),
 /// with no duplicate keys: `t_in` binary-searches it and a test enforces this.
 pub(crate) static PT_BR: &[(&str, &str)] = &[
+    (
+        " (skipped dates already passed)",
+        " (datas já passadas foram puladas)",
+    ),
     (" · chase today", " · cobrar hoje"),
     (" · to chase", " · a cobrar"),
     (
@@ -524,6 +592,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     ("Communication", "Comunicação"),
     ("Complete", "Concluir"),
+    (
+        "Completed “{}” · next on {}",
+        "Concluída “{}” · próxima em {}",
+    ),
     ("Computers", "Computadores"),
     (
         "Could not accept the block.",
@@ -738,6 +810,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Drop", "Descartar"),
     ("Dropped", "Descartada"),
     ("Dropped · ⌘Z", "Descartada · ⌘Z"),
+    (
+        "Dropped “{}” · next on {}",
+        "Descartada “{}” · próxima em {}",
+    ),
     ("Due", "Data"),
     (
         "Due is when you plan to work on it.",
@@ -1498,6 +1574,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("esc close", "esc fechar"),
     ("esc done", "esc concluir"),
     ("esc list", "esc lista"),
+    ("every day", "todo dia"),
+    ("every {}", "toda {}"),
+    ("every {} days", "a cada {} dias"),
+    ("every {} weeks on {}", "a cada {} semanas: {}"),
     ("f defer", "f adiar"),
     ("f folder", "f pasta"),
     ("file project", "mover projeto para pasta"),
@@ -1516,11 +1596,13 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("hidden", "ocultas"),
     ("hold task", "suspender tarefa"),
     ("in progress", "em andamento"),
+    ("its {} block is full today", "o bloco {} está cheio hoje"),
     ("j / k move", "j / k mover"),
     ("j k move", "j k mover"),
     ("jump to today", "ir para hoje"),
     ("keep", "manter"),
     ("list", "lista"),
+    ("monthly on the {}", "todo mês no dia {}"),
     ("move", "mover"),
     ("move block", "mover bloco"),
     ("move block 15 min", "mover bloco 15 min"),
@@ -1547,6 +1629,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("no section with id {}", "nenhuma seção com o id {}"),
     ("no swap fits — defer", "nenhuma troca cabe — adie"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
+    ("no {} block today", "sem bloco {} hoje"),
     ("none", "nenhuma"),
     (
         "not planned lane (↵ place)",
@@ -1765,11 +1848,15 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        Lang, PT_BR, journal_notice_in, lang_for, long_date, short_date, t_in, tn_in, weekday_short,
+        Lang, PT_BR, journal_notice_in, lang_for, long_date, pref_block_label, rule_label,
+        short_date, t_in, tn_in, weekday_short,
     };
+    use jiff::civil::Weekday;
     use jiff::civil::date;
+    use proptest::prelude::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+    use tally_core::{BlockKind, PreferredBlock, Recurrence, WeekdaySet};
 
     #[test]
     fn portuguese_tags_select_pt_br() {
@@ -1872,6 +1959,202 @@ mod tests {
         assert_eq!(t_in(Lang::PtBr, "· {} snoozed (singular)"), "· {} adiada");
         assert_eq!(snoozed(Lang::PtBr, 1), "· 1 adiada");
         assert_eq!(snoozed(Lang::PtBr, 3), "· 3 adiadas");
+    }
+
+    fn weeks(interval: u8, days: &[Weekday]) -> Recurrence {
+        Recurrence::EveryWeeks {
+            interval,
+            days: WeekdaySet::from_days(days),
+        }
+    }
+
+    #[test]
+    fn rule_labels_en_and_pt() {
+        use Weekday::{Friday, Monday, Thursday, Wednesday};
+        let cases = [
+            (Recurrence::EveryDays(1), "every day", "todo dia"),
+            (Recurrence::EveryDays(3), "every 3 days", "a cada 3 dias"),
+            (weeks(1, &[Friday]), "every Fri", "toda sex"),
+            (
+                weeks(1, &[Thursday, Monday]),
+                "every Mon Thu",
+                "toda seg e qui",
+            ),
+            (
+                weeks(1, &[Monday, Wednesday, Friday]),
+                "every Mon Wed Fri",
+                "toda seg, qua e sex",
+            ),
+            (
+                weeks(2, &[Friday]),
+                "every 2 weeks on Fri",
+                "a cada 2 semanas: sex",
+            ),
+            (
+                weeks(3, &[Monday, Thursday]),
+                "every 3 weeks on Mon Thu",
+                "a cada 3 semanas: seg e qui",
+            ),
+            (
+                Recurrence::Monthly { day: 1 },
+                "monthly on the 1st",
+                "todo mês no dia 1",
+            ),
+            (
+                Recurrence::Monthly { day: 2 },
+                "monthly on the 2nd",
+                "todo mês no dia 2",
+            ),
+            (
+                Recurrence::Monthly { day: 3 },
+                "monthly on the 3rd",
+                "todo mês no dia 3",
+            ),
+            (
+                Recurrence::Monthly { day: 4 },
+                "monthly on the 4th",
+                "todo mês no dia 4",
+            ),
+            (
+                Recurrence::Monthly { day: 11 },
+                "monthly on the 11th",
+                "todo mês no dia 11",
+            ),
+            (
+                Recurrence::Monthly { day: 12 },
+                "monthly on the 12th",
+                "todo mês no dia 12",
+            ),
+            (
+                Recurrence::Monthly { day: 13 },
+                "monthly on the 13th",
+                "todo mês no dia 13",
+            ),
+            (
+                Recurrence::Monthly { day: 21 },
+                "monthly on the 21st",
+                "todo mês no dia 21",
+            ),
+            (
+                Recurrence::Monthly { day: 22 },
+                "monthly on the 22nd",
+                "todo mês no dia 22",
+            ),
+            (
+                Recurrence::Monthly { day: 23 },
+                "monthly on the 23rd",
+                "todo mês no dia 23",
+            ),
+            (
+                Recurrence::Monthly { day: 31 },
+                "monthly on the 31st",
+                "todo mês no dia 31",
+            ),
+        ];
+        for (rule, en, pt) in cases {
+            assert_eq!(rule_label(Lang::En, rule), en, "{rule:?}");
+            assert_eq!(rule_label(Lang::PtBr, rule), pt, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn recurrence_copy_is_in_the_catalog() {
+        assert_eq!(t_in(Lang::PtBr, "every day"), "todo dia");
+        assert_eq!(t_in(Lang::PtBr, "every {} days"), "a cada {} dias");
+        assert_eq!(t_in(Lang::PtBr, "every {}"), "toda {}");
+        assert_eq!(
+            t_in(Lang::PtBr, "every {} weeks on {}"),
+            "a cada {} semanas: {}"
+        );
+        assert_eq!(t_in(Lang::PtBr, "monthly on the {}"), "todo mês no dia {}");
+        assert_eq!(t_in(Lang::PtBr, "next on {}"), "próxima em {}");
+        assert_eq!(
+            t_in(Lang::PtBr, "Completed “{}” · next on {}"),
+            "Concluída “{}” · próxima em {}"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, "Dropped “{}” · next on {}"),
+            "Descartada “{}” · próxima em {}"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, " (skipped dates already passed)"),
+            " (datas já passadas foram puladas)"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, "its {} block is full today"),
+            "o bloco {} está cheio hoje"
+        );
+        assert_eq!(t_in(Lang::PtBr, "no {} block today"), "sem bloco {} hoje");
+    }
+
+    #[test]
+    fn pref_block_label_names_time_and_kind() {
+        let pref = |start_min, kind| PreferredBlock { start_min, kind };
+        assert_eq!(
+            pref_block_label(Lang::En, pref(15 * 60, BlockKind::Admin)),
+            "15:00 Admin"
+        );
+        assert_eq!(
+            pref_block_label(Lang::En, pref(9 * 60 + 5, BlockKind::Deep)),
+            "09:05 Deep"
+        );
+        assert_eq!(
+            pref_block_label(Lang::PtBr, pref(15 * 60, BlockKind::Admin)),
+            "15:00 Administrativo"
+        );
+    }
+
+    fn arb_rule() -> impl Strategy<Value = Recurrence> {
+        let all = [
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
+        ];
+        prop_oneof![
+            (1u16..=365).prop_map(Recurrence::EveryDays),
+            (1u8..=52, 1u8..128).prop_map(move |(interval, bits)| {
+                let days: Vec<Weekday> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| bits & (1 << index) != 0)
+                    .map(|(_, day)| *day)
+                    .collect();
+                weeks(interval, &days)
+            }),
+            (1u8..=31).prop_map(|day| Recurrence::Monthly { day }),
+        ]
+    }
+
+    /// English words a rule label is built from; none may leak into Portuguese.
+    const ENGLISH_WORDS: [&str; 15] = [
+        "every", "day", "days", "week", "weeks", "on", "the", "monthly", "mon", "tue", "wed",
+        "thu", "fri", "sat", "sun",
+    ];
+
+    proptest! {
+        #[test]
+        fn rule_label_is_never_empty(rule in arb_rule()) {
+            prop_assert!(!rule_label(Lang::En, rule).trim().is_empty());
+            prop_assert!(!rule_label(Lang::PtBr, rule).trim().is_empty());
+        }
+
+        #[test]
+        fn portuguese_rule_label_has_no_english_words(rule in arb_rule()) {
+            let label = rule_label(Lang::PtBr, rule);
+            for word in label.split(|c: char| !c.is_alphanumeric()) {
+                let lower = word.to_lowercase();
+                prop_assert!(!ENGLISH_WORDS.contains(&lower.as_str()), "{label}");
+                let ordinal = lower.trim_start_matches(|c: char| c.is_ascii_digit());
+                prop_assert!(
+                    ordinal.len() == lower.len() || ordinal.is_empty(),
+                    "English ordinal in {label}"
+                );
+            }
+        }
     }
 
     #[test]
