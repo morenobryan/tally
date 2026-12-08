@@ -29,6 +29,8 @@ enum DayEventLook {
     }
 
     static let dotSize: CGFloat = 7
+    /// The calendar name truncates before the title does, down to this width.
+    static let calendarMinWidth: CGFloat = 64
 
     /// `#RRGGBB` -> 0xRRGGBB; nil for anything else.
     static func rgb(hex: String) -> UInt32? {
@@ -111,7 +113,9 @@ struct DayEventRowView: View {
                         .fixedSize()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // The title keeps its width first; a long calendar name truncates instead.
+            .layoutPriority(1)
+            Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Circle()
                     .fill(DayEventLook.color(hex: row.calendarColor))
@@ -121,8 +125,10 @@ struct DayEventRowView: View {
                     .font(TallyType.sans(DayEventLook.calendarSize))
                     .foregroundStyle(DayEventLook.calendarInk)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .fixedSize()
+            // Enough for the dot and a few letters, however long the title.
+            .frame(minWidth: DayEventLook.calendarMinWidth, alignment: .trailing)
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
