@@ -11434,7 +11434,21 @@ mod tests {
         use crate::i18n::{Lang, day_phrase};
         let today = date(2026, 11, 25);
         assert_eq!(day_phrase(Lang::PtBr, today, today), "hoje");
-        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 27), today), "em sex");
+        // Wednesday 25 November: Friday is feminine, Saturday and Sunday masculine.
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 27), today), "na sex");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 28), today), "no sáb");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 29), today), "no dom");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 30), today), "na seg");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 12, 9), today), "em 9 dez");
+        for (day, en) in [
+            (27, "on Fri"),
+            (28, "on Sat"),
+            (29, "on Sun"),
+            (30, "on Mon"),
+        ] {
+            assert_eq!(day_phrase(Lang::En, date(2026, 11, day), today), en);
+        }
+        assert_eq!(day_phrase(Lang::En, date(2026, 12, 1), today), "on Tue");
         assert_eq!(day_phrase(Lang::En, date(2026, 11, 24), today), "yesterday");
         assert_eq!(day_phrase(Lang::En, date(2026, 11, 20), today), "on 20 Nov");
     }
