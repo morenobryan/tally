@@ -252,7 +252,6 @@ fn parse_rule_pt(tokens: &[&str], default_date: LocalDate) -> Option<Recurrence>
     match words.as_slice() {
         ["todo" | "cada", "dia"] | ["diario" | "diariamente"] => Some(Recurrence::EveryDays(1)),
         ["cada", n, "dia"] => days_interval(n),
-        ["todo", "dia", d] => ordinal(d).map(|day| Recurrence::Monthly { day }),
         ["mensal" | "mensalmente", rest @ ..] | ["todo" | "cada", "mes", rest @ ..] => {
             monthly_tail_pt(rest, default_date)
         }
@@ -650,7 +649,6 @@ mod tests {
             ("todo mês no dia 1", Recurrence::Monthly { day: 1 }),
             ("todo mes no dia 15", Recurrence::Monthly { day: 15 }),
             ("TODO MÊS DIA 31", Recurrence::Monthly { day: 31 }),
-            ("todo dia 5", Recurrence::Monthly { day: 5 }),
             ("mensal", Recurrence::Monthly { day: 9 }),
             ("todo mês", Recurrence::Monthly { day: 9 }),
             ("mensalmente no dia 20", Recurrence::Monthly { day: 20 }),
@@ -667,6 +665,9 @@ mod tests {
             "toda",
             "a cada 2 semanas na",
             "todo dia 0",
+            // `todo dia D` would swallow `todo dia 5 min`-style captures.
+            "todo dia 5",
+            "todos os dias 15",
         ] {
             assert_eq!(parse_rule(bad, wed), None, "{bad}");
         }

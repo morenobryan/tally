@@ -1201,6 +1201,16 @@ mod tests {
     }
 
     #[test]
+    fn pt_br_every_day_does_not_swallow_a_following_number() {
+        let p = parsed("Alongar *todo dia 5 min");
+        assert_eq!(
+            p.draft.recurrence,
+            Some(crate::recurrence::Recurrence::EveryDays(1))
+        );
+        assert_eq!(p.draft.title, "Alongar 5 min");
+    }
+
+    #[test]
     fn unparseable_star_stays_in_title() {
         let p = parsed("Plan *every blue moon");
         assert_eq!(p.draft.title, "Plan *every blue moon");

@@ -872,7 +872,7 @@ shown in the app language:
 | --- | --- | --- |
 | Every N days (1–365) | `every day`, `daily`, `every 3 days` | `todo dia`, `todos os dias`, `a cada 3 dias` |
 | Every N weeks (1–52) on weekdays | `every week`, `weekly`, `every mon thu`, `every 2 weeks on fri` | `toda semana`, `toda seg qui`, `toda semana: sáb e dom`, `a cada 2 semanas na sex` |
-| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo dia 15` |
+| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo mês dia 15` |
 
 pt-BR rules ignore accents (`mes`, `sab`) and accept full weekday names
 (`segunda`, `segunda-feira`, `domingos`), so every label Tally shows, such as
