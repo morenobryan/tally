@@ -156,10 +156,13 @@ Settings window (new, ⌘,):
     every block it overlaps (half-open ranges: an event ending at 10:00 does
     not overlap a block starting at 10:00). Events that overlap no block go to
     the gaps list. All-day events go to their own list.
-- Settings keys: `calendar.enabled`, `calendar.known` (JSON arrays of
-  `{ "id", "account", "title" }`), `calendar.show_all_day`,
-  `calendar.show_declined` (`"1"`/`"0"`). Written through
-  `TaskSink::set_setting` like the WIP cap.
+- One settings key, `calendar_prefs`, holding the prefs as JSON:
+  `{ "enabled": [ { "id", "account", "title" } ], "known": [...],
+  "show_all_day": bool, "show_declined": bool }`. A missing or unreadable
+  value means everything off. It is written by a new controller command,
+  `Command::SetCalendarPrefs`, through `TaskSink::set_setting` like the WIP
+  cap, so each change is one write and one audit event. (Revised while
+  planning: four keys would have meant four audit events per change.)
 - A calendar matches a stored entry by id first, then by account plus title
   (my call). Some accounts (Exchange, a re-added Google account) hand out new
   ids after a resync. Without the fallback, a calendar the user turned on
@@ -175,9 +178,12 @@ Settings window (new, ⌘,):
 - `DayViewModel` gains an in-memory `calendar_events: Vec<CalendarEvent>` for
   the opened date and the cached prefs. `refresh` filters by prefs and calls
   `place`.
-- `DayBlockRow.items` becomes a list of a new `DayRow` enum:
-  `Task(DayItemRow)` or `Event(DayEventRow)`, ordered by start minute. Task rows
-  keep their current plan order; an event row is inserted before the first task
+- `DayBlockRow` keeps `items` as task rows only and gains `events:
+  Vec<BlockEvent { before_item: u16, row: DayEventRow }>`. `before_item` is
+  the index in `items` the event is drawn before (`items.len()` means after
+  the last task); Swift interleaves the two lists by it. (Revised while
+  planning: about 15 call sites read `items` as tasks, so a mixed enum would
+  have touched all of them for no benefit.) An event goes before the first task
   row whose computed start is at or after the event's start (so an event and a
   task starting at the same minute show the event first, as in the mockup).
   Because blocks do not schedule tasks to minutes, a task's "start" is the
@@ -195,9 +201,11 @@ Settings window (new, ⌘,):
 
 **Rust, `tally-shell`**
 
-- `screens/day.rs` reads `block.items` directly, so the `DayRow` change
-  reaches it. It passes event rows through unchanged and keeps task-only logic
-  (cursor, drag, plan, unplan) on the `Task` variant.
+- `Shell::set_day_calendar_events(date, events)` stores the events on the Day
+  view model and refreshes it; a date other than the open one is ignored.
+  Startup reads `calendar_prefs` into the controller seed, as it does the WIP
+  cap. Task-only logic (cursor, drag, plan, unplan) is unchanged, since
+  `items` still holds only tasks.
 
 **Rust, `tally-ffi`**
 
