@@ -287,9 +287,10 @@ pub const fn block_initial(lang: Lang, kind: tally_core::BlockKind) -> &'static 
     }
 }
 
-/// A repeat rule's short label: "every 3 days" / "every Mon Thu" / "every 2 weeks on Fri" /
-/// "monthly on the 1st", or "a cada 3 dias" / "toda seg e qui" / "a cada 2 semanas: sex" /
-/// "todo mês no dia 1".
+/// A repeat rule's short label in `lang`.
+///
+/// "every 3 days" / "every Mon Thu" / "every 2 weeks on Fri" / "monthly on the 1st", or
+/// "a cada 3 dias" / "toda semana: seg e qui" / "a cada 2 semanas: sex" / "todo mês no dia 1".
 pub fn rule_label(lang: Lang, rule: tally_core::Recurrence) -> String {
     use tally_core::Recurrence;
     if lang == Lang::En {
@@ -973,7 +974,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ),
     (
         "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.",
-        "Regra inválida. Tente “every 3 days”, “every mon thu”, “monthly on the 1st”.",
+        "Regra inválida. Tente “a cada 3 dias”, “toda semana: seg e qui”, “todo mês no dia 1”.",
     ),
     ("Not planned", "Não planejadas"),
     (
@@ -1567,7 +1568,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("esc done", "esc concluir"),
     ("esc list", "esc lista"),
     ("every day", "todo dia"),
-    ("every {}", "toda {}"),
+    ("every {}", "toda semana: {}"),
     ("every {} days", "a cada {} dias"),
     ("every {} weeks on {}", "a cada {} semanas: {}"),
     ("f defer", "f adiar"),
@@ -1970,16 +1971,16 @@ mod tests {
         let cases = [
             (Recurrence::EveryDays(1), "every day", "todo dia"),
             (Recurrence::EveryDays(3), "every 3 days", "a cada 3 dias"),
-            (weeks(1, &[Friday]), "every Fri", "toda sex"),
+            (weeks(1, &[Friday]), "every Fri", "toda semana: sex"),
             (
                 weeks(1, &[Thursday, Monday]),
                 "every Mon Thu",
-                "toda seg e qui",
+                "toda semana: seg e qui",
             ),
             (
                 weeks(1, &[Monday, Wednesday, Friday]),
                 "every Mon Wed Fri",
-                "toda seg, qua e sex",
+                "toda semana: seg, qua e sex",
             ),
             (
                 weeks(2, &[Friday]),
@@ -2054,10 +2055,39 @@ mod tests {
     }
 
     #[test]
+    fn weekend_rules_read_without_a_gendered_article() {
+        use Weekday::{Saturday, Sunday};
+        assert_eq!(
+            rule_label(Lang::PtBr, weeks(1, &[Saturday, Sunday])),
+            "toda semana: sáb e dom"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn every_rule_label_parses_back_to_its_rule(
+            rule in arb_rule(),
+            offset in 0i32..400,
+        ) {
+            let default_date = date(2026, 1, 1).saturating_add(jiff::Span::new().days(offset));
+            for lang in [Lang::En, Lang::PtBr] {
+                let label = rule_label(lang, rule);
+                prop_assert_eq!(
+                    tally_core::parse_rule(&label, default_date),
+                    Some(rule),
+                    "{:?} label {:?}",
+                    lang,
+                    label
+                );
+            }
+        }
+    }
+
+    #[test]
     fn recurrence_copy_is_in_the_catalog() {
         assert_eq!(t_in(Lang::PtBr, "every day"), "todo dia");
         assert_eq!(t_in(Lang::PtBr, "every {} days"), "a cada {} dias");
-        assert_eq!(t_in(Lang::PtBr, "every {}"), "toda {}");
+        assert_eq!(t_in(Lang::PtBr, "every {}"), "toda semana: {}");
         assert_eq!(
             t_in(Lang::PtBr, "every {} weeks on {}"),
             "a cada {} semanas: {}"

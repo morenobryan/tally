@@ -825,7 +825,7 @@ mod tests {
             days: tally_core::WeekdaySet::from_days(&[Weekday::Monday, Weekday::Thursday]),
         };
         let label = rule_label(Lang::PtBr, rule);
-        assert_eq!(label, "toda seg e qui");
+        assert_eq!(label, "toda semana: seg e qui");
         let anchor = date(2026, 12, 7);
         assert_eq!(
             repeat_preview_in(
@@ -836,7 +836,24 @@ mod tests {
                 Some((rule, anchor)),
             ),
             Ok(Some(
-                "Toda seg e qui · próxima em qui 10 dez, depois seg 14, qui 17".to_owned()
+                "Toda semana: seg e qui · próxima em qui 10 dez, depois seg 14, qui 17".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn an_edited_pt_br_rule_parses() {
+        let original = Some((Recurrence::EveryDays(3), date(2026, 12, 7)));
+        assert_eq!(
+            repeat_preview_in(
+                Lang::PtBr,
+                "a cada 4 dias",
+                Some(date(2026, 12, 10)),
+                date(2026, 12, 8),
+                original,
+            ),
+            Ok(Some(
+                "A cada 4 dias · próxima em qui 10 dez, depois seg 14, sex 18".to_owned()
             ))
         );
     }

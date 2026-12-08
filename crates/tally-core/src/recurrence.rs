@@ -114,7 +114,27 @@ fn weekday_name(token: &str) -> Option<Weekday> {
         "sunday" => "sun",
         other => other,
     };
-    parse_weekday(short)
+    parse_weekday(short).or_else(|| weekday_name_pt(token))
+}
+
+/// A Portuguese weekday, already folded to ASCII: `seg`, `segunda`,
+/// `segunda-feira`, `segundas`, … `dom`, `domingo`, `domingos`.
+fn weekday_name_pt(token: &str) -> Option<Weekday> {
+    let stem = token
+        .strip_suffix("-feiras")
+        .or_else(|| token.strip_suffix("-feira"))
+        .unwrap_or(token);
+    let stem = stem.strip_suffix('s').unwrap_or(stem);
+    match stem {
+        "seg" | "segunda" => Some(Weekday::Monday),
+        "ter" | "terca" => Some(Weekday::Tuesday),
+        "qua" | "quarta" => Some(Weekday::Wednesday),
+        "qui" | "quinta" => Some(Weekday::Thursday),
+        "sex" | "sexta" => Some(Weekday::Friday),
+        "sab" | "sabado" => Some(Weekday::Saturday),
+        "dom" | "domingo" => Some(Weekday::Sunday),
+        _ => None,
+    }
 }
 
 fn weekdays(tokens: &[&str]) -> Option<WeekdaySet> {
@@ -146,13 +166,124 @@ fn monthly_tail(tokens: &[&str], default_date: LocalDate) -> Option<Recurrence> 
     Some(Recurrence::Monthly { day })
 }
 
-/// Parses a repeat rule such as `every 3 days` or `every 2 weeks on fri`.
+fn days_interval(n: &str) -> Option<Recurrence> {
+    let n: u16 = n.parse().ok()?;
+    (1..=MAX_DAYS_INTERVAL)
+        .contains(&n)
+        .then_some(Recurrence::EveryDays(n))
+}
+
+fn weeks_interval(n: &str) -> Option<u8> {
+    let interval: u8 = n.parse().ok()?;
+    (1..=MAX_WEEKS_INTERVAL)
+        .contains(&interval)
+        .then_some(interval)
+}
+
+/// Lowercases, folds Portuguese accents to ASCII, and turns `,` and `:` into
+/// spaces, so `Toda semana: sáb, dom` reads as `toda semana  sab  dom`.
+fn normalize(input: &str) -> String {
+    input
+        .to_lowercase()
+        .chars()
+        .filter(|c| *c != '\u{ba}')
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' => 'a',
+            'é' | 'ê' => 'e',
+            'í' => 'i',
+            'ó' | 'ô' | 'õ' => 'o',
+            'ú' | 'ü' => 'u',
+            'ç' => 'c',
+            ',' | ':' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+/// Portuguese weekdays after a weekly rule, ignoring the `e`, `na`, `no`, …
+/// joining words; an empty list gives `default_days`.
+fn weekdays_pt(tokens: &[&str], default_days: WeekdaySet) -> Option<WeekdaySet> {
+    if tokens.is_empty() {
+        return Some(default_days);
+    }
+    let names: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|t| {
+            !matches!(
+                *t,
+                "e" | "na" | "no" | "nas" | "nos" | "em" | "as" | "os" | "aos"
+            )
+        })
+        .collect();
+    weekdays(&names)
+}
+
+fn monthly_tail_pt(tokens: &[&str], default_date: LocalDate) -> Option<Recurrence> {
+    let day = match tokens {
+        [] => u8::try_from(default_date.day()).ok()?,
+        ["no", "dia", d] | ["dia" | "no", d] => ordinal(d)?,
+        _ => return None,
+    };
+    Some(Recurrence::Monthly { day })
+}
+
+/// The Portuguese grammar of [`parse_rule`], over normalized tokens.
 ///
-/// Input is case-insensitive and whitespace-tolerant. Anything that is not in
+/// `a cada` reads as `cada`, `todos os` / `todas as` / `toda` as `todo`, and
+/// `dias` / `semanas` / `meses` as their singular, so each shape has one arm.
+fn parse_rule_pt(tokens: &[&str], default_date: LocalDate) -> Option<Recurrence> {
+    let (head, rest) = match tokens {
+        ["a", "cada", rest @ ..] => (Some("cada"), rest),
+        ["todo" | "toda" | "todos" | "todas", "os" | "as", rest @ ..]
+        | ["todo" | "toda" | "todos" | "todas", rest @ ..] => (Some("todo"), rest),
+        rest => (None, rest),
+    };
+    let words: Vec<&str> = head
+        .into_iter()
+        .chain(rest.iter().map(|word| match *word {
+            "dias" => "dia",
+            "semanas" => "semana",
+            "meses" => "mes",
+            other => other,
+        }))
+        .collect();
+    let default_days = WeekdaySet::from_days(&[default_date.weekday()]);
+    match words.as_slice() {
+        ["todo" | "cada", "dia"] | ["diario" | "diariamente"] => Some(Recurrence::EveryDays(1)),
+        ["cada", n, "dia"] => days_interval(n),
+        ["todo", "dia", d] => ordinal(d).map(|day| Recurrence::Monthly { day }),
+        ["mensal" | "mensalmente", rest @ ..] | ["todo" | "cada", "mes", rest @ ..] => {
+            monthly_tail_pt(rest, default_date)
+        }
+        ["semanal" | "semanalmente", rest @ ..] | ["todo" | "cada", "semana", rest @ ..] => {
+            Some(Recurrence::EveryWeeks {
+                interval: 1,
+                days: weekdays_pt(rest, default_days)?,
+            })
+        }
+        ["cada", n, "semana", rest @ ..] => Some(Recurrence::EveryWeeks {
+            interval: weeks_interval(n)?,
+            days: weekdays_pt(rest, default_days)?,
+        }),
+        ["todo", names @ ..] if !names.is_empty() => Some(Recurrence::EveryWeeks {
+            interval: 1,
+            days: weekdays_pt(names, WeekdaySet::default())?,
+        }),
+        _ => None,
+    }
+}
+
+/// Parses a repeat rule such as `every 3 days` or `every 2 weeks on fri`, or
+/// its Portuguese form (`a cada 3 dias`, `a cada 2 semanas na sex`).
+///
+/// Rule text is language-independent input, so both grammars are accepted
+/// whatever the UI language. Input is case-insensitive, whitespace-tolerant,
+/// and accent-insensitive (`mês`/`mes`, `sáb`/`sab`). Anything that is not in
 /// the grammar, any out-of-range number, and an empty weekday set give `None`.
 #[must_use]
 pub fn parse_rule(input: &str, default_date: LocalDate) -> Option<Recurrence> {
-    let lower = input.to_lowercase().replace(',', " ");
+    let lower = normalize(input);
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     let default_days = WeekdaySet::from_days(&[default_date.weekday()]);
     match tokens.as_slice() {
@@ -162,17 +293,9 @@ pub fn parse_rule(input: &str, default_date: LocalDate) -> Option<Recurrence> {
             days: default_days,
         }),
         ["monthly", rest @ ..] | ["every", "month", rest @ ..] => monthly_tail(rest, default_date),
-        ["every", n, "day" | "days"] => {
-            let n: u16 = n.parse().ok()?;
-            (1..=MAX_DAYS_INTERVAL)
-                .contains(&n)
-                .then_some(Recurrence::EveryDays(n))
-        }
+        ["every", n, "day" | "days"] => days_interval(n),
         ["every", n, "week" | "weeks", rest @ ..] => {
-            let interval: u8 = n.parse().ok()?;
-            if !(1..=MAX_WEEKS_INTERVAL).contains(&interval) {
-                return None;
-            }
+            let interval = weeks_interval(n)?;
             let days = match rest {
                 [] => default_days,
                 names => weekdays(names.strip_prefix(&["on"]).unwrap_or(names))?,
@@ -183,7 +306,7 @@ pub fn parse_rule(input: &str, default_date: LocalDate) -> Option<Recurrence> {
             interval: 1,
             days: weekdays(names)?,
         }),
-        _ => None,
+        names => parse_rule_pt(names, default_date),
     }
 }
 
@@ -490,6 +613,59 @@ mod tests {
         );
         assert_eq!(parse_rule("every 2 weeks on", wed), None);
         assert_eq!(parse_rule("", wed), None);
+    }
+
+    #[test]
+    fn parses_portuguese_rules() {
+        use jiff::civil::Weekday::{Saturday, Sunday, Wednesday};
+        let wed = date(2026, 12, 9);
+        let cases = [
+            ("a cada 3 dias", Recurrence::EveryDays(3)),
+            ("cada 2 dias", Recurrence::EveryDays(2)),
+            ("todo dia", Recurrence::EveryDays(1)),
+            ("Todos os dias", Recurrence::EveryDays(1)),
+            ("diariamente", Recurrence::EveryDays(1)),
+            ("a cada dia", Recurrence::EveryDays(1)),
+            ("toda seg qui", weeks(1, &[Monday, Thursday])),
+            ("toda seg e qui", weeks(1, &[Monday, Thursday])),
+            ("todo sáb", weeks(1, &[Saturday])),
+            ("todo sab e dom", weeks(1, &[Saturday, Sunday])),
+            ("todos os domingos", weeks(1, &[Sunday])),
+            ("toda segunda-feira e sexta", weeks(1, &[Monday, Friday])),
+            ("toda semana: sáb e dom", weeks(1, &[Saturday, Sunday])),
+            ("toda semana", weeks(1, &[Wednesday])),
+            ("semanal", weeks(1, &[Wednesday])),
+            ("a cada semana na sex", weeks(1, &[Friday])),
+            ("a cada 2 semanas na sex", weeks(2, &[Friday])),
+            ("a cada 2 semanas: sex", weeks(2, &[Friday])),
+            (
+                "a cada 3 semanas: seg, qua e sex",
+                weeks(3, &[Monday, Wednesday, Friday]),
+            ),
+            ("a cada 2 semanas", weeks(2, &[Wednesday])),
+            ("todo mês no dia 1", Recurrence::Monthly { day: 1 }),
+            ("todo mes no dia 15", Recurrence::Monthly { day: 15 }),
+            ("TODO MÊS DIA 31", Recurrence::Monthly { day: 31 }),
+            ("todo dia 5", Recurrence::Monthly { day: 5 }),
+            ("mensal", Recurrence::Monthly { day: 9 }),
+            ("todo mês", Recurrence::Monthly { day: 9 }),
+            ("mensalmente no dia 20", Recurrence::Monthly { day: 20 }),
+        ];
+        for (text, rule) in cases {
+            assert_eq!(parse_rule(text, wed), Some(rule), "{text}");
+        }
+        for bad in [
+            "a cada 0 dias",
+            "a cada 366 dias",
+            "a cada 53 semanas",
+            "todo mês no dia 32",
+            "toda semana: lua",
+            "toda",
+            "a cada 2 semanas na",
+            "todo dia 0",
+        ] {
+            assert_eq!(parse_rule(bad, wed), None, "{bad}");
+        }
     }
 
     #[test]

@@ -18,5 +18,5 @@ exclude_re = [
     # first_on_or_after: the scan window `interval * 7 + 7` already contains
     # the first hit (at most interval * 7 + 6 days away); a longer window
     # finds the same first date.
-    'crates/tally-core/src/recurrence\.rs:342:35: replace \+ with \* in Recurrence::first_on_or_after',
+    'crates/tally-core/src/recurrence\.rs:465:35: replace \+ with \* in Recurrence::first_on_or_after',
 ]
