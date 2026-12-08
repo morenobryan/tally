@@ -221,7 +221,53 @@ fn weekday_on_or_after(days: WeekdaySet, from: LocalDate) -> LocalDate {
         .unwrap_or(from)
 }
 
+/// "1st", "2nd", "3rd", "4th", "11th", "21st".
+#[must_use]
+pub fn english_ordinal(n: u8) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+const fn weekday_short_en(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
 impl Recurrence {
+    /// The rule in English: "every day", "every 3 days", "every Mon Thu",
+    /// "every 2 weeks on Fri", "monthly on the 1st".
+    #[must_use]
+    pub fn english_label(self) -> String {
+        let names = |days: WeekdaySet| {
+            days.iter()
+                .map(weekday_short_en)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        match self {
+            Self::EveryDays(1) => "every day".to_owned(),
+            Self::EveryDays(n) => format!("every {n} days"),
+            Self::EveryWeeks { interval: 1, days } => format!("every {}", names(days)),
+            Self::EveryWeeks { interval, days } => {
+                format!("every {interval} weeks on {}", names(days))
+            }
+            Self::Monthly { day } => format!("monthly on the {}", english_ordinal(day)),
+        }
+    }
+
     /// The stable storage form: `d:3`, `w:2:mon,thu`, or `m:15`.
     #[must_use]
     pub fn to_canonical(self) -> String {
@@ -320,6 +366,39 @@ mod tests {
     use jiff::ToSpan;
     use jiff::civil::Weekday::{self, Friday, Monday, Thursday};
     use proptest::prelude::*;
+
+    #[test]
+    fn english_labels_cover_every_shape_and_ordinal() {
+        assert_eq!(Recurrence::EveryDays(1).english_label(), "every day");
+        assert_eq!(Recurrence::EveryDays(3).english_label(), "every 3 days");
+        let weekly = Recurrence::EveryWeeks {
+            interval: 1,
+            days: WeekdaySet::from_days(&[Thursday, Monday]),
+        };
+        assert_eq!(weekly.english_label(), "every Mon Thu");
+        let biweekly = Recurrence::EveryWeeks {
+            interval: 2,
+            days: WeekdaySet::from_days(&[Friday]),
+        };
+        assert_eq!(biweekly.english_label(), "every 2 weeks on Fri");
+        for (day, ordinal) in [
+            (1, "1st"),
+            (2, "2nd"),
+            (3, "3rd"),
+            (4, "4th"),
+            (11, "11th"),
+            (12, "12th"),
+            (13, "13th"),
+            (21, "21st"),
+            (22, "22nd"),
+            (23, "23rd"),
+        ] {
+            assert_eq!(
+                Recurrence::Monthly { day }.english_label(),
+                format!("monthly on the {ordinal}")
+            );
+        }
+    }
 
     fn weeks(interval: u8, days: &[jiff::civil::Weekday]) -> Recurrence {
         Recurrence::EveryWeeks {

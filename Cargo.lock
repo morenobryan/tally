@@ -1381,6 +1381,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "jiff",
+ "proptest",
  "serde_json",
  "tally-core",
  "tally-platform",

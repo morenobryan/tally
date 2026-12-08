@@ -292,6 +292,9 @@ pub const fn block_initial(lang: Lang, kind: tally_core::BlockKind) -> &'static 
 /// "todo mês no dia 1".
 pub fn rule_label(lang: Lang, rule: tally_core::Recurrence) -> String {
     use tally_core::Recurrence;
+    if lang == Lang::En {
+        return rule.english_label();
+    }
     match rule {
         Recurrence::EveryDays(1) => t_in(lang, "every day").to_owned(),
         Recurrence::EveryDays(days) => tf_in(lang, "every {} days", &[&days]),
@@ -303,13 +306,7 @@ pub fn rule_label(lang: Lang, rule: tally_core::Recurrence) -> String {
             "every {} weeks on {}",
             &[&interval, &weekday_list(lang, days)],
         ),
-        Recurrence::Monthly { day } => {
-            let day = match lang {
-                Lang::En => english_ordinal(day),
-                Lang::PtBr => day.to_string(),
-            };
-            tf_in(lang, "monthly on the {}", &[&day])
-        }
+        Recurrence::Monthly { day } => tf_in(lang, "monthly on the {}", &[&day]),
     }
 }
 
@@ -322,18 +319,6 @@ fn weekday_list(lang: Lang, days: tally_core::WeekdaySet) -> String {
         }
         _ => names.join(" "),
     }
-}
-
-/// "1st", "2nd", "3rd", "4th", "11th", "21st".
-fn english_ordinal(day: u8) -> String {
-    let suffix = match (day % 10, day % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{day}{suffix}")
 }
 
 /// A preferred block as its start time and kind: "15:00 Admin" / "15:00 Administrativo".

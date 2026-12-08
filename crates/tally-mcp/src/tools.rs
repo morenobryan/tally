@@ -17,8 +17,8 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tally_core::{
     Block, BlockId, BlockKind, Clock, Controller, ControllerSeed, Event, EventKind, Kind,
-    LocalDate, PersonId, Priority, ProjectId, Recurrence, State, SystemClock, Task, TaskId,
-    Timestamp, UNDO_LIMIT, parse_stored_cap, settings_key,
+    LocalDate, PersonId, Priority, ProjectId, State, SystemClock, Task, TaskId, Timestamp,
+    UNDO_LIMIT, parse_stored_cap, settings_key,
 };
 use tally_store::{KeyProvider, StoreError, TaskStore, VaultLock};
 
@@ -1890,52 +1890,6 @@ fn repeat_block_schema() -> Value {
     })
 }
 
-/// A rule in English: "every day", "every 3 days", "every Mon Thu",
-/// "every 2 weeks on Fri", "monthly on the 1st".
-///
-/// `tally-mcp` does not depend on the view model, which owns the localized
-/// labels; the MCP surface is English-only.
-fn rule_label(rule: Recurrence) -> String {
-    let days = |set: tally_core::WeekdaySet| -> String {
-        set.iter()
-            .map(|day| match day {
-                jiff::civil::Weekday::Monday => "Mon",
-                jiff::civil::Weekday::Tuesday => "Tue",
-                jiff::civil::Weekday::Wednesday => "Wed",
-                jiff::civil::Weekday::Thursday => "Thu",
-                jiff::civil::Weekday::Friday => "Fri",
-                jiff::civil::Weekday::Saturday => "Sat",
-                jiff::civil::Weekday::Sunday => "Sun",
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    match rule {
-        Recurrence::EveryDays(1) => String::from("every day"),
-        Recurrence::EveryDays(n) => format!("every {n} days"),
-        Recurrence::EveryWeeks {
-            interval: 1,
-            days: set,
-        } => format!("every {}", days(set)),
-        Recurrence::EveryWeeks {
-            interval,
-            days: set,
-        } => {
-            format!("every {interval} weeks on {}", days(set))
-        }
-        Recurrence::Monthly { day } => {
-            let suffix = match (day % 10, day % 100) {
-                (_, 11..=13) => "th",
-                (1, _) => "st",
-                (2, _) => "nd",
-                (3, _) => "rd",
-                _ => "th",
-            };
-            format!("monthly on the {day}{suffix}")
-        }
-    }
-}
-
 /// The `recurrence` object of a task, or null for a one-off task.
 fn recurrence_json(task: &Task) -> Value {
     let Some(rule) = task.recurrence else {
@@ -1943,7 +1897,7 @@ fn recurrence_json(task: &Task) -> Value {
     };
     json!({
         "rule": rule.to_canonical(),
-        "label": rule_label(rule),
+        "label": rule.english_label(),
         "anchor": task.recur_anchor.map(|date| date.to_string()),
         "series_id": task.series_id.map(|id| id.to_string()),
         "block": task.pref_block.map(|block| json!({
