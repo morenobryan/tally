@@ -15,6 +15,7 @@
 //! which keeps every rule testable without a clock, a database, or a display.
 
 pub mod calendar;
+pub mod calendar_events;
 pub mod capture;
 pub mod controller;
 pub mod day;
@@ -36,6 +37,9 @@ pub mod wip;
 pub mod test_support;
 
 pub use calendar::{add_working_days, is_working_day, parse_weekday};
+pub use calendar_events::{
+    CALENDAR_PREFS_KEY, CalendarEvent, CalendarPrefs, CalendarRef, DayEvents, Placement, place,
+};
 pub use capture::{
     CaptureDraft, CaptureParse, NameResolver, Resolved, parse_capture, parse_capture_in,
     parse_date_input,
