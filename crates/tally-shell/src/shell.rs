@@ -301,6 +301,12 @@ impl Shell {
                 notice
             });
         trace.template = template_started.elapsed();
+        // An overdue recurring copy is offered today's preferred block once
+        // today's blocks exist; materialising them already offered copies due
+        // today.
+        if let Err(error) = controller.plan_recurring(last_date) {
+            eprintln!("tally: could not plan recurring tasks: {error}");
+        }
         // Held items expire even if the first wake tick is delayed or the Day
         // screen is opened immediately after launch.
         expire_held_now(&mut controller);
@@ -939,6 +945,11 @@ impl Shell {
                     "Could not create today's template blocks. {}",
                     &[&localized_error(&error)],
                 ));
+            }
+            // After the rollover unplans yesterday, an overdue recurring copy
+            // is offered today's preferred block again.
+            if let Err(error) = controller.plan_recurring(today) {
+                eprintln!("tally: could not plan recurring tasks: {error}");
             }
         }
         // Only a Day view opened on today follows the clock. A view pinned to

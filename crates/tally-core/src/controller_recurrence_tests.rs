@@ -802,3 +802,246 @@ fn rollover_still_sees_an_upcoming_copy() {
 
     assert_eq!(c.rollover(today()).unwrap(), [id]);
 }
+
+/// The 15:00 Admin block of the default template.
+fn admin_at_three() -> PreferredBlock {
+    PreferredBlock {
+        start_min: 900,
+        kind: BlockKind::Admin,
+    }
+}
+
+/// A recurring copy due `due` that prefers the 15:00 Admin block.
+fn preferring(due: LocalDate) -> Task {
+    let mut task = recurring("every 3 days", due);
+    task.pref_block = Some(admin_at_three());
+    task
+}
+
+/// The id of the block on `date` starting at `start_min`.
+fn block_at(c: &Controller<MemSink>, date: LocalDate, start_min: u16) -> BlockId {
+    c.blocks(date)
+        .into_iter()
+        .find(|block| block.start_min == start_min)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn materialising_a_day_plans_a_due_copy_into_its_block() {
+    let due = date(2026, 12, 11);
+    let copy = preferring(due);
+    let id = copy.id;
+    let mut c = controller(vec![copy]);
+
+    c.materialise_day(due).unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, Some(block_at(&c, due, 900)));
+    assert_eq!(task.planned_order, Some(0));
+    assert_eq!(task.pref_block_offered_on, Some(due));
+    assert_eq!(c.sink().stored(id), Some(&task), "the plan is persisted");
+    let planned = c
+        .sink()
+        .events()
+        .iter()
+        .rev()
+        .find(|event| event.task_id == Some(id))
+        .unwrap();
+    assert_eq!(planned.kind, EventKind::TaskPlanned);
+}
+
+#[test]
+fn materialising_a_later_day_leaves_an_earlier_copy_alone() {
+    let copy = preferring(today());
+    let id = copy.id;
+    let mut c = controller(vec![copy.clone()]);
+
+    c.materialise_day(date(2026, 12, 11)).unwrap();
+
+    assert_eq!(
+        c.get(id).unwrap(),
+        copy,
+        "only today offers an overdue or earlier copy a block"
+    );
+}
+
+#[test]
+fn full_block_leaves_copy_unplanned_but_marked() {
+    let now = FixedClock::at(today()).now;
+    let block = Block::new(
+        today(),
+        900,
+        1020,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        now,
+    )
+    .unwrap();
+    let mut filler = active(Kind::Admin, None);
+    filler.estimate_min = Some(120);
+    filler.block_id = Some(block.id);
+    filler.planned_order = Some(0);
+    let copy = preferring(today());
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![filler, copy], vec![block]);
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, None);
+    assert_eq!(task.pref_block_offered_on, Some(today()));
+    assert_eq!(c.sink().stored(id), Some(&task), "the marker is persisted");
+    let marked = c.sink().events().last().unwrap();
+    assert_eq!(marked.task_id, Some(id));
+    assert_eq!(marked.kind, EventKind::TaskEdited);
+}
+
+#[test]
+fn a_moved_or_missing_block_leaves_copy_unplanned_but_marked() {
+    let mut copy = preferring(today());
+    copy.pref_block = Some(PreferredBlock {
+        start_min: 600,
+        kind: BlockKind::Admin,
+    });
+    let id = copy.id;
+    let mut c = controller(vec![copy]);
+
+    c.materialise_day(today()).unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, None);
+    assert_eq!(task.pref_block_offered_on, Some(today()));
+}
+
+#[test]
+fn unplanned_by_hand_is_not_replanned_same_day() {
+    let copy = preferring(today());
+    let id = copy.id;
+    let mut c = controller(vec![copy]);
+    c.materialise_day(today()).unwrap();
+    assert!(c.get(id).unwrap().block_id.is_some());
+
+    c.dispatch(Command::UnplanTask(id)).unwrap();
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, None);
+    assert_eq!(task.pref_block_offered_on, Some(today()));
+}
+
+#[test]
+fn overdue_copy_is_offered_todays_block() {
+    let copy = preferring(date(2026, 12, 7));
+    let id = copy.id;
+    let mut c = controller(Vec::new());
+    c.materialise_day(today()).unwrap();
+    let mut c =
+        controller_with_blocks(vec![copy], c.blocks(today()).into_iter().cloned().collect());
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), [id]);
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, Some(block_at(&c, today(), 900)));
+    assert_eq!(task.pref_block_offered_on, Some(today()));
+}
+
+#[test]
+fn waiting_held_planned_and_plain_tasks_are_left_alone() {
+    let mut waiting = preferring(today());
+    waiting.state = State::Waiting;
+    let mut plain = active(Kind::Admin, Some(today()));
+    plain.series_id = None;
+    let mut c = controller(vec![waiting.clone(), plain.clone()]);
+
+    c.materialise_day(today()).unwrap();
+
+    assert_eq!(c.get(waiting.id).unwrap(), waiting);
+    assert_eq!(c.get(plain.id).unwrap(), plain);
+}
+
+#[test]
+fn undo_of_completion_removes_an_auto_planned_next_copy() {
+    let next_day = date(2026, 12, 11);
+    let task = preferring(today());
+    let id = task.id;
+    let mut c = controller(vec![task.clone()]);
+    c.materialise_day(next_day).unwrap();
+    let block = block_at(&c, next_day, 900);
+
+    let (_, next, next_due, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+    assert_eq!(next_due, next_day);
+    let copy = c.get(next).unwrap();
+    assert_eq!(copy.block_id, Some(block), "planned during the completion");
+    assert_eq!(copy.pref_block_offered_on, Some(next_day));
+    assert_eq!(c.block_used_min(block), 30);
+
+    c.undo().unwrap();
+    assert!(c.get(next).is_none());
+    assert!(c.sink().stored(next).is_none());
+    assert_eq!(c.block_used_min(block), 0);
+    assert_eq!(c.get(id).unwrap(), task);
+
+    c.redo().unwrap();
+    assert_eq!(c.get(next).unwrap(), copy, "the same copy, still planned");
+    assert_eq!(c.block_used_min(block), 30);
+}
+
+#[test]
+fn past_date_plans_nothing() {
+    let yesterday = date(2026, 12, 7);
+    let copy = preferring(yesterday);
+    let id = copy.id;
+    let mut c = controller(vec![copy.clone()]);
+
+    c.materialise_day(yesterday).unwrap();
+    assert_eq!(c.plan_recurring(yesterday).unwrap(), Vec::<TaskId>::new());
+
+    assert_eq!(c.get(id).unwrap(), copy);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn plan_recurring_never_overfills_and_always_marks(
+        used in 0u16..=120,
+        estimates in proptest::collection::vec(1u16..=150, 1..5),
+    ) {
+        let now = FixedClock::at(today()).now;
+        let block = Block::new(
+            today(),
+            900,
+            1020,
+            BlockKind::Admin,
+            Flexibility::Flexible,
+            now,
+        )
+        .unwrap();
+        let mut filler = active(Kind::Admin, None);
+        filler.estimate_min = Some(used);
+        filler.block_id = Some(block.id);
+        filler.planned_order = Some(0);
+        let copies: Vec<Task> = estimates
+            .iter()
+            .map(|&estimate| {
+                let mut copy = preferring(today());
+                copy.estimate_min = Some(estimate);
+                copy
+            })
+            .collect();
+        let mut tasks = copies.clone();
+        tasks.push(filler);
+        let mut c = controller_with_blocks(tasks, vec![block.clone()]);
+
+        let planned = c.plan_recurring(today()).unwrap();
+
+        prop_assert!(c.block_used_min(block.id) <= block.duration_min());
+        for copy in &copies {
+            let task = c.get(copy.id).unwrap();
+            prop_assert_eq!(task.pref_block_offered_on, Some(today()));
+            prop_assert_eq!(task.block_id.is_some(), planned.contains(&copy.id));
+        }
+        prop_assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+    }
+}

@@ -2222,6 +2222,106 @@ impl<S: TaskSink> Controller<S> {
         Ok(unplanned)
     }
 
+    /// Offers recurring copies their preferred block on `date`, returning the
+    /// ids that were planned.
+    ///
+    /// A candidate is an active, unplanned, non-held copy with a preferred
+    /// block that has not been offered one on `date` yet, due on `date`; on
+    /// today an overdue copy is a candidate too, so a missed chore is offered
+    /// today's block again. Every candidate gets `date` as its offered marker,
+    /// whether or not it is planned, so each copy is offered at most once per
+    /// date. A candidate is planned when `date` has a block with the preferred
+    /// start minute and kind that admits the task's kind and still has room
+    /// for its minutes. A past date plans nothing.
+    ///
+    /// The writes are not journalled: outside a command they are automatic,
+    /// and inside one they belong to that command's entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a write.
+    /// Copies handled before the failure stay as written.
+    pub fn plan_recurring(&mut self, date: LocalDate) -> Result<Vec<TaskId>, DomainError> {
+        let now = self.now();
+        let today = self.clock.local_calendar(now).0;
+        if date < today {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<(LocalDate, TaskId)> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|task| self.offers_preferred_block(task, date))
+            .filter_map(|task| {
+                let due = task.due_on?;
+                (due == date || (due < date && date == today)).then_some((due, task.id))
+            })
+            .collect();
+        candidates.sort_unstable();
+        let mut planned = Vec::new();
+        for (_, id) in candidates {
+            if self.offer_preferred_block(id, date, now)? {
+                planned.push(id);
+            }
+        }
+        Ok(planned)
+    }
+
+    /// Returns whether `task` may be offered its preferred block on `date`:
+    /// active, unplanned, not held, with a preferred block not yet offered on
+    /// `date`.
+    fn offers_preferred_block(&self, task: &Task, date: LocalDate) -> bool {
+        task.state == State::Active
+            && task.pref_block.is_some()
+            && task.block_id.is_none()
+            && task.pref_block_offered_on != Some(date)
+            && !self.is_held(task.id)
+    }
+
+    /// Marks `id` as offered on `date` and plans it into its preferred block
+    /// there when that block exists and can take it. Returns whether it was
+    /// planned. The caller has checked [`Self::offers_preferred_block`].
+    fn offer_preferred_block(
+        &mut self,
+        id: TaskId,
+        date: LocalDate,
+        now: Timestamp,
+    ) -> Result<bool, DomainError> {
+        let Some(task) = self.index.get(id).cloned() else {
+            return Ok(false);
+        };
+        let Some(pref) = task.pref_block else {
+            return Ok(false);
+        };
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        let target = self
+            .blocks(date)
+            .into_iter()
+            .find(|block| block.start_min == pref.start_min && block.kind == pref.kind)
+            .filter(|block| {
+                planner::task_fits(&task, block)
+                    && self.block_used_min(block.id).saturating_add(minutes) <= block.duration_min()
+            })
+            .map(|block| block.id);
+        let before = snapshot(&task);
+        let mut updated = task;
+        updated.pref_block_offered_on = Some(date);
+        let kind = if let Some(block) = target {
+            let order = self.next_order(block, now, &[id]);
+            updated.plan(Some(block), Some(order), now);
+            EventKind::TaskPlanned
+        } else {
+            updated.updated_at = now;
+            EventKind::TaskEdited
+        };
+        let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
+        self.sink.commit_update(&updated, &event)?;
+        self.index.upsert(updated);
+        Ok(target.is_some())
+    }
+
     /// Test-only write access to the sink.
     #[cfg(test)]
     pub(crate) const fn sink_mut(&mut self) -> &mut S {
@@ -2921,7 +3021,9 @@ impl<S: TaskSink> Controller<S> {
     /// template, existing history is not evicted, and a persisted redo side
     /// survives. A date that already has any block is left untouched, which
     /// makes this safe to call whenever the Day view opens. An empty template,
-    /// such as a weekend's, creates nothing.
+    /// such as a weekend's, creates nothing. When blocks are created,
+    /// recurring copies due that date are offered their preferred block; see
+    /// [`Controller::plan_recurring`].
     ///
     /// # Errors
     ///
@@ -2986,6 +3088,9 @@ impl<S: TaskSink> Controller<S> {
                 created.push(id);
                 present.push(interval);
             }
+        }
+        if !created.is_empty() {
+            self.plan_recurring(date)?;
         }
         Ok(created)
     }
@@ -4900,6 +5005,18 @@ impl<S: TaskSink> Controller<S> {
         self.index.upsert(next);
         if !upcoming {
             self.maybe_auto_hold(id, now);
+        }
+        // A due date whose blocks already exist will not be materialised
+        // again, so the copy is offered its preferred block now. The plan is a
+        // convenience after the copy is durable: a failed write leaves it
+        // unplanned rather than failing the completion.
+        if !self.blocks(next_due).is_empty()
+            && self
+                .index
+                .get(id)
+                .is_some_and(|copy| self.offers_preferred_block(copy, next_due))
+        {
+            let _ = self.offer_preferred_block(id, next_due, now);
         }
         Ok(Some((id, next_due, skipped)))
     }
