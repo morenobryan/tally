@@ -629,6 +629,10 @@ mod tests {
             ("toda seg qui", weeks(1, &[Monday, Thursday])),
             ("toda seg e qui", weeks(1, &[Monday, Thursday])),
             ("todo sáb", weeks(1, &[Saturday])),
+            (
+                "toda terça e ter",
+                weeks(1, &[jiff::civil::Weekday::Tuesday]),
+            ),
             ("todo sab e dom", weeks(1, &[Saturday, Sunday])),
             ("todos os domingos", weeks(1, &[Sunday])),
             ("toda segunda-feira e sexta", weeks(1, &[Monday, Friday])),

@@ -7761,6 +7761,24 @@ mod tests {
     }
 
     #[test]
+    fn snooze_key_on_an_upcoming_copy_whose_snooze_ends_now_asks_to_snooze_it() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        let clock = FixedClock::at(date(2026, 12, 8));
+        copy.snooze_until = Some(clock.now);
+        let mut controller = controller_with(vec![copy], clock);
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "a snooze ending now has elapsed"
+        );
+    }
+
+    #[test]
     fn snoozed_count_computed_when_toggle_off() {
         let controller = snoozed_controller();
         let now = controller.now();
