@@ -1,0 +1,130 @@
+// The Calendar pane of the Settings window (⌘,), after the approved mockup.
+
+import SwiftUI
+
+public struct CalendarSettingsView: View {
+    @State private var model: CalendarSettingsModel
+
+    public init(backend: CalendarSettingsBackend) {
+        _model = State(initialValue: CalendarSettingsModel(backend: backend))
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                switch model.state {
+                case .granted: list
+                case .notDetermined: request
+                case .denied: denied
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(PaperInk.background)
+        .frame(minWidth: 420)
+    }
+
+    private var list: some View {
+        Group {
+            ForEach(model.groups) { group in
+                card {
+                    Text(group.account.uppercased())
+                        .font(TallyType.label)
+                        .tracking(0.9)
+                        .foregroundStyle(PaperInk.faint)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                    ForEach(group.calendars) { row in
+                        divider
+                        calendarRow(row)
+                    }
+                }
+            }
+            card {
+                switchRow(model.labels.showAllDay, isOn: model.showAllDay) { model.setShowAllDay($0) }
+                divider
+                switchRow(model.labels.showDeclined, isOn: model.showDeclined) { model.setShowDeclined($0) }
+            }
+            Text(model.labels.footnote)
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.muted)
+                .padding(.horizontal, 2)
+        }
+    }
+
+    private func calendarRow(_ row: CalendarSettingsRow) -> some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: Binding(get: { row.on }, set: { model.setEnabled(row.id, $0) })) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(DayEventLook.color(hex: row.color))
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(row.title)
+                }
+            }
+            .toggleStyle(.checkbox)
+            Spacer(minLength: 0)
+            if model.isNew(row.id) {
+                Text(model.labels.new)
+                    .font(TallyType.caption)
+                    .foregroundStyle(PaperInk.muted)
+            }
+        }
+        .font(TallyType.body)
+        .foregroundStyle(PaperInk.text)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private func switchRow(_ title: String, isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { isOn }, set: set))
+            .toggleStyle(.switch)
+            .font(TallyType.body)
+            .foregroundStyle(PaperInk.text)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private var request: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.labels.requestExplanation)
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.muted)
+            Button(model.labels.requestButton) { Task { await model.requestAccess() } }
+                .buttonStyle(CalendarSettingsPillStyle())
+        }
+    }
+
+    private var denied: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.labels.deniedExplanation)
+                .font(TallyType.meta)
+                .foregroundStyle(PaperInk.muted)
+            Button(model.labels.deniedButton) { model.openPrivacySettings() }
+                .buttonStyle(CalendarSettingsPillStyle())
+        }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(PaperInk.border).frame(height: 1)
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PaperInk.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PaperInk.border, lineWidth: 1))
+    }
+}
+
+/// The mockup's outlined pill button in the link colour.
+private struct CalendarSettingsPillStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TallyType.sans(TallyType.metaSize, weight: .semibold))
+            .foregroundStyle(PaperInk.link)
+            .padding(.horizontal, 14).padding(.vertical, 5)
+            .overlay(Capsule().strokeBorder(PaperInk.link, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}

@@ -14,6 +14,7 @@ public enum Gallery {
         case "triage": TriageGallery.make()
         case "waiting": WaitingGallery.make()
         case "day": DayGallery.make()
+        case "calendar-settings": CalendarSettingsGallery.make()
         case "focus": FocusGallery.make()
         case "capture": CaptureGallery.make()
         case "rings": RingsGallery.make()
