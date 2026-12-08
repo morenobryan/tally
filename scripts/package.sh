@@ -132,6 +132,11 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>Fonts</string>
     <key>NSHumanReadableCopyright</key>
     <string>Tally</string>
+    <!-- Calendar events on the Day screen (App Core/CalendarSource.swift). -->
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Tally shows events from your calendars next to your day's blocks. It never changes them.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Tally shows events from your calendars next to your day's blocks. It never changes them.</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

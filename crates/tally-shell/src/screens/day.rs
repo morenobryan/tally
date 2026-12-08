@@ -233,6 +233,43 @@ impl Shell {
         }
     }
 
+    /// Shows the calendar events read for `date` (in the system zone) on the
+    /// Day timeline. `false`, and nothing changes, when `date` is no longer
+    /// the open date: the person moved on before the read returned.
+    pub fn set_day_calendar_events(
+        &mut self,
+        date: LocalDate,
+        events: Vec<tally_core::CalendarEvent>,
+    ) -> bool {
+        let accepted = self
+            .day
+            .set_calendar_events(date, events, jiff::tz::TimeZone::system());
+        if accepted {
+            self.refresh_day_display();
+        }
+        accepted
+    }
+
+    /// Rebuilds the open Day after a display-only change (calendar events or
+    /// preferences). Unlike [`Shell::refresh_day`] it keeps the Day notice
+    /// and the swap preview, since the plan they describe did not change. A
+    /// view never opened stays unopened.
+    pub(crate) fn refresh_day_display(&mut self) {
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        if self.day.date == LocalDate::MAX {
+            return;
+        }
+        let notice = self.day.notice.take();
+        let preview = self.day.held_preview.take();
+        let preview_rows = std::mem::take(&mut self.day.held_preview_rows);
+        self.day.refresh(controller);
+        self.day.notice = notice;
+        self.day.held_preview = preview;
+        self.day.held_preview_rows = preview_rows;
+    }
+
     /// The Day banner: the app notice wins over the view's own notice.
     #[must_use]
     pub fn day_banner(&self) -> Option<&str> {

@@ -51,6 +51,51 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
     }
 }
 
+/// One calendar event, read-only (`DayEvent`). Every string is built by Rust.
+public struct DayEventRow: Hashable, Sendable {
+    /// The event's real start and end, never clipped (`10:00–10:30`).
+    public var timeLabel: String
+    public var title: String
+    public var calendarName: String
+    /// The calendar's colour as `#RRGGBB`; only the decorative dot uses it.
+    public var calendarColor: String
+    /// "continued", "continues after", both joined by " · ", or empty.
+    public var note: String
+
+    public init(timeLabel: String, title: String, calendarName: String, calendarColor: String, note: String = "") {
+        self.timeLabel = timeLabel
+        self.title = title
+        self.calendarName = calendarName
+        self.calendarColor = calendarColor
+        self.note = note
+    }
+}
+
+/// An event drawn inside a block's card (`DayBlockEvent`).
+public struct DayBlockEvent: Hashable, Sendable {
+    /// The index in the block's `items` the event is drawn before;
+    /// `items.count` means after the last task.
+    public var beforeItem: Int
+    public var row: DayEventRow
+
+    public init(beforeItem: Int, row: DayEventRow) {
+        self.beforeItem = beforeItem
+        self.row = row
+    }
+}
+
+/// An event that overlaps no block, drawn between the cards (`DayGapEvent`).
+public struct DayGapEvent: Hashable, Sendable {
+    /// The card it follows; nil puts it before the first card.
+    public var afterBlock: DayBlockID?
+    public var row: DayEventRow
+
+    public init(afterBlock: DayBlockID?, row: DayEventRow) {
+        self.afterBlock = afterBlock
+        self.row = row
+    }
+}
+
 /// One block on the day's timeline (`DayBlockRow`).
 public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var id: DayBlockID
@@ -72,9 +117,12 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
     public var capacityMin: Int
     /// Planned work followed by the proposal's items, in plan order.
     public var items: [DayItemRow]
+    /// Calendar events overlapping the block, drawn among `items`.
+    public var events: [DayBlockEvent]
 
     public init(id: DayBlockID, startMin: Int, endMin: Int, label: String, kind: CalendarBlockKind = .deep, initial: String? = nil,
-                flexibility: CalendarFlexibility = .committed, usedMin: Int, capacityMin: Int, items: [DayItemRow]) {
+                flexibility: CalendarFlexibility = .committed, usedMin: Int, capacityMin: Int, items: [DayItemRow],
+                events: [DayBlockEvent] = []) {
         self.id = id
         self.flexibility = flexibility
         self.startMin = startMin
@@ -85,6 +133,7 @@ public struct DayBlockRow: Hashable, Sendable, Identifiable {
         self.usedMin = usedMin
         self.capacityMin = capacityMin
         self.items = items
+        self.events = events
     }
 
     /// English initials for the mock and tests; the app always passes the core's.
@@ -105,10 +154,20 @@ public struct DayTimeline: Hashable, Sendable {
     public var blocks: [DayBlockRow]
     /// Candidate work no block could take, in planner order.
     public var unplanned: [DayItemRow]
+    /// Events that overlap no block, in time order.
+    public var gapEvents: [DayGapEvent]
+    /// All-day event titles; empty hides the all-day line.
+    public var allDay: [String]
+    /// "All day", localised by Rust.
+    public var allDayLabel: String
 
-    public init(blocks: [DayBlockRow] = [], unplanned: [DayItemRow] = []) {
+    public init(blocks: [DayBlockRow] = [], unplanned: [DayItemRow] = [], gapEvents: [DayGapEvent] = [],
+                allDay: [String] = [], allDayLabel: String = "") {
         self.blocks = blocks
         self.unplanned = unplanned
+        self.gapEvents = gapEvents
+        self.allDay = allDay
+        self.allDayLabel = allDayLabel
     }
 }
 

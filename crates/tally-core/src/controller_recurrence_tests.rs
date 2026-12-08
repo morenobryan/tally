@@ -49,6 +49,7 @@ fn controller_at(tasks: Vec<Task>, blocks: Vec<Block>, clock: FixedClock) -> Con
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: crate::CalendarPrefs::default(),
         },
         MemSink::seeded(tasks, blocks),
         Box::new(clock),

@@ -15,6 +15,8 @@ use tally_core::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+pub use crate::day_events::{BlockEvent, DayEventRow, GapEvent};
+use crate::day_events::{DayCalendar, PlacedEvents};
 use crate::i18n::{localized_error, t, tf};
 use crate::markdown::{InlineSpan, parse_title};
 
@@ -4208,6 +4210,9 @@ pub struct DayBlockRow {
     pub capacity_min: u16,
     /// Planned work followed by the proposal's items, in plan order.
     pub items: Vec<DayItemRow>,
+    /// Calendar events overlapping the block, in start order, each placed
+    /// before one of [`DayBlockRow::items`].
+    pub events: Vec<BlockEvent>,
 }
 
 /// The cached day timeline: blocks, their rows, and the work left out.
@@ -4217,6 +4222,10 @@ pub struct DayTimeline {
     pub blocks: Vec<DayBlockRow>,
     /// Candidate work no block could take, in planner order.
     pub unplanned: Vec<DayItemRow>,
+    /// Calendar events overlapping no block, in start order.
+    pub gap_events: Vec<GapEvent>,
+    /// Titles of the day's all-day events, in start order.
+    pub all_day: Vec<String>,
 }
 
 /// The cached cost of swapping a held task into today's plan.
@@ -4349,6 +4358,9 @@ pub struct DayViewModel {
     /// tag the block that is running and dim the ones already over. `None` on
     /// every other date.
     pub now_min: Option<u16>,
+    /// Calendar events the shell read for [`DayViewModel::date`]; dropped
+    /// whenever another date opens.
+    calendar: Option<DayCalendar>,
 }
 
 impl DayViewModel {
@@ -4378,7 +4390,26 @@ impl DayViewModel {
             wip: (0, tally_core::WIP_CAP_DEFAULT),
             week: WeekStrip::default(),
             now_min: None,
+            calendar: None,
         }
+    }
+
+    /// Stores the calendar events read for `date` in `zone`, to show from the
+    /// next [`refresh`](Self::refresh) on.
+    ///
+    /// Returns `false` and changes nothing when `date` is not the open date,
+    /// so a slow read for a day already left never lands on another one.
+    pub fn set_calendar_events(
+        &mut self,
+        date: LocalDate,
+        events: Vec<tally_core::CalendarEvent>,
+        zone: jiff::tz::TimeZone,
+    ) -> bool {
+        if date != self.date {
+            return false;
+        }
+        self.calendar = Some(DayCalendar { events, zone });
+        true
     }
 
     /// Opens `date`, materialising its weekday template at most once.
@@ -4404,6 +4435,9 @@ impl DayViewModel {
         date: LocalDate,
         controller: &mut Controller<S>,
     ) -> Result<bool, String> {
+        if date != self.date {
+            self.calendar = None;
+        }
         self.date = date;
         let today = controller.today();
         self.follows_today = date == today;
@@ -4469,6 +4503,9 @@ impl DayViewModel {
         if unopened {
             self.follows_today = true;
         }
+        if day != self.date {
+            self.calendar = None;
+        }
         let proposal = controller.proposal(day);
         let blocks = controller.blocks(day);
         let previous = self.selected_block;
@@ -4488,9 +4525,16 @@ impl DayViewModel {
                 })
         });
 
+        let events = PlacedEvents::new(
+            crate::i18n::lang(),
+            self.calendar.as_ref(),
+            controller.calendar_prefs(),
+            &blocks,
+            day,
+        );
         let rows: Vec<DayBlockRow> = blocks
             .iter()
-            .map(|block| day_block_row(block, &proposal, controller))
+            .map(|block| day_block_row(block, &proposal, &events, controller))
             .collect();
         let unplanned = unplanned_rows(&proposal, &blocks, day, controller);
         self.selected_block = selection_after_refresh(previous, previous_index, &rows);
@@ -4512,6 +4556,8 @@ impl DayViewModel {
         self.timeline = DayTimeline {
             blocks: rows,
             unplanned,
+            gap_events: events.gap_events(&blocks),
+            all_day: events.all_day(),
         };
         self.reconcile_unplanned(previous_unplanned, previous_unplanned_index);
         self.date = day;
@@ -5293,10 +5339,12 @@ fn planned_tasks(items: &[DayItemRow]) -> impl Iterator<Item = TaskId> + '_ {
         .map(|item| item.task_id)
 }
 
-/// One block's cached row: its planned work, then the proposal's items.
+/// One block's cached row: its planned work, then the proposal's items, with
+/// the calendar events that overlap it.
 fn day_block_row<S: TaskSink>(
     block: &Block,
     proposal: &tally_core::DayProposal,
+    events: &PlacedEvents,
     controller: &Controller<S>,
 ) -> DayBlockRow {
     let proposed = proposal
@@ -5320,6 +5368,7 @@ fn day_block_row<S: TaskSink>(
                 .map(|item| item_from_proposal(item, controller)),
         );
     }
+    let item_minutes: Vec<u16> = items.iter().map(|item| item.minutes).collect();
     DayBlockRow {
         id: block.id,
         start_min: block.start_min,
@@ -5329,6 +5378,7 @@ fn day_block_row<S: TaskSink>(
         flexibility: block.flexibility,
         used_min,
         capacity_min,
+        events: events.block_events(block, &item_minutes),
         items,
     }
 }
@@ -6175,6 +6225,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(cap).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -6215,6 +6266,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -6455,6 +6507,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -6502,6 +6555,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(clock.clone()),
@@ -6656,6 +6710,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -6710,6 +6765,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -6759,6 +6815,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -7042,6 +7099,7 @@ mod tests {
                 held: Vec::new(),
                 cap: tally_core::WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -7168,6 +7226,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -7986,6 +8045,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8005,6 +8065,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8279,6 +8340,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8384,6 +8446,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8475,6 +8538,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8508,6 +8572,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8540,6 +8605,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -8780,6 +8846,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -9360,6 +9427,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -9585,6 +9653,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             ProjectWriteFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -9621,6 +9690,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             ProjectWriteFails::default(),
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -9688,6 +9758,7 @@ mod tests {
                 held,
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             sink,
             Box::new(FixedClock::at(date(2026, 11, 25))),
@@ -9731,6 +9802,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::seeded(vec![task], Vec::new()),
             Box::new(FixedClock::at(today)),
@@ -10057,6 +10129,7 @@ mod tests {
                     held: Vec::new(),
                     cap: WipCap::default(),
                     cap_persisted: false,
+                    calendar_prefs: tally_core::CalendarPrefs::default(),
                 },
                 sink,
                 Box::new(clock),
@@ -11047,6 +11120,311 @@ mod tests {
         );
     }
 
+    // Calendar events on the Day timeline.
+
+    fn work_calendar() -> tally_core::CalendarRef {
+        tally_core::CalendarRef {
+            id: "work".into(),
+            account: "me@example.com".into(),
+            title: "Work".into(),
+        }
+    }
+
+    fn calendar_event(title: &str, start: Timestamp, end: Timestamp) -> tally_core::CalendarEvent {
+        tally_core::CalendarEvent {
+            calendar: work_calendar(),
+            calendar_color: "#3366CC".into(),
+            title: title.into(),
+            start,
+            end,
+            all_day: false,
+            declined: false,
+        }
+    }
+
+    /// Switches the work calendar on, with the given all-day switch.
+    fn show_work_calendar(controller: &mut Controller<MemSink>, show_all_day: bool) {
+        let mut prefs = tally_core::CalendarPrefs {
+            show_all_day,
+            ..tally_core::CalendarPrefs::default()
+        };
+        prefs.set_enabled(&work_calendar(), true);
+        controller
+            .dispatch(Command::SetCalendarPrefs(prefs))
+            .unwrap();
+    }
+
+    /// Opens today in a fresh view, hands it `events` in UTC, and refreshes.
+    fn day_with_events(
+        controller: &Controller<MemSink>,
+        events: Vec<tally_core::CalendarEvent>,
+    ) -> DayViewModel {
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(controller);
+        assert!(day_view.set_calendar_events(day_view.date, events, jiff::tz::TimeZone::UTC));
+        day_view.refresh(controller);
+        day_view
+    }
+
+    /// Block 09:00–11:00 holding a 60-minute task then a 30-minute task.
+    fn block_with_two_tasks() -> (Controller<MemSink>, BlockId, TaskId, TaskId) {
+        let block = day_block(date(2026, 11, 25), 540, 660, BlockKind::Deep);
+        let block_id = block.id;
+        let first = planned_day_task(FIRST, "first", Kind::Deep, 60, block_id);
+        let mut second = planned_day_task(SECOND, "second", Kind::Deep, 30, block_id);
+        second.planned_order = Some(1);
+        let (first_id, second_id) = (first.id, second.id);
+        let mut controller = day_controller(vec![first, second], vec![block]);
+        show_work_calendar(&mut controller, false);
+        (controller, block_id, first_id, second_id)
+    }
+
+    #[test]
+    fn day_rows_show_an_event_inside_its_block_before_the_task_at_the_same_minute() {
+        let (controller, _, _, _) = block_with_two_tasks();
+        let today = date(2026, 11, 25);
+        let event = calendar_event("Standup", ts_within(today, 10, 0), ts_within(today, 10, 30));
+        let day_view = day_with_events(&controller, vec![event]);
+
+        let block = &day_view.timeline.blocks[0];
+        assert_eq!(block.items.len(), 2);
+        assert_eq!(
+            block.events,
+            vec![BlockEvent {
+                before_item: 1,
+                row: DayEventRow {
+                    start_min: 600,
+                    time_label: "10:00–10:30".into(),
+                    title: "Standup".into(),
+                    calendar_name: "Work".into(),
+                    calendar_color: "#3366CC".into(),
+                    note: String::new(),
+                },
+            }]
+        );
+        assert_eq!(day_view.timeline.gap_events, Vec::<GapEvent>::new());
+    }
+
+    #[test]
+    fn day_rows_put_a_late_event_after_the_last_task() {
+        let (controller, _, _, _) = block_with_two_tasks();
+        let today = date(2026, 11, 25);
+        let event = calendar_event("Call", ts_within(today, 10, 45), ts_within(today, 10, 55));
+        let day_view = day_with_events(&controller, vec![event]);
+
+        let block = &day_view.timeline.blocks[0];
+        assert_eq!(block.events.len(), 1);
+        assert_eq!(usize::from(block.events[0].before_item), block.items.len());
+    }
+
+    #[test]
+    fn day_rows_note_continued_and_continues_after() {
+        let today = date(2026, 11, 25);
+        let blocks = vec![
+            day_block(today, 540, 600, BlockKind::Deep),
+            day_block(today, 600, 660, BlockKind::Reactive),
+            day_block(today, 660, 720, BlockKind::Admin),
+        ];
+        let mut controller = day_controller(Vec::new(), blocks);
+        show_work_calendar(&mut controller, false);
+        let event = calendar_event("Offsite", ts_within(today, 9, 30), ts_within(today, 11, 30));
+        let day_view = day_with_events(&controller, vec![event]);
+
+        let notes: Vec<&str> = day_view
+            .timeline
+            .blocks
+            .iter()
+            .map(|block| block.events[0].row.note.as_str())
+            .collect();
+        assert_eq!(
+            notes,
+            vec![
+                "continues after",
+                "continued · continues after",
+                "continued"
+            ]
+        );
+    }
+
+    #[test]
+    fn day_rows_place_gap_events_after_the_previous_block() {
+        let today = date(2026, 11, 25);
+        let morning = day_block(today, 540, 600, BlockKind::Deep);
+        let morning_id = morning.id;
+        let afternoon = day_block(today, 720, 780, BlockKind::Admin);
+        let mut controller = day_controller(Vec::new(), vec![morning, afternoon]);
+        show_work_calendar(&mut controller, false);
+        let early = calendar_event("Gym", ts_within(today, 7, 0), ts_within(today, 8, 0));
+        let lunch = calendar_event("Lunch", ts_within(today, 10, 0), ts_within(today, 11, 0));
+        let day_view = day_with_events(&controller, vec![lunch, early]);
+
+        let gaps: Vec<(Option<BlockId>, &str, &str)> = day_view
+            .timeline
+            .gap_events
+            .iter()
+            .map(|gap| {
+                (
+                    gap.after_block,
+                    gap.row.title.as_str(),
+                    gap.row.note.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            vec![(None, "Gym", ""), (Some(morning_id), "Lunch", "")]
+        );
+        assert!(
+            day_view
+                .timeline
+                .blocks
+                .iter()
+                .all(|block| block.events.is_empty())
+        );
+    }
+
+    #[test]
+    fn day_rows_list_events_on_a_day_without_blocks() {
+        let today = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        show_work_calendar(&mut controller, false);
+        let events = vec![
+            calendar_event("One", ts_within(today, 9, 0), ts_within(today, 10, 0)),
+            calendar_event("Two", ts_within(today, 14, 0), ts_within(today, 15, 0)),
+        ];
+        let day_view = day_with_events(&controller, events);
+
+        let gaps = &day_view.timeline.gap_events;
+        assert_eq!(gaps.len(), 2);
+        assert!(gaps.iter().all(|gap| gap.after_block.is_none()));
+        assert_eq!(gaps[1].row.time_label, "14:00–15:00");
+    }
+
+    #[test]
+    fn day_rows_hide_disabled_calendars_declined_and_all_day_by_default() {
+        let today = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        show_work_calendar(&mut controller, false);
+        let shown = calendar_event("Shown", ts_within(today, 9, 0), ts_within(today, 10, 0));
+        let mut other_calendar = shown.clone();
+        other_calendar.title = "Home".into();
+        other_calendar.calendar = tally_core::CalendarRef {
+            id: "home".into(),
+            account: "me@example.com".into(),
+            title: "Home".into(),
+        };
+        let mut declined = shown.clone();
+        declined.title = "Declined".into();
+        declined.declined = true;
+        let mut all_day = calendar_event(
+            "Ana's birthday",
+            ts_within(today, 0, 0),
+            ts_within(date(2026, 11, 26), 0, 0),
+        );
+        all_day.all_day = true;
+        let day_view = day_with_events(&controller, vec![other_calendar, declined, all_day, shown]);
+
+        let titles: Vec<&str> = day_view
+            .timeline
+            .gap_events
+            .iter()
+            .map(|gap| gap.row.title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["Shown"]);
+        assert_eq!(day_view.timeline.all_day, Vec::<String>::new());
+    }
+
+    #[test]
+    fn day_rows_show_all_day_titles_when_switched_on() {
+        let today = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        show_work_calendar(&mut controller, true);
+        let mut birthday = calendar_event(
+            "Ana's birthday",
+            ts_within(today, 0, 0),
+            ts_within(date(2026, 11, 26), 0, 0),
+        );
+        birthday.all_day = true;
+        let day_view = day_with_events(&controller, vec![birthday]);
+
+        assert_eq!(day_view.timeline.all_day, vec!["Ana's birthday".to_owned()]);
+        assert_eq!(day_view.timeline.gap_events, Vec::<GapEvent>::new());
+    }
+
+    #[test]
+    fn calendar_events_for_another_date_are_refused() {
+        let today = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        show_work_calendar(&mut controller, false);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        let tomorrow = date(2026, 11, 26);
+        let event = calendar_event(
+            "Later",
+            ts_within(tomorrow, 9, 0),
+            ts_within(tomorrow, 10, 0),
+        );
+
+        assert!(!day_view.set_calendar_events(tomorrow, vec![event], jiff::tz::TimeZone::UTC));
+        day_view.refresh(&controller);
+        assert_eq!(day_view.date, today);
+        assert_eq!(day_view.timeline.gap_events, Vec::<GapEvent>::new());
+    }
+
+    #[test]
+    fn opening_another_day_clears_events() {
+        let today = date(2026, 11, 25);
+        let mut controller = day_controller(Vec::new(), Vec::new());
+        show_work_calendar(&mut controller, false);
+        let event = calendar_event("Today", ts_within(today, 9, 0), ts_within(today, 10, 0));
+        let mut day_view = day_with_events(&controller, vec![event]);
+        assert_eq!(day_view.timeline.gap_events.len(), 1);
+
+        day_view.open(date(2026, 11, 26), &mut controller).unwrap();
+        assert_eq!(day_view.timeline.gap_events, Vec::<GapEvent>::new());
+        day_view.open(today, &mut controller).unwrap();
+        assert!(
+            day_view.timeline.gap_events.is_empty(),
+            "events for a day are dropped once another day opens"
+        );
+    }
+
+    #[test]
+    fn cursor_never_lands_on_an_event_row() {
+        let (mut controller, block_id, first_id, second_id) = block_with_two_tasks();
+        let today = date(2026, 11, 25);
+        let events = vec![
+            calendar_event("Before", ts_within(today, 9, 0), ts_within(today, 9, 15)),
+            calendar_event("Between", ts_within(today, 10, 0), ts_within(today, 10, 15)),
+            calendar_event("After", ts_within(today, 10, 45), ts_within(today, 10, 55)),
+        ];
+        let mut day_view = day_with_events(&controller, events);
+        assert_eq!(day_view.timeline.blocks[0].events.len(), 3);
+        assert_eq!(day_view.selected_block, Some(block_id));
+        assert_eq!(day_view.selected_task, Some(first_id));
+
+        let keys = ["j", "j", "j", "k", "k", "k", "j", "k"];
+        let mut seen = Vec::new();
+        for key in keys {
+            let key = day_key_for(false, key).unwrap();
+            day_view.handle(key, &mut controller);
+            seen.push(day_view.selected_task);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Some(second_id),
+                Some(second_id),
+                Some(second_id),
+                Some(first_id),
+                Some(first_id),
+                Some(first_id),
+                Some(second_id),
+                Some(first_id),
+            ]
+        );
+    }
+
     #[test]
     fn unplanning_the_highlighted_task_moves_the_cursor_and_leaves_the_block() {
         let day = date(2026, 11, 25);
@@ -11781,6 +12159,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -11847,6 +12226,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -11909,6 +12289,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -12148,6 +12529,7 @@ mod tests {
                     held: Vec::new(),
                     cap: WipCap::default(),
                     cap_persisted: false,
+                    calendar_prefs: tally_core::CalendarPrefs::default(),
                 },
                 MemSink::default(),
                 Box::new(FixedClock { now, date: day }),
@@ -12184,6 +12566,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(clock.clone()),
@@ -12235,6 +12618,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(today)),
@@ -12372,6 +12756,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -12551,6 +12936,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -12680,6 +13066,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(FixedClock::at(day)),
@@ -12741,6 +13128,7 @@ mod folder_view_tests {
                 held: Vec::new(),
                 cap: tally_core::WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -12916,6 +13304,7 @@ mod sidebar_health_tests {
                 held: Vec::new(),
                 cap: tally_core::WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -13098,6 +13487,7 @@ mod heading_tests {
                 held: Vec::new(),
                 cap: tally_core::WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -13156,6 +13546,7 @@ mod heading_tests {
                 held: Vec::new(),
                 cap: tally_core::WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -13283,6 +13674,7 @@ mod round2_layout_tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Weekday;
 use tally_core::{
-    Command, Controller, ControllerSeed, LocalDate, ProjectId, SystemClock, TaskId, TaskSink,
-    TemplateBlock, UNDO_LIMIT, parse_stored_cap, settings_key,
+    CALENDAR_PREFS_KEY, CalendarPrefs, Command, Controller, ControllerSeed, LocalDate, ProjectId,
+    SystemClock, TaskId, TaskSink, TemplateBlock, UNDO_LIMIT, parse_stored_cap, settings_key,
 };
 use tally_platform::MacKeychain;
 use tally_store::{KeyProvider, TaskStore, VaultLock};
@@ -118,6 +118,10 @@ pub struct Shell {
     pub notice_kind: NoticeKind,
     /// Shared by the first render and the window setup code on the app thread.
     pub trace: Rc<RefCell<StartupTrace>>,
+    /// The calendars on this Mac as the last
+    /// [`calendar_settings`](Self::calendar_settings) read listed them, so a
+    /// later switch can answer with the whole Settings view.
+    pub calendars: Vec<crate::screens::calendar::AvailableCalendar>,
 }
 
 /// What an app notice says: a confirmation that dismisses itself, or a refusal
@@ -158,6 +162,7 @@ impl Shell {
             notice: None,
             notice_kind: NoticeKind::Error,
             trace: Rc::new(RefCell::new(StartupTrace::new(Instant::now()))),
+            calendars: Vec::new(),
         }
     }
 
@@ -256,6 +261,12 @@ impl Shell {
             .map_err(|error| StartupError::from_store(&error))?;
         let cap_persisted = stored_cap.is_some();
         let cap = parse_stored_cap(stored_cap.as_deref());
+        let calendar_prefs = CalendarPrefs::parse(
+            store
+                .get_setting(CALENDAR_PREFS_KEY)
+                .map_err(|error| StartupError::from_store(&error))?
+                .as_deref(),
+        );
         let folders = store
             .all_folders()
             .map_err(|error| StartupError::from_store(&error))?;
@@ -277,6 +288,7 @@ impl Shell {
                 held,
                 cap,
                 cap_persisted,
+                calendar_prefs,
             },
             store,
             Box::new(SystemClock),

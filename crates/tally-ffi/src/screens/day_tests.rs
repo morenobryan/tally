@@ -628,6 +628,138 @@ fn the_block_picker_plans_and_unplans_through_the_bridge() {
     );
 }
 
+/// Epoch seconds of `minute` past local midnight on `day`, in the system zone
+/// the shell reads events in.
+fn epoch(day: LocalDate, minute: i64) -> i64 {
+    day.at(0, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .unwrap()
+        .timestamp()
+        .as_second()
+        + minute * 60
+}
+
+fn work_calendar() -> crate::screens::calendar::CalendarInfo {
+    crate::screens::calendar::CalendarInfo {
+        id: "work".to_owned(),
+        account: "me@example.com".to_owned(),
+        title: "Work".to_owned(),
+        color: "#3366CC".to_owned(),
+    }
+}
+
+fn event_input(title: &str, start: i64, end: i64, all_day: bool) -> CalendarEventInput {
+    let calendar = work_calendar();
+    CalendarEventInput {
+        calendar_id: calendar.id,
+        calendar_account: calendar.account,
+        calendar_title: calendar.title,
+        calendar_color: calendar.color,
+        title: title.to_owned(),
+        start_epoch_s: start,
+        end_epoch_s: end,
+        all_day,
+        declined: false,
+    }
+}
+
+#[test]
+fn day_snapshot_carries_block_gap_and_all_day_events() {
+    let (_temp, session) = open_seeded(40);
+    let monday = next(today(&session), jiff::civil::Weekday::Monday);
+    session.calendar_settings(vec![work_calendar()]);
+    session.calendar_set_enabled(work_calendar(), true);
+    session.calendar_set_show_all_day(true);
+    session.day_open(iso_date(monday)).unwrap();
+
+    let snap = session.day_set_calendar_events(
+        iso_date(monday),
+        vec![
+            event_input(
+                "Standup",
+                epoch(monday, 9 * 60 + 30),
+                epoch(monday, 10 * 60),
+                false,
+            ),
+            event_input(
+                "Lunch",
+                epoch(monday, 12 * 60),
+                epoch(monday, 13 * 60),
+                false,
+            ),
+            event_input("Gym", epoch(monday, 7 * 60), epoch(monday, 8 * 60), false),
+            event_input("Offsite", epoch(monday, 0), epoch(monday, 24 * 60), true),
+            event_input("Broken", i64::MAX, i64::MAX, false),
+        ],
+    );
+
+    assert_eq!(snap.all_day, ["Offsite"]);
+    assert_eq!(snap.all_day_label, "All day");
+    let first = &snap.blocks[0];
+    assert_eq!(first.events.len(), 1);
+    let standup = &first.events[0];
+    // Before the first item starting at or after 09:30 (block start plus the
+    // minutes of the items ahead of it).
+    let mut start = u32::from(first.start_min);
+    let expected = first
+        .items
+        .iter()
+        .take_while(|item| {
+            let before = start < 9 * 60 + 30;
+            start += u32::from(item.minutes);
+            before
+        })
+        .count();
+    assert_eq!(standup.before_item, u32::try_from(expected).unwrap());
+    assert_eq!(
+        standup.event,
+        DayEvent {
+            time_label: "09:30–10:00".to_owned(),
+            title: "Standup".to_owned(),
+            calendar_name: "Work".to_owned(),
+            calendar_color: "#3366CC".to_owned(),
+            note: String::new(),
+        }
+    );
+    let gaps: Vec<(Option<&str>, &str)> = snap
+        .gap_events
+        .iter()
+        .map(|gap| (gap.after_block.as_deref(), gap.event.title.as_str()))
+        .collect();
+    assert_eq!(
+        gaps,
+        [(None, "Gym"), (Some(snap.blocks[1].id.as_str()), "Lunch")]
+    );
+    assert_eq!(session.day_snapshot(), snap, "the events stay");
+}
+
+#[test]
+fn day_set_calendar_events_rejects_a_bad_date() {
+    let (_temp, session) = open_seeded(10);
+    let today = today(&session);
+    session.calendar_settings(vec![work_calendar()]);
+    session.calendar_set_enabled(work_calendar(), true);
+    session.day_open(iso_date(today)).unwrap();
+    let before = session.day_snapshot();
+    let event = event_input(
+        "Standup",
+        epoch(today, 6 * 60),
+        epoch(today, 6 * 60 + 30),
+        false,
+    );
+
+    assert_eq!(
+        session.day_set_calendar_events("nope".to_owned(), vec![event.clone()]),
+        before
+    );
+    let tomorrow = today.saturating_add(1.day());
+    assert_eq!(
+        session.day_set_calendar_events(iso_date(tomorrow), vec![event]),
+        before,
+        "a date other than the open one is ignored"
+    );
+}
+
 #[test]
 fn day_items_carry_the_repeat_label() {
     let (_temp, session) = open_seeded(120);

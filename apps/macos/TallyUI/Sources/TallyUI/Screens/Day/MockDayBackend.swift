@@ -77,6 +77,28 @@ public final class MockDayBackend: DayBackend {
         var duration: Int { end - start }
     }
 
+    /// A read-only calendar event on one date, minutes from midnight.
+    public struct Event: Sendable {
+        public var date: String
+        public var start: Int
+        public var end: Int
+        public var title: String
+        public var calendar: String
+        /// `#RRGGBB`.
+        public var color: String
+        public var allDay: Bool
+
+        public init(date: String, start: Int = 0, end: Int = 0, title: String, calendar: String, color: String, allDay: Bool = false) {
+            self.date = date
+            self.start = start
+            self.end = end
+            self.title = title
+            self.calendar = calendar
+            self.color = color
+            self.allDay = allDay
+        }
+    }
+
     public struct Held: Sendable {
         public var id: DayHeldID
         public var taskId: DayTaskID
@@ -98,6 +120,8 @@ public final class MockDayBackend: DayBackend {
     public var tasks: [Task]
     public var blocks: [Block]
     public var held: [Held]
+    /// Calendar events, placed against the blocks like the core's `place`.
+    public var events: [Event] = []
     public var wipCap: Int
     /// Dates whose template already ran (the controller's once-only rule).
     public var materialised: Set<String> = []
@@ -213,7 +237,9 @@ public final class MockDayBackend: DayBackend {
         snapshot.selectedBlock = selectedBlock
         let previousUnplanned = snapshot.selectedUnplanned
         let previousUnplannedIndex = previousUnplanned.flatMap { id in snapshot.timeline.unplanned.firstIndex { $0.taskId == id } }
-        snapshot.timeline = DayTimeline(blocks: rows, unplanned: unplanned)
+        let placed = placeEvents(on: day, rows: &rows)
+        snapshot.timeline = DayTimeline(blocks: rows, unplanned: unplanned, gapEvents: placed.gaps,
+                                        allDay: placed.allDay, allDayLabel: L("All day"))
         if unplanned.isEmpty {
             snapshot.selectedUnplanned = nil
             snapshot.unplannedFocused = false
@@ -252,6 +278,38 @@ public final class MockDayBackend: DayBackend {
         snapshot.week = week(around: day)
         snapshot.nowMinute = day == today ? nowMin : nil
         snapshot.notice = nil
+    }
+
+    /// `place` in miniature: each timed event goes into every block it overlaps
+    /// (half-open), before the first task whose running start is at or after
+    /// its own; the rest fall between the cards, after the last block that ended.
+    private func placeEvents(on day: String, rows: inout [DayBlockRow]) -> (gaps: [DayGapEvent], allDay: [String]) {
+        let todays = events.filter { $0.date == day }
+        var gaps: [DayGapEvent] = []
+        for event in todays.filter({ !$0.allDay }).sorted(by: { $0.start < $1.start }) {
+            let row = { (note: String) in
+                DayEventRow(timeLabel: CalendarChrome.minutes(event.start) + "–" + CalendarChrome.minutes(event.end),
+                            title: event.title, calendarName: event.calendar, calendarColor: event.color, note: note)
+            }
+            var inBlock = false
+            for index in rows.indices where event.start < rows[index].endMin && rows[index].startMin < event.end {
+                inBlock = true
+                let block = rows[index]
+                var taskStart = block.startMin
+                var before = block.items.count
+                for (position, item) in block.items.enumerated() {
+                    if taskStart >= event.start { before = position; break }
+                    taskStart += item.minutes
+                }
+                let note = [event.start < block.startMin ? L("continued") : nil,
+                            event.end > block.endMin ? L("continues after") : nil].compactMap { $0 }.joined(separator: " · ")
+                rows[index].events.append(DayBlockEvent(beforeItem: before, row: row(note)))
+            }
+            if !inBlock {
+                gaps.append(DayGapEvent(afterBlock: rows.last { $0.endMin <= event.start }?.id, row: row("")))
+            }
+        }
+        return (gaps, todays.filter(\.allDay).map(\.title))
     }
 
     @discardableResult

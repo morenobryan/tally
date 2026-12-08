@@ -256,6 +256,8 @@ impl<'a> ToolService<'a> {
             held: store.held_items()?,
             cap: parse_stored_cap(stored_cap.as_deref()),
             cap_persisted: stored_cap.is_some(),
+            // MCP never reads calendar events, so it needs no preferences.
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: store.undo_entries(UNDO_LIMIT)?,
             templates: store.day_templates()?,
         };

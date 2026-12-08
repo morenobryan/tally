@@ -31,6 +31,7 @@ use serde_json::Value;
 
 use std::collections::{HashMap, HashSet};
 
+use crate::calendar_events::{CALENDAR_PREFS_KEY, CalendarPrefs};
 use crate::capture::{CaptureDraft, NameResolver, Resolved, parse_capture_in};
 use crate::day::{
     Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, PreferredBlockFit, ProposedAction,
@@ -408,6 +409,9 @@ pub enum Command {
     DeleteSection(SectionId),
     /// Change and persist the WIP cap.
     SetWipCap(u8),
+    /// Change and persist which calendars and event kinds the Day screen
+    /// shows. Calendar settings are not task history, so this has no undo.
+    SetCalendarPrefs(CalendarPrefs),
 }
 
 impl fmt::Debug for Command {
@@ -627,6 +631,9 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::DeleteSection(id) => f.debug_tuple("DeleteSection").field(id).finish(),
             Self::SetWipCap(cap) => f.debug_tuple("SetWipCap").field(cap).finish(),
+            Self::SetCalendarPrefs(prefs) => {
+                f.debug_tuple("SetCalendarPrefs").field(prefs).finish()
+            }
         }
     }
 }
@@ -684,6 +691,7 @@ impl Command {
             Self::MoveProject { .. } => "move project",
             Self::DeleteSection(_) => "delete section",
             Self::SetWipCap(_) => "set WIP cap",
+            Self::SetCalendarPrefs(_) => "change calendar settings",
         }
     }
 }
@@ -753,6 +761,8 @@ pub enum Change {
     SectionDeleted(SectionId),
     /// The WIP cap changed.
     WipCapSet(WipCap),
+    /// The calendar preferences changed.
+    CalendarPrefsSet,
     /// A day's proposal was accepted.
     PlanAccepted(LocalDate),
     /// A task's block placement changed.
@@ -882,6 +892,8 @@ pub struct ControllerSeed {
     /// This lets undo remove the setting again instead of writing the default
     /// value the app synthesized when no row existed.
     pub cap_persisted: bool,
+    /// Which calendars and event kinds the Day screen shows.
+    pub calendar_prefs: CalendarPrefs,
     /// The durable undo journal, newest first as the store returns it.
     pub undo_entries: Vec<UndoEntry>,
     /// Stored default templates for all seven weekdays.
@@ -910,6 +922,7 @@ pub struct Controller<S: TaskSink> {
     held: Vec<HeldItem>,
     cap: WipCap,
     cap_persisted: bool,
+    calendar_prefs: CalendarPrefs,
     undo: Vec<UndoEntry>,
     templates: Vec<(Weekday, Vec<TemplateBlock>)>,
     /// Entity operations the running command wants folded into the one journal
@@ -938,6 +951,7 @@ impl<S: TaskSink> Controller<S> {
             mut held,
             cap,
             cap_persisted,
+            calendar_prefs,
             mut undo_entries,
             templates,
         } = seed;
@@ -972,6 +986,7 @@ impl<S: TaskSink> Controller<S> {
             held,
             cap,
             cap_persisted,
+            calendar_prefs,
             undo: undo_entries,
             templates,
             pending_journal: (Vec::new(), Vec::new()),
@@ -1098,6 +1113,11 @@ impl<S: TaskSink> Controller<S> {
     /// [`DomainError::Persistence`] when the sink fails.
     pub fn dispatch(&mut self, cmd: Command) -> Result<Change, DomainError> {
         let now = self.now();
+        if matches!(cmd, Command::SetCalendarPrefs(_)) {
+            // Settings are not task history: leave both undo and redo as they
+            // were, so toggling a calendar never costs the user their redo.
+            return self.dispatch_inner(cmd, now);
+        }
         let before = self.journal_snapshot(now);
         let label = cmd.undo_label();
         let result = self.dispatch_inner(cmd, now);
@@ -1378,6 +1398,7 @@ impl<S: TaskSink> Controller<S> {
             }
             Command::DeleteSection(id) => self.delete_section(id, now),
             Command::SetWipCap(value) => self.set_wip_cap(value, now),
+            Command::SetCalendarPrefs(prefs) => self.set_calendar_prefs(prefs, now),
         }
     }
 
@@ -1631,6 +1652,12 @@ impl<S: TaskSink> Controller<S> {
         let idle_days = self.project_idle_days(date);
         let used_min = self.planned_minutes();
         planner::propose(&candidates, &self.blocks, date, now, &idle_days, &used_min)
+    }
+
+    /// Returns the calendar preferences.
+    #[must_use]
+    pub const fn calendar_prefs(&self) -> &CalendarPrefs {
+        &self.calendar_prefs
     }
 
     /// Returns the number of started active tasks and the configured cap.
@@ -5099,6 +5126,27 @@ impl<S: TaskSink> Controller<S> {
         Ok(Change::WipCapSet(cap))
     }
 
+    /// Persists the calendar preferences. They are not in the journal
+    /// snapshot, so the command adds no undo entry.
+    fn set_calendar_prefs(
+        &mut self,
+        prefs: CalendarPrefs,
+        now: Timestamp,
+    ) -> Result<Change, DomainError> {
+        let stored = prefs.to_stored();
+        let event = entity_event(
+            EventKind::SettingChanged,
+            now,
+            Some(
+                serde_json::json!({ "key": CALENDAR_PREFS_KEY, "value": self.calendar_prefs.to_stored() }),
+            ),
+            Some(serde_json::json!({ "key": CALENDAR_PREFS_KEY, "value": stored })),
+        );
+        self.sink.set_setting(CALENDAR_PREFS_KEY, &stored, &event)?;
+        self.calendar_prefs = prefs;
+        Ok(Change::CalendarPrefsSet)
+    }
+
     fn require_active_project(&self, id: ProjectId) -> Result<&Project, DomainError> {
         let Some(project) = self.projects.iter().find(|project| project.id == id) else {
             return Err(DomainError::ProjectNotFound(id));
@@ -5510,6 +5558,7 @@ fn entity_snapshot<T: Serialize>(entity: &T) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use crate::calendar_events::{CALENDAR_PREFS_KEY, CalendarPrefs};
     use std::sync::{Arc, Mutex};
 
     use jiff::ToSpan;
@@ -5734,6 +5783,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -5830,6 +5880,7 @@ mod tests {
                 held,
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             sink,
             Box::new(clock),
@@ -5873,6 +5924,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(clock),
@@ -5893,6 +5945,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             sink,
             Box::new(test_clock()),
@@ -6017,6 +6070,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             fresh_clock(),
@@ -6044,6 +6098,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             fresh_clock(),
@@ -6480,6 +6535,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(clock),
@@ -6606,6 +6662,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(clock.clone()),
@@ -6713,6 +6770,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -6745,6 +6803,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -6776,6 +6835,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(8).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -6810,6 +6870,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(4).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -7991,6 +8052,68 @@ mod tests {
         ));
     }
 
+    fn sample_calendar_prefs() -> CalendarPrefs {
+        CalendarPrefs {
+            enabled: vec![crate::calendar_events::CalendarRef {
+                id: "a".into(),
+                account: "G".into(),
+                title: "Work".into(),
+            }],
+            known: Vec::new(),
+            show_all_day: true,
+            show_declined: false,
+        }
+    }
+
+    #[test]
+    fn set_calendar_prefs_persists_and_takes_effect() {
+        let mut c = empty_controller();
+        let prefs = sample_calendar_prefs();
+        assert_eq!(
+            c.dispatch(Command::SetCalendarPrefs(prefs.clone()))
+                .unwrap(),
+            Change::CalendarPrefsSet
+        );
+        assert_eq!(c.calendar_prefs(), &prefs);
+        assert_eq!(
+            c.sink().setting(CALENDAR_PREFS_KEY),
+            Some(prefs.to_stored().as_str())
+        );
+        let event = &c.sink().events()[0];
+        assert_eq!(event.kind, EventKind::SettingChanged);
+        assert_eq!(event.after.as_ref().unwrap()["key"], CALENDAR_PREFS_KEY);
+    }
+
+    #[test]
+    fn set_calendar_prefs_adds_no_undo_entry() {
+        let mut c = empty_controller();
+        c.dispatch(Command::Capture("first".into())).unwrap();
+        let journal = c.sink().undo_entries(crate::undo::UNDO_LIMIT).len();
+        let prefs = sample_calendar_prefs();
+        c.dispatch(Command::SetCalendarPrefs(prefs.clone()))
+            .unwrap();
+        assert_eq!(
+            c.sink().undo_entries(crate::undo::UNDO_LIMIT).len(),
+            journal
+        );
+        c.undo().unwrap();
+        assert_eq!(c.calendar_prefs(), &prefs);
+    }
+
+    #[test]
+    fn set_calendar_prefs_keeps_redo() {
+        let mut c = empty_controller();
+        let Change::Captured(id) = c.dispatch(Command::Capture("first".into())).unwrap() else {
+            unreachable!()
+        };
+        c.undo().unwrap();
+        assert!(c.get(id).is_none());
+        c.dispatch(Command::SetCalendarPrefs(sample_calendar_prefs()))
+            .unwrap();
+        c.redo().unwrap();
+        assert!(c.get(id).is_some());
+    }
+
     #[test]
     fn a_failed_entity_write_leaves_the_controller_lists_unchanged() {
         let mut c = empty_controller();
@@ -8055,6 +8178,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -8346,6 +8470,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(test_clock()),
@@ -9910,6 +10035,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             sink,
             Box::new(restarted_clock),
@@ -9942,6 +10068,7 @@ mod tests {
                 held: vec![item.clone()],
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -10322,6 +10449,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             sink,
             Box::new(clock.clone()),
@@ -10422,6 +10550,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             sink,
             Box::new(clock.clone()),
@@ -10574,6 +10703,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: journal,
                 templates: Vec::new(),
             },
@@ -10731,6 +10861,7 @@ mod tests {
                 held: vec![item.clone()],
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -10874,6 +11005,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -10924,6 +11056,7 @@ mod tests {
                 held: vec![item.clone()],
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -11151,6 +11284,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: vec![(Weekday::Monday, monday.clone())],
             },
@@ -11301,6 +11435,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(5).unwrap(),
                 cap_persisted: true,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },
@@ -11420,6 +11555,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: journal,
                 templates: Vec::new(),
             },
@@ -11595,6 +11731,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -11643,6 +11780,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::new(1).unwrap(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             MemSink::default(),
             Box::new(test_clock()),
@@ -11864,6 +12002,7 @@ mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
             },
             UpdateFails::default(),
             Box::new(test_clock()),
@@ -11916,6 +12055,7 @@ mod folder_tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: CalendarPrefs::default(),
                 undo_entries: Vec::new(),
                 templates: Vec::new(),
             },

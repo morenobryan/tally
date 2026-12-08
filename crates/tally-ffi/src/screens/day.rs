@@ -20,14 +20,16 @@ use tally_core::{HeldResolution, LocalDate, ProposedAction};
 use tally_shell::Shell;
 use tally_shell::screens::day::{day_date_label, day_preview_text};
 use tally_viewmodel::explain::planning_explanation;
+use tally_viewmodel::i18n::t;
 use tally_viewmodel::view_model::{
-    DayAction as ViewDayAction, DayBlockRow as ViewBlockRow, DayItemRow as ViewItemRow,
-    DayKey as ViewDayKey, HeldCost, HeldRow, WeekStrip as ViewWeekStrip,
+    DayAction as ViewDayAction, DayBlockRow as ViewBlockRow, DayEventRow as ViewEventRow,
+    DayItemRow as ViewItemRow, DayKey as ViewDayKey, HeldCost, HeldRow, WeekStrip as ViewWeekStrip,
 };
 
 use crate::common::{BridgeSpan, bridge_spans, iso_date};
 use crate::common::{PlanningBlockKind, PlanningFlexibility};
 use crate::error::BridgeError;
+use crate::screens::calendar::{CalendarEventInput, event as calendar_event};
 use crate::screens::shell::BridgeNoticeKind;
 use crate::session::{STOPPED, TallySession};
 
@@ -172,6 +174,43 @@ pub struct DayBlock {
     pub capacity_min: u16,
     /// Planned work, then the proposal's items.
     pub items: Vec<DayItem>,
+    /// Calendar events overlapping the block, to interleave with `items`.
+    pub events: Vec<DayBlockEvent>,
+}
+
+/// One read-only calendar event row (`DayEventRow`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayEvent {
+    /// `10:00–10:30`, naming the weekday of a side on another day.
+    pub time_label: String,
+    /// The event's title.
+    pub title: String,
+    /// Its calendar's title.
+    pub calendar_name: String,
+    /// Its calendar's colour as `#RRGGBB`.
+    pub calendar_color: String,
+    /// "continued", "continues after", both, or empty; translated.
+    pub note: String,
+}
+
+/// An event drawn among a block's items (`BlockEvent`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayBlockEvent {
+    /// The index in `items` the event is drawn before; `items.len()` puts it
+    /// after the last one.
+    pub before_item: u32,
+    /// What the row shows.
+    pub event: DayEvent,
+}
+
+/// An event that overlaps no block, drawn between blocks (`GapEvent`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayGapEvent {
+    /// The ULID of the block it follows; `None` puts it before the first
+    /// block, or the day has no blocks.
+    pub after_block: Option<String>,
+    /// What the row shows.
+    pub event: DayEvent,
 }
 
 /// `tally_core::ProposedAction`.
@@ -328,6 +367,12 @@ pub struct DaySnapshot {
     /// The current local minute while the open date is today, else `None`:
     /// the screen tags the running block and dims the ones already over.
     pub now_min: Option<u16>,
+    /// Calendar events between blocks, in time order.
+    pub gap_events: Vec<DayGapEvent>,
+    /// Titles of the shown all-day events, in start order.
+    pub all_day: Vec<String>,
+    /// "All day", translated: the all-day line's lead.
+    pub all_day_label: String,
 }
 
 /// A Day key (`DayKey`).
@@ -505,6 +550,24 @@ fn block(row: &ViewBlockRow) -> DayBlock {
         used_min: row.used_min,
         capacity_min: row.capacity_min,
         items: row.items.iter().map(item).collect(),
+        events: row
+            .events
+            .iter()
+            .map(|event| DayBlockEvent {
+                before_item: u32::from(event.before_item),
+                event: day_event(&event.row),
+            })
+            .collect(),
+    }
+}
+
+fn day_event(row: &ViewEventRow) -> DayEvent {
+    DayEvent {
+        time_label: row.time_label.clone(),
+        title: row.title.clone(),
+        calendar_name: row.calendar_name.clone(),
+        calendar_color: row.calendar_color.clone(),
+        note: row.note.clone(),
     }
 }
 
@@ -601,6 +664,17 @@ fn snapshot(shell: &Shell) -> DaySnapshot {
         wip_cap: day.wip.1,
         week: week(&day.week),
         now_min: day.now_min,
+        gap_events: day
+            .timeline
+            .gap_events
+            .iter()
+            .map(|gap| DayGapEvent {
+                after_block: gap.after_block.map(|id| id.to_string()),
+                event: day_event(&gap.row),
+            })
+            .collect(),
+        all_day: day.timeline.all_day.clone(),
+        all_day_label: t("All day").to_owned(),
     }
 }
 
@@ -638,6 +712,9 @@ fn stopped_snapshot() -> DaySnapshot {
             totals_label: String::new(),
         },
         now_min: None,
+        gap_events: Vec::new(),
+        all_day: Vec::new(),
+        all_day_label: t("All day").to_owned(),
     }
 }
 
@@ -680,6 +757,25 @@ impl TallySession {
     pub fn day_refresh(&self) -> DaySnapshot {
         self.run(|state| {
             state.shell.refresh_day();
+            snapshot(&state.shell)
+        })
+        .unwrap_or_else(stopped_snapshot)
+    }
+
+    /// Shows the calendar events read for `date` (`YYYY-MM-DD`) on the Day
+    /// timeline, and returns the screen. A malformed date, or one the view
+    /// has moved away from, changes nothing; an event with an out-of-range
+    /// instant is skipped.
+    pub fn day_set_calendar_events(
+        &self,
+        date: String,
+        events: Vec<CalendarEventInput>,
+    ) -> DaySnapshot {
+        self.run(move |state| {
+            if let Ok(date) = date.parse::<LocalDate>() {
+                let events = events.into_iter().filter_map(calendar_event).collect();
+                state.shell.set_day_calendar_events(date, events);
+            }
             snapshot(&state.shell)
         })
         .unwrap_or_else(stopped_snapshot)

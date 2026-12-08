@@ -292,6 +292,9 @@ public struct DayScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             DayHeader(day: day, adjust: model.adjustWipCap)
+            if DayAllDayLine.isShown(allDay: day.timeline.allDay) {
+                DayAllDayLine(label: day.timeline.allDayLabel, titles: day.timeline.allDay)
+            }
             WeekStripView(week: day.week, onOpen: model.openDay)
             HStack(spacing: 0) {
                 DayTimelineColumn(
@@ -495,13 +498,18 @@ struct DayTimelineColumn: View {
                             }
                         }
                         .padding(.top, 12)
-                    } else {
-                        if let onSaveTemplate {
-                            DayTemplateMenu(date: day.date, save: onSaveTemplate)
-                        }
-                        // The task cursor shows only while the timeline owns the keys.
-                        let cursor = day.heldFocused ? nil : day.selectedTask
-                        ForEach(day.timeline.blocks) { block in
+                    } else if let onSaveTemplate {
+                        DayTemplateMenu(date: day.date, save: onSaveTemplate)
+                    }
+                    // The task cursor shows only while the timeline owns the keys.
+                    let cursor = day.heldFocused ? nil : day.selectedTask
+                    // Events between the cards (or under the empty day's copy) ride
+                    // among them; they never take the cursor or a drop.
+                    ForEach(Self.lines(blocks: day.timeline.blocks, gaps: day.timeline.gapEvents)) { line in
+                        switch line {
+                        case .gap(let row, _):
+                            DayGapEventRow(row: row)
+                        case .block(let block):
                             let selected = day.selectedBlock == block.id
                             DayBlockCard(block: block, selected: selected, selectedTask: selected ? cursor : nil,
                                          quiet: day.unplannedFocused, isPast: day.isPast,
@@ -692,10 +700,14 @@ struct DayBlockCard: View {
                 Text(L("Nothing planned or proposed."))
                     .font(TallyType.sans(12))
                     .foregroundStyle(PaperInk.muted)
-            } else {
-                ForEach(block.items) { item in
+            }
+            ForEach(Self.interleave(items: block.items, events: block.events)) { line in
+                switch line {
+                case .task(let item):
                     DayItemRowView(item: item, kind: block.kind, selected: !item.proposed && selectedTask == item.taskId,
                                    past: past)
+                case .event(let row, _):
+                    DayEventRowView(row: row)
                 }
             }
         }

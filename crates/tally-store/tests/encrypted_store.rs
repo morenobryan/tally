@@ -2886,6 +2886,7 @@ fn v4_legacy_waiting_restore_task_normalizes_on_undo_and_redo() {
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
         },
         store,
         Box::new(FixedClock::at(date(2026, 12, 1))),
@@ -3737,6 +3738,7 @@ fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_bloc
             held: vec![held.clone()],
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: Vec::new(),
             templates,
         },
@@ -3807,6 +3809,7 @@ fn a_real_store_defer_then_undo_restores_the_held_row_and_removes_tomorrows_bloc
             held: held_rows,
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: entries,
             templates: vec![
                 (Weekday::Thursday, default_template(Weekday::Thursday)),
@@ -3900,6 +3903,7 @@ fn controller_with_created_blocks(
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: Vec::new(),
             templates: Vec::new(),
         },
@@ -4051,6 +4055,7 @@ fn a_real_store_defer_with_reflow_is_one_entry_that_undoes_the_whole_day() {
             held: vec![item.clone()],
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: Vec::new(),
             templates: vec![(Weekday::Wednesday, default_template(Weekday::Wednesday))],
         },
@@ -4113,6 +4118,7 @@ fn an_automatic_template_materialisation_keeps_redo_across_a_restart() {
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: Vec::new(),
             templates: templates.clone(),
         },
@@ -4144,6 +4150,7 @@ fn an_automatic_template_materialisation_keeps_redo_across_a_restart() {
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: entries,
             templates,
         },
@@ -4739,6 +4746,7 @@ fn a_real_store_section_and_person_deletes_undo_and_redo() {
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
             undo_entries: store.undo_entries(50).unwrap(),
             templates: Vec::new(),
         },
@@ -4758,6 +4766,55 @@ fn a_real_store_section_and_person_deletes_undo_and_redo() {
     assert_eq!(restarted.sections(), [] as [&Section; 0]);
     assert_eq!(restarted.persons(), [] as [&Person; 0]);
     assert_eq!(restarted.get(task).unwrap().section_id, None);
+}
+
+#[test]
+fn calendar_prefs_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tally.db");
+    let day = date(2026, 5, 20);
+    let prefs = tally_core::CalendarPrefs {
+        enabled: vec![tally_core::CalendarRef {
+            id: "a".into(),
+            account: "G".into(),
+            title: "Work".into(),
+        }],
+        known: Vec::new(),
+        show_all_day: true,
+        show_declined: false,
+    };
+
+    let store = TaskStore::open(&path, &[5u8; 32]).unwrap();
+    let mut controller = Controller::new(
+        ControllerSeed {
+            tasks: Vec::new(),
+            projects: Vec::new(),
+            sections: Vec::new(),
+            persons: Vec::new(),
+            blocks: Vec::new(),
+            held: Vec::new(),
+            cap: WipCap::default(),
+            cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
+            undo_entries: Vec::new(),
+            templates: Vec::new(),
+        },
+        store,
+        Box::new(FixedClock {
+            now: ts_within(day, 6, 0),
+            date: day,
+        }),
+    );
+    controller
+        .dispatch(Command::SetCalendarPrefs(prefs.clone()))
+        .unwrap();
+    drop(controller);
+
+    let reopened = TaskStore::open(&path, &[5u8; 32]).unwrap();
+    let stored = reopened
+        .get_setting(tally_core::CALENDAR_PREFS_KEY)
+        .unwrap();
+    assert_eq!(tally_core::CalendarPrefs::parse(stored.as_deref()), prefs);
 }
 
 /// Historical version-5 additions, copied from the shipped v5 DDL.

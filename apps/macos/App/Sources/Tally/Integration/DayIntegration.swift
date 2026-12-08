@@ -6,6 +6,8 @@
 //   the window follows.
 // - `DayAction.changed`: the vault changed; `core.dataChanged()` refreshes the
 //   sidebar counts and the list.
+// - Calendar events: the adapter asks `core.calendarFeed` for each new date;
+//   the feed's `core.calendarChanged()` reloads the screen through `revision`.
 // - Every core refresh (wakes such as the midnight reopen and held expiry,
 //   undo/redo, mode switches) re-reads the Day snapshot via `core.revision`.
 
@@ -19,7 +21,7 @@ enum DayIntegration {
     }
 
     static func makeModel(core: TallyCore) -> DayScreenModel {
-        let model = DayScreenModel(backend: DayAdapter(session: core.session), onLeave: { core.refresh() })
+        let model = DayScreenModel(backend: DayAdapter(session: core.session, calendarFeed: core.calendarFeed), onLeave: { core.refresh() })
         model.onChanged = { core.dataChanged() }
         model.onDismissAppNotice = { core.clearNotice() }
         return model

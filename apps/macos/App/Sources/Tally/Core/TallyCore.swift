@@ -67,6 +67,12 @@ final class TallyCore {
 
     /// The list's bridge adapter (List integration).
     @ObservationIgnored let list: ListAdapter
+    /// EventKit, shared by the Day screen's feed and the Settings window.
+    @ObservationIgnored let calendarSource = CalendarSource()
+    /// Reads the open date's calendar events for the Day screen.
+    @ObservationIgnored private(set) lazy var calendarFeed = CalendarFeed(
+        session: session, source: calendarSource, onChange: { [weak self] in self?.calendarChanged() }
+    )
     /// The overlay's view, built once when it opens.
     @ObservationIgnored private(set) var overlayView: AnyView?
     /// Each mode's screen, built once.
@@ -129,6 +135,12 @@ final class TallyCore {
     func adjustWipCap(_ delta: Int8) {
         clearNotice()
         if session.listAdjustWipCap(delta: delta) { dataChanged() } else { refreshShell() }
+    }
+
+    /// Calendar events or calendar settings changed: only the Day screen
+    /// shows them, and no vault data moved, so screens re-read and nothing else.
+    func calendarChanged() {
+        revision &+= 1
     }
 
     /// Kept for callers from wave 2: same as `dataChanged()`.

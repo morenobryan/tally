@@ -830,6 +830,7 @@ pub fn controller_with(tasks: Vec<Task>, clock: FixedClock) -> Controller<MemSin
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: crate::calendar_events::CalendarPrefs::default(),
         },
         MemSink::default(),
         Box::new(clock),
