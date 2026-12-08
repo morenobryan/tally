@@ -21,27 +21,35 @@ public protocol CalendarSettingsBackend: AnyObject {
 public final class CalendarSettingsModel {
     @ObservationIgnored private let backend: CalendarSettingsBackend
     public private(set) var state: CalendarAccess
-    public private(set) var snapshot: CalendarSettingsSnapshot
+    /// `nil` until `start()` has loaded; nothing is read from the backend before that.
+    public private(set) var snapshot: CalendarSettingsSnapshot?
     private var newIds: Set<String> = []
 
+    /// Cheap: a view's init may run many times, and `load()` is not idempotent
+    /// (it spends the "new" flags), so loading waits for `start()`.
     public init(backend: CalendarSettingsBackend) {
         self.backend = backend
-        state = backend.access
-        snapshot = backend.load()
-        newIds = Self.newIds(in: snapshot)
+        state = .notDetermined
     }
 
-    public var groups: [CalendarSettingsGroup] { snapshot.groups }
-    public var labels: CalendarSettingsLabels { snapshot.labels }
-    public var showAllDay: Bool { snapshot.showAllDay }
-    public var showDeclined: Bool { snapshot.showDeclined }
+    /// Loads once per model; later calls do nothing.
+    public func start() {
+        guard snapshot == nil else { return }
+        load()
+    }
+
+    public var groups: [CalendarSettingsGroup] { snapshot?.groups ?? [] }
+    public var labels: CalendarSettingsLabels? { snapshot?.labels }
+    public var showAllDay: Bool { snapshot?.showAllDay ?? false }
+    public var showDeclined: Bool { snapshot?.showDeclined ?? false }
 
     public func isNew(_ id: String) -> Bool { newIds.contains(id) }
 
-    public func load() {
+    private func load() {
         state = backend.access
-        snapshot = backend.load()
-        newIds = Self.newIds(in: snapshot)
+        let loaded = backend.load()
+        snapshot = loaded
+        newIds = Self.newIds(in: loaded)
     }
 
     public func requestAccess() async {

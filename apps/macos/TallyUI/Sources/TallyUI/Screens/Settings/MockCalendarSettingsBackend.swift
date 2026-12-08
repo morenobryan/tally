@@ -26,6 +26,7 @@ public final class MockCalendarSettingsBackend: CalendarSettingsBackend {
     public private(set) var allDayCalls: [Bool] = []
     public private(set) var declinedCalls: [Bool] = []
     public private(set) var privacyOpened = 0
+    public private(set) var loadCount = 0
     public private(set) var lastSnapshot: CalendarSettingsSnapshot
 
     public init(access: CalendarAccess, labels: CalendarSettingsLabels, groups: [CalendarSettingsGroup], showAllDay: Bool = true,
@@ -38,7 +39,10 @@ public final class MockCalendarSettingsBackend: CalendarSettingsBackend {
         lastSnapshot = CalendarSettingsSnapshot(groups: [], showAllDay: showAllDay, showDeclined: showDeclined, labels: labels)
     }
 
-    public func load() -> CalendarSettingsSnapshot { snapshot(keepingNew: true) }
+    public func load() -> CalendarSettingsSnapshot {
+        loadCount += 1
+        return snapshot(keepingNew: true)
+    }
 
     public func requestAccess() async -> CalendarAccess {
         access = accessAfterRequest

@@ -12,10 +12,12 @@ public struct CalendarSettingsView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                switch model.state {
-                case .granted: list
-                case .notDetermined: request
-                case .denied: denied
+                if let labels = model.labels {
+                    switch model.state {
+                    case .granted: list(labels)
+                    case .notDetermined: request(labels)
+                    case .denied: denied(labels)
+                    }
                 }
             }
             .padding(.horizontal, 28)
@@ -24,9 +26,10 @@ public struct CalendarSettingsView: View {
         }
         .background(PaperInk.background)
         .frame(minWidth: 420)
+        .task { model.start() }
     }
 
-    private var list: some View {
+    private func list(_ labels: CalendarSettingsLabels) -> some View {
         Group {
             ForEach(model.groups) { group in
                 card {
@@ -37,23 +40,23 @@ public struct CalendarSettingsView: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                     ForEach(group.calendars) { row in
                         divider
-                        calendarRow(row)
+                        calendarRow(row, labels)
                     }
                 }
             }
             card {
-                switchRow(model.labels.showAllDay, isOn: model.showAllDay) { model.setShowAllDay($0) }
+                switchRow(labels.showAllDay, isOn: model.showAllDay) { model.setShowAllDay($0) }
                 divider
-                switchRow(model.labels.showDeclined, isOn: model.showDeclined) { model.setShowDeclined($0) }
+                switchRow(labels.showDeclined, isOn: model.showDeclined) { model.setShowDeclined($0) }
             }
-            Text(model.labels.footnote)
+            Text(labels.footnote)
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
                 .padding(.horizontal, 2)
         }
     }
 
-    private func calendarRow(_ row: CalendarSettingsRow) -> some View {
+    private func calendarRow(_ row: CalendarSettingsRow, _ labels: CalendarSettingsLabels) -> some View {
         HStack(spacing: 10) {
             Toggle(isOn: Binding(get: { row.on }, set: { model.setEnabled(row.id, $0) })) {
                 HStack(spacing: 10) {
@@ -67,7 +70,7 @@ public struct CalendarSettingsView: View {
             .toggleStyle(.checkbox)
             Spacer(minLength: 0)
             if model.isNew(row.id) {
-                Text(model.labels.new)
+                Text(labels.new)
                     .font(TallyType.caption)
                     .foregroundStyle(PaperInk.muted)
             }
@@ -85,22 +88,22 @@ public struct CalendarSettingsView: View {
             .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    private var request: some View {
+    private func request(_ labels: CalendarSettingsLabels) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(model.labels.requestExplanation)
+            Text(labels.requestExplanation)
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
-            Button(model.labels.requestButton) { Task { await model.requestAccess() } }
+            Button(labels.requestButton) { Task { await model.requestAccess() } }
                 .buttonStyle(CalendarSettingsPillStyle())
         }
     }
 
-    private var denied: some View {
+    private func denied(_ labels: CalendarSettingsLabels) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(model.labels.deniedExplanation)
+            Text(labels.deniedExplanation)
                 .font(TallyType.meta)
                 .foregroundStyle(PaperInk.muted)
-            Button(model.labels.deniedButton) { model.openPrivacySettings() }
+            Button(labels.deniedButton) { model.openPrivacySettings() }
                 .buttonStyle(CalendarSettingsPillStyle())
         }
     }

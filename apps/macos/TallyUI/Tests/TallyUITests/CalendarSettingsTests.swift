@@ -7,7 +7,9 @@ import XCTest
 final class CalendarSettingsTests: XCTestCase {
     private func model(_ access: CalendarAccess) -> (CalendarSettingsModel, MockCalendarSettingsBackend) {
         let backend = MockCalendarSettingsBackend.sample(access: access)
-        return (CalendarSettingsModel(backend: backend), backend)
+        let model = CalendarSettingsModel(backend: backend)
+        model.start()
+        return (model, backend)
     }
 
     func testDeniedShowsTheSystemSettingsButtonOnly() {
@@ -16,14 +18,14 @@ final class CalendarSettingsTests: XCTestCase {
         XCTAssertEqual(model.groups, [])
         model.openPrivacySettings()
         XCTAssertEqual(backend.privacyOpened, 1)
-        XCTAssertEqual(model.labels.deniedButton, "Open System Settings")
+        XCTAssertEqual(model.labels?.deniedButton, "Open System Settings")
     }
 
     func testNotDeterminedShowsTheAllowButton() {
         let (model, _) = model(.notDetermined)
         XCTAssertEqual(model.state, .notDetermined)
         XCTAssertEqual(model.groups, [])
-        XCTAssertEqual(model.labels.requestButton, "Allow calendar access…")
+        XCTAssertEqual(model.labels?.requestButton, "Allow calendar access…")
     }
 
     func testGrantedListsGroupsInSnapshotOrder() {
@@ -80,5 +82,19 @@ final class CalendarSettingsTests: XCTestCase {
         model.setShowAllDay(false)
         XCTAssertTrue(model.isNew("gym"))
         XCTAssertFalse(model.isNew("family"))
+    }
+
+    func testConstructingTheViewOrModelNeverLoadsAndStartLoadsOnce() {
+        let backend = MockCalendarSettingsBackend.sample(access: .granted)
+        for _ in 0..<5 {
+            _ = CalendarSettingsView(backend: backend)
+            _ = CalendarSettingsModel(backend: backend)
+        }
+        XCTAssertEqual(backend.loadCount, 0)
+        let model = CalendarSettingsModel(backend: backend)
+        model.start()
+        model.start()
+        XCTAssertEqual(backend.loadCount, 1)
+        XCTAssertTrue(model.isNew("gym"), "throwaway constructions did not spend the New flags")
     }
 }
