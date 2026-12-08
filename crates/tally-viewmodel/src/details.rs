@@ -11,7 +11,8 @@ use tally_core::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::{
-    lang, localized_error, numeric_date, parse_date, rule_label, short_date, t, tf, weekday_short,
+    Lang, lang, localized_error, numeric_date, parse_date, rule_label, short_date, t, t_in, tf,
+    tf_in, weekday_short,
 };
 
 /// A task's editable fields as the details modal holds them before Save.
@@ -213,9 +214,20 @@ fn format_rule(rule: Option<Recurrence>) -> String {
 }
 
 fn parse_repeat(input: &str, default_date: LocalDate) -> Result<Recurrence, String> {
+    parse_repeat_in(lang(), input, default_date)
+}
+
+fn parse_repeat_in(
+    language: Lang,
+    input: &str,
+    default_date: LocalDate,
+) -> Result<Recurrence, String> {
     parse_rule(input, default_date).ok_or_else(|| {
-        t("Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.")
-            .to_owned()
+        t_in(
+            language,
+            "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.",
+        )
+        .to_owned()
     })
 }
 
@@ -224,13 +236,25 @@ fn parse_repeat(input: &str, default_date: LocalDate) -> Result<Recurrence, Stri
 #[must_use]
 pub fn repeat_dates(rule: Recurrence, due: Option<LocalDate>, today: LocalDate) -> [LocalDate; 3] {
     let anchor = rule.snap(due.unwrap_or(today));
-    let second = rule.next_after(anchor, anchor);
-    [anchor, second, rule.next_after(anchor, second)]
+    anchored_dates(rule, anchor, anchor)
+}
+
+/// The first three grid dates of `rule` counted from `anchor`, on or after `from`.
+#[must_use]
+pub fn anchored_dates(rule: Recurrence, anchor: LocalDate, from: LocalDate) -> [LocalDate; 3] {
+    let first = rule.first_on_or_after(anchor, from);
+    let second = rule.next_after(anchor, first);
+    [first, second, rule.next_after(anchor, second)]
 }
 
 /// The line under the Repeat field: what the text means and where it lands,
 /// "Every 3 days · next Thu 10 Dec, then Sun 13, Wed 16". A date names its
 /// month only when it differs from the date before it.
+///
+/// `original` is the task's stored rule and anchor. Text that shows its label
+/// (in any language) or parses to the same rule keeps that anchor, so the
+/// dates are the series' own; a new or changed rule anchors where saving
+/// would snap it, from `due` or `today`.
 ///
 /// # Errors
 ///
@@ -239,14 +263,38 @@ pub fn repeat_preview(
     input: &str,
     due: Option<LocalDate>,
     today: LocalDate,
+    original: Option<(Recurrence, LocalDate)>,
+) -> Result<Option<String>, String> {
+    repeat_preview_in(lang(), input, due, today, original)
+}
+
+/// [`repeat_preview`] in an explicit language.
+///
+/// # Errors
+///
+/// Text that is not a rule returns the inline refusal.
+pub fn repeat_preview_in(
+    language: Lang,
+    input: &str,
+    due: Option<LocalDate>,
+    today: LocalDate,
+    original: Option<(Recurrence, LocalDate)>,
 ) -> Result<Option<String>, String> {
     let input = input.trim();
     if input.is_empty() {
         return Ok(None);
     }
-    let rule = parse_repeat(input, due.unwrap_or(today))?;
-    let language = lang();
-    let [first, second, third] = repeat_dates(rule, due, today);
+    let from = due.unwrap_or(today);
+    let untouched = original.filter(|(rule, _)| input == rule_label(language, *rule));
+    let (rule, [first, second, third]) = if let Some((rule, anchor)) = untouched {
+        (rule, anchored_dates(rule, anchor, from))
+    } else {
+        let rule = parse_repeat_in(language, input, from)?;
+        match original {
+            Some((same, anchor)) if same == rule => (rule, anchored_dates(rule, anchor, from)),
+            _ => (rule, repeat_dates(rule, due, today)),
+        }
+    };
     let day = |date: LocalDate, previous: Option<LocalDate>| {
         let weekday = weekday_short(language, date.weekday());
         if previous.is_some_and(|previous| {
@@ -258,7 +306,8 @@ pub fn repeat_preview(
         }
     };
     let label = capitalized(&rule_label(language, rule));
-    Ok(Some(tf(
+    Ok(Some(tf_in(
+        language,
         "{} · next {}, then {}, {}",
         &[
             &label,
@@ -746,25 +795,78 @@ mod tests {
     #[test]
     fn repeat_preview_lists_three_next_dates() {
         let today = date(2026, 12, 8);
-        assert_eq!(repeat_preview("  ", None, today), Ok(None));
+        assert_eq!(repeat_preview("  ", None, today, None), Ok(None));
         assert_eq!(
-            repeat_preview("every 3 days", Some(date(2026, 12, 10)), today),
+            repeat_preview("every 3 days", Some(date(2026, 12, 10)), today, None),
             Ok(Some(
                 "Every 3 days · next Thu 10 Dec, then Sun 13, Wed 16".to_owned()
             ))
         );
         // Undated: anchored on the first grid date from today; a new month names itself.
         assert_eq!(
-            repeat_preview("every mon", None, date(2026, 12, 24)),
+            repeat_preview("every mon", None, date(2026, 12, 24), None),
             Ok(Some(
                 "Every Mon · next Mon 28 Dec, then Mon 4 Jan, Mon 11".to_owned()
             ))
         );
         // A due date off the grid snaps forward, as saving does.
         assert_eq!(
-            repeat_preview("monthly on the 1st", Some(date(2026, 12, 9)), today),
+            repeat_preview("monthly on the 1st", Some(date(2026, 12, 9)), today, None),
             Ok(Some(
                 "Monthly on the 1st · next Fri 1 Jan, then Mon 1 Feb, Mon 1 Mar".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn untouched_pt_br_label_previews_the_stored_rule() {
+        let rule = Recurrence::EveryWeeks {
+            interval: 1,
+            days: tally_core::WeekdaySet::from_days(&[Weekday::Monday, Weekday::Thursday]),
+        };
+        let label = rule_label(Lang::PtBr, rule);
+        assert_eq!(label, "toda seg e qui");
+        let anchor = date(2026, 12, 7);
+        assert_eq!(
+            repeat_preview_in(
+                Lang::PtBr,
+                &label,
+                Some(date(2026, 12, 10)),
+                date(2026, 12, 8),
+                Some((rule, anchor)),
+            ),
+            Ok(Some(
+                "Toda seg e qui · próxima em qui 10 dez, depois seg 14, qui 17".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn an_off_grid_due_with_the_same_rule_previews_the_anchor_grid() {
+        let rule = Recurrence::EveryDays(3);
+        let original = Some((rule, date(2026, 12, 3)));
+        let due = Some(date(2026, 12, 7));
+        let expected = Ok(Some(
+            "Every 3 days · next Wed 9 Dec, then Sat 12, Tue 15".to_owned(),
+        ));
+        // The untouched label and a retyped spelling of the same rule agree.
+        assert_eq!(
+            repeat_preview("every 3 days", due, TODAY, original),
+            expected
+        );
+        assert_eq!(
+            repeat_preview("Every 3 day", due, TODAY, original),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_changed_rule_still_anchors_at_the_snapped_due() {
+        let original = Some((Recurrence::EveryDays(3), date(2026, 12, 3)));
+        assert_eq!(
+            repeat_preview("every 2 days", Some(date(2026, 12, 7)), TODAY, original),
+            Ok(Some(
+                "Every 2 days · next Mon 7 Dec, then Wed 9, Fri 11".to_owned()
             ))
         );
     }
@@ -773,7 +875,7 @@ mod tests {
     fn invalid_repeat_is_refused_inline() {
         let copy = "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.";
         assert_eq!(
-            repeat_preview("every blursday", None, TODAY),
+            repeat_preview("every blursday", None, TODAY, None),
             Err(copy.to_owned())
         );
         let draft = DetailsDraft {
@@ -832,7 +934,7 @@ mod tests {
         ) {
             let today = date(2020, 1, 1).saturating_add(jiff::ToSpan::days(today_offset));
             let due = due_offset.map(|d| today.saturating_add(jiff::ToSpan::days(d)));
-            let preview = repeat_preview(&text, due, today);
+            let preview = repeat_preview(&text, due, today, None);
             prop_assert!(matches!(preview, Ok(Some(_))), "{text}: {preview:?}");
             let rule = parse_rule(&text, due.unwrap_or(today)).expect("strategy yields valid rules");
             let [first, second, third] = repeat_dates(rule, due, today);

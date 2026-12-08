@@ -19,8 +19,7 @@
 //! The date and markdown helpers need no vault, so they are free functions
 //! (`details_parse_date`, `details_format_date`, `details_format_month_year`,
 //! `details_default_chase_date`, `details_parse_title`, `details_parse_notes`,
-//! `details_repeat_preview`, `details_repeat_labels`) that run on the caller's
-//! thread. Dates cross as ISO `YYYY-MM-DD`.
+//! `details_repeat_labels`) that run on the caller's thread. Dates cross as ISO `YYYY-MM-DD`.
 //!
 //! The Repeat field crosses as its text (the rule's label when unchanged) and
 //! the Block field as a start minute plus a kind (`deep`, `reactive`,
@@ -582,6 +581,40 @@ impl TallySession {
         .unwrap_or_default()
     }
 
+    /// The line under the Repeat field for `input`, against the due date the
+    /// field set shows (ISO, `None` when undated) and the controller's today.
+    /// An untouched rule previews from the task's stored anchor. A missing
+    /// task is not `ok`, with the not-found message.
+    pub fn details_repeat_preview(
+        &self,
+        task_id: String,
+        input: String,
+        due: Option<String>,
+    ) -> DetailsRepeatPreview {
+        self.run(move |state| {
+            let Some(task) = parse_task_id(&task_id).and_then(|id| state.shell.details_task(id))
+            else {
+                return DetailsRepeatPreview {
+                    ok: false,
+                    text: gone(&task_id),
+                };
+            };
+            let original = task.recurrence.zip(task.recur_anchor);
+            let due = due.as_deref().and_then(parse_iso);
+            match repeat_preview(&input, due, state.shell.today(), original) {
+                Ok(text) => DetailsRepeatPreview {
+                    ok: true,
+                    text: text.unwrap_or_default(),
+                },
+                Err(text) => DetailsRepeatPreview { ok: false, text },
+            }
+        })
+        .unwrap_or_else(|| DetailsRepeatPreview {
+            ok: false,
+            text: STOPPED.to_owned(),
+        })
+    }
+
     /// Validates and dispatches the draft as one journal entry (the edit and
     /// any repeat change, `dispatch_group`). On `Saved` the list rows and
     /// Waiting are rebuilt and the list notice dropped: re-read snapshots.
@@ -678,30 +711,6 @@ const WEEKDAYS: [Weekday; 7] = [
     Weekday::Saturday,
     Weekday::Sunday,
 ];
-
-/// The line under the Repeat field for `input`, against the due date the
-/// field set shows (ISO, `None` when undated) and `today` (ISO).
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn details_repeat_preview(
-    input: String,
-    due: Option<String>,
-    today: String,
-) -> DetailsRepeatPreview {
-    let Some(today) = parse_iso(&today) else {
-        return DetailsRepeatPreview {
-            ok: false,
-            text: String::new(),
-        };
-    };
-    match repeat_preview(&input, due.as_deref().and_then(parse_iso), today) {
-        Ok(text) => DetailsRepeatPreview {
-            ok: true,
-            text: text.unwrap_or_default(),
-        },
-        Err(text) => DetailsRepeatPreview { ok: false, text },
-    }
-}
 
 /// The Repeat and Block field labels.
 #[uniffi::export]

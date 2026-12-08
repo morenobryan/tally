@@ -477,31 +477,80 @@ fn details_save_clears_a_rule_and_its_due_date_together() {
 
 #[test]
 fn details_repeat_preview_reports_the_rule_or_the_refusal() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let today: LocalDate = session.details_today().parse().unwrap();
+    let due = today.saturating_add(jiff::ToSpan::days(2));
     assert_eq!(
-        details_repeat_preview("  ".into(), None, "2026-12-08".into()),
+        session.details_repeat_preview(task.id.clone(), "  ".into(), None),
         DetailsRepeatPreview {
             ok: true,
             text: String::new()
         }
     );
     assert_eq!(
-        details_repeat_preview(
-            "every 3 days".into(),
-            Some("2026-12-10".into()),
-            "2026-12-08".into()
-        ),
+        session.details_repeat_preview(task.id.clone(), "every 3 days".into(), Some(iso_date(due))),
         DetailsRepeatPreview {
             ok: true,
-            text: "Every 3 days · next Thu 10 Dec, then Sun 13, Wed 16".into()
+            text: repeat_preview("every 3 days", Some(due), today, None)
+                .unwrap()
+                .unwrap()
         }
     );
     assert_eq!(
-        details_repeat_preview("every blursday".into(), None, "2026-12-08".into()),
+        session.details_repeat_preview(task.id, "every blursday".into(), None),
         DetailsRepeatPreview {
             ok: false,
             text: "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”."
                 .into()
         }
+    );
+}
+
+#[test]
+fn details_repeat_preview_of_an_untouched_rule_follows_the_stored_anchor() {
+    let (_temp, session) = open_seeded(30);
+    let task = open_undated_task(&session);
+    let draft = DetailsDraftRecord {
+        repeat: "every 3 days".into(),
+        ..draft_of_task(&task)
+    };
+    assert_eq!(session.details_save(draft), DetailsSaveOutcome::Saved);
+    let today: LocalDate = session.details_today().parse().unwrap();
+    // Anchored today; the due date moved off the grid to today + 4.
+    let off_grid = today.saturating_add(jiff::ToSpan::days(4));
+    let preview =
+        session.details_repeat_preview(task.id, "every 3 days".into(), Some(iso_date(off_grid)));
+    let anchored = tally_viewmodel::details::anchored_dates(
+        tally_core::Recurrence::EveryDays(3),
+        today,
+        off_grid,
+    );
+    assert_eq!(anchored[0], today.saturating_add(jiff::ToSpan::days(6)));
+    assert_eq!(
+        preview,
+        DetailsRepeatPreview {
+            ok: true,
+            text: repeat_preview(
+                "every 3 days",
+                Some(off_grid),
+                today,
+                Some((tally_core::Recurrence::EveryDays(3), today))
+            )
+            .unwrap()
+            .unwrap()
+        }
+    );
+    assert_ne!(
+        Some(preview.text),
+        repeat_preview("every 3 days", Some(off_grid), today, None).unwrap(),
+        "not re-anchored at the moved due date"
+    );
+    assert!(
+        !session
+            .details_repeat_preview("nope".into(), "every 3 days".into(), None)
+            .ok,
+        "a missing task previews nothing"
     );
 }
 
