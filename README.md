@@ -906,8 +906,9 @@ never enters the held lane, even at P1, until it falls due. On its due date
 has a deadline today or tomorrow enters the held lane, as a new urgent task
 would; a copy its preferred block already took is not held. Each copy is
 checked once (on the first launch or midnight that finds it due on a day with
-blocks), so a dismissed copy does not come back after a relaunch or the next
-midnight. It
+blocks, or by the command that held it), so a dismissed copy does not come
+back after a relaunch or the next midnight. Moving its due date to another day
+makes it due afresh, checked again on that day. It
 appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
 block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
 Waiting show a repeat icon and the rule label.

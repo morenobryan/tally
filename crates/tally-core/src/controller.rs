@@ -3975,8 +3975,37 @@ impl<S: TaskSink> Controller<S> {
             .get(id)
             .is_some_and(|task| should_hold(task, today))
             && !self.blocks(today).is_empty();
-        if qualifies {
-            let _ = self.hold(id, now);
+        if qualifies && self.hold(id, now).is_ok() {
+            self.mark_due_hold_checked(id, today, now);
+        }
+    }
+
+    /// Records that a recurring copy due by `today` met the held lane, so the
+    /// launch and midnight check ([`Self::hold_due_recurring`]) does not hold
+    /// it again after a dismissal. Inside a command the write belongs to that
+    /// command's journal entry. A rejected write leaves the copy unmarked.
+    fn mark_due_hold_checked(&mut self, id: TaskId, today: LocalDate, now: Timestamp) {
+        let Some(task) = self.index.get(id).cloned() else {
+            return;
+        };
+        if task.recurrence.is_none()
+            || task.due_on.is_none_or(|due| due > today)
+            || task.due_hold_checked_on == Some(today)
+        {
+            return;
+        }
+        let before = snapshot(&task);
+        let mut updated = task;
+        updated.due_hold_checked_on = Some(today);
+        let event = audit_event(
+            Some(id),
+            EventKind::TaskEdited,
+            now,
+            Some(before),
+            Some(snapshot(&updated)),
+        );
+        if self.sink.commit_update(&updated, &event).is_ok() {
+            self.index.upsert(updated);
         }
     }
 
@@ -5178,6 +5207,11 @@ impl<S: TaskSink> Controller<S> {
         let before = snapshot(current);
         let mut updated = current.clone();
         apply(&mut updated, now)?;
+        // A copy moved to another day falls due afresh, so it is checked
+        // against the held lane again on that day.
+        if updated.due_on != current.due_on {
+            updated.due_hold_checked_on = None;
+        }
 
         let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
         // Terminal work and delegated work leave the held lane: neither may

@@ -1391,6 +1391,165 @@ fn the_next_copy_starts_unchecked() {
     assert_eq!(c.get(next).unwrap().due_hold_checked_on, None);
 }
 
+/// Builds a command for a task id.
+type MakeCommand = Box<dyn Fn(TaskId) -> Command>;
+
+/// A checked P2 copy due today, so no command path holds it.
+fn checked_copy() -> Task {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    copy.due_hold_checked_on = Some(today());
+    copy
+}
+
+#[test]
+fn moving_the_due_date_clears_the_due_check() {
+    let tomorrow = date(2026, 12, 9);
+    let edit =
+        |id: TaskId, due_on: Option<LocalDate>, deadline_on: Option<LocalDate>| Command::EditTask {
+            id,
+            title: "water the plants".into(),
+            notes: None,
+            project: None,
+            section: None,
+            priority: Priority::P2,
+            due_on,
+            deadline_on,
+        };
+    let cases: Vec<(&str, MakeCommand)> = vec![
+        (
+            "set due on",
+            Box::new(move |id| Command::SetDueOn {
+                id,
+                due_on: Some(tomorrow),
+            }),
+        ),
+        ("edit", Box::new(move |id| edit(id, Some(tomorrow), None))),
+        (
+            "new rule",
+            Box::new(|id| Command::SetRecurrence {
+                id,
+                rule: Some(rule("every 2 weeks on fri")),
+                block: None,
+            }),
+        ),
+    ];
+    for (name, command) in cases {
+        let copy = checked_copy();
+        let id = copy.id;
+        let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+        c.dispatch(command(id)).unwrap();
+        let task = c.get(id).unwrap();
+        assert_ne!(task.due_on, Some(today()), "{name}");
+        assert_eq!(task.due_hold_checked_on, None, "{name}");
+    }
+
+    // Moving the due date to today, from another day, clears it too.
+    let mut later = checked_copy();
+    later.due_on = Some(tomorrow);
+    let id = later.id;
+    let mut c = controller_with_blocks(vec![later], vec![admin_block_today()]);
+    c.dispatch(Command::SetDueToday(id)).unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, None);
+}
+
+#[test]
+fn edits_that_keep_the_due_date_keep_the_due_check() {
+    let copy = checked_copy();
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    c.dispatch(Command::SetDueOn {
+        id,
+        due_on: Some(today()),
+    })
+    .unwrap();
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P3,
+    })
+    .unwrap();
+    c.dispatch(Command::SetDeadlineOn {
+        id,
+        deadline_on: Some(date(2026, 12, 20)),
+    })
+    .unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+}
+
+#[test]
+fn a_command_that_holds_a_due_copy_marks_it_checked() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+    assert_eq!(c.held().len(), 1, "the command holds it");
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+    assert_eq!(
+        c.sink().stored(id).unwrap().due_hold_checked_on,
+        Some(today()),
+        "persisted"
+    );
+
+    // Dismissed there, the next launch or midnight leaves it alone.
+    let held = c.held()[0].id;
+    c.dispatch(Command::ResolveHeld {
+        id: held,
+        action: HeldResolution::Dismiss,
+    })
+    .unwrap();
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn undoing_the_holding_command_clears_the_due_check() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+
+    c.undo().unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.priority, Priority::P2);
+    assert_eq!(task.due_hold_checked_on, None);
+    assert_eq!(c.sink().stored(id).unwrap().due_hold_checked_on, None);
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn a_plain_task_held_by_a_command_gets_no_due_check() {
+    let mut plain = urgent_copy(today());
+    plain.priority = Priority::P2;
+    plain.recurrence = None;
+    plain.series_id = None;
+    let mut upcoming = urgent_copy(date(2026, 12, 9));
+    upcoming.priority = Priority::P2;
+    let ids = [plain.id, upcoming.id];
+    let mut c = controller_with_blocks(vec![plain, upcoming], vec![admin_block_today()]);
+    for id in ids {
+        c.dispatch(Command::SetPriority {
+            id,
+            priority: Priority::P1,
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().due_hold_checked_on, None);
+    }
+    assert_eq!(c.held().len(), 1, "only the plain task is held");
+}
+
 #[test]
 fn hold_due_recurring_needs_a_day_with_blocks() {
     let mut c = controller(vec![urgent_copy(today())]);

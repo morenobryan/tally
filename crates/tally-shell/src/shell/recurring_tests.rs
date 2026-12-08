@@ -529,3 +529,32 @@ fn a_dismissed_copy_stays_dismissed_after_a_relaunch() {
         Some(today)
     );
 }
+
+#[test]
+fn a_dismissed_copy_moved_to_a_later_day_is_checked_again_there() {
+    let (mut app, clock, _dir, copy) = urgent_copy_due_next(None);
+    clock.advance(ts_within(NEXT, 0, 1), NEXT);
+    app.check_wakes();
+    assert_eq!(held_tasks(&app), [copy]);
+    dismiss_held(&mut app, copy);
+
+    // Moved to Monday, it falls due again there.
+    let monday = date(2026, 12, 14);
+    app.controller
+        .as_mut()
+        .unwrap()
+        .dispatch(Command::SetDueOn {
+            id: copy,
+            due_on: Some(monday),
+        })
+        .unwrap();
+    assert_eq!(app.details_task(copy).unwrap().due_hold_checked_on, None);
+    clock.advance(ts_within(monday, 0, 1), monday);
+    assert!(app.check_wakes().changed);
+
+    assert_eq!(held_tasks(&app), [copy], "held on its new due date");
+    assert_eq!(
+        app.details_task(copy).unwrap().due_hold_checked_on,
+        Some(monday)
+    );
+}
