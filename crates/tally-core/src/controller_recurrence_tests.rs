@@ -20,6 +20,11 @@ fn controller(tasks: Vec<Task>) -> Controller<MemSink> {
 
 /// [`controller`] with `blocks` already on the calendar.
 fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
+    controller_at(tasks, blocks, FixedClock::at(today()))
+}
+
+/// [`controller_with_blocks`] on `clock`.
+fn controller_at(tasks: Vec<Task>, blocks: Vec<Block>, clock: FixedClock) -> Controller<MemSink> {
     let templates = [
         Weekday::Monday,
         Weekday::Tuesday,
@@ -46,7 +51,7 @@ fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<Me
             cap_persisted: false,
         },
         MemSink::seeded(tasks, blocks),
-        Box::new(FixedClock::at(today())),
+        Box::new(clock),
     )
 }
 
@@ -1059,6 +1064,546 @@ fn undo_of_completion_removes_an_auto_planned_next_copy() {
     c.redo().unwrap();
     assert_eq!(c.get(next).unwrap(), copy, "the same copy, still planned");
     assert_eq!(c.block_used_min(block), 30);
+}
+
+/// An Admin block today from `start_min` to `end_min`.
+fn admin_block(start_min: u16, end_min: u16) -> Block {
+    let now = FixedClock::at(today()).now;
+    Block::new(
+        today(),
+        start_min,
+        end_min,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        now,
+    )
+    .unwrap()
+}
+
+/// A copy due today preferring the Admin block at `start_min`.
+fn preferring_at(start_min: u16) -> Task {
+    let mut copy = preferring(today());
+    copy.pref_block = Some(PreferredBlock {
+        start_min,
+        kind: BlockKind::Admin,
+    });
+    copy
+}
+
+/// A clock at `hour:minute` today.
+fn clock_at(hour: i8, minute: i8) -> FixedClock {
+    FixedClock {
+        now: ts_within(today(), hour, minute),
+        date: today(),
+    }
+}
+
+#[test]
+fn a_block_that_already_ended_today_is_not_a_target() {
+    let copy = preferring_at(540);
+    let id = copy.id;
+    let mut c = controller_at(vec![copy], vec![admin_block(540, 600)], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, None);
+    assert_eq!(task.pref_block_offered_on, Some(today()), "still offered");
+}
+
+#[test]
+fn a_block_ending_at_the_current_minute_has_ended() {
+    let copy = preferring_at(960);
+    let id = copy.id;
+    let mut c = controller_at(vec![copy], vec![admin_block(960, 1020)], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.get(id).unwrap().block_id, None);
+}
+
+#[test]
+fn a_later_or_running_block_today_still_takes_the_copy() {
+    for (start, end) in [(1080, 1140), (960, 1021)] {
+        let copy = preferring_at(start);
+        let id = copy.id;
+        let block = admin_block(start, end);
+        let block_id = block.id;
+        let mut c = controller_at(vec![copy], vec![block], clock_at(17, 0));
+
+        assert_eq!(c.plan_recurring(today()).unwrap(), [id]);
+        assert_eq!(c.get(id).unwrap().block_id, Some(block_id));
+    }
+}
+
+#[test]
+fn an_ended_block_on_another_day_is_judged_by_that_day() {
+    // At 17:00 today, tomorrow's 09:00 block has not ended.
+    let tomorrow = date(2026, 12, 9);
+    let mut copy = preferring(tomorrow);
+    copy.pref_block = Some(PreferredBlock {
+        start_min: 540,
+        kind: BlockKind::Admin,
+    });
+    let id = copy.id;
+    let now = FixedClock::at(today()).now;
+    let block = Block::new(
+        tomorrow,
+        540,
+        600,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        now,
+    )
+    .unwrap();
+    let mut c = controller_at(vec![copy], vec![block], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(tomorrow).unwrap(), [id]);
+}
+
+#[test]
+fn preferred_block_fit_names_each_reason() {
+    let clock = clock_at(12, 0);
+    let fit = |tasks: Vec<Task>, blocks: Vec<Block>, id: TaskId| {
+        let c = controller_at(tasks, blocks, clock);
+        c.preferred_block_fit(&c.get(id).unwrap(), today())
+    };
+    let copy = preferring_at(900);
+    let id = copy.id;
+
+    let mut plain = copy.clone();
+    plain.pref_block = None;
+    assert_eq!(fit(vec![plain], Vec::new(), id), None);
+    assert_eq!(
+        fit(vec![copy.clone()], vec![admin_block(600, 660)], id),
+        Some(PreferredBlockFit::Missing)
+    );
+
+    let now = FixedClock::at(today()).now;
+    let deep = Block::new(
+        today(),
+        900,
+        960,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        fit(vec![copy.clone()], vec![deep.clone()], id),
+        Some(PreferredBlockFit::OtherKind(BlockKind::Deep))
+    );
+    let admin = admin_block(900, 960);
+    assert_eq!(
+        fit(vec![copy.clone()], vec![deep, admin.clone()], id),
+        Some(PreferredBlockFit::Takes(admin.id)),
+        "a block of the preferred kind wins at a shared start"
+    );
+
+    let mut committed = admin_block(900, 960);
+    committed.flexibility = Flexibility::Committed;
+    let mut deep_task = copy.clone();
+    deep_task.kind = Kind::Deep;
+    assert_eq!(
+        fit(vec![deep_task], vec![committed], id),
+        Some(PreferredBlockFit::Refuses)
+    );
+
+    let mut big = copy.clone();
+    big.estimate_min = Some(61);
+    assert_eq!(
+        fit(vec![big], vec![admin_block(900, 960)], id),
+        Some(PreferredBlockFit::Full)
+    );
+    let mut exact = copy.clone();
+    exact.estimate_min = Some(60);
+    let block = admin_block(900, 960);
+    assert_eq!(
+        fit(vec![exact], vec![block.clone()], id),
+        Some(PreferredBlockFit::Takes(block.id)),
+        "a task that fills the block exactly fits"
+    );
+
+    let mut morning = copy;
+    morning.pref_block = Some(PreferredBlock {
+        start_min: 540,
+        kind: BlockKind::Admin,
+    });
+    assert_eq!(
+        fit(vec![morning.clone()], vec![admin_block(540, 600)], id),
+        Some(PreferredBlockFit::Ended)
+    );
+
+    // The block's kind rule lasts every day; its ending only today.
+    let mut ended_committed = admin_block(540, 600);
+    ended_committed.flexibility = Flexibility::Committed;
+    morning.kind = Kind::Deep;
+    assert_eq!(
+        fit(vec![morning], vec![ended_committed], id),
+        Some(PreferredBlockFit::Refuses),
+        "a refusal wins over an ended block"
+    );
+}
+
+/// A P1 recurring copy due `due` with no preferred block.
+fn urgent_copy(due: LocalDate) -> Task {
+    let mut task = recurring("every 3 days", due);
+    task.priority = Priority::P1;
+    task
+}
+
+#[test]
+fn hold_due_recurring_holds_a_due_urgent_copy_once() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.held()[0].task_id, id);
+    assert_eq!(
+        c.hold_due_recurring().unwrap(),
+        Vec::<TaskId>::new(),
+        "already held"
+    );
+    assert_eq!(c.held().len(), 1);
+    assert!(c.sink().journal().is_empty(), "not a user command");
+}
+
+#[test]
+fn hold_due_recurring_holds_an_overdue_copy() {
+    let copy = urgent_copy(date(2026, 12, 7));
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+}
+
+#[test]
+fn hold_due_recurring_leaves_everything_else_alone() {
+    let upcoming = urgent_copy(date(2026, 12, 9));
+    let mut calm = urgent_copy(today());
+    calm.priority = Priority::P2;
+    let mut plain = urgent_copy(today());
+    plain.recurrence = None;
+    plain.series_id = None;
+    let mut planned = urgent_copy(today());
+    let block = admin_block_today();
+    planned.block_id = Some(block.id);
+    planned.planned_order = Some(0);
+    let mut waiting = urgent_copy(today());
+    waiting.state = State::Waiting;
+    let mut snoozed = urgent_copy(today());
+    snoozed.snooze_until = Some(ts_within(today(), 15, 0));
+    let mut c = controller_with_blocks(
+        vec![upcoming, calm, plain, planned, waiting, snoozed],
+        vec![block],
+    );
+
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn hold_due_recurring_holds_a_copy_whose_snooze_has_elapsed() {
+    let mut copy = urgent_copy(today());
+    copy.snooze_until = Some(FixedClock::at(today()).now);
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+}
+
+#[test]
+fn hold_due_recurring_checks_each_copy_once() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut calm = urgent_copy(today());
+    calm.priority = Priority::P2;
+    let calm_id = calm.id;
+    let mut c = controller_with_blocks(vec![copy, calm], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+    for checked in [id, calm_id] {
+        let task = c.get(checked).unwrap();
+        assert_eq!(
+            task.due_hold_checked_on,
+            Some(today()),
+            "marked when checked"
+        );
+        assert_eq!(c.sink().stored(checked), Some(&task), "and persisted");
+    }
+    assert!(c.sink().journal().is_empty(), "not a user command");
+
+    // Dismissed, it is not held again by the next launch or midnight.
+    let held = c.held()[0].id;
+    c.dispatch(Command::ResolveHeld {
+        id: held,
+        action: HeldResolution::Dismiss,
+    })
+    .unwrap();
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn hold_due_recurring_skips_a_copy_checked_on_an_earlier_day() {
+    let mut copy = urgent_copy(date(2026, 12, 7));
+    copy.due_hold_checked_on = Some(date(2026, 12, 7));
+    let mut c = controller_with_blocks(vec![copy.clone()], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.get(copy.id).unwrap(), copy, "left untouched");
+}
+
+#[test]
+fn hold_due_recurring_leaves_unchecked_what_it_could_not_check() {
+    // No blocks today, an upcoming copy, and a snoozed copy are checked later.
+    let upcoming = urgent_copy(date(2026, 12, 9));
+    let mut snoozed = urgent_copy(today());
+    snoozed.snooze_until = Some(ts_within(today(), 15, 0));
+    let mut c = controller_with_blocks(
+        vec![upcoming.clone(), snoozed.clone()],
+        vec![admin_block_today()],
+    );
+    c.hold_due_recurring().unwrap();
+    assert_eq!(c.get(upcoming.id).unwrap(), upcoming);
+    assert_eq!(c.get(snoozed.id).unwrap(), snoozed);
+
+    let copy = urgent_copy(today());
+    let mut c = controller(vec![copy.clone()]);
+    c.hold_due_recurring().unwrap();
+    assert_eq!(
+        c.get(copy.id).unwrap(),
+        copy,
+        "a day without blocks checks nothing"
+    );
+}
+
+#[test]
+fn the_next_copy_starts_unchecked() {
+    let mut task = urgent_copy(today());
+    task.due_hold_checked_on = Some(today());
+    let id = task.id;
+    let mut c = controller_with_blocks(vec![task], vec![admin_block_today()]);
+
+    let (_, next, ..) = recurred(c.dispatch(Command::Complete(id)).unwrap());
+
+    assert_eq!(c.get(next).unwrap().due_hold_checked_on, None);
+}
+
+/// Builds a command for a task id.
+type MakeCommand = Box<dyn Fn(TaskId) -> Command>;
+
+/// A checked P2 copy due today, so no command path holds it.
+fn checked_copy() -> Task {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    copy.due_hold_checked_on = Some(today());
+    copy
+}
+
+#[test]
+fn moving_the_due_date_clears_the_due_check() {
+    let tomorrow = date(2026, 12, 9);
+    let edit =
+        |id: TaskId, due_on: Option<LocalDate>, deadline_on: Option<LocalDate>| Command::EditTask {
+            id,
+            title: "water the plants".into(),
+            notes: None,
+            project: None,
+            section: None,
+            priority: Priority::P2,
+            due_on,
+            deadline_on,
+        };
+    let cases: Vec<(&str, MakeCommand)> = vec![
+        (
+            "set due on",
+            Box::new(move |id| Command::SetDueOn {
+                id,
+                due_on: Some(tomorrow),
+            }),
+        ),
+        ("edit", Box::new(move |id| edit(id, Some(tomorrow), None))),
+        (
+            "new rule",
+            Box::new(|id| Command::SetRecurrence {
+                id,
+                rule: Some(rule("every 2 weeks on fri")),
+                block: None,
+            }),
+        ),
+    ];
+    for (name, command) in cases {
+        let copy = checked_copy();
+        let id = copy.id;
+        let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+        c.dispatch(command(id)).unwrap();
+        let task = c.get(id).unwrap();
+        assert_ne!(task.due_on, Some(today()), "{name}");
+        assert_eq!(task.due_hold_checked_on, None, "{name}");
+    }
+
+    // Moving the due date to today, from another day, clears it too.
+    let mut later = checked_copy();
+    later.due_on = Some(tomorrow);
+    let id = later.id;
+    let mut c = controller_with_blocks(vec![later], vec![admin_block_today()]);
+    c.dispatch(Command::SetDueToday(id)).unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, None);
+}
+
+#[test]
+fn edits_that_keep_the_due_date_keep_the_due_check() {
+    let copy = checked_copy();
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    c.dispatch(Command::SetDueOn {
+        id,
+        due_on: Some(today()),
+    })
+    .unwrap();
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P3,
+    })
+    .unwrap();
+    c.dispatch(Command::SetDeadlineOn {
+        id,
+        deadline_on: Some(date(2026, 12, 20)),
+    })
+    .unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+}
+
+#[test]
+fn a_command_that_holds_a_due_copy_marks_it_checked() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+    assert_eq!(c.held().len(), 1, "the command holds it");
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+    assert_eq!(
+        c.sink().stored(id).unwrap().due_hold_checked_on,
+        Some(today()),
+        "persisted"
+    );
+
+    // Dismissed there, the next launch or midnight leaves it alone.
+    let held = c.held()[0].id;
+    c.dispatch(Command::ResolveHeld {
+        id: held,
+        action: HeldResolution::Dismiss,
+    })
+    .unwrap();
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn a_command_that_holds_an_overdue_copy_marks_it_checked() {
+    let mut copy = urgent_copy(date(2026, 12, 7));
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+}
+
+#[test]
+fn a_copy_already_checked_today_is_not_marked_twice() {
+    let copy = urgent_copy(today());
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
+    let marks = |c: &Controller<MemSink>| {
+        c.sink()
+            .events()
+            .iter()
+            .filter(|event| event.task_id == Some(id) && event.kind == EventKind::TaskEdited)
+            .count()
+    };
+    assert_eq!(marks(&c), 1);
+
+    // A command that finds it still urgent and held writes no second marker.
+    c.dispatch(Command::SetDueToday(id)).unwrap();
+    assert_eq!(c.held().len(), 1);
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+    assert_eq!(marks(&c), 1);
+}
+
+#[test]
+fn undoing_the_holding_command_clears_the_due_check() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P2;
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+    c.dispatch(Command::SetPriority {
+        id,
+        priority: Priority::P1,
+    })
+    .unwrap();
+    assert_eq!(c.get(id).unwrap().due_hold_checked_on, Some(today()));
+
+    c.undo().unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.priority, Priority::P2);
+    assert_eq!(task.due_hold_checked_on, None);
+    assert_eq!(c.sink().stored(id).unwrap().due_hold_checked_on, None);
+    assert_eq!(c.held(), [] as [&HeldItem; 0]);
+}
+
+#[test]
+fn a_plain_task_held_by_a_command_gets_no_due_check() {
+    let mut plain = urgent_copy(today());
+    plain.priority = Priority::P2;
+    plain.recurrence = None;
+    plain.series_id = None;
+    let mut upcoming = urgent_copy(date(2026, 12, 9));
+    upcoming.priority = Priority::P2;
+    let ids = [plain.id, upcoming.id];
+    let mut c = controller_with_blocks(vec![plain, upcoming], vec![admin_block_today()]);
+    for id in ids {
+        c.dispatch(Command::SetPriority {
+            id,
+            priority: Priority::P1,
+        })
+        .unwrap();
+        assert_eq!(c.get(id).unwrap().due_hold_checked_on, None);
+    }
+    assert_eq!(c.held().len(), 1, "only the plain task is held");
+}
+
+#[test]
+fn hold_due_recurring_needs_a_day_with_blocks() {
+    let mut c = controller(vec![urgent_copy(today())]);
+    assert_eq!(c.hold_due_recurring().unwrap(), Vec::<TaskId>::new());
+}
+
+#[test]
+fn hold_due_recurring_holds_a_copy_near_its_deadline() {
+    let mut copy = urgent_copy(today());
+    copy.priority = Priority::P3;
+    copy.deadline_on = Some(date(2026, 12, 9));
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![admin_block_today()]);
+
+    assert_eq!(c.hold_due_recurring().unwrap(), [id]);
 }
 
 #[test]

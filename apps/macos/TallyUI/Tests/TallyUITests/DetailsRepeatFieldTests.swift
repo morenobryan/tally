@@ -145,6 +145,24 @@ final class DetailsRepeatFieldTests: XCTestCase {
         XCTAssertEqual(backend.repeatLabels.block, "Block")
     }
 
+    func testAStoredPairOutsideTheChoicesIsNamedByTheBackend() {
+        let task = DetailsTask(id: "t", title: "Water the plants", dueOn: today.adding(days: 2), state: .active,
+                               repeat: "every 3 days", repeatBlockStart: 1020, repeatBlockKind: "deep")
+        let (backend, editor) = make(task)
+        XCTAssertEqual(editor.blockLabel, backend.blockLabel(startMin: 1020, kind: "deep"))
+        XCTAssertEqual(backend.blockLabelRequests.last?.startMin, 1020)
+        XCTAssertEqual(backend.blockLabelRequests.last?.kind, "deep")
+    }
+
+    func testTheBlockPickerHeaderComesFromTheCatalog() {
+        let (_, editor) = make(repeating())
+        editor.focusField(.block)
+        editor.handle(.enter)
+        XCTAssertEqual(editor.picker?.kind, .block)
+        XCTAssertEqual(editor.pickerHeader.prefix, "Block: ")
+        XCTAssertEqual(editor.pickerHeader.suffix, "")
+    }
+
     // MARK: Draft and save
 
     func testTheDraftCarriesTheRepeatTextAndSavingKeepsIt() {

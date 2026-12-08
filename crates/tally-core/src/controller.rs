@@ -33,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::capture::{CaptureDraft, NameResolver, Resolved, parse_capture_in};
 use crate::day::{
-    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, PreferredBlockFit, ProposedAction,
+    TemplateBlock,
 };
 use crate::entities::{
     Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, ProjectMeta, Section,
@@ -2331,21 +2332,11 @@ impl<S: TaskSink> Controller<S> {
         let Some(task) = self.index.get(id).cloned() else {
             return Ok(false);
         };
-        let Some(pref) = task.pref_block else {
-            return Ok(false);
+        let target = match self.preferred_block_fit(&task, date) {
+            Some(PreferredBlockFit::Takes(block)) => Some(block),
+            Some(_) => None,
+            None => return Ok(false),
         };
-        let minutes = task
-            .estimate_min
-            .unwrap_or_else(|| task.kind.default_estimate_min());
-        let target = self
-            .blocks(date)
-            .into_iter()
-            .find(|block| block.start_min == pref.start_min && block.kind == pref.kind)
-            .filter(|block| {
-                planner::task_fits(&task, block)
-                    && self.block_used_min(block.id).saturating_add(minutes) <= block.duration_min()
-            })
-            .map(|block| block.id);
         let before = snapshot(&task);
         let mut updated = task;
         updated.pref_block_offered_on = Some(date);
@@ -2361,6 +2352,119 @@ impl<S: TaskSink> Controller<S> {
         self.sink.commit_update(&updated, &event)?;
         self.index.upsert(updated);
         Ok(target.is_some())
+    }
+
+    /// Returns whether `task`'s preferred block on `date` can take it, or
+    /// `None` when the task has no preferred block.
+    ///
+    /// The block is the one starting at the preferred minute, preferring one
+    /// of the preferred kind when several start there. A block of the
+    /// preferred kind that [`planner::task_fits`] refuses says so first, since
+    /// that holds on every day; then, on today, a block that ends at or before
+    /// the current local minute has ended. Otherwise it takes the task when
+    /// its planned minutes plus the task's estimate fit its length.
+    #[must_use]
+    pub fn preferred_block_fit(&self, task: &Task, date: LocalDate) -> Option<PreferredBlockFit> {
+        let pref = task.pref_block?;
+        let blocks = self.blocks(date);
+        let at_start = || {
+            blocks
+                .iter()
+                .filter(|block| block.start_min == pref.start_min)
+        };
+        let Some(block) = at_start()
+            .find(|block| block.kind == pref.kind)
+            .or_else(|| at_start().next())
+        else {
+            return Some(PreferredBlockFit::Missing);
+        };
+        if block.kind != pref.kind {
+            return Some(PreferredBlockFit::OtherKind(block.kind));
+        }
+        if !planner::task_fits(task, block) {
+            return Some(PreferredBlockFit::Refuses);
+        }
+        let now = self.now();
+        let (today, zone) = self.clock.local_calendar(now);
+        if date == today && block.end_min <= held::minute_of_day(now, &zone) {
+            return Some(PreferredBlockFit::Ended);
+        }
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        if self.block_used_min(block.id).saturating_add(minutes) > block.duration_min() {
+            return Some(PreferredBlockFit::Full);
+        }
+        Some(PreferredBlockFit::Takes(block.id))
+    }
+
+    /// Applies the auto-hold rule once to each recurring copy that has fallen
+    /// due, returning the ids it held.
+    ///
+    /// An upcoming copy is never held, and nothing re-checks it when its due
+    /// date arrives, so startup and every date change call this after
+    /// [`Self::plan_recurring`]. A candidate is a recurring task due on or
+    /// before today that is unplanned, not snoozed, not already held, and not
+    /// yet checked. Each candidate is marked checked today
+    /// ([`Task::due_hold_checked_on`]) and then held when [`should_hold`] says
+    /// so, exactly as after a command; a full lane or a rejected held write
+    /// leaves it out. A checked copy is never checked again, so a dismissed
+    /// copy stays dismissed across launches and midnights. A day without
+    /// blocks holds nothing, so it checks nothing either.
+    ///
+    /// The writes are not journalled: they are automatic, like the offer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::Persistence`] when the sink rejects a marker
+    /// write. Copies handled before the failure stay as written.
+    pub fn hold_due_recurring(&mut self) -> Result<Vec<TaskId>, DomainError> {
+        let now = self.now();
+        let today = self.clock.local_calendar(now).0;
+        if self.blocks(today).is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut due: Vec<(LocalDate, TaskId)> = self
+            .index
+            .query(&all_tasks_query(now))
+            .into_iter()
+            .filter(|task| {
+                task.recurrence.is_some()
+                    && task.block_id.is_none()
+                    && task.due_hold_checked_on.is_none()
+                    && task.snooze_until.is_none_or(|until| until <= now)
+                    && !self.is_held(task.id)
+            })
+            .filter_map(|task| {
+                let due = task.due_on.filter(|due| *due <= today)?;
+                Some((due, task.id))
+            })
+            .collect();
+        due.sort_unstable();
+        let mut held = Vec::new();
+        for (_, id) in due {
+            let Some(task) = self.index.get(id).cloned() else {
+                continue;
+            };
+            let before = snapshot(&task);
+            let mut updated = task;
+            updated.due_hold_checked_on = Some(today);
+            updated.updated_at = now;
+            let event = audit_event(
+                Some(id),
+                EventKind::TaskEdited,
+                now,
+                Some(before),
+                Some(snapshot(&updated)),
+            );
+            self.sink.commit_update(&updated, &event)?;
+            self.index.upsert(updated);
+            self.maybe_auto_hold(id, now);
+            if self.is_held(id) {
+                held.push(id);
+            }
+        }
+        Ok(held)
     }
 
     /// Test-only write access to the sink.
@@ -3871,8 +3975,37 @@ impl<S: TaskSink> Controller<S> {
             .get(id)
             .is_some_and(|task| should_hold(task, today))
             && !self.blocks(today).is_empty();
-        if qualifies {
-            let _ = self.hold(id, now);
+        if qualifies && self.hold(id, now).is_ok() {
+            self.mark_due_hold_checked(id, today, now);
+        }
+    }
+
+    /// Records that a recurring copy due by `today` met the held lane, so the
+    /// launch and midnight check ([`Self::hold_due_recurring`]) does not hold
+    /// it again after a dismissal. Inside a command the write belongs to that
+    /// command's journal entry. A rejected write leaves the copy unmarked.
+    fn mark_due_hold_checked(&mut self, id: TaskId, today: LocalDate, now: Timestamp) {
+        let Some(task) = self.index.get(id).cloned() else {
+            return;
+        };
+        if task.recurrence.is_none()
+            || task.due_on.is_none_or(|due| due > today)
+            || task.due_hold_checked_on == Some(today)
+        {
+            return;
+        }
+        let before = snapshot(&task);
+        let mut updated = task;
+        updated.due_hold_checked_on = Some(today);
+        let event = audit_event(
+            Some(id),
+            EventKind::TaskEdited,
+            now,
+            Some(before),
+            Some(snapshot(&updated)),
+        );
+        if self.sink.commit_update(&updated, &event).is_ok() {
+            self.index.upsert(updated);
         }
     }
 
@@ -5074,6 +5207,11 @@ impl<S: TaskSink> Controller<S> {
         let before = snapshot(current);
         let mut updated = current.clone();
         apply(&mut updated, now)?;
+        // A copy moved to another day falls due afresh, so it is checked
+        // against the held lane again on that day.
+        if updated.due_on != current.due_on {
+            updated.due_hold_checked_on = None;
+        }
 
         let event = audit_event(Some(id), kind, now, Some(before), Some(snapshot(&updated)));
         // Terminal work and delegated work leave the held lane: neither may

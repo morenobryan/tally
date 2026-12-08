@@ -2462,6 +2462,9 @@ pub struct TriageViewModel {
     /// Open project or section picker, if any.
     pub picker: Option<Picker>,
     error: Option<String>,
+    /// "Dropped “…” · next on …" after a recurring task left the queue,
+    /// until [`take_notice`](Self::take_notice) hands it to the app notice.
+    notice: Option<String>,
 }
 
 impl core::fmt::Debug for TriageViewModel {
@@ -2483,7 +2486,14 @@ impl TriageViewModel {
             remaining: 0,
             picker: None,
             error: None,
+            notice: None,
         }
+    }
+
+    /// Takes the informational notice the last command left, if any: the
+    /// "next on" line after a recurring task was dropped.
+    pub const fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// Rebuilds the queue from the controller and shows its oldest task.
@@ -2620,7 +2630,8 @@ impl TriageViewModel {
     ) -> Option<TriageAction> {
         let id = self.current?;
         match controller.dispatch(command(id)) {
-            Ok(_) => {
+            Ok(change) => {
+                self.notice = recurred_notice(&change, controller);
                 self.refresh(controller);
                 Some(TriageAction::Changed)
             }
@@ -5404,7 +5415,7 @@ fn unplanned_rows<S: TaskSink>(
         .map(|mut row| {
             let reason = controller
                 .get(row.task_id)
-                .and_then(|task| preferred_block_reason(&task, blocks, day, controller));
+                .and_then(|task| preferred_block_reason(&task, day, controller));
             if let Some(reason) = reason {
                 row.explanation = if row.explanation.is_empty() {
                     reason
@@ -5417,34 +5428,55 @@ fn unplanned_rows<S: TaskSink>(
         .collect()
 }
 
-/// Why an unplanned copy due by `day` is not in its preferred block: "its
-/// 15:00 Admin block is full today" when that block exists but cannot take
-/// it, "no 15:00 Admin block today" when it does not exist. `None` for a task
-/// without a preferred block, one not yet due, one already planned, or one
-/// the block could still take.
+/// Why an unplanned copy due by `day` is not in its preferred block, naming
+/// `day` ("today", "tomorrow", "on Fri"): "no 15:00 Admin block today" when
+/// nothing starts then, "the 15:00 block today is Deep, not Admin" when the
+/// block there is of another kind, "its 15:00 Admin block today does not take
+/// Deep tasks" when it is committed to its kind, "its 15:00 Admin block is
+/// full today" when it has no room, and "its 15:00 Admin block already ended"
+/// when it ended earlier today. `None` for a task without a preferred block,
+/// one not yet due, one already planned, or one the block could still take.
 fn preferred_block_reason<S: TaskSink>(
     task: &Task,
-    blocks: &[&Block],
     day: LocalDate,
     controller: &Controller<S>,
 ) -> Option<String> {
+    use tally_core::PreferredBlockFit;
     let pref = task.pref_block?;
     if task.block_id.is_some() || task.due_on.is_none_or(|due| due > day) {
         return None;
     }
-    let label = crate::i18n::pref_block_label(crate::i18n::lang(), pref);
-    let Some(block) = blocks
-        .iter()
-        .find(|block| block.start_min == pref.start_min && block.kind == pref.kind)
-    else {
-        return Some(tf("no {} block today", &[&label]));
-    };
-    let minutes = task
-        .estimate_min
-        .unwrap_or_else(|| task.kind.default_estimate_min());
-    let takes_it = tally_core::task_fits(task, block)
-        && controller.block_used_min(block.id).saturating_add(minutes) <= block.duration_min();
-    (!takes_it).then(|| tf("its {} block is full today", &[&label]))
+    let lang = crate::i18n::lang();
+    let label = crate::i18n::pref_block_label(lang, pref);
+    let on = crate::i18n::day_phrase(lang, day, controller.today());
+    match controller.preferred_block_fit(task, day)? {
+        PreferredBlockFit::Takes(_) => None,
+        PreferredBlockFit::Missing => Some(tf("no {} block {}", &[&label, &on])),
+        PreferredBlockFit::OtherKind(kind) => Some(tf(
+            "the {} block {} is {}, not {}",
+            &[
+                &clock_time(pref.start_min),
+                &on,
+                &block_kind_label(kind),
+                &block_kind_label(pref.kind),
+            ],
+        )),
+        PreferredBlockFit::Refuses => Some(tf(
+            "its {} block {} does not take {} tasks",
+            &[&label, &on, &task_kind_label(task.kind)],
+        )),
+        PreferredBlockFit::Full => Some(tf("its {} block is full {}", &[&label, &on])),
+        PreferredBlockFit::Ended => Some(tf("its {} block already ended", &[&label])),
+    }
+}
+
+/// A task kind on its own: "Deep" / "Reactive" / "Admin".
+fn task_kind_label(kind: tally_core::Kind) -> &'static str {
+    match kind {
+        tally_core::Kind::Deep => t("Deep"),
+        tally_core::Kind::Reactive => t("Reactive"),
+        tally_core::Kind::Admin => t("Admin"),
+    }
 }
 
 fn item_from_task(task: &Task, today: LocalDate) -> DayItemRow {
@@ -8008,6 +8040,31 @@ mod tests {
         assert_eq!(dropped.state, State::Dropped);
         assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
         assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn dropping_a_recurring_task_leaves_the_next_on_notice() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        controller
+            .dispatch(Command::SetRecurrence {
+                id: first,
+                rule: Some(tally_core::Recurrence::EveryDays(3)),
+                block: None,
+            })
+            .unwrap();
+        assert_eq!(triage.take_notice(), None);
+
+        triage.handle(TriageKey::Drop, &mut controller);
+
+        let notice = triage.take_notice().unwrap();
+        assert!(notice.starts_with("Dropped “"), "{notice}");
+        assert!(notice.contains(" · next on "), "{notice}");
+        assert_eq!(triage.take_notice(), None, "taken once");
+
+        triage.handle(TriageKey::Drop, &mut controller);
+        assert_eq!(triage.take_notice(), None, "a plain drop says nothing");
     }
 
     #[test]
@@ -11228,7 +11285,7 @@ mod tests {
     fn preferred_block_reason_only_speaks_for_unplanned_copies_due_by_the_day() {
         let today = date(2026, 11, 25);
         let controller = day_controller(Vec::new(), Vec::new());
-        let reason = |task: &Task| preferred_block_reason(task, &[], today, &controller);
+        let reason = |task: &Task| preferred_block_reason(task, today, &controller);
 
         let mut overdue = admin_chore();
         overdue.due_on = Some(date(2026, 11, 24));
@@ -11249,6 +11306,151 @@ mod tests {
         let mut planned = admin_chore();
         planned.block_id = Some(day_block(today, 9 * 60, 10 * 60, BlockKind::Admin).id);
         assert_eq!(reason(&planned), None, "already planned");
+    }
+
+    #[test]
+    fn preferred_block_reason_names_each_cause_on_today() {
+        let today = date(2026, 11, 25);
+        let reason = |task: Task, blocks: Vec<Block>| {
+            let id = task.id;
+            let controller = day_controller(vec![task], blocks);
+            let task = controller.get(id).unwrap();
+            preferred_block_reason(&task, today, &controller)
+        };
+
+        assert_eq!(
+            reason(admin_chore(), Vec::new()).as_deref(),
+            Some("no 15:00 Admin block today")
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Deep)]
+            )
+            .as_deref(),
+            Some("the 15:00 block today is Deep, not Admin"),
+            "a block of another kind is not called full"
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 15 * 60 + 30, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block is full today")
+        );
+        let mut deep = admin_chore();
+        deep.kind = Kind::Deep;
+        assert_eq!(
+            reason(
+                deep,
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block today does not take Deep tasks")
+        );
+        // The clock reads 09:00, so an 08:00-09:00 block has ended.
+        let mut early = admin_chore();
+        early.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 8 * 60,
+            kind: BlockKind::Admin,
+        });
+        assert_eq!(
+            reason(
+                early,
+                vec![day_block(today, 8 * 60, 9 * 60, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 08:00 Admin block already ended")
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Admin)]
+            ),
+            None,
+            "the block can take it"
+        );
+    }
+
+    #[test]
+    fn preferred_block_reason_names_the_viewed_day() {
+        let today = date(2026, 11, 25);
+        let at = |day: LocalDate, blocks: Vec<Block>| {
+            let mut chore = admin_chore();
+            chore.due_on = Some(day);
+            chore.recur_anchor = Some(day);
+            let id = chore.id;
+            let controller = day_controller(vec![chore], blocks);
+            let task = controller.get(id).unwrap();
+            preferred_block_reason(&task, day, &controller)
+        };
+        let tomorrow = date(2026, 11, 26);
+        assert_eq!(
+            at(tomorrow, Vec::new()).as_deref(),
+            Some("no 15:00 Admin block tomorrow")
+        );
+        let friday = date(2026, 11, 27);
+        assert_eq!(
+            at(
+                friday,
+                vec![day_block(friday, 15 * 60, 15 * 60 + 30, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block is full on Fri")
+        );
+        let later = date(2026, 12, 9);
+        assert_eq!(
+            at(
+                later,
+                vec![day_block(later, 15 * 60, 17 * 60, BlockKind::Reactive)]
+            )
+            .as_deref(),
+            Some("the 15:00 block on 9 Dec is Reactive, not Admin")
+        );
+        // A block that ended at this minute on another day has not ended.
+        let mut early = admin_chore();
+        early.due_on = Some(tomorrow);
+        early.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 8 * 60,
+            kind: BlockKind::Admin,
+        });
+        let id = early.id;
+        let controller = day_controller(
+            vec![early],
+            vec![day_block(tomorrow, 8 * 60, 9 * 60, BlockKind::Admin)],
+        );
+        let task = controller.get(id).unwrap();
+        assert_eq!(preferred_block_reason(&task, tomorrow, &controller), None);
+        assert_eq!(
+            preferred_block_reason(&task, today, &controller),
+            None,
+            "not due by today"
+        );
+    }
+
+    #[test]
+    fn day_phrase_names_near_days_and_dates_others() {
+        use crate::i18n::{Lang, day_phrase};
+        let today = date(2026, 11, 25);
+        assert_eq!(day_phrase(Lang::PtBr, today, today), "hoje");
+        // Wednesday 25 November: Friday is feminine, Saturday and Sunday masculine.
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 27), today), "na sex");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 28), today), "no sáb");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 29), today), "no dom");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 30), today), "na seg");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 12, 9), today), "em 9 dez");
+        for (day, en) in [
+            (27, "on Fri"),
+            (28, "on Sat"),
+            (29, "on Sun"),
+            (30, "on Mon"),
+        ] {
+            assert_eq!(day_phrase(Lang::En, date(2026, 11, day), today), en);
+        }
+        assert_eq!(day_phrase(Lang::En, date(2026, 12, 1), today), "on Tue");
+        assert_eq!(day_phrase(Lang::En, date(2026, 11, 24), today), "yesterday");
+        assert_eq!(day_phrase(Lang::En, date(2026, 11, 20), today), "on 20 Nov");
     }
 
     #[test]

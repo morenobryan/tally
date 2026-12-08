@@ -872,7 +872,7 @@ shown in the app language:
 | --- | --- | --- |
 | Every N days (1–365) | `every day`, `daily`, `every 3 days` | `todo dia`, `todos os dias`, `a cada 3 dias` |
 | Every N weeks (1–52) on weekdays | `every week`, `weekly`, `every mon thu`, `every 2 weeks on fri` | `toda semana`, `toda seg qui`, `toda semana: sáb e dom`, `a cada 2 semanas na sex` |
-| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo dia 15` |
+| Monthly on day 1–31 | `monthly`, `monthly on the 1st`, `every month on 15` | `mensal`, `todo mês no dia 1`, `todo mês dia 15` |
 
 pt-BR rules ignore accents (`mes`, `sab`) and accept full weekday names
 (`segunda`, `segunda-feira`, `domingos`), so every label Tally shows, such as
@@ -901,7 +901,14 @@ block; a deadline keeps its offset from the due date. The notice reads
 were skipped. A repeating task in the inbox or Waiting is never hidden.
 
 An upcoming copy (active, due after today) is hidden like a future snooze and
-never enters the held lane, even at P1, until it falls due. It
+never enters the held lane, even at P1, until it falls due. On its due date
+(at launch or at local midnight) an unplanned, unsnoozed copy that is P1 or
+has a deadline today or tomorrow enters the held lane, as a new urgent task
+would; a copy its preferred block already took is not held. Each copy is
+checked once (on the first launch or midnight that finds it due on a day with
+blocks, or by the command that held it), so a dismissed copy does not come
+back after a relaunch or the next midnight. Moving its due date to another day
+makes it due afresh, checked again on that day. It
 appears in **Show Snoozed** (`⇧⌘S`) as "next on <date>", plus the preferred
 block when there is one ("· 15:00 Admin"). Rows on List, Day, Focus, and
 Waiting show a repeat icon and the rule label.
@@ -910,9 +917,12 @@ A preferred block (Details → **Block**) plans the copy automatically. It is
 offered on the copy's due date when that day's blocks are created, when the copy
 is created and its day already has blocks, and, for an overdue copy, on today at
 launch and at midnight. Each copy is offered at most once per day, and
-unplanning it by hand is not undone. If the block is missing or full the task
-stays in Not planned with "its 15:00 Admin block is full today" or "no 15:00
-Admin block today".
+unplanning it by hand is not undone. A block that has already ended today is
+never a target. When the block cannot take the copy, the task stays in Not
+planned with the reason, naming the day shown: "no 15:00 Admin block today",
+"the 15:00 block tomorrow is Deep, not Admin", "its 15:00 Admin block today
+does not take Deep tasks" (a committed block of the right kind), "its 15:00
+Admin block is full on Fri", or "its 15:00 Admin block already ended".
 
 ### Markdown in titles and notes
 

@@ -43,8 +43,8 @@ pub use capture::{
 };
 pub use controller::{Change, Command, Controller, ControllerSeed, UndoOutcome};
 pub use day::{
-    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
-    blocks_overlap, default_template,
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, PreferredBlockFit, ProposedAction,
+    TemplateBlock, blocks_overlap, default_template,
 };
 pub use entities::{
     Folder, FolderId, IconTarget, MAX_NAME_GRAPHEMES, Person, PersonId, Project, ProjectId,

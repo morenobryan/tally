@@ -722,6 +722,17 @@ pub fn details_repeat_labels() -> DetailsRepeatLabels {
     }
 }
 
+/// A stored preferred block's label ("15:00 Admin"), for a pair the Block
+/// picker no longer offers; an unknown kind code names only the time.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn details_block_label(start_min: u16, kind: String) -> String {
+    kind_of(&kind).map_or_else(
+        || format!("{:02}:{:02}", start_min / 60, start_min % 60),
+        |kind| pref_block_label(lang(), PreferredBlock { start_min, kind }),
+    )
+}
+
 /// A title's inline markdown.
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]

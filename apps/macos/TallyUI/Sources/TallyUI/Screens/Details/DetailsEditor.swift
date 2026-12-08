@@ -272,15 +272,13 @@ public final class DetailsEditor {
     private var blockChoices: [RepeatBlockChoice] { backend.blockChoices(taskID: task.id) }
 
     /// The picked block's label ("15:00 Admin"), or nil for "No block". A
-    /// stored pair the task's kind no longer fits is still named.
+    /// stored pair the task's kind no longer fits is still named, by Rust.
     var blockLabel: String? {
         guard let blockStart, let blockKind else { return nil }
         if let choice = blockChoices.first(where: { $0.startMin == blockStart && $0.kind == blockKind }) {
             return choice.label
         }
-        let time = String(format: "%02d:%02d", Int(blockStart) / 60, Int(blockStart) % 60)
-        guard let kind = CalendarBlockKind(rawValue: blockKind) else { return time }
-        return "\(time) \(CalendarChrome.kindLabel(kind))"
+        return backend.blockLabel(startMin: blockStart, kind: blockKind)
     }
 
     // MARK: Focus
@@ -857,8 +855,7 @@ public final class DetailsEditor {
         case .section:
             full = LF("Section: {}", marker)
         case .block:
-            // The field's own label, translated by the backend, names the picker.
-            full = "\(repeatLabels.block): \(marker)"
+            full = LF("Block: {}", marker)
         default:
             full = LF("Project: {}", marker)
         }

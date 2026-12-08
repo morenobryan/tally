@@ -14,9 +14,9 @@ exclude_re = [
     'crates/tally-core/src/capture\.rs:250:26: replace match guard is_marker_token\(token\) with true in parse_capture_in',
     # plan_recurring: `due == date || (due < date && ...)`; with `<=` the new
     # case `due == date` is already true through the first disjunct.
-    'crates/tally-core/src/controller\.rs:2298:38: replace < with <= in Controller<S>::plan_recurring',
+    'crates/tally-core/src/controller\.rs:2299:38: replace < with <= in Controller<S>::plan_recurring',
     # first_on_or_after: the scan window `interval * 7 + 7` already contains
     # the first hit (at most interval * 7 + 6 days away); a longer window
     # finds the same first date.
-    'crates/tally-core/src/recurrence\.rs:465:35: replace \+ with \* in Recurrence::first_on_or_after',
+    'crates/tally-core/src/recurrence\.rs:464:35: replace \+ with \* in Recurrence::first_on_or_after',
 ]

@@ -233,6 +233,27 @@ pub fn relative_date(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Da
     }
 }
 
+/// A day as a sentence ending: "yesterday" / "today" / "tomorrow", a weekday
+/// 2 to 6 days ahead as "on Fri" ("na sex", "no sáb"), otherwise "on 12 Dec"
+/// ("em 12 dez").
+pub fn day_phrase(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    use jiff::civil::Weekday;
+    match (date - today).get_days() {
+        -1..=1 => relative_date(lang, date, today),
+        2..=6 => match date.weekday() {
+            Weekday::Monday => t_in(lang, "on Mon"),
+            Weekday::Tuesday => t_in(lang, "on Tue"),
+            Weekday::Wednesday => t_in(lang, "on Wed"),
+            Weekday::Thursday => t_in(lang, "on Thu"),
+            Weekday::Friday => t_in(lang, "on Fri"),
+            Weekday::Saturday => t_in(lang, "on Sat"),
+            Weekday::Sunday => t_in(lang, "on Sun"),
+        }
+        .to_owned(),
+        _ => tf_in(lang, "on {}", &[&short_date(lang, date)]),
+    }
+}
+
 /// "due yesterday" / "due Fri" / "due 12 Dec": the row's due label.
 pub fn due_label(lang: Lang, date: jiff::civil::Date, today: jiff::civil::Date) -> String {
     tf_in(lang, "due {}", &[&relative_date(lang, date, today)])
@@ -520,6 +541,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Backed up to {}", "Backup salvo em {}"),
     ("Badges", "Distintivos"),
     ("Block", "Bloco"),
+    ("Block: {}", "Bloco: {}"),
     (
         "Blocks on the same day cannot overlap. Move or shorten one.",
         "Blocos no mesmo dia não podem se sobrepor. Mova ou encurte um.",
@@ -1589,7 +1611,12 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("hidden", "ocultas"),
     ("hold task", "suspender tarefa"),
     ("in progress", "em andamento"),
-    ("its {} block is full today", "o bloco {} está cheio hoje"),
+    ("its {} block already ended", "o bloco {} já terminou"),
+    ("its {} block is full {}", "o bloco {} está cheio {}"),
+    (
+        "its {} block {} does not take {} tasks",
+        "o bloco {} {} não aceita tarefas de {}",
+    ),
     ("j / k move", "j / k mover"),
     ("j k move", "j k mover"),
     ("jump to today", "ir para hoje"),
@@ -1622,12 +1649,20 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("no section with id {}", "nenhuma seção com o id {}"),
     ("no swap fits — defer", "nenhuma troca cabe — adie"),
     ("no task with id {}", "nenhuma tarefa com o id {}"),
-    ("no {} block today", "sem bloco {} hoje"),
+    ("no {} block {}", "sem bloco {} {}"),
     ("none", "nenhuma"),
     (
         "not planned lane (↵ place)",
         "lista não planejadas (↵ posicionar)",
     ),
+    ("on Fri", "na sex"),
+    ("on Mon", "na seg"),
+    ("on Sat", "no sáb"),
+    ("on Sun", "no dom"),
+    ("on Thu", "na qui"),
+    ("on Tue", "na ter"),
+    ("on Wed", "na qua"),
+    ("on {}", "em {}"),
     ("open day", "abrir dia"),
     ("open details", "abrir detalhes"),
     ("p chase later", "p cobrar depois"),
@@ -1697,6 +1732,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("swap", "trocar"),
     ("tab next field", "tab próximo campo"),
     ("tab triage", "tab triagem"),
+    (
+        "the {} block {} is {}, not {}",
+        "o bloco das {} {} é {}, não {}",
+    ),
     ("this project", "este projeto"),
     ("this reference", "esta referência"),
     ("to chase since {}", "cobrar desde {}"),
@@ -2107,10 +2146,30 @@ mod tests {
             " (datas já passadas foram puladas)"
         );
         assert_eq!(
-            t_in(Lang::PtBr, "its {} block is full today"),
-            "o bloco {} está cheio hoje"
+            t_in(Lang::PtBr, "its {} block is full {}"),
+            "o bloco {} está cheio {}"
         );
-        assert_eq!(t_in(Lang::PtBr, "no {} block today"), "sem bloco {} hoje");
+        assert_eq!(t_in(Lang::PtBr, "no {} block {}"), "sem bloco {} {}");
+        assert_eq!(
+            t_in(Lang::PtBr, "the {} block {} is {}, not {}"),
+            "o bloco das {} {} é {}, não {}"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, "its {} block {} does not take {} tasks"),
+            "o bloco {} {} não aceita tarefas de {}"
+        );
+        assert_eq!(
+            t_in(Lang::PtBr, "its {} block already ended"),
+            "o bloco {} já terminou"
+        );
+        assert_eq!(t_in(Lang::PtBr, "on {}"), "em {}");
+        assert_eq!(t_in(Lang::PtBr, "on Mon"), "na seg");
+        assert_eq!(t_in(Lang::PtBr, "on Tue"), "na ter");
+        assert_eq!(t_in(Lang::PtBr, "on Wed"), "na qua");
+        assert_eq!(t_in(Lang::PtBr, "on Thu"), "na qui");
+        assert_eq!(t_in(Lang::PtBr, "on Fri"), "na sex");
+        assert_eq!(t_in(Lang::PtBr, "on Sat"), "no sáb");
+        assert_eq!(t_in(Lang::PtBr, "on Sun"), "no dom");
     }
 
     #[test]
