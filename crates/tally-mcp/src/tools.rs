@@ -2476,6 +2476,88 @@ mod tests {
     }
 
     #[test]
+    fn update_task_changes_only_the_repeat_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text":"stretch","repeat":"every day","repeat_block":{"start":"09:30","kind":"deep"}}),
+                &context(),
+            )
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"repeat_block":{"start":"13:37","kind":"reactive"}}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            task.recurrence.map(Recurrence::to_canonical).as_deref(),
+            Some("d:1")
+        );
+        assert_eq!(
+            task.pref_block,
+            Some(PreferredBlock {
+                start_min: 817,
+                kind: BlockKind::Reactive
+            })
+        );
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"repeat_block":{"start":"14:00","kind":"admin"}}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            task.pref_block,
+            Some(PreferredBlock {
+                start_min: 840,
+                kind: BlockKind::Admin
+            })
+        );
+    }
+
+    #[test]
+    fn update_task_null_repeat_block_on_a_plain_task_is_a_plain_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke("create_task", &json!({"text":"once"}), &context())
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"title":"once more","repeat_block":null}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(task.title, "once more");
+        assert_eq!(task.recurrence, None);
+        assert_eq!(task.pref_block, None);
+        let refused = service.invoke(
+            "update_task",
+            &json!({"id":id,"repeat_block":{"start":"09:00","kind":"deep"}}),
+            &context(),
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "repeat_block needs a repeat rule"
+        );
+    }
+
+    #[test]
     fn complete_task_returns_next_id() {
         let dir = tempfile::tempdir().unwrap();
         let (reader, path, provider) = repeat_service(&dir);

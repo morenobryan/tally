@@ -1219,6 +1219,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_star_is_a_rejected_sigil_not_emphasis() {
+        // A lone `*` opens no rule and is not `*x*` emphasis, so it is
+        // reported like any other sigil without a payload.
+        let p = parsed("buy milk *");
+        assert_eq!(p.draft.title, "buy milk *");
+        assert_eq!(p.draft.recurrence, None);
+        assert_eq!(p.rejected, vec!["*".to_owned()]);
+    }
+
+    #[test]
+    fn draft_debug_names_the_rule_but_not_the_title() {
+        let p = parsed("Secret errand *daily");
+        let shown = format!("{:?}", p.draft);
+        assert!(shown.starts_with("CaptureDraft"), "{shown}");
+        assert!(shown.contains("recurrence: Some(EveryDays(1))"), "{shown}");
+        assert!(!shown.contains("Secret"), "{shown}");
+    }
+
+    #[test]
     fn last_star_rule_wins() {
         let p = parsed("Pay *daily rent *every 2 days");
         assert_eq!(

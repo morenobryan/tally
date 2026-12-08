@@ -587,6 +587,70 @@ fn details_block_choices_follow_the_task_kind() {
 }
 
 #[test]
+fn details_block_choices_flag_only_their_own_committed_pair() {
+    let (_temp, session) = open_seeded(30);
+    let admin = session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut()?;
+            let block = |start_min: u16, kind, flexibility| tally_core::TemplateBlock {
+                start_min,
+                end_min: start_min + 60,
+                kind,
+                flexibility,
+                position: 0,
+            };
+            // Monday: a flexible 09:00 Admin and a committed 14:00 Admin.
+            // Every other day: a committed 09:00 Deep. Neither committed
+            // entry makes the 09:00 Admin pair rigid.
+            controller
+                .dispatch(tally_core::Command::SetTemplate {
+                    weekdays: vec![Weekday::Monday],
+                    blocks: vec![
+                        block(540, BlockKind::Admin, Flexibility::Flexible),
+                        block(840, BlockKind::Admin, Flexibility::Committed),
+                    ],
+                })
+                .ok()?;
+            controller
+                .dispatch(tally_core::Command::SetTemplate {
+                    weekdays: WEEKDAYS[1..].to_vec(),
+                    blocks: vec![block(540, BlockKind::Deep, Flexibility::Committed)],
+                })
+                .ok()?;
+            state
+                .shell
+                .view_model
+                .rows
+                .iter()
+                .filter_map(|id| controller.get(*id))
+                .find(|task| task.kind == tally_core::Kind::Admin)
+                .map(|task| task.id.to_string())
+        })
+        .flatten()
+        .expect("the seed has an admin task");
+    let choices: Vec<(u16, String, bool)> = session
+        .details_block_choices(admin)
+        .into_iter()
+        .map(|c| (c.start_min, c.kind, c.flexible))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            (540, "admin".to_owned(), true),
+            (840, "admin".to_owned(), false)
+        ]
+    );
+}
+
+#[test]
+fn block_kind_codes_round_trip() {
+    for kind in [BlockKind::Deep, BlockKind::Reactive, BlockKind::Admin] {
+        assert_eq!(kind_of(kind_code(kind)), Some(kind));
+    }
+    assert_eq!(kind_of("nap"), None);
+}
+
+#[test]
 fn details_repeat_field_labels_come_from_rust() {
     assert_eq!(
         details_repeat_labels(),

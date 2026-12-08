@@ -417,6 +417,19 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_weekday_is_named_once() {
+        let day = date(2026, 12, 8);
+        assert_eq!(
+            parse_rule("every mon monday", day),
+            Some(weeks(1, &[Monday]))
+        );
+        assert_eq!(
+            WeekdaySet::from_days(&[Friday, Friday, Monday]),
+            WeekdaySet::from_days(&[Monday, Friday])
+        );
+    }
+
+    #[test]
     fn parses_the_documented_examples() {
         let d = date(2026, 12, 9);
         assert_eq!(

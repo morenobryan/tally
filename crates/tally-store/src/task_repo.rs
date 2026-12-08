@@ -1701,6 +1701,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pref_block_columns_decode_together_and_in_range() {
+        assert_eq!(decode_pref_block(None, None).unwrap(), None);
+        assert!(decode_pref_block(Some(540), None).is_err(), "kind missing");
+        assert!(
+            decode_pref_block(None, Some("deep")).is_err(),
+            "start missing"
+        );
+        assert_eq!(
+            decode_pref_block(Some(1439), Some("reactive")).unwrap(),
+            Some(PreferredBlock {
+                start_min: 1439,
+                kind: BlockKind::Reactive
+            })
+        );
+        assert!(
+            decode_pref_block(Some(1440), Some("deep")).is_err(),
+            "a start must fall within the day"
+        );
+        assert!(decode_pref_block(Some(-1), Some("deep")).is_err());
+        assert!(decode_pref_block(Some(540), Some("nap")).is_err());
+    }
+
     fn recurring_task(
         recurrence: Recurrence,
         pref_block: PreferredBlock,

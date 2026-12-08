@@ -1073,3 +1073,92 @@ proptest! {
         prop_assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
     }
 }
+
+#[test]
+fn completing_before_the_next_day_exists_leaves_the_copy_for_that_day() {
+    let next_day = date(2026, 12, 11);
+    let task = preferring(today());
+    let mut c = controller(vec![task.clone()]);
+    assert_eq!(c.blocks(next_day), Vec::<&Block>::new());
+
+    let (_, next, next_due, ..) = recurred(c.dispatch(Command::Complete(task.id)).unwrap());
+    assert_eq!(next_due, next_day);
+    let copy = c.get(next).unwrap();
+    assert_eq!(copy.block_id, None);
+    assert_eq!(
+        copy.pref_block_offered_on, None,
+        "not offered a day without blocks"
+    );
+
+    c.materialise_day(next_day).unwrap();
+    assert_eq!(
+        c.get(next).unwrap().block_id,
+        Some(block_at(&c, next_day, 900)),
+        "opening the day plans the copy"
+    );
+}
+
+#[test]
+fn snapping_onto_the_deadline_itself_is_allowed() {
+    let mut task = active(Kind::Admin, Some(date(2026, 12, 9)));
+    task.deadline_on = Some(date(2026, 12, 14));
+    let id = task.id;
+    let mut c = controller(vec![task]);
+
+    set(&mut c, id, Some(rule("every mon")), None).unwrap();
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.due_on, Some(date(2026, 12, 14)));
+    assert_eq!(task.deadline_on, Some(date(2026, 12, 14)));
+}
+
+#[test]
+fn set_recurrence_debug_shows_the_rule() {
+    let id = active(Kind::Admin, None).id;
+    let shown = format!(
+        "{:?}",
+        Command::SetRecurrence {
+            id,
+            rule: Some(rule("every 3 days")),
+            block: Some(admin_at_three()),
+        }
+    );
+    assert!(shown.starts_with("SetRecurrence"), "{shown}");
+    assert!(shown.contains("EveryDays(3)"), "{shown}");
+    assert!(shown.contains("start_min: 900"), "{shown}");
+}
+
+#[test]
+fn tasks_with_next_wake_returns_the_tasks_and_the_next_wake() {
+    let now = FixedClock::at(today()).now;
+    let open = active(Kind::Admin, None);
+    let mut snoozed = active(Kind::Admin, None);
+    let wake = now + jiff::SignedDuration::from_hours(2);
+    snoozed.snooze_until = Some(wake);
+    let open_id = open.id;
+    let c = controller(vec![open, snoozed]);
+
+    let query = Query {
+        include_snoozed: false,
+        ..all_tasks_query(now)
+    };
+    let (tasks, next_wake) = c.tasks_with_next_wake(&query);
+
+    assert_eq!(
+        tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+        [open_id]
+    );
+    assert_eq!(next_wake, Some(wake));
+}
+
+#[test]
+fn query_debug_shows_its_filters() {
+    let query = Query {
+        today: Some(today()),
+        ..all_tasks_query(FixedClock::at(today()).now)
+    };
+    let shown = format!("{query:?}");
+    assert!(shown.starts_with("Query"), "{shown}");
+    assert!(shown.contains("include_snoozed: true"), "{shown}");
+    assert!(shown.contains("today: Some(2026-12-08)"), "{shown}");
+}

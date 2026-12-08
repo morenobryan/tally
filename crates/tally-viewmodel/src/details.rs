@@ -872,6 +872,17 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_rule_does_not_keep_the_old_anchor() {
+        let original = Some((Recurrence::EveryDays(3), date(2026, 12, 3)));
+        assert_eq!(
+            repeat_preview("every 5 days", Some(date(2026, 12, 7)), TODAY, original),
+            Ok(Some(
+                "Every 5 days · next Mon 7 Dec, then Sat 12, Thu 17".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn invalid_repeat_is_refused_inline() {
         let copy = "Not a repeat rule. Try “every 3 days”, “every mon thu”, “monthly on the 1st”.";
         assert_eq!(
@@ -908,6 +919,33 @@ mod tests {
             ]
         );
         assert_eq!(block_choices(&[], Kind::Admin), vec![]);
+    }
+
+    #[test]
+    fn block_choices_judge_each_start_on_its_own() {
+        use tally_core::BlockKind::Deep;
+        let entry = |start_min: u16, flexibility| TemplateBlock {
+            start_min,
+            end_min: start_min + 60,
+            kind: Deep,
+            flexibility,
+            position: 0,
+        };
+        let templates = vec![(
+            Weekday::Monday,
+            vec![
+                entry(540, Flexibility::Committed),
+                entry(780, Flexibility::Flexible),
+            ],
+        )];
+        assert_eq!(
+            block_choices(&templates, Kind::Admin),
+            vec![PreferredBlock {
+                start_min: 780,
+                kind: Deep
+            }],
+            "a committed 09:00 Deep does not make the flexible 13:00 Deep rigid"
+        );
     }
 
     fn rule_text() -> impl Strategy<Value = String> {

@@ -11188,6 +11188,48 @@ mod tests {
     }
 
     #[test]
+    fn preferred_block_reason_only_speaks_for_unplanned_copies_due_by_the_day() {
+        let today = date(2026, 11, 25);
+        let controller = day_controller(Vec::new(), Vec::new());
+        let reason = |task: &Task| preferred_block_reason(task, &[], today, &controller);
+
+        let mut overdue = admin_chore();
+        overdue.due_on = Some(date(2026, 11, 24));
+        assert_eq!(
+            reason(&overdue).as_deref(),
+            Some("no 15:00 Admin block today"),
+            "an overdue copy is offered today's block"
+        );
+        assert_eq!(
+            reason(&admin_chore()).as_deref(),
+            Some("no 15:00 Admin block today")
+        );
+
+        let mut later = admin_chore();
+        later.due_on = Some(date(2026, 11, 26));
+        assert_eq!(reason(&later), None, "not due yet");
+
+        let mut planned = admin_chore();
+        planned.block_id = Some(day_block(today, 9 * 60, 10 * 60, BlockKind::Admin).id);
+        assert_eq!(reason(&planned), None, "already planned");
+    }
+
+    #[test]
+    fn a_snooze_ending_now_is_not_labelled_snoozed() {
+        let today = date(2026, 11, 25);
+        let controller = day_controller(Vec::new(), Vec::new());
+        let now = controller.now();
+        let mut task = active_day_task(FIRST, "call back", Kind::Admin, 15);
+        task.snooze_until = Some(now);
+        assert_eq!(snoozed_label(&controller, &task, now, today), "");
+        task.snooze_until = Some(now + jiff::SignedDuration::from_hours(1));
+        assert!(
+            snoozed_label(&controller, &task, now, today).starts_with("snoozed until "),
+            "a later snooze is labelled"
+        );
+    }
+
+    #[test]
     fn day_not_planned_reason_for_full_preferred_block() {
         let today = date(2026, 11, 25);
         let chore = admin_chore();
