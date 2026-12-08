@@ -1338,7 +1338,7 @@ fn fresh_database_gets_schema_version_seven() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
@@ -1411,7 +1411,7 @@ fn reopening_with_the_same_key_keeps_the_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[test]
@@ -1427,7 +1427,7 @@ fn schema_newer_than_this_binary_is_refused() {
         open(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 7
+            supported: 8
         })
     ));
 }
@@ -1629,19 +1629,24 @@ fn v0_database_migrates_to_v7_without_losing_rows() {
         assignee_id: None,
         delegated_at: None,
         chase_on: None,
+        recurrence: None,
+        recur_anchor: None,
+        series_id: None,
+        pref_block: None,
+        pref_block_offered_on: None,
         created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
         updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
     };
     assert_eq!(store.all().unwrap(), vec![expected]);
     assert_eq!(store.events().unwrap().len(), 1);
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     drop(store);
     assert_eq!(
         TaskStore::open(&path, &[4u8; 32])
             .unwrap()
             .schema_version()
             .unwrap(),
-        7
+        8
     );
 }
 
@@ -1676,6 +1681,11 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
             updated_at: "2026-01-02T03:04:06Z".parse().unwrap(),
         },
@@ -1701,6 +1711,11 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
             updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
         },
@@ -1726,6 +1741,11 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-04T09:00:00Z".parse().unwrap(),
             updated_at: "2026-01-04T09:00:00Z".parse().unwrap(),
         },
@@ -1751,6 +1771,11 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
         },
@@ -1776,6 +1801,11 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
         },
@@ -1825,7 +1855,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     for task in store.all().unwrap() {
         assert_eq!(task.project_id, None);
         assert_eq!(task.section_id, None);
@@ -1850,7 +1880,7 @@ fn v0_fixture_with_events_and_snoozes_survives_migration() {
 
     // Reopening must not migrate again, duplicate anything, or lose rows.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 7);
+    assert_eq!(reopened.schema_version().unwrap(), 8);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_projects().unwrap(), vec![project]);
@@ -2076,6 +2106,11 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-02T03:04:05Z".parse().unwrap(),
             updated_at: "2026-01-02T04:00:00Z".parse().unwrap(),
         },
@@ -2101,6 +2136,11 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-03T07:00:00Z".parse().unwrap(),
             updated_at: "2026-01-03T08:30:00Z".parse().unwrap(),
         },
@@ -2126,6 +2166,11 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-04T06:00:00Z".parse().unwrap(),
             updated_at: "2026-01-04T07:00:00Z".parse().unwrap(),
         },
@@ -2151,6 +2196,11 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-05T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-05T12:00:00Z".parse().unwrap(),
         },
@@ -2176,6 +2226,11 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-01-06T10:00:00Z".parse().unwrap(),
             updated_at: "2026-01-06T11:00:00Z".parse().unwrap(),
         },
@@ -2381,7 +2436,7 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
         updated_at: "2026-01-06T12:05:00Z".parse().unwrap(),
     };
 
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     assert_eq!(store.all().unwrap(), expected_tasks);
     assert_eq!(store.events().unwrap(), expected_events);
     assert_eq!(store.all_blocks().unwrap(), Vec::new());
@@ -2465,7 +2520,7 @@ fn v2_fixture_migrates_to_v7_without_losing_rows() {
 
     // Reopening must not migrate again or change any row.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 7);
+    assert_eq!(reopened.schema_version().unwrap(), 8);
     assert_eq!(reopened.all().unwrap(), expected_after);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap(), vec![block.clone()]);
@@ -2653,7 +2708,7 @@ fn v4_fixture_migrates_to_v7_without_losing_rows() {
     create_v4_fixture(&path);
 
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     assert_eq!(store.all_folders().unwrap(), [] as [tally_core::Folder; 0]);
     store.project_meta().unwrap();
 
@@ -2682,6 +2737,11 @@ fn v4_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
             updated_at: "2026-12-01T06:10:00Z".parse().unwrap(),
         },
@@ -2707,6 +2767,11 @@ fn v4_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:05:00Z".parse().unwrap(),
             updated_at: "2026-12-01T06:05:00Z".parse().unwrap(),
         },
@@ -2758,7 +2823,7 @@ fn v4_fixture_migrates_to_v7_without_losing_rows() {
 
     // Reopening is a no-op: the version is already current and no row changes.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 7);
+    assert_eq!(reopened.schema_version().unwrap(), 8);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_persons().unwrap(), vec![expected_person]);
@@ -2837,7 +2902,7 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
     create_v3_fixture(&path);
 
     let store = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     assert_eq!(store.all_folders().unwrap(), [] as [tally_core::Folder; 0]);
     store.project_meta().unwrap();
 
@@ -2864,6 +2929,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-11-30T10:00:00Z".parse().unwrap(),
             updated_at: "2026-11-30T12:00:00Z".parse().unwrap(),
         },
@@ -2889,6 +2959,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-11-30T12:30:00Z".parse().unwrap(),
             updated_at: "2026-11-30T13:00:00Z".parse().unwrap(),
         },
@@ -2914,6 +2989,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:00:00Z".parse().unwrap(),
             updated_at: "2026-12-01T08:00:00Z".parse().unwrap(),
         },
@@ -2939,6 +3019,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:10:00Z".parse().unwrap(),
             updated_at: "2026-12-01T06:20:00Z".parse().unwrap(),
         },
@@ -2964,6 +3049,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:30:00Z".parse().unwrap(),
             updated_at: "2026-12-01T07:20:00Z".parse().unwrap(),
         },
@@ -2989,6 +3079,11 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
             created_at: "2026-12-01T06:40:00Z".parse().unwrap(),
             updated_at: "2026-12-01T07:25:00Z".parse().unwrap(),
         },
@@ -3512,7 +3607,7 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
 
     // Reopening must not migrate again, rewrite rows, or disturb the journal.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 7);
+    assert_eq!(reopened.schema_version().unwrap(), 8);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(
@@ -3552,7 +3647,7 @@ fn v3_fixture_migrates_to_v7_without_losing_rows() {
 
     // A second reopen is still a no-op migration.
     let reopened = TaskStore::open(&path, &[4u8; 32]).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 7);
+    assert_eq!(reopened.schema_version().unwrap(), 8);
     assert_eq!(reopened.all().unwrap(), expected_tasks);
     assert_eq!(reopened.events().unwrap(), expected_events);
     assert_eq!(reopened.all_blocks().unwrap().len(), 2);
@@ -4166,7 +4261,7 @@ fn read_only_open_refuses_a_newer_schema_without_migrating() {
         TaskStore::open_readonly(&path, &key),
         Err(StoreError::SchemaTooNew {
             found: 999,
-            supported: 7
+            supported: 8
         })
     ));
     // The refused open must not have migrated or downgraded the file.
@@ -4213,7 +4308,7 @@ fn read_only_open_refuses_an_older_schema_without_migrating() {
         TaskStore::open_readonly(&path, &key),
         Err(StoreError::SchemaTooOld {
             found: 4,
-            supported: 7
+            supported: 8
         })
     ));
     let conn = rusqlite::Connection::open(&path).unwrap();

@@ -60,7 +60,7 @@ pub use planner::{
 };
 pub use ports::{Event, EventKind, SinkError, TaskSink};
 pub use query::Query;
-pub use recurrence::{Recurrence, WeekdaySet, parse_rule};
+pub use recurrence::{PreferredBlock, Recurrence, WeekdaySet, parse_rule};
 pub use task::{
     Kind, MAX_NOTES_GRAPHEMES, MAX_TITLE_GRAPHEMES, Priority, State, Task, default_chase_date,
 };

@@ -9,6 +9,7 @@ use jiff::civil::Weekday;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::parse_weekday;
+use crate::day::BlockKind;
 use crate::time::{LocalDate, week_start};
 
 const MAX_DAYS_INTERVAL: u16 = 365;
@@ -60,6 +61,15 @@ impl WeekdaySet {
     pub fn iter(self) -> impl Iterator<Item = Weekday> {
         ALL_WEEKDAYS.into_iter().filter(move |d| self.contains(*d))
     }
+}
+
+/// The time of day and kind of block a recurring task usually lands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PreferredBlock {
+    /// Minutes after local midnight at which the block starts.
+    pub start_min: u16,
+    /// The kind of block.
+    pub kind: BlockKind,
 }
 
 /// How a task repeats.
