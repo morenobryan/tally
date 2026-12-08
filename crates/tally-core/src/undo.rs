@@ -231,6 +231,12 @@ mod tests {
             assignee_id: None,
             delegated_at: None,
             chase_on: None,
+            recurrence: None,
+            recur_anchor: None,
+            series_id: None,
+            pref_block: None,
+            pref_block_offered_on: None,
+            due_hold_checked_on: None,
             created_at: ts(1),
             updated_at: ts(20),
         }

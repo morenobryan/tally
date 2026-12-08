@@ -1,11 +1,14 @@
 // Gallery entry for the details modal, on MockDetailsBackend.
 //
 //   TALLY_GALLERY=details swift run TallyGallery
-//   TALLY_GALLERY_DETAILS_TASK=draft|blank|done   which task opens (default draft)
+//   TALLY_GALLERY_DETAILS_TASK=draft|blank|done|chore  which task opens (default draft);
+//                                                  chore repeats every 3 days into 15:00 Admin
 //   TALLY_GALLERY_DETAILS_PEOPLE=none             no people, to see the refusal
 //   TALLY_GALLERY_DETAILS_STATE=longtitle         the long task's title, idle: wraps to two lines
 //   TALLY_GALLERY_DETAILS_STATE=discard           an unreadable date and one esc: the discard warning
 //   TALLY_GALLERY_DETAILS_STATE=error             an invalid date typed and saved: the inline error
+//   TALLY_GALLERY_DETAILS_STATE=repeat            Repeat focused, with its preview and the Block field
+//   TALLY_GALLERY_DETAILS_STATE=badrepeat         Repeat holding text that is not a rule: the red line
 //   TALLY_DETAILS_SCRIPT=…                        drive it; see DetailsGalleryScript
 
 import SwiftUI
@@ -47,6 +50,14 @@ enum DetailsGallery {
         if state == "error" {
             editor.setText(.due, "next blursday")
             editor.save()
+        }
+        if state == "repeat" {
+            if editor.repeatText.isEmpty { editor.setText(.repeat, "every mon thu") }
+            editor.focusField(.repeat)
+        }
+        if state == "badrepeat" {
+            editor.setText(.repeat, "every blue moon")
+            editor.focusField(.repeat)
         }
         return editor
     }

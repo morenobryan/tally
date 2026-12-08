@@ -268,3 +268,84 @@ fn focus_rows_carry_priority_started_and_due_labels() {
         .unwrap();
     assert!(all_match);
 }
+
+#[test]
+fn focus_rows_carry_the_repeat_label() {
+    let (_temp, session) = open_seeded(300);
+    // As above: no blocks today, so the proposal is the same on every weekday.
+    session
+        .run(|state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let today = controller.today();
+            let blocks: Vec<_> = controller.blocks(today).iter().map(|b| b.id).collect();
+            for id in blocks {
+                controller.dispatch(Command::DeleteBlock(id)).unwrap();
+            }
+        })
+        .unwrap();
+    let project = session
+        .run(|state| {
+            let controller = state.shell.controller.as_ref().unwrap();
+            controller
+                .projects()
+                .iter()
+                .max_by_key(|project| {
+                    controller
+                        .tasks(&tally_core::Query::new(controller.now()))
+                        .iter()
+                        .filter(|task| task.project_id == Some(project.id))
+                        .count()
+                })
+                .unwrap()
+                .id
+                .to_string()
+        })
+        .unwrap();
+    session.focus_show_for(Some(project));
+    let first = session.focus_snapshot();
+    assert_ne!(first.next.len(), 0, "the project has proposed work");
+    assert!(
+        first.next.iter().all(|row| row.repeat_label.is_empty()),
+        "seeded work does not repeat"
+    );
+    // A seeded deadline before the rule's first date refuses it; try each row.
+    let candidates: Vec<String> = first.next.iter().map(|row| row.id.clone()).collect();
+    let target = session
+        .run(move |state| {
+            let controller = state.shell.controller.as_mut().unwrap();
+            let rule = tally_core::recurrence::parse_rule("every 3 days", controller.today());
+            candidates.into_iter().find(|candidate| {
+                let id: TaskId = candidate.parse().unwrap();
+                controller
+                    .dispatch(Command::SetRecurrence {
+                        id,
+                        rule,
+                        block: None,
+                    })
+                    .is_ok()
+            })
+        })
+        .unwrap()
+        .expect("a row takes the rule");
+    session.focus_refresh();
+    let snap = session.focus_snapshot();
+    let rows: Vec<&FocusTask> = snap
+        .next
+        .iter()
+        .chain(
+            snap.sections
+                .iter()
+                .flat_map(|section| section.tasks.iter()),
+        )
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row.id == target)
+        .expect("still listed");
+    assert_eq!(row.repeat_label, "every 3 days");
+    assert!(
+        rows.iter()
+            .filter(|row| row.id != target)
+            .all(|row| row.repeat_label.is_empty())
+    );
+}

@@ -47,8 +47,10 @@ public struct WaitingRowModel: Identifiable, Hashable, Sendable {
     public var started: Bool
     /// The delegating task's project, shown muted; empty for Inbox work.
     public var projectName: String
+    /// The repeat rule's label ("every 3 days"); empty when it does not repeat.
+    public var repeatLabel: String
 
-    public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, daysWaiting: UInt32, waitedLabel: String? = nil, chase: WaitingChase, chaseLabel: String? = nil, due: Bool, priority: Int = 4, started: Bool = false, projectName: String = "") {
+    public init(id: String, title: String, titleSpans: [InlineSpanModel]? = nil, person: String, daysWaiting: UInt32, waitedLabel: String? = nil, chase: WaitingChase, chaseLabel: String? = nil, due: Bool, priority: Int = 4, started: Bool = false, projectName: String = "", repeatLabel: String = "") {
         self.id = id
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
@@ -61,6 +63,7 @@ public struct WaitingRowModel: Identifiable, Hashable, Sendable {
         self.priority = priority
         self.started = started
         self.projectName = projectName
+        self.repeatLabel = repeatLabel
     }
 }
 

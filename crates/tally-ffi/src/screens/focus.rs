@@ -42,6 +42,9 @@ pub struct FocusTask {
     pub started: bool,
     /// Relative due wording ("due Fri"); empty when the task has no due date.
     pub due_label: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -180,6 +183,7 @@ fn task(item: &FocusItem) -> FocusTask {
         priority: item.priority,
         started: item.started,
         due_label: item.due_label.clone(),
+        repeat_label: item.repeat_label.clone(),
     }
 }
 

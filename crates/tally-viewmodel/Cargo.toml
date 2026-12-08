@@ -12,6 +12,7 @@ tally-platform = { version = "0.1.0", path = "../tally-platform" }
 unicode-segmentation = "1.12"
 
 [dev-dependencies]
+proptest = "1.12.0"
 tally-core = { version = "0.1.0", path = "../tally-core", features = ["test-support"] }
 
 [lints]

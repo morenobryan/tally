@@ -16,9 +16,9 @@ use jiff::civil::Weekday;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use tally_core::{
-    Block, BlockId, Event, HeldId, HeldItem, Kind, LocalDate, Person, Priority, Project, ProjectId,
-    Section, SectionId, SinkError, State, Task, TaskId, TaskSink, TemplateBlock, Timestamp,
-    UndoEntry, UndoId, UndoOp,
+    Block, BlockId, BlockKind, Event, HeldId, HeldItem, Kind, LocalDate, Person, PreferredBlock,
+    Priority, Project, ProjectId, Recurrence, Section, SectionId, SinkError, State, Task, TaskId,
+    TaskSink, TemplateBlock, Timestamp, UndoEntry, UndoId, UndoOp,
 };
 
 use crate::error::StoreError;
@@ -33,7 +33,8 @@ use crate::{day_repo, folder_repo, held_repo, undo_repo};
 const TASK_COLUMNS: &str = "id, title, notes, state, priority, kind, due_on, deadline_on, \
      estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
      project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
-     chase_on";
+     chase_on, recur_rule, recur_anchor, series_id, pref_block_start_min, pref_block_kind, \
+     pref_block_offered_on, due_hold_checked_on";
 
 #[cfg(test)]
 struct InjectedAfterTaskRow;
@@ -1248,9 +1249,10 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
         "INSERT INTO tasks (id, title, notes, state, priority, kind, due_on, deadline_on, \
          estimate_min, snooze_until, started_at, completed_at, dropped_at, created_at, updated_at, \
          project_id, section_id, activated_at, block_id, planned_order, assignee_id, delegated_at, \
-         chase_on) \
+         chase_on, recur_rule, recur_anchor, series_id, pref_block_start_min, pref_block_kind, \
+         pref_block_offered_on, due_hold_checked_on) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21, ?22, ?23)",
+         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
         params![
             task.id.to_string(),
             task.title,
@@ -1275,6 +1277,13 @@ fn write_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.assignee_id.map(|id| id.to_string()),
             task.delegated_at.map(|at| at.to_string()),
             task.chase_on.map(|date| date.to_string()),
+            task.recurrence.map(Recurrence::to_canonical),
+            task.recur_anchor.map(|date| date.to_string()),
+            task.series_id.map(|id| id.to_string()),
+            task.pref_block.map(|block| block.start_min),
+            task.pref_block.map(|block| block_kind_str(block.kind)),
+            task.pref_block_offered_on.map(|date| date.to_string()),
+            task.due_hold_checked_on.map(|date| date.to_string()),
         ],
     )?;
     Ok(())
@@ -1291,8 +1300,10 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
          due_on = ?6, deadline_on = ?7, estimate_min = ?8, snooze_until = ?9, started_at = ?10, \
          completed_at = ?11, dropped_at = ?12, created_at = ?13, updated_at = ?14, \
          project_id = ?15, section_id = ?16, activated_at = ?17, block_id = ?18, \
-         planned_order = ?19, assignee_id = ?20, delegated_at = ?21, chase_on = ?22 \
-         WHERE id = ?23",
+         planned_order = ?19, assignee_id = ?20, delegated_at = ?21, chase_on = ?22, \
+         recur_rule = ?23, recur_anchor = ?24, series_id = ?25, pref_block_start_min = ?26, \
+         pref_block_kind = ?27, pref_block_offered_on = ?28, due_hold_checked_on = ?29 \
+         WHERE id = ?30",
         params![
             task.title,
             task.notes,
@@ -1316,6 +1327,13 @@ fn rewrite_task(conn: &Connection, task: &Task) -> Result<(), StoreError> {
             task.assignee_id.map(|id| id.to_string()),
             task.delegated_at.map(|at| at.to_string()),
             task.chase_on.map(|date| date.to_string()),
+            task.recurrence.map(Recurrence::to_canonical),
+            task.recur_anchor.map(|date| date.to_string()),
+            task.series_id.map(|id| id.to_string()),
+            task.pref_block.map(|block| block.start_min),
+            task.pref_block.map(|block| block_kind_str(block.kind)),
+            task.pref_block_offered_on.map(|date| date.to_string()),
+            task.due_hold_checked_on.map(|date| date.to_string()),
             task.id.to_string(),
         ],
     )?;
@@ -1376,6 +1394,13 @@ struct RawTask {
     assignee_id: Option<String>,
     delegated_at: Option<String>,
     chase_on: Option<String>,
+    recur_rule: Option<String>,
+    recur_anchor: Option<String>,
+    series_id: Option<String>,
+    pref_block_start_min: Option<i64>,
+    pref_block_kind: Option<String>,
+    pref_block_offered_on: Option<String>,
+    due_hold_checked_on: Option<String>,
 }
 
 impl RawTask {
@@ -1404,8 +1429,48 @@ impl RawTask {
             assignee_id: row.get(20)?,
             delegated_at: row.get(21)?,
             chase_on: row.get(22)?,
+            recur_rule: row.get(23)?,
+            recur_anchor: row.get(24)?,
+            series_id: row.get(25)?,
+            pref_block_start_min: row.get(26)?,
+            pref_block_kind: row.get(27)?,
+            pref_block_offered_on: row.get(28)?,
+            due_hold_checked_on: row.get(29)?,
         })
     }
+}
+
+const fn block_kind_str(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Deep => "deep",
+        BlockKind::Reactive => "reactive",
+        BlockKind::Admin => "admin",
+    }
+}
+
+/// Decodes the preferred-block pair. Both columns are set together or neither is.
+fn decode_pref_block(
+    start_min: Option<i64>,
+    kind: Option<&str>,
+) -> Result<Option<PreferredBlock>, StoreError> {
+    let (Some(start_min), Some(kind)) = (start_min, kind) else {
+        return if start_min.is_none() && kind.is_none() {
+            Ok(None)
+        } else {
+            Err(corrupt("pref_block_kind"))
+        };
+    };
+    let start_min = u16::try_from(start_min)
+        .ok()
+        .filter(|minute| *minute < 1440)
+        .ok_or_else(|| corrupt("pref_block_start_min"))?;
+    let kind = match kind {
+        "deep" => BlockKind::Deep,
+        "reactive" => BlockKind::Reactive,
+        "admin" => BlockKind::Admin,
+        _ => return Err(corrupt("pref_block_kind")),
+    };
+    Ok(Some(PreferredBlock { start_min, kind }))
 }
 
 fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
@@ -1447,6 +1512,22 @@ fn decode_task(raw: RawTask) -> Result<Task, StoreError> {
         assignee_id,
         delegated_at: decode_timestamp(raw.delegated_at.as_deref(), "delegated_at")?,
         chase_on: decode_date(raw.chase_on.as_deref(), "chase_on")?,
+        recurrence: raw
+            .recur_rule
+            .as_deref()
+            .map(|rule| Recurrence::from_canonical(rule).ok_or_else(|| corrupt("recur_rule")))
+            .transpose()?,
+        recur_anchor: decode_date(raw.recur_anchor.as_deref(), "recur_anchor")?,
+        series_id: decode_id(raw.series_id.as_deref(), "series_id")?,
+        pref_block: decode_pref_block(raw.pref_block_start_min, raw.pref_block_kind.as_deref())?,
+        pref_block_offered_on: decode_date(
+            raw.pref_block_offered_on.as_deref(),
+            "pref_block_offered_on",
+        )?,
+        due_hold_checked_on: decode_date(
+            raw.due_hold_checked_on.as_deref(),
+            "due_hold_checked_on",
+        )?,
         created_at: decode_required_timestamp(&raw.created_at, "created_at")?,
         updated_at: decode_required_timestamp(&raw.updated_at, "updated_at")?,
     })
@@ -1581,8 +1662,9 @@ mod tests {
 
     use tally_core::test_support::date;
     use tally_core::{
-        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Person, Priority,
-        Project, ProjectId, ProposedAction, Section, SectionId, SinkError, State, Task, Timestamp,
+        Block, BlockKind, Event, EventKind, Flexibility, HeldId, HeldItem, Kind, Person,
+        PreferredBlock, Priority, Project, ProjectId, ProposedAction, Recurrence, Section,
+        SectionId, SinkError, State, Task, Timestamp, WeekdaySet,
     };
 
     use crate::error::StoreError;
@@ -1624,6 +1706,98 @@ mod tests {
             expires_at: ts(at + 60),
             proposed_action: ProposedAction::Swap,
             created_at: ts(at),
+        }
+    }
+
+    #[test]
+    fn pref_block_columns_decode_together_and_in_range() {
+        assert_eq!(decode_pref_block(None, None).unwrap(), None);
+        assert!(decode_pref_block(Some(540), None).is_err(), "kind missing");
+        assert!(
+            decode_pref_block(None, Some("deep")).is_err(),
+            "start missing"
+        );
+        assert_eq!(
+            decode_pref_block(Some(1439), Some("reactive")).unwrap(),
+            Some(PreferredBlock {
+                start_min: 1439,
+                kind: BlockKind::Reactive
+            })
+        );
+        assert!(
+            decode_pref_block(Some(1440), Some("deep")).is_err(),
+            "a start must fall within the day"
+        );
+        assert!(decode_pref_block(Some(-1), Some("deep")).is_err());
+        assert!(decode_pref_block(Some(540), Some("nap")).is_err());
+    }
+
+    fn recurring_task(
+        recurrence: Recurrence,
+        pref_block: PreferredBlock,
+        anchor: LocalDate,
+        offered: LocalDate,
+    ) -> Task {
+        let mut t = Task::new("recurring", ts(1)).unwrap();
+        t.recurrence = Some(recurrence);
+        t.recur_anchor = Some(anchor);
+        t.series_id = Some(TaskId::new());
+        t.pref_block = Some(pref_block);
+        t.pref_block_offered_on = Some(offered);
+        t.due_hold_checked_on = Some(offered);
+        t
+    }
+
+    #[test]
+    fn recurring_task_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = recurring_task(
+            Recurrence::EveryWeeks {
+                interval: 2,
+                days: WeekdaySet::from_days(&[Weekday::Monday, Weekday::Friday]),
+            },
+            PreferredBlock {
+                start_min: 540,
+                kind: BlockKind::Deep,
+            },
+            date(2026, 12, 7),
+            date(2026, 12, 8),
+        );
+        store.insert(&t).unwrap();
+        assert_eq!(store.get(&t.id).unwrap(), Some(t.clone()));
+        assert_eq!(store.all().unwrap(), vec![t]);
+    }
+
+    #[test]
+    fn malformed_recurrence_columns_are_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let t = Task::new("damaged", ts(1)).unwrap();
+        store.insert(&t).unwrap();
+        for (column, value) in [
+            ("recur_rule", "'every blue moon'"),
+            ("recur_anchor", "'2026-13-40'"),
+            ("series_id", "'not-an-id'"),
+            ("pref_block_start_min", "5000"),
+            ("pref_block_kind", "'sideways'"),
+            ("pref_block_offered_on", "'nope'"),
+            ("due_hold_checked_on", "'2026-02-30'"),
+        ] {
+            store
+                .conn
+                .execute_batch(&format!(
+                    "UPDATE tasks SET recur_rule = NULL, recur_anchor = NULL, series_id = NULL, \
+                     pref_block_start_min = 0, pref_block_kind = 'deep', \
+                     pref_block_offered_on = NULL, due_hold_checked_on = NULL; \
+                     UPDATE tasks SET {column} = {value}"
+                ))
+                .unwrap();
+            let err = store.get(&t.id).unwrap_err();
+            assert!(
+                matches!(err, StoreError::Corrupt { column: c } if c == column),
+                "{column}: {err:?}"
+            );
         }
     }
 
@@ -2486,7 +2660,72 @@ mod tests {
         assert_eq!(store.events().unwrap().len(), 1);
     }
 
+    fn recurrence_strategy() -> impl Strategy<Value = Option<Recurrence>> {
+        prop_oneof![
+            Just(None),
+            (1u16..=365).prop_map(|n| Some(Recurrence::EveryDays(n))),
+            (1u8..=52, 1u8..128).prop_map(|(interval, mask)| {
+                let days: Vec<Weekday> = [
+                    Weekday::Monday,
+                    Weekday::Tuesday,
+                    Weekday::Wednesday,
+                    Weekday::Thursday,
+                    Weekday::Friday,
+                    Weekday::Saturday,
+                    Weekday::Sunday,
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, d)| d)
+                .collect();
+                Some(Recurrence::EveryWeeks {
+                    interval,
+                    days: WeekdaySet::from_days(&days),
+                })
+            }),
+            (1u8..=31).prop_map(|day| Some(Recurrence::Monthly { day })),
+        ]
+    }
+
+    fn optional_date() -> impl Strategy<Value = Option<LocalDate>> {
+        proptest::option::of(
+            (2020i16..2040, 1i8..=12, 1i8..=28).prop_map(|(y, m, d)| date(y, m, d)),
+        )
+    }
+
     proptest! {
+        #[test]
+        fn prop_recurring_task_round_trips(
+            recurrence in recurrence_strategy(),
+            anchor in optional_date(),
+            offered in optional_date(),
+            checked in optional_date(),
+            has_series in any::<bool>(),
+            pref in proptest::option::of((0u16..1440, 0u8..3)),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = TaskStore::open(&dir.path().join("t.db"), &[5u8; 32]).unwrap();
+            let mut t = Task::new("prop", ts(1)).unwrap();
+            t.recurrence = recurrence;
+            t.recur_anchor = anchor;
+            t.series_id = has_series.then(TaskId::new);
+            t.pref_block = pref.map(|(start_min, kind)| PreferredBlock {
+                start_min,
+                kind: BlockKind::from_u8(kind).unwrap(),
+            });
+            t.pref_block_offered_on = offered;
+            t.due_hold_checked_on = checked;
+            store.insert(&t).unwrap();
+            prop_assert_eq!(store.get(&t.id).unwrap(), Some(t.clone()));
+            let mut changed = t.clone();
+            changed.recurrence = None;
+            changed.pref_block = None;
+            changed.due_hold_checked_on = checked.map_or(Some(date(2026, 12, 8)), |_| None);
+            store.update(&changed).unwrap();
+            prop_assert_eq!(store.get(&t.id).unwrap(), Some(changed));
+        }
+
         #[test]
         fn store_round_trip_is_lossless(title in "\\S{1,80}", assignment in 0u8..3) {
             let dir = tempfile::tempdir().unwrap();

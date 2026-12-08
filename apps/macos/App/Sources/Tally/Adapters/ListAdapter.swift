@@ -67,7 +67,8 @@ final class ListAdapter {
             dueTone: TaskList.Row.DueTone(row.dueTone),
             snoozedLabel: row.snoozedLabel,
             blockLabel: row.blockLabel,
-            blockKind: row.blockKind.map(CalendarBlockKind.init)
+            blockKind: row.blockKind.map(CalendarBlockKind.init),
+            repeatLabel: row.repeatLabel
         )
     }
 }

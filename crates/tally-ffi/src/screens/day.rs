@@ -147,6 +147,8 @@ pub struct DayItem {
     pub priority: u8,
     /// The task is active and started (the ring's half-fill).
     pub started: bool,
+    /// The repeat rule's short label ("every 3 days"); empty without a rule.
+    pub repeat_label: String,
 }
 
 /// One block on the timeline (`DayBlockRow`).
@@ -531,6 +533,7 @@ fn item(row: &ViewItemRow) -> DayItem {
         overdue: row.overdue,
         priority: row.priority,
         started: row.started,
+        repeat_label: row.repeat_label.clone(),
     }
 }
 

@@ -272,6 +272,8 @@ private struct FocusSummaryCard: View {
 struct FocusNextPanel: View {
     /// The card's only heading: the block line is the Now strip's job now.
     static var headerTexts: [String] { [L("Next priorities")] }
+    /// A repeating task's row shows the repeat icon and rule after its title.
+    static func showsRepeat(_ item: FocusItem) -> Bool { RepeatTag.isShown(item.repeatLabel) }
 
     let next: [FocusItem]
     let selected: String?
@@ -296,6 +298,7 @@ struct FocusNextPanel: View {
                                     TaskRing(priority: item.priority, started: item.started)
                                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                                     InlineMarkdownText(item.titleSpans, look: .title(size: 13, color: selected == item.taskId ? PaperInk.selectedText : PaperInk.text))
+                                    RepeatTag(label: item.repeatLabel, color: selected == item.taskId ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 3)
@@ -360,6 +363,7 @@ private struct FocusSectionColumn: View {
                                     TaskRing(priority: task.priority, started: task.started)
                                     InlineMarkdownText(task.titleSpans, look: .title(size: 12.5, color: selected == task.taskId ? PaperInk.selectedText : PaperInk.text))
                                         .frame(maxWidth: .infinity, alignment: .leading)
+                                    RepeatTag(label: task.repeatLabel, color: selected == task.taskId ? PaperInk.selectedText.opacity(0.8) : PaperInk.muted)
                                     if !task.dueLabel.isEmpty {
                                         HStack(spacing: 4) {
                                             if task.hardDeadline { HardDeadlineGlyph() }

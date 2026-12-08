@@ -76,7 +76,8 @@ impl TaskIndex {
 
     /// Returns the tasks matching `q`, in the documented total order.
     ///
-    /// An empty [`Query::states`] means every state. Future snoozes are hidden
+    /// An empty [`Query::states`] means every state. Future snoozes, and
+    /// upcoming recurring copies when [`Query::today`] is set, are hidden
     /// unless [`Query::include_snoozed`] is set. [`Query::project`],
     /// [`Query::section`], and [`Query::block`] each constrain the result, and
     /// every set filter must match.
@@ -102,7 +103,9 @@ impl TaskIndex {
                     next_wake = Some(next_wake.map_or(until, |next| next.min(until)));
                     return false;
                 }
-                true
+                // An upcoming copy wakes at local midnight, which the caller
+                // already refreshes on, so it adds no wake time.
+                q.include_snoozed || !upcoming(task, q.today)
             })
             .filter(|task| {
                 q.project
@@ -138,13 +141,15 @@ impl TaskIndex {
         matches
     }
 
-    /// Returns the active tasks with no block, hiding future snoozes at `now`.
+    /// Returns the active tasks with no block, hiding future snoozes at `now`
+    /// and copies upcoming after `today`.
     ///
     /// Order is the same total order as [`query`](Self::query).
     #[must_use]
-    pub fn unscheduled_active(&self, now: Timestamp) -> Vec<&Task> {
+    pub fn unscheduled_active(&self, now: Timestamp, today: LocalDate) -> Vec<&Task> {
         let query = Query {
             states: vec![State::Active],
+            today: Some(today),
             ..Query::new(now)
         };
         self.query(&query)
@@ -155,15 +160,15 @@ impl TaskIndex {
 
     /// Returns the tasks whose title or notes contain `term`, ignoring case.
     ///
-    /// Search covers every state and hides future snoozes exactly as
-    /// [`query`](Self::query) does.
+    /// Search covers every state and hides future snoozes and copies upcoming
+    /// after `today` exactly as [`query`](Self::query) does.
     #[must_use]
-    pub fn search(&self, term: &str, now: Timestamp) -> Vec<&Task> {
+    pub fn search(&self, term: &str, now: Timestamp, today: LocalDate) -> Vec<&Task> {
         let term = term.to_lowercase();
         let mut matches: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|task| snooze_visible(task, now))
+            .filter(|task| snooze_visible(task, now) && !upcoming(task, Some(today)))
             .filter(|task| search::matches_text(task, &term))
             .collect();
         matches.sort_by(|a, b| compare(a, b));
@@ -226,6 +231,10 @@ fn state_matches(states: &[State], state: State) -> bool {
 
 fn snooze_visible(task: &Task, now: Timestamp) -> bool {
     task.snooze_until.is_none_or(|until| until <= now)
+}
+
+fn upcoming(task: &Task, today: Option<LocalDate>) -> bool {
+    today.is_some_and(|today| task.is_upcoming(today))
 }
 
 fn compare(a: &Task, b: &Task) -> Ordering {
@@ -630,14 +639,14 @@ mod tests {
         let idx = TaskIndex::new([planned, done, inbox, snoozed.clone(), urgent.clone()]);
 
         let ids: Vec<_> = idx
-            .unscheduled_active(ts(50))
+            .unscheduled_active(ts(50), date(1970, 1, 1))
             .iter()
             .map(|task| task.id)
             .collect();
         assert_eq!(ids, [urgent.id]);
 
         let ids: Vec<_> = idx
-            .unscheduled_active(ts(100))
+            .unscheduled_active(ts(100), date(1970, 1, 1))
             .iter()
             .map(|task| task.id)
             .collect();
@@ -745,6 +754,120 @@ mod tests {
         ]);
 
         assert_eq!(idx.project_counts(), [(alpha, 3), (beta, 1)]);
+    }
+
+    /// An active copy of a series repeating every three days, due on `due`.
+    fn recurring_copy(title: &str, due: LocalDate) -> Task {
+        let mut task = titled(title, 1);
+        task.state = State::Active;
+        task.due_on = Some(due);
+        task.recurrence = Some(crate::recurrence::Recurrence::EveryDays(3));
+        task.recur_anchor = Some(due);
+        task.series_id = Some(task.id);
+        task
+    }
+
+    fn dated(today: LocalDate) -> Query {
+        Query {
+            today: Some(today),
+            ..q_at(ts(50))
+        }
+    }
+
+    #[test]
+    fn upcoming_copies_are_hidden_until_due() {
+        let today = date(2026, 12, 8);
+        let copy = recurring_copy("water the plants", date(2026, 12, 11));
+        let idx = TaskIndex::new([copy.clone()]);
+
+        assert_eq!(idx.query(&dated(today)).len(), 0);
+        assert_eq!(idx.unscheduled_active(ts(50), today).len(), 0);
+        assert_eq!(idx.search("plants", ts(50), today).len(), 0);
+
+        let shown = Query {
+            include_snoozed: true,
+            ..dated(today)
+        };
+        assert_eq!(idx.query(&shown)[0].id, copy.id);
+
+        // The day it falls due it is an ordinary task again.
+        let due = date(2026, 12, 11);
+        assert_eq!(idx.query(&dated(due)).len(), 1);
+        assert_eq!(idx.unscheduled_active(ts(50), due).len(), 1);
+        assert_eq!(idx.search("plants", ts(50), due).len(), 1);
+        // A query with no date never hides it.
+        assert_eq!(idx.query(&q_at(ts(50))).len(), 1);
+    }
+
+    #[test]
+    fn inbox_recurring_task_is_not_upcoming() {
+        let today = date(2026, 12, 8);
+        let mut inbox = recurring_copy("water the plants", date(2026, 12, 11));
+        inbox.state = State::Inbox;
+        let idx = TaskIndex::new([inbox.clone()]);
+
+        assert_eq!(idx.inbox_queue(ts(50))[0].id, inbox.id);
+        assert_eq!(idx.query(&dated(today))[0].id, inbox.id);
+        assert_eq!(idx.search("plants", ts(50), today).len(), 1);
+    }
+
+    #[test]
+    fn a_non_recurring_task_due_later_stays_visible() {
+        let today = date(2026, 12, 8);
+        let mut later = titled("file the taxes", 1);
+        later.state = State::Active;
+        later.due_on = Some(date(2026, 12, 11));
+        let idx = TaskIndex::new([later.clone()]);
+
+        assert_eq!(idx.query(&dated(today))[0].id, later.id);
+        assert_eq!(idx.unscheduled_active(ts(50), today)[0].id, later.id);
+        assert_eq!(idx.search("taxes", ts(50), today)[0].id, later.id);
+    }
+
+    fn arb_state() -> impl Strategy<Value = State> {
+        prop_oneof![
+            Just(State::Inbox),
+            Just(State::Active),
+            Just(State::Waiting),
+            Just(State::Done),
+            Just(State::Dropped),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn hidden_iff_upcoming_copy_or_future_snooze(
+            state in arb_state(),
+            due in proptest::option::of(-5i32..5),
+            repeats in any::<bool>(),
+            snooze in proptest::option::of(0i64..200),
+        ) {
+            let today = date(2026, 12, 8);
+            let mut task = titled("chore", 1);
+            task.state = state;
+            task.due_on = due.map(|n| today.saturating_add(jiff::ToSpan::days(n)));
+            if repeats {
+                task.recurrence = Some(crate::recurrence::Recurrence::EveryDays(1));
+                task.recur_anchor = task.due_on;
+            }
+            task.snooze_until = snooze.map(ts);
+            let now = ts(100);
+            let idx = TaskIndex::new([task.clone()]);
+            let q = Query { today: Some(today), ..q_at(now) };
+
+            let upcoming = state == State::Active
+                && repeats
+                && task.due_on.is_some_and(|due| due > today);
+            let snoozed = task.snooze_until.is_some_and(|until| until > now);
+            let hidden = upcoming || snoozed;
+
+            prop_assert_eq!(idx.query(&q).is_empty(), hidden);
+            prop_assert_eq!(idx.search("chore", now, today).is_empty(), hidden);
+            prop_assert_eq!(
+                idx.query(&Query { include_snoozed: true, ..q }).len(),
+                1
+            );
+        }
     }
 
     proptest! {

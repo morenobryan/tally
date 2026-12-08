@@ -159,18 +159,12 @@ public struct DetailsOverlay: View {
 
     @ViewBuilder
     private func popoverLayer(anchors: [DetailsField: Anchor<CGRect>], proxy: GeometryProxy) -> some View {
-        let open: DetailsField? = editor.calendar ?? editor.picker.map { picker -> DetailsField in
-            switch picker.kind {
-            case .project: .project
-            case .section: .section
-            case .person: .person
-            }
-        }
+        let open: DetailsField? = editor.calendar ?? editor.picker?.kind.field
         if let field = open, let anchor = anchors[field] {
             let rect = proxy[anchor]
             let width = DetailsMetrics.popoverWidth
             // The right half of a pair opens leftwards (`PopoverEdge::Right`).
-            let opensLeft = field == .deadline || field == .section
+            let opensLeft = field == .deadline || field == .section || field == .block
             let x = opensLeft ? rect.maxX - width : rect.minX
             // Snap to the window like `anchored().snap_to_window()`: open
             // upwards when there is no room below.
@@ -546,6 +540,7 @@ private struct DetailsCard: View {
         VStack(alignment: .leading, spacing: 8) {
             group(L("When")) {
                 pair(dateRow(.due), dateRow(.deadline))
+                repeatRows
             }
             rule
             group(L("Where")) {
@@ -626,6 +621,38 @@ private struct DetailsCard: View {
         .onTapGesture {} // a click on the row keeps its calendar open
         .id(field)
         .anchorPreference(key: DetailsAnchorKey.self, value: .bounds) { [field: $0] }
+    }
+
+    /// Repeat, typed like a date, with what it understood on the line
+    /// under it; Block beside it once Repeat holds a rule.
+    @ViewBuilder private var repeatRows: some View {
+        if editor.blockVisible {
+            pair(repeatRow, pickerRow(.block, kind: .block, icon: "tabler:clock", label: editor.repeatLabels.block,
+                                      value: editor.blockLabel, placeholder: editor.repeatLabels.noBlock))
+        } else {
+            repeatRow
+        }
+        if !editor.repeatPreview.text.isEmpty {
+            DetailsRepeatLine(preview: editor.repeatPreview)
+                .padding(.horizontal, 8)
+        }
+    }
+
+    private var repeatRow: some View {
+        let active = editor.focus == .repeat
+        return DetailsPropertyLine(
+            icon: "tabler:" + TaskRowCell.repeatIcon,
+            label: editor.repeatLabels.repeat,
+            ring: false,
+            wash: active ? PaperInk.selected : nil,
+            invalid: editor.errorField == .repeat || !editor.repeatPreview.ok
+        ) {
+            TextField("", text: binding(.repeat))
+                .textFieldStyle(.plain)
+                .font(TallyType.sans(13))
+                .focused(focused, equals: .repeat)
+        }
+        .id(DetailsField.repeat)
     }
 
     private func pickerRow(_ field: DetailsField, kind: DetailsPickerKind, icon: String, label: String,

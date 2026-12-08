@@ -40,8 +40,9 @@ pub enum DetailsSave {
 /// (`DetailsEditor::person_commands`).
 ///
 /// When the draft is unchanged this is only the [`Command::Delegate`];
-/// otherwise the draft is validated and saved as [`Command::EditTask`] first,
-/// so the delegation is never folded into the edit.
+/// otherwise the draft is validated and saved first (`DetailsDraft::commands`:
+/// the [`Command::EditTask`] and any repeat change), so the delegation is never
+/// folded into the edit.
 ///
 /// # Errors
 ///
@@ -60,8 +61,9 @@ pub fn person_commands(
     if draft.is_unchanged(task) {
         return Ok(vec![delegate]);
     }
-    let edit = draft.command(today)?;
-    Ok(vec![edit, delegate])
+    let mut commands = draft.commands(today)?;
+    commands.push(delegate);
+    Ok(commands)
 }
 
 impl Shell {
@@ -100,8 +102,9 @@ impl Shell {
 
     /// Validates and dispatches the draft (`TaskListView::save_details`).
     ///
-    /// An unchanged draft dispatches nothing. A `DetailsDraft::command`
-    /// refusal or a dispatch error comes back localized. A save rebuilds the
+    /// An unchanged draft dispatches nothing. A `DetailsDraft::commands`
+    /// refusal or a dispatch error comes back localized; the commands go out
+    /// as one journal entry. A save rebuilds the
     /// list rows and the Waiting cache.
     pub fn save_details(&mut self, draft: &DetailsDraft) -> DetailsSave {
         let Some(task) = self.details_task(draft.id()) else {
@@ -112,11 +115,11 @@ impl Shell {
         if draft.is_unchanged(&task) {
             return DetailsSave::Unchanged;
         }
-        let command = match draft.command(self.today()) {
-            Ok(command) => command,
+        let commands = match draft.commands(self.today()) {
+            Ok(commands) => commands,
             Err(message) => return DetailsSave::Refused(message),
         };
-        match self.dispatch_details(vec![command]) {
+        match self.dispatch_details(commands) {
             Ok(()) => DetailsSave::Saved,
             Err(message) => DetailsSave::Refused(message),
         }

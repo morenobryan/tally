@@ -92,7 +92,8 @@ final class FocusAdapter: FocusBackend {
             hardDeadline: task.hardDeadline,
             priority: Int(task.priority),
             started: task.started,
-            dueLabel: task.dueLabel
+            dueLabel: task.dueLabel,
+            repeatLabel: task.repeatLabel
         )
     }
 }

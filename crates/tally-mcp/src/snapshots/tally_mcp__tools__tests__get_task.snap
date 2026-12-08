@@ -25,6 +25,7 @@ expression: "snap(\"get_task\",\njson!({ \"id\": fixture.secret.to_string(), \"i
     "planned_order": 0,
     "priority": 1,
     "project_id": "[id]",
+    "recurrence": null,
     "section_id": "[id]",
     "snooze_until": null,
     "started_at": null,

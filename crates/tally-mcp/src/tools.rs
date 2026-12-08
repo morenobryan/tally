@@ -483,7 +483,7 @@ impl<'a> ToolService<'a> {
         let tasks = self.store.all()?;
         let matching: Vec<&Task> = tasks
             .iter()
-            .filter(|task| query.matches(task, context.now))
+            .filter(|task| query.matches(task, context.now, context.today))
             .collect();
         let total = matching.len();
         let page: Vec<Value> = matching
@@ -1034,11 +1034,13 @@ impl ListQuery {
         })
     }
 
-    fn matches(&self, task: &Task, now: Timestamp) -> bool {
+    fn matches(&self, task: &Task, now: Timestamp, today: LocalDate) -> bool {
+        // Upcoming recurring copies are hidden alongside future snoozes.
         if !self.include_snoozed
-            && task
+            && (task
                 .snooze_until
                 .is_some_and(|snooze_until| snooze_until > now)
+                || task.is_upcoming(today))
         {
             return false;
         }
@@ -1512,12 +1514,12 @@ pub fn definitions() -> Vec<Value> {
         (
             "create_task",
             "Capture a task.",
-            json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"text":{"type":"string"},"repeat":{"type":"string","description":"Repeat rule, such as \"every day\", \"every 3 days\", \"every fri\", \"every 2 weeks on mon thu\" or \"monthly on the 15th\"."},"repeat_block":repeat_block_schema()},"required":["text"],"additionalProperties":false}),
         ),
         (
             "update_task",
             "Edit task fields; omitted fields stay unchanged, null clears optional fields.",
-            json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"notes":{"type":["string","null"]},"due_on":{"type":["string","null"]},"deadline_on":{"type":["string","null"]},"priority":{"type":"integer","minimum":1,"maximum":4},"project_id":{"type":["string","null"]},"section_id":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"notes":{"type":["string","null"]},"due_on":{"type":["string","null"]},"deadline_on":{"type":["string","null"]},"priority":{"type":"integer","minimum":1,"maximum":4},"project_id":{"type":["string","null"]},"section_id":{"type":["string","null"]},"repeat":{"type":["string","null"],"description":"Repeat rule; null stops the series (clear due_on in the same call to drop the date too)."},"repeat_block":repeat_block_schema()},"required":["id"],"additionalProperties":false}),
         ),
         (
             "complete_task",
@@ -1876,6 +1878,37 @@ const fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
+/// Schema of `repeat_block`: the block a repeating task usually lands in.
+fn repeat_block_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": "Preferred block for the series; needs a repeat rule. null clears it.",
+        "properties": {
+            "start": {"type": "string", "description": "Block start, HH:MM."},
+            "kind": {"type": "string", "enum": ["deep", "reactive", "admin"]}
+        },
+        "required": ["start", "kind"],
+        "additionalProperties": false
+    })
+}
+
+/// The `recurrence` object of a task, or null for a one-off task.
+fn recurrence_json(task: &Task) -> Value {
+    let Some(rule) = task.recurrence else {
+        return Value::Null;
+    };
+    json!({
+        "rule": rule.to_canonical(),
+        "label": rule.english_label(),
+        "anchor": task.recur_anchor.map(|date| date.to_string()),
+        "series_id": task.series_id.map(|id| id.to_string()),
+        "block": task.pref_block.map(|block| json!({
+            "start": format!("{:02}:{:02}", block.start_min / 60, block.start_min % 60),
+            "kind": block_kind_name(block.kind),
+        })),
+    })
+}
+
 fn task_summary(task: &Task) -> Value {
     json!({
         "id": task.id.to_string(),
@@ -1892,6 +1925,7 @@ fn task_summary(task: &Task) -> Value {
         "chase_on": task.chase_on.map(|date| date.to_string()),
         "block_id": task.block_id.map(|id| id.to_string()),
         "snooze_until": task.snooze_until.map(|at| at.to_string()),
+        "recurrence": recurrence_json(task),
         "created_at": task.created_at.to_string(),
         "updated_at": task.updated_at.to_string(),
     })
@@ -1919,6 +1953,7 @@ fn task_full(task: &Task, include_notes: bool) -> Value {
         "assignee_id": task.assignee_id.map(|id| id.to_string()),
         "delegated_at": task.delegated_at.map(|at| at.to_string()),
         "chase_on": task.chase_on.map(|date| date.to_string()),
+        "recurrence": recurrence_json(task),
         "created_at": task.created_at.to_string(),
         "updated_at": task.updated_at.to_string(),
     });
@@ -2304,7 +2339,10 @@ fn open_private_audit(path: &Path) -> Result<std::fs::File, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tally_core::{BlockId, Flexibility, Person, Project, Section, SectionId};
+    use proptest::strategy::Strategy as _;
+    use tally_core::{
+        BlockId, Flexibility, Person, PreferredBlock, Project, Recurrence, Section, SectionId,
+    };
 
     #[test]
     fn writes_use_domain_commands_and_refuse_a_locked_vault() {
@@ -2345,6 +2383,296 @@ mod tests {
             reader.get(&id.parse().unwrap()).unwrap().unwrap().state,
             State::Done
         );
+    }
+
+    /// A writable service over a fresh vault, with its read-only handle.
+    fn repeat_service(
+        dir: &tempfile::TempDir,
+    ) -> (
+        TaskStore,
+        std::path::PathBuf,
+        tally_store::StaticKeyProvider,
+    ) {
+        let path = dir.path().join("tally.db");
+        let key = [7u8; 32];
+        drop(TaskStore::open(&path, &key).unwrap());
+        let reader = TaskStore::open_readonly(&path, &key).unwrap();
+        (reader, path, tally_store::StaticKeyProvider::some(key))
+    }
+
+    #[test]
+    fn create_task_with_repeat_sets_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text":"water plants","repeat":"every 2 weeks on fri","repeat_block":{"start":"09:30","kind":"deep"}}),
+                &context(),
+            )
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            task.recurrence.map(Recurrence::to_canonical).as_deref(),
+            Some("w:2:fri")
+        );
+        assert_eq!(
+            task.pref_block,
+            Some(PreferredBlock {
+                start_min: 570,
+                kind: BlockKind::Deep
+            })
+        );
+        let shown = service
+            .invoke("get_task", &json!({"id": id}), &context())
+            .unwrap()
+            .payload;
+        assert_eq!(shown["task"]["recurrence"]["rule"], "w:2:fri");
+        assert_eq!(shown["task"]["recurrence"]["label"], "every 2 weeks on Fri");
+        assert_eq!(
+            shown["task"]["recurrence"]["block"],
+            json!({"start":"09:30","kind":"deep"})
+        );
+
+        let bad = service.invoke(
+            "create_task",
+            &json!({"text":"x","repeat":"whenever"}),
+            &context(),
+        );
+        assert_eq!(bad.unwrap_err().to_string(), "repeat: not a repeat rule");
+    }
+
+    #[test]
+    fn create_task_with_a_bare_repeat_anchors_on_the_captured_due_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        // A week out never shares today's day of month or misses its weekday.
+        let due = ToolContext::system().today.checked_add(7.days()).unwrap();
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text": format!("Pay rent ~{due}"), "repeat": "monthly"}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader
+            .get(&created.payload["id"].as_str().unwrap().parse().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.due_on, Some(due));
+        assert_eq!(
+            task.recurrence,
+            Some(Recurrence::Monthly {
+                day: u8::try_from(due.day()).unwrap()
+            })
+        );
+    }
+
+    #[test]
+    fn update_task_null_repeat_and_due_clears_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text":"stretch","repeat":"every day"}),
+                &context(),
+            )
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        assert!(
+            service
+                .invoke("update_task", &json!({"id":id,"due_on":null}), &context())
+                .is_err(),
+            "a recurring task keeps its due date"
+        );
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"repeat":null,"due_on":null}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(task.recurrence, None);
+        assert_eq!(task.due_on, None);
+    }
+
+    #[test]
+    fn update_task_changes_only_the_repeat_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text":"stretch","repeat":"every day","repeat_block":{"start":"09:30","kind":"deep"}}),
+                &context(),
+            )
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"repeat_block":{"start":"13:37","kind":"reactive"}}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            task.recurrence.map(Recurrence::to_canonical).as_deref(),
+            Some("d:1")
+        );
+        assert_eq!(
+            task.pref_block,
+            Some(PreferredBlock {
+                start_min: 817,
+                kind: BlockKind::Reactive
+            })
+        );
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"repeat_block":{"start":"14:00","kind":"admin"}}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            task.pref_block,
+            Some(PreferredBlock {
+                start_min: 840,
+                kind: BlockKind::Admin
+            })
+        );
+    }
+
+    #[test]
+    fn update_task_null_repeat_block_on_a_plain_task_is_a_plain_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke("create_task", &json!({"text":"once"}), &context())
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        service
+            .invoke(
+                "update_task",
+                &json!({"id":id,"title":"once more","repeat_block":null}),
+                &context(),
+            )
+            .unwrap();
+        let task = reader.get(&id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(task.title, "once more");
+        assert_eq!(task.recurrence, None);
+        assert_eq!(task.pref_block, None);
+        let refused = service.invoke(
+            "update_task",
+            &json!({"id":id,"repeat_block":{"start":"09:00","kind":"deep"}}),
+            &context(),
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "repeat_block needs a repeat rule"
+        );
+    }
+
+    #[test]
+    fn complete_task_returns_next_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, path, provider) = repeat_service(&dir);
+        let service =
+            ToolService::new(&reader, dir.path().join("audit.log")).with_writer(&path, &provider);
+        let created = service
+            .invoke(
+                "create_task",
+                &json!({"text":"stretch","repeat":"every day"}),
+                &context(),
+            )
+            .unwrap();
+        let id = created.payload["id"].as_str().unwrap().to_owned();
+        let done = service
+            .invoke("complete_task", &json!({"id":id}), &context())
+            .unwrap()
+            .payload;
+        assert_eq!(done["id"], id);
+        let next = done["next_id"].as_str().unwrap();
+        assert_ne!(next, id);
+        let next_task = reader.get(&next.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(done["next_due_on"], next_task.due_on.unwrap().to_string());
+
+        let plain = service
+            .invoke("create_task", &json!({"text":"once"}), &context())
+            .unwrap();
+        let plain_id = plain.payload["id"].as_str().unwrap();
+        let done = service
+            .invoke("complete_task", &json!({"id":plain_id}), &context())
+            .unwrap()
+            .payload;
+        assert_eq!(done["id"], plain_id);
+        assert!(done.get("next_id").is_none());
+    }
+
+    #[test]
+    fn get_task_includes_recurrence() {
+        let plain = Task::new("once", at(d(2026, 12, 3), 12, 0)).unwrap();
+        assert_eq!(task_summary(&plain)["recurrence"], Value::Null);
+        assert_eq!(task_full(&plain, false)["recurrence"], Value::Null);
+        let mut task = plain;
+        task.recurrence = Some(Recurrence::Monthly { day: 1 });
+        task.recur_anchor = Some(d(2026, 12, 1));
+        task.series_id = Some(task.id);
+        let shown = task_summary(&task)["recurrence"].clone();
+        assert_eq!(shown["rule"], "m:1");
+        assert_eq!(shown["label"], "monthly on the 1st");
+        assert_eq!(shown["anchor"], "2026-12-01");
+        assert_eq!(shown["series_id"], task.id.to_string());
+        assert_eq!(shown["block"], Value::Null);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+        /// Any valid rule text goes through create_task and comes back from
+        /// get_task as the rule's canonical form.
+        #[test]
+        fn any_valid_rule_text_round_trips_to_canonical(
+            case in proptest::prop_oneof![
+                (1u16..=60).prop_map(|n| (format!("every {n} days"), format!("d:{n}"))),
+                (1u8..=31).prop_map(|d| (format!("monthly on the {d}"), format!("m:{d}"))),
+                (1u8..=4, proptest::sample::subsequence(
+                    vec!["mon", "tue", "wed", "thu", "fri", "sat", "sun"], 1..=7))
+                    .prop_map(|(n, days)| (
+                        format!("every {n} weeks on {}", days.join(" ")),
+                        format!("w:{n}:{}", days.join(",")),
+                    )),
+            ]
+        ) {
+            let (text, canonical) = case;
+            let dir = tempfile::tempdir().unwrap();
+            let (reader, path, provider) = repeat_service(&dir);
+            let service = ToolService::new(&reader, dir.path().join("audit.log"))
+                .with_writer(&path, &provider);
+            let created = service
+                .invoke("create_task", &json!({"text":"t","repeat":text}), &context())
+                .unwrap();
+            let id = created.payload["id"].as_str().unwrap();
+            let shown = service
+                .invoke("get_task", &json!({"id": id}), &context())
+                .unwrap()
+                .payload;
+            proptest::prop_assert_eq!(shown["task"]["recurrence"]["rule"].as_str(), Some(canonical.as_str()));
+        }
     }
 
     #[test]
@@ -3798,6 +4126,42 @@ mod tests {
             shown["tasks"][0]["snooze_until"], "2026-12-04T09:00:00Z",
             "the summary exposes snooze_until"
         );
+    }
+
+    #[test]
+    fn list_tasks_hides_upcoming_unless_include_snoozed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[9_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        // The context's local today is 2026-12-03.
+        let mut upcoming = active("Water the plants", now);
+        upcoming.due_on = Some(d(2026, 12, 4));
+        upcoming.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        upcoming.recur_anchor = upcoming.due_on;
+        upcoming.series_id = Some(upcoming.id);
+        store.insert(&upcoming).unwrap();
+        let mut due = upcoming.clone();
+        due.id = TaskId::new();
+        due.title = "Feed the cat".into();
+        due.due_on = Some(d(2026, 12, 3));
+        due.recur_anchor = due.due_on;
+        store.insert(&due).unwrap();
+        let mut later = active("File the taxes", now);
+        later.due_on = Some(d(2026, 12, 4));
+        store.insert(&later).unwrap();
+
+        let hidden = invoke(&store, "list_tasks", json!({}));
+        assert_eq!(hidden["total"], 2, "the upcoming copy is hidden: {hidden}");
+        let titles: Vec<&str> = hidden["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["title"].as_str().unwrap())
+            .collect();
+        assert!(!titles.contains(&"Water the plants"), "{titles:?}");
+
+        let shown = invoke(&store, "list_tasks", json!({ "include_snoozed": true }));
+        assert_eq!(shown["total"], 3);
     }
 
     #[test]

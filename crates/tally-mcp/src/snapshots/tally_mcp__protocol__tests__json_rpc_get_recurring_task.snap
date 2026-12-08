@@ -1,0 +1,45 @@
+---
+source: crates/tally-mcp/src/protocol.rs
+expression: got
+---
+{
+  "filters": {
+    "id": "[next copy id]",
+    "include_notes": false
+  },
+  "generated_at": "[timestamp]",
+  "task": {
+    "activated_at": "[timestamp]",
+    "assignee_id": null,
+    "block_id": null,
+    "chase_on": null,
+    "completed_at": null,
+    "created_at": "[timestamp]",
+    "deadline_on": null,
+    "delegated_at": null,
+    "dropped_at": null,
+    "due_on": "[today + 3]",
+    "estimate_min": null,
+    "id": "[next copy id]",
+    "kind": "admin",
+    "planned_order": null,
+    "priority": 4,
+    "project_id": null,
+    "recurrence": {
+      "anchor": "[today]",
+      "block": {
+        "kind": "admin",
+        "start": "15:00"
+      },
+      "label": "every 3 days",
+      "rule": "d:3",
+      "series_id": "[first copy id]"
+    },
+    "section_id": null,
+    "snooze_until": null,
+    "started_at": null,
+    "state": "active",
+    "title": "Water the plants",
+    "updated_at": "[timestamp]"
+  }
+}

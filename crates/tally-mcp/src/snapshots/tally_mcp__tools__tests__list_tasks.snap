@@ -32,6 +32,7 @@ expression: "snap(\"list_tasks\", json!({ \"limit\": 1 }))"
       "kind": "admin",
       "priority": 4,
       "project_id": "[id]",
+      "recurrence": null,
       "section_id": null,
       "snooze_until": null,
       "state": "active",

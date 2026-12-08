@@ -227,3 +227,36 @@ fn picker_typing_reports_changes_and_skips_control_characters() {
     assert!(app.edit_triage_picker(None));
     assert!(!app.edit_triage_picker(None), "already empty");
 }
+
+#[test]
+fn dropping_a_recurring_task_in_triage_posts_the_next_on_notice() {
+    let (mut app, _dir, _) = triage_app(&["water the plants *every 3 days", "next"]);
+    let first = app.triage.current.unwrap();
+    assert!(
+        app.controller
+            .as_ref()
+            .unwrap()
+            .get(first)
+            .unwrap()
+            .recurrence
+            .is_some(),
+        "the inbox task repeats"
+    );
+
+    let step = app.apply_triage(TriageKey::Drop);
+
+    assert_eq!(step.notice, None, "no refusal");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Dropped “water the plants” · next on Saturday, 28 November")
+    );
+    assert_eq!(app.notice_kind, crate::shell::NoticeKind::Info);
+    assert_eq!(current_title(&app).as_deref(), Some("next"));
+}
+
+#[test]
+fn dropping_a_plain_task_in_triage_posts_no_notice() {
+    let (mut app, _dir, _) = triage_app(&["first", "second"]);
+    app.apply_triage(TriageKey::Drop);
+    assert_eq!(app.notice, None);
+}

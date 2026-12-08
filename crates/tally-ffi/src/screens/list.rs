@@ -85,6 +85,8 @@ pub struct ListRow {
     pub block_label: String,
     /// That block's kind, for its colour.
     pub block_kind: Option<PlanningBlockKind>,
+    /// The repeat rule's short label ("every 3 days"); empty without a rule.
+    pub repeat_label: String,
 }
 
 /// How urgent a row's due date is (`DueTone`).
@@ -747,6 +749,7 @@ fn list_row(row: &TaskListRow) -> ListRow {
         snoozed_label: row.snoozed_label.clone(),
         block_label: row.block_label.clone(),
         block_kind: row.block_kind.map(PlanningBlockKind::from),
+        repeat_label: row.repeat_label.clone(),
     }
 }
 

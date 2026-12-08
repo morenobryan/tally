@@ -7,8 +7,8 @@ documentation, and the final release QA.
 ## Status
 
 **v5 release candidate, now on SwiftUI.** Last recorded local run:
-`./scripts/check.sh` on 2026-12-05, after the SwiftUI rewrite — exit 0;
-**1,063 Rust tests passed (2 skipped) and 272 Swift tests passed (0 skipped)**,
+`./scripts/check.sh` on 2026-12-08, after recurring tasks — exit 0;
+**1,392 Rust tests passed (2 skipped) and 701 Swift tests passed (0 skipped)**,
 with clippy and rustfmt clean. Not independently reproduced. The v5 manual checklist has not been run for this
 build; it is the pending acceptance pass in
 [`docs/qa/v5-checklist.md`](qa/v5-checklist.md). The external <200 ms
@@ -91,6 +91,14 @@ launch-to-interactive measurement also remains unrun (see
   are bundled under the SIL Open Font License. The app icon follows macOS
   Light, Dark, Tinted, and Clear appearances on macOS 26 or later, with a
   static fallback on older systems. No schema change.
+- **Recurring tasks.** A task can repeat every N days, every N weeks on chosen
+  weekdays, or monthly on a day (clamped to short months). Set it with
+  `*every …` in capture or Repeat in Details; completing or dropping creates the
+  next copy in the same undo step, skipping dates already passed. Upcoming
+  copies are hidden like snoozes and listed in `⇧⌘S`. An optional preferred
+  block plans each copy automatically. MCP gains `repeat`, `repeat_block`,
+  `recurrence`, and `next_id`. Schema v8 adds nullable recurrence columns on
+  tasks.
 - **v5.1 — Paper & Ink.** One visual system across every screen: warm paper,
   ink serif titles, hairline structure, and a single sage accent, with a
   separately designed dark scheme; a blended title bar where the traffic lights
@@ -149,7 +157,7 @@ the v0 checklist records an owner acceptance by direct observation on
   `include_notes: true`; ranges are capped at 366 dates and waiting/project
   collections at 500 rows.
 - **Out of scope:** cloud sync, mobile/web clients, accounts/teams, any
-  notification to a delegate, recurrence, and planner undo of entity creation
+  notification to a delegate, and planner undo of entity creation
   or archive.
 
 ## How to run and test

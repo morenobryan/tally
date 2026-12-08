@@ -9,7 +9,7 @@
 
 use tally_core::TaskId;
 
-use crate::shell::Shell;
+use crate::shell::{NoticeKind, Shell};
 use crate::view_model::{TriageAction, TriageKey};
 
 /// What one triage key did, for the screen to show.
@@ -38,6 +38,9 @@ impl Shell {
             Some(controller) => self.triage.handle(key, controller),
             None => None,
         };
+        if let Some(notice) = self.triage.take_notice() {
+            self.set_notice(notice, NoticeKind::Info);
+        }
         match action {
             Some(TriageAction::Exit) => {
                 self.leave_triage();

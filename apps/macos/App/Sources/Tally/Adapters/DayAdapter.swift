@@ -199,7 +199,8 @@ final class DayAdapter: DayBackend {
     private static func item(_ row: DayItem) -> DayItemRow {
         DayItemRow(taskId: row.taskId, title: row.title, titleSpans: spans(row.titleSpans),
                    minutes: Int(row.minutes), explanation: row.explanation, proposed: row.proposed,
-                   hardDeadline: row.hardDeadline, overdue: row.overdue, priority: Int(row.priority), started: row.started)
+                   hardDeadline: row.hardDeadline, overdue: row.overdue, priority: Int(row.priority), started: row.started,
+                   repeatLabel: row.repeatLabel)
     }
 
     private static func block(_ row: DayBlock) -> DayBlockRow {

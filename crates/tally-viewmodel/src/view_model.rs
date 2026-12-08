@@ -55,6 +55,8 @@ pub struct TaskListRow {
     pub block_label: String,
     /// The kind of that block, for its colour.
     pub block_kind: Option<BlockKind>,
+    /// The repeat rule's short label ("every 3 days"); empty without a rule.
+    pub repeat_label: String,
 }
 
 /// How urgent a row's due date is, for colouring its label.
@@ -103,6 +105,7 @@ impl TaskListRow {
             snoozed_label,
             block_label: String::new(),
             block_kind: None,
+            repeat_label: repeat_label(task),
         }
     }
 }
@@ -345,6 +348,9 @@ pub struct TaskListViewModel {
     /// [`take_completing`]: Self::take_completing
     completing: Vec<TaskId>,
     error: Option<String>,
+    /// Informational feedback from the last key ("Completed … · next on …"),
+    /// for the caller to post as the app notice; see [`take_notice`](Self::take_notice).
+    notice: Option<String>,
     refreshed_at: Option<Timestamp>,
     /// Local date the rows and badges were last built for.
     refreshed_on: Option<LocalDate>,
@@ -380,6 +386,7 @@ impl TaskListViewModel {
             completing: Vec::new(),
             delegate_picker: None,
             error: None,
+            notice: None,
             refreshed_at: None,
             refreshed_on: None,
             next_wake: None,
@@ -503,7 +510,7 @@ impl TaskListViewModel {
             Some(all) => controller
                 .tasks(&all)
                 .into_iter()
-                .filter(|task| is_snoozed(task, now))
+                .filter(|task| is_snoozed(task, now, today))
                 .filter(|task| self.view_filter != ViewFilter::Today || in_today(task, today))
                 .count(),
             None => self
@@ -538,7 +545,7 @@ impl TaskListViewModel {
             // Snoozed rows are the outermost key: they follow every awake row.
             tasks.sort_by_key(|task| {
                 (
-                    is_snoozed(task, now),
+                    is_snoozed(task, now, today),
                     !is_started(task),
                     !is_overdue(task, today),
                 )
@@ -573,7 +580,7 @@ impl TaskListViewModel {
                     task.section_id
                         .and_then(|section| positions.get(&section).copied())
                         .unwrap_or(u32::MAX),
-                    is_snoozed(task, now),
+                    is_snoozed(task, now, today),
                     !is_started(task),
                     !is_overdue(task, today),
                 )
@@ -1099,6 +1106,12 @@ impl TaskListViewModel {
         self.error.as_deref()
     }
 
+    /// Takes the informational notice the last key left, if any: the
+    /// next-on notice after completing or dropping a recurring copy.
+    pub const fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
     /// Handles a click on one sidebar row by changing the list filter.
     ///
     /// Choosing the current filter again changes nothing. A filter change
@@ -1290,7 +1303,8 @@ impl TaskListViewModel {
     ) -> Option<ViewAction> {
         let id = self.selected?;
         match controller.dispatch(Command::Complete(id)) {
-            Ok(_) => {
+            Ok(change) => {
+                self.notice = recurred_notice(&change, controller);
                 let position = self.rows.iter().position(|row| *row == id);
                 self.rows.retain(|row| *row != id);
                 self.selected = if self.rows.is_empty() {
@@ -1315,7 +1329,8 @@ impl TaskListViewModel {
     fn drop_selected<S: TaskSink>(&mut self, controller: &mut Controller<S>) -> Option<ViewAction> {
         let id = self.selected?;
         match controller.dispatch(Command::Drop(id)) {
-            Ok(_) => {
+            Ok(change) => {
+                self.notice = recurred_notice(&change, controller);
                 // Dropping lowers WIP and every sidebar count, so rebuild the
                 // list rather than only removing the row.
                 self.refresh(controller, controller.now());
@@ -1363,12 +1378,18 @@ impl TaskListViewModel {
         controller: &mut Controller<S>,
     ) -> Option<ViewAction> {
         let id = self.selected?;
+        // An upcoming copy is labelled like a snoozed row but has no snooze to
+        // wake, so the row must also carry a snooze that has not elapsed.
+        let now = controller.now();
         let snoozed = self
             .rows
             .iter()
             .position(|row| *row == id)
             .and_then(|index| self.display_rows.get(index))
-            .is_some_and(|row| !row.snoozed_label.is_empty());
+            .is_some_and(|row| !row.snoozed_label.is_empty())
+            && controller
+                .get(id)
+                .is_some_and(|task| task.snooze_until.is_some_and(|until| until > now));
         if !snoozed {
             return Some(ViewAction::Snooze(id));
         }
@@ -2443,6 +2464,9 @@ pub struct TriageViewModel {
     /// Open project or section picker, if any.
     pub picker: Option<Picker>,
     error: Option<String>,
+    /// "Dropped “…” · next on …" after a recurring task left the queue,
+    /// until [`take_notice`](Self::take_notice) hands it to the app notice.
+    notice: Option<String>,
 }
 
 impl core::fmt::Debug for TriageViewModel {
@@ -2464,7 +2488,14 @@ impl TriageViewModel {
             remaining: 0,
             picker: None,
             error: None,
+            notice: None,
         }
+    }
+
+    /// Takes the informational notice the last command left, if any: the
+    /// "next on" line after a recurring task was dropped.
+    pub const fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// Rebuilds the queue from the controller and shows its oldest task.
@@ -2601,7 +2632,8 @@ impl TriageViewModel {
     ) -> Option<TriageAction> {
         let id = self.current?;
         match controller.dispatch(command(id)) {
-            Ok(_) => {
+            Ok(change) => {
+                self.notice = recurred_notice(&change, controller);
                 self.refresh(controller);
                 Some(TriageAction::Changed)
             }
@@ -3003,6 +3035,9 @@ pub struct FocusItem {
     pub started: bool,
     /// Relative due wording ("due Fri"); empty when the task has no due date.
     pub due_label: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// The block containing now, or the next block today.
@@ -3395,6 +3430,7 @@ fn focus_next<S: TaskSink>(
             continue;
         }
         let started = is_started(&task);
+        let repeat_label = repeat_label(&task);
         next.push(FocusItem {
             task_id: item.task_id,
             title_spans: parse_title(&task.title),
@@ -3404,6 +3440,7 @@ fn focus_next<S: TaskSink>(
             priority: task.priority as u8,
             started,
             due_label: focus_due_label(task.due_on, today),
+            repeat_label,
         });
         if next.len() == 3 {
             break;
@@ -3441,6 +3478,7 @@ fn focus_sections<S: TaskSink>(
                 priority: task.priority as u8,
                 started: is_started(task),
                 due_label: focus_due_label(task.due_on, today),
+                repeat_label: repeat_label(task),
             });
         }
     }
@@ -3569,6 +3607,9 @@ pub struct WaitingRow {
     pub started: bool,
     /// The task's project name; empty for Inbox work.
     pub project_name: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// Cached per-person totals for the Waiting screen's headers.
@@ -3681,6 +3722,7 @@ impl WaitingViewModel {
                         .and_then(|id| project_names.get(&id))
                         .cloned()
                         .unwrap_or_default(),
+                    repeat_label: repeat_label(task),
                 }
             })
             .collect();
@@ -4143,6 +4185,8 @@ pub struct DayItemRow {
     pub priority: u8,
     /// The task is active and started, the same predicate the WIP meter counts.
     pub started: bool,
+    /// The repeat rule's short label ("every 3 days"); empty without a rule.
+    pub repeat_label: String,
 }
 
 /// One block on the day's timeline, with cached rows and usage.
@@ -4492,7 +4536,7 @@ impl DayViewModel {
             .iter()
             .map(|block| day_block_row(block, &proposal, &events, controller))
             .collect();
-        let unplanned = unplanned_rows(&proposal, &blocks, controller);
+        let unplanned = unplanned_rows(&proposal, &blocks, day, controller);
         self.selected_block = selection_after_refresh(previous, previous_index, &rows);
         self.selected_task = task_selection_after_refresh(
             previous,
@@ -5382,10 +5426,12 @@ fn with_block<S: TaskSink>(
 
 /// Every task not yet in a block, for the Day's Not planned lane: the ones
 /// the proposal suggests for a block (in block order, saying where), then
-/// the ones it could not fit.
+/// the ones it could not fit. A recurring copy due by `day` whose preferred
+/// block is missing or cannot take it says so first.
 fn unplanned_rows<S: TaskSink>(
     proposal: &tally_core::DayProposal,
     blocks: &[&Block],
+    day: LocalDate,
     controller: &Controller<S>,
 ) -> Vec<DayItemRow> {
     proposal
@@ -5416,7 +5462,71 @@ fn unplanned_rows<S: TaskSink>(
                 .iter()
                 .map(|item| item_from_proposal(item, controller)),
         )
+        .map(|mut row| {
+            let reason = controller
+                .get(row.task_id)
+                .and_then(|task| preferred_block_reason(&task, day, controller));
+            if let Some(reason) = reason {
+                row.explanation = if row.explanation.is_empty() {
+                    reason
+                } else {
+                    format!("{reason} · {}", row.explanation)
+                };
+            }
+            row
+        })
         .collect()
+}
+
+/// Why an unplanned copy due by `day` is not in its preferred block, naming
+/// `day` ("today", "tomorrow", "on Fri"): "no 15:00 Admin block today" when
+/// nothing starts then, "the 15:00 block today is Deep, not Admin" when the
+/// block there is of another kind, "its 15:00 Admin block today does not take
+/// Deep tasks" when it is committed to its kind, "its 15:00 Admin block is
+/// full today" when it has no room, and "its 15:00 Admin block already ended"
+/// when it ended earlier today. `None` for a task without a preferred block,
+/// one not yet due, one already planned, or one the block could still take.
+fn preferred_block_reason<S: TaskSink>(
+    task: &Task,
+    day: LocalDate,
+    controller: &Controller<S>,
+) -> Option<String> {
+    use tally_core::PreferredBlockFit;
+    let pref = task.pref_block?;
+    if task.block_id.is_some() || task.due_on.is_none_or(|due| due > day) {
+        return None;
+    }
+    let lang = crate::i18n::lang();
+    let label = crate::i18n::pref_block_label(lang, pref);
+    let on = crate::i18n::day_phrase(lang, day, controller.today());
+    match controller.preferred_block_fit(task, day)? {
+        PreferredBlockFit::Takes(_) => None,
+        PreferredBlockFit::Missing => Some(tf("no {} block {}", &[&label, &on])),
+        PreferredBlockFit::OtherKind(kind) => Some(tf(
+            "the {} block {} is {}, not {}",
+            &[
+                &clock_time(pref.start_min),
+                &on,
+                &block_kind_label(kind),
+                &block_kind_label(pref.kind),
+            ],
+        )),
+        PreferredBlockFit::Refuses => Some(tf(
+            "its {} block {} does not take {} tasks",
+            &[&label, &on, &task_kind_label(task.kind)],
+        )),
+        PreferredBlockFit::Full => Some(tf("its {} block is full {}", &[&label, &on])),
+        PreferredBlockFit::Ended => Some(tf("its {} block already ended", &[&label])),
+    }
+}
+
+/// A task kind on its own: "Deep" / "Reactive" / "Admin".
+fn task_kind_label(kind: tally_core::Kind) -> &'static str {
+    match kind {
+        tally_core::Kind::Deep => t("Deep"),
+        tally_core::Kind::Reactive => t("Reactive"),
+        tally_core::Kind::Admin => t("Admin"),
+    }
 }
 
 fn item_from_task(task: &Task, today: LocalDate) -> DayItemRow {
@@ -5433,6 +5543,7 @@ fn item_from_task(task: &Task, today: LocalDate) -> DayItemRow {
         overdue: deadline_overdue(task.deadline_on, today),
         priority: task.priority as u8,
         started: is_started(task),
+        repeat_label: repeat_label(task),
     }
 }
 
@@ -5460,6 +5571,7 @@ fn item_from_proposal<S: TaskSink>(
         .is_some_and(|task| deadline_overdue(task.deadline_on, controller.today()));
     let priority = task.as_ref().map_or(4, |task| task.priority as u8);
     let started = task.as_ref().is_some_and(is_started);
+    let repeat_label = task.as_ref().map_or_else(String::new, repeat_label);
     let title = task.map_or_else(|| t("Missing task").to_owned(), |task| task.title);
     DayItemRow {
         task_id: item.task_id,
@@ -5472,7 +5584,15 @@ fn item_from_proposal<S: TaskSink>(
         overdue,
         priority,
         started,
+        repeat_label,
     }
+}
+
+/// The task's repeat rule as a short label; empty without a rule.
+fn repeat_label(task: &Task) -> String {
+    task.recurrence.map_or_else(String::new, |rule| {
+        crate::i18n::rule_label(crate::i18n::lang(), rule)
+    })
 }
 
 fn block_label(block: &Block) -> String {
@@ -5607,6 +5727,9 @@ pub fn capture_preview<S: TaskSink>(controller: &Controller<S>, input: &str) -> 
     if let Some(deadline) = draft.deadline_on {
         parts.push(crate::i18n::hard_due_label(lang, deadline, today));
     }
+    if let Some(rule) = draft.recurrence {
+        parts.push(crate::i18n::rule_label(lang, rule));
+    }
     if let Some(person) = draft
         .assignee_id
         .and_then(|id| controller.persons().into_iter().find(|p| p.id == id))
@@ -5629,6 +5752,35 @@ pub fn capture_preview<S: TaskSink>(controller: &Controller<S>, input: &str) -> 
     parts.join(" · ")
 }
 
+/// The notice after a recurring copy was completed or dropped.
+///
+/// "Completed “Water the plants” · next on Sunday, 13 December", plus
+/// " (skipped dates already passed)" when late completion passed grid dates.
+/// `None` for any other change, so finishing a plain task says nothing new.
+pub fn recurred_notice<S: TaskSink>(change: &Change, controller: &Controller<S>) -> Option<String> {
+    let &Change::Recurred {
+        id,
+        next_due,
+        skipped,
+        dropped,
+        ..
+    } = change
+    else {
+        return None;
+    };
+    let title = controller.get(id)?.title;
+    let next = crate::i18n::long_date(crate::i18n::lang(), next_due);
+    let mut notice = if dropped {
+        tf("Dropped “{}” · next on {}", &[&title, &next])
+    } else {
+        tf("Completed “{}” · next on {}", &[&title, &next])
+    };
+    if skipped {
+        notice.push_str(t(" (skipped dates already passed)"));
+    }
+    Some(notice)
+}
+
 /// Whether the WIP meter counts the task as started.
 fn is_started(task: &Task) -> bool {
     task.state == State::Active && task.started_at.is_some()
@@ -5639,12 +5791,14 @@ fn is_overdue(task: &Task, today: LocalDate) -> bool {
     task.due_on.is_some_and(|due| due < today)
 }
 
-/// Whether the task is snoozed into the future at `now`.
-fn is_snoozed(task: &Task, now: Timestamp) -> bool {
-    task.snooze_until.is_some_and(|until| until > now)
+/// Whether the task is out of sight at `now`: snoozed into the future, or an
+/// upcoming recurring copy. The snoozed list and its count include both.
+fn is_snoozed(task: &Task, now: Timestamp, today: LocalDate) -> bool {
+    task.snooze_until.is_some_and(|until| until > now) || task.is_upcoming(today)
 }
 
-/// "snoozed until Mon 09:00" for a task snoozed at `now`, else empty.
+/// "snoozed until Mon 09:00" for a task snoozed at `now`; "next on Friday,
+/// 11 December · 09:00 Admin" for an upcoming copy; else empty.
 fn snoozed_label<S: TaskSink>(
     controller: &Controller<S>,
     task: &Task,
@@ -5652,12 +5806,29 @@ fn snoozed_label<S: TaskSink>(
     today: LocalDate,
 ) -> String {
     let Some(until) = task.snooze_until.filter(|&until| until > now) else {
-        return String::new();
+        return upcoming_label(task, today);
     };
     let at = controller.local_datetime(until);
     let day = crate::i18n::relative_date(crate::i18n::lang(), at.date(), today);
     let time = format!("{:02}:{:02}", at.hour(), at.minute());
     tf("snoozed until {} {}", &[&day, &time])
+}
+
+/// "next on Friday, 11 December", plus " · 09:00 Admin" when the series has a
+/// preferred block, for an upcoming copy; else empty.
+fn upcoming_label(task: &Task, today: LocalDate) -> String {
+    let Some(due) = task.due_on.filter(|_| task.is_upcoming(today)) else {
+        return String::new();
+    };
+    let day = crate::i18n::long_date(crate::i18n::lang(), due);
+    let label = tf("next on {}", &[&day]);
+    match task.pref_block {
+        Some(block) => format!(
+            "{label} · {}",
+            crate::i18n::pref_block_label(crate::i18n::lang(), block)
+        ),
+        None => label,
+    }
 }
 
 /// Whether the Today filter and its sidebar count include the task: due today
@@ -7476,6 +7647,228 @@ mod tests {
         assert_eq!(vm.snoozed_count, 1);
     }
 
+    /// An active copy repeating every three days, due on 2026-12-11.
+    fn upcoming_fixture(id: &str, title: &str) -> Task {
+        let mut task = fixture_task(id, title);
+        task.state = State::Active;
+        task.due_on = Some(date(2026, 12, 11));
+        task.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        task.recur_anchor = task.due_on;
+        task.series_id = Some(task.id);
+        task
+    }
+
+    #[test]
+    fn snoozed_count_includes_upcoming_copies() {
+        let mut later = fixture_task(SECOND, "file the taxes");
+        later.state = State::Active;
+        later.due_on = Some(date(2026, 12, 11));
+        let controller = controller_with(
+            vec![upcoming_fixture(FIRST, "water the plants"), later],
+            FixedClock::at(date(2026, 12, 8)),
+        );
+        let now = controller.now();
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, now);
+        assert_eq!(
+            vm.rows,
+            [SECOND.parse::<TaskId>().unwrap()],
+            "a plain task due later stays visible; the upcoming copy is hidden"
+        );
+        assert_eq!(vm.snoozed_count, 1);
+        assert_eq!(
+            badge(&vm, SidebarKind::All),
+            1,
+            "the sidebar counts what the list shows"
+        );
+
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, now);
+        assert_eq!(vm.rows.len(), 2);
+        assert_eq!(vm.rows[1], upcoming, "upcoming rows sort last");
+        let expected = format!(
+            "next on {}",
+            crate::i18n::long_date(crate::i18n::Lang::En, date(2026, 12, 11))
+        );
+        assert_eq!(expected, "next on Friday, 11 December");
+        assert_eq!(vm.display_rows[1].snoozed_label, expected);
+        assert_eq!(vm.display_rows[0].snoozed_label, "");
+        assert_eq!(vm.snoozed_count, 1);
+    }
+
+    #[test]
+    fn upcoming_label_names_the_preferred_block() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        copy.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 9 * 60,
+            kind: BlockKind::Admin,
+        });
+        let controller = controller_with(vec![copy], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        assert_eq!(
+            vm.display_rows[0].snoozed_label,
+            "next on Friday, 11 December · 09:00 Admin"
+        );
+    }
+
+    /// An active copy repeating every three days, due and anchored on `due`.
+    fn recurring_due(id: &str, title: &str, due: LocalDate) -> Task {
+        let mut task = upcoming_fixture(id, title);
+        task.due_on = Some(due);
+        task.recur_anchor = Some(due);
+        task
+    }
+
+    #[test]
+    fn list_row_shows_repeat_label() {
+        let day = date(2026, 12, 8);
+        let copy = recurring_due(FIRST, "water the plants", day);
+        let row = TaskListRow::from_task(&copy, Some("Home"), None, None, day, String::new());
+        assert_eq!(row.repeat_label, "every 3 days");
+    }
+
+    #[test]
+    fn a_plain_row_is_unchanged_by_repeat_labels() {
+        let day = date(2026, 12, 8);
+        let mut plain = fixture_task(FIRST, "water the plants");
+        plain.state = State::Active;
+        plain.due_on = Some(day);
+        plain.deadline_on = Some(date(2026, 12, 10));
+        let row = TaskListRow::from_task(&plain, Some("Home"), None, None, day, String::new());
+        assert_eq!(row.repeat_label, "");
+        assert_eq!(row.meta, "by Thu · Home");
+        assert_eq!(row.due_label, "Today");
+        assert_eq!(row.snoozed_label, "");
+        let mut copy = plain;
+        copy.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        copy.recur_anchor = Some(day);
+        copy.series_id = Some(copy.id);
+        let repeating = TaskListRow::from_task(&copy, Some("Home"), None, None, day, String::new());
+        assert_eq!(repeating.meta, row.meta, "the rule has its own field");
+        assert_eq!(repeating.due_label, row.due_label);
+    }
+
+    fn list_over(task: Task) -> (Controller<MemSink>, TaskListViewModel) {
+        let controller = controller_with(vec![task], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, controller.now());
+        (controller, vm)
+    }
+
+    #[test]
+    fn completing_recurring_row_sets_next_on_notice() {
+        let (mut controller, mut vm) =
+            list_over(recurring_due(FIRST, "water the plants", date(2026, 12, 8)));
+        assert_eq!(vm.selected, Some(FIRST.parse().unwrap()));
+        let action = vm.handle_key(ViewKey::Enter, &mut controller);
+        assert_eq!(action, Some(ViewAction::Complete(FIRST.parse().unwrap())));
+        assert_eq!(vm.error(), None);
+        assert_eq!(
+            vm.take_notice().as_deref(),
+            Some("Completed “water the plants” · next on Friday, 11 December")
+        );
+        assert_eq!(vm.take_notice(), None, "taken once");
+    }
+
+    #[test]
+    fn completing_a_late_recurring_row_says_dates_were_skipped() {
+        let (mut controller, mut vm) =
+            list_over(recurring_due(FIRST, "water the plants", date(2026, 12, 1)));
+        vm.handle_key(ViewKey::Enter, &mut controller);
+        assert_eq!(
+            vm.take_notice().as_deref(),
+            Some(
+                "Completed “water the plants” · next on Thursday, 10 December \
+                 (skipped dates already passed)"
+            )
+        );
+    }
+
+    #[test]
+    fn dropping_a_recurring_row_sets_next_on_notice() {
+        let (mut controller, mut vm) =
+            list_over(recurring_due(FIRST, "water the plants", date(2026, 12, 8)));
+        let action = vm.handle_key(ViewKey::Drop, &mut controller);
+        assert_eq!(action, Some(ViewAction::Drop(FIRST.parse().unwrap())));
+        assert_eq!(
+            vm.take_notice().as_deref(),
+            Some("Dropped “water the plants” · next on Friday, 11 December")
+        );
+    }
+
+    #[test]
+    fn completing_or_dropping_a_plain_row_sets_no_notice() {
+        let mut plain = fixture_task(FIRST, "file the taxes");
+        plain.state = State::Active;
+        plain.due_on = Some(date(2026, 12, 8));
+        let mut other = plain.clone();
+        other.id = SECOND.parse().unwrap();
+        let mut controller = controller_with(vec![plain, other], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, controller.now());
+        assert!(vm.handle_key(ViewKey::Enter, &mut controller).is_some());
+        assert_eq!(vm.take_notice(), None);
+        assert!(vm.handle_key(ViewKey::Drop, &mut controller).is_some());
+        assert_eq!(vm.take_notice(), None);
+    }
+
+    #[test]
+    fn snooze_key_on_an_upcoming_copy_asks_to_snooze_it() {
+        let mut controller = controller_with(
+            vec![upcoming_fixture(FIRST, "water the plants")],
+            FixedClock::at(date(2026, 12, 8)),
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "there is no snooze to wake"
+        );
+    }
+
+    #[test]
+    fn snooze_key_on_an_upcoming_copy_with_an_elapsed_snooze_asks_to_snooze_it() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        copy.snooze_until = Some(FixedClock::at(date(2026, 12, 1)).now);
+        let mut controller = controller_with(vec![copy], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "an elapsed snooze is nothing to wake"
+        );
+        assert_eq!(vm.error, None);
+    }
+
+    #[test]
+    fn snooze_key_on_an_upcoming_copy_whose_snooze_ends_now_asks_to_snooze_it() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        let clock = FixedClock::at(date(2026, 12, 8));
+        copy.snooze_until = Some(clock.now);
+        let mut controller = controller_with(vec![copy], clock);
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "a snooze ending now has elapsed"
+        );
+    }
+
     #[test]
     fn snoozed_count_computed_when_toggle_off() {
         let controller = snoozed_controller();
@@ -7708,6 +8101,31 @@ mod tests {
         assert_eq!(dropped.state, State::Dropped);
         assert_eq!(triage.current, Some(SECOND.parse().unwrap()));
         assert_eq!(triage.remaining, 1);
+    }
+
+    #[test]
+    fn dropping_a_recurring_task_leaves_the_next_on_notice() {
+        let mut controller = controller();
+        let mut triage = triage_with(&controller);
+        let first = triage.current.unwrap();
+        controller
+            .dispatch(Command::SetRecurrence {
+                id: first,
+                rule: Some(tally_core::Recurrence::EveryDays(3)),
+                block: None,
+            })
+            .unwrap();
+        assert_eq!(triage.take_notice(), None);
+
+        triage.handle(TriageKey::Drop, &mut controller);
+
+        let notice = triage.take_notice().unwrap();
+        assert!(notice.starts_with("Dropped “"), "{notice}");
+        assert!(notice.contains(" · next on "), "{notice}");
+        assert_eq!(triage.take_notice(), None, "taken once");
+
+        triage.handle(TriageKey::Drop, &mut controller);
+        assert_eq!(triage.take_notice(), None, "a plain drop says nothing");
     }
 
     #[test]
@@ -11213,6 +11631,338 @@ mod tests {
         )
     }
 
+    /// An Admin chore due today (2026-11-25), every three days, preferring
+    /// the 15:00 Admin block.
+    fn admin_chore() -> Task {
+        let mut task = active_day_task(FIRST, "water the plants", Kind::Admin, 60);
+        let today = date(2026, 11, 25);
+        task.due_on = Some(today);
+        task.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        task.recur_anchor = Some(today);
+        task.series_id = Some(task.id);
+        task.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 15 * 60,
+            kind: BlockKind::Admin,
+        });
+        task
+    }
+
+    fn unplanned_explanation(controller: &Controller<MemSink>, id: TaskId) -> String {
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(controller);
+        day_view
+            .timeline
+            .unplanned
+            .iter()
+            .find(|row| row.task_id == id)
+            .map(|row| row.explanation.clone())
+            .expect("the chore is in Not planned")
+    }
+
+    #[test]
+    fn preferred_block_reason_only_speaks_for_unplanned_copies_due_by_the_day() {
+        let today = date(2026, 11, 25);
+        let controller = day_controller(Vec::new(), Vec::new());
+        let reason = |task: &Task| preferred_block_reason(task, today, &controller);
+
+        let mut overdue = admin_chore();
+        overdue.due_on = Some(date(2026, 11, 24));
+        assert_eq!(
+            reason(&overdue).as_deref(),
+            Some("no 15:00 Admin block today"),
+            "an overdue copy is offered today's block"
+        );
+        assert_eq!(
+            reason(&admin_chore()).as_deref(),
+            Some("no 15:00 Admin block today")
+        );
+
+        let mut later = admin_chore();
+        later.due_on = Some(date(2026, 11, 26));
+        assert_eq!(reason(&later), None, "not due yet");
+
+        let mut planned = admin_chore();
+        planned.block_id = Some(day_block(today, 9 * 60, 10 * 60, BlockKind::Admin).id);
+        assert_eq!(reason(&planned), None, "already planned");
+    }
+
+    #[test]
+    fn preferred_block_reason_names_each_cause_on_today() {
+        let today = date(2026, 11, 25);
+        let reason = |task: Task, blocks: Vec<Block>| {
+            let id = task.id;
+            let controller = day_controller(vec![task], blocks);
+            let task = controller.get(id).unwrap();
+            preferred_block_reason(&task, today, &controller)
+        };
+
+        assert_eq!(
+            reason(admin_chore(), Vec::new()).as_deref(),
+            Some("no 15:00 Admin block today")
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Deep)]
+            )
+            .as_deref(),
+            Some("the 15:00 block today is Deep, not Admin"),
+            "a block of another kind is not called full"
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 15 * 60 + 30, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block is full today")
+        );
+        let mut deep = admin_chore();
+        deep.kind = Kind::Deep;
+        assert_eq!(
+            reason(
+                deep,
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block today does not take Deep tasks")
+        );
+        // The clock reads 09:00, so an 08:00-09:00 block has ended.
+        let mut early = admin_chore();
+        early.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 8 * 60,
+            kind: BlockKind::Admin,
+        });
+        assert_eq!(
+            reason(
+                early,
+                vec![day_block(today, 8 * 60, 9 * 60, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 08:00 Admin block already ended")
+        );
+        assert_eq!(
+            reason(
+                admin_chore(),
+                vec![day_block(today, 15 * 60, 17 * 60, BlockKind::Admin)]
+            ),
+            None,
+            "the block can take it"
+        );
+    }
+
+    #[test]
+    fn preferred_block_reason_names_the_viewed_day() {
+        let today = date(2026, 11, 25);
+        let at = |day: LocalDate, blocks: Vec<Block>| {
+            let mut chore = admin_chore();
+            chore.due_on = Some(day);
+            chore.recur_anchor = Some(day);
+            let id = chore.id;
+            let controller = day_controller(vec![chore], blocks);
+            let task = controller.get(id).unwrap();
+            preferred_block_reason(&task, day, &controller)
+        };
+        let tomorrow = date(2026, 11, 26);
+        assert_eq!(
+            at(tomorrow, Vec::new()).as_deref(),
+            Some("no 15:00 Admin block tomorrow")
+        );
+        let friday = date(2026, 11, 27);
+        assert_eq!(
+            at(
+                friday,
+                vec![day_block(friday, 15 * 60, 15 * 60 + 30, BlockKind::Admin)]
+            )
+            .as_deref(),
+            Some("its 15:00 Admin block is full on Fri")
+        );
+        let later = date(2026, 12, 9);
+        assert_eq!(
+            at(
+                later,
+                vec![day_block(later, 15 * 60, 17 * 60, BlockKind::Reactive)]
+            )
+            .as_deref(),
+            Some("the 15:00 block on 9 Dec is Reactive, not Admin")
+        );
+        // A block that ended at this minute on another day has not ended.
+        let mut early = admin_chore();
+        early.due_on = Some(tomorrow);
+        early.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 8 * 60,
+            kind: BlockKind::Admin,
+        });
+        let id = early.id;
+        let controller = day_controller(
+            vec![early],
+            vec![day_block(tomorrow, 8 * 60, 9 * 60, BlockKind::Admin)],
+        );
+        let task = controller.get(id).unwrap();
+        assert_eq!(preferred_block_reason(&task, tomorrow, &controller), None);
+        assert_eq!(
+            preferred_block_reason(&task, today, &controller),
+            None,
+            "not due by today"
+        );
+    }
+
+    #[test]
+    fn day_phrase_names_near_days_and_dates_others() {
+        use crate::i18n::{Lang, day_phrase};
+        let today = date(2026, 11, 25);
+        assert_eq!(day_phrase(Lang::PtBr, today, today), "hoje");
+        // Wednesday 25 November: Friday is feminine, Saturday and Sunday masculine.
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 27), today), "na sex");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 28), today), "no sáb");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 29), today), "no dom");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 11, 30), today), "na seg");
+        assert_eq!(day_phrase(Lang::PtBr, date(2026, 12, 9), today), "em 9 dez");
+        for (day, en) in [
+            (27, "on Fri"),
+            (28, "on Sat"),
+            (29, "on Sun"),
+            (30, "on Mon"),
+        ] {
+            assert_eq!(day_phrase(Lang::En, date(2026, 11, day), today), en);
+        }
+        assert_eq!(day_phrase(Lang::En, date(2026, 12, 1), today), "on Tue");
+        assert_eq!(day_phrase(Lang::En, date(2026, 11, 24), today), "yesterday");
+        assert_eq!(day_phrase(Lang::En, date(2026, 11, 20), today), "on 20 Nov");
+    }
+
+    #[test]
+    fn a_snooze_ending_now_is_not_labelled_snoozed() {
+        let today = date(2026, 11, 25);
+        let controller = day_controller(Vec::new(), Vec::new());
+        let now = controller.now();
+        let mut task = active_day_task(FIRST, "call back", Kind::Admin, 15);
+        task.snooze_until = Some(now);
+        assert_eq!(snoozed_label(&controller, &task, now, today), "");
+        task.snooze_until = Some(now + jiff::SignedDuration::from_hours(1));
+        assert!(
+            snoozed_label(&controller, &task, now, today).starts_with("snoozed until "),
+            "a later snooze is labelled"
+        );
+    }
+
+    #[test]
+    fn day_not_planned_reason_for_full_preferred_block() {
+        let today = date(2026, 11, 25);
+        let chore = admin_chore();
+        let id = chore.id;
+        // 30 minutes cannot take an hour of work.
+        let small = day_block(today, 15 * 60, 15 * 60 + 30, BlockKind::Admin);
+        let controller = day_controller(vec![chore], vec![small]);
+        let explanation = unplanned_explanation(&controller, id);
+        assert!(
+            explanation.starts_with("its 15:00 Admin block is full today"),
+            "{explanation}"
+        );
+    }
+
+    #[test]
+    fn day_not_planned_reason_for_missing_preferred_block() {
+        let today = date(2026, 11, 25);
+        let chore = admin_chore();
+        let id = chore.id;
+        let elsewhere = day_block(today, 9 * 60, 11 * 60, BlockKind::Admin);
+        let controller = day_controller(vec![chore], vec![elsewhere]);
+        let explanation = unplanned_explanation(&controller, id);
+        assert!(
+            explanation.starts_with("no 15:00 Admin block today · Suggested for 09:00"),
+            "{explanation}"
+        );
+    }
+
+    #[test]
+    fn day_not_planned_has_no_block_reason_when_the_block_has_room() {
+        let today = date(2026, 11, 25);
+        let chore = admin_chore();
+        let id = chore.id;
+        let roomy = day_block(today, 15 * 60, 17 * 60, BlockKind::Admin);
+        let controller = day_controller(vec![chore], vec![roomy]);
+        let explanation = unplanned_explanation(&controller, id);
+        assert!(
+            explanation.starts_with("Suggested for 15:00"),
+            "{explanation}"
+        );
+    }
+
+    #[test]
+    fn day_not_planned_has_no_block_reason_without_a_preferred_block() {
+        let today = date(2026, 11, 25);
+        let mut chore = admin_chore();
+        chore.pref_block = None;
+        let id = chore.id;
+        let elsewhere = day_block(today, 9 * 60, 11 * 60, BlockKind::Admin);
+        let controller = day_controller(vec![chore], vec![elsewhere]);
+        let explanation = unplanned_explanation(&controller, id);
+        assert!(
+            explanation.starts_with("Suggested for 09:00"),
+            "{explanation}"
+        );
+    }
+
+    #[test]
+    fn day_not_planned_has_no_block_reason_before_the_copy_is_due() {
+        let today = date(2026, 11, 25);
+        let mut chore = admin_chore();
+        chore.due_on = Some(date(2026, 11, 26));
+        chore.recur_anchor = chore.due_on;
+        let id = chore.id;
+        let elsewhere = day_block(today, 9 * 60, 11 * 60, BlockKind::Admin);
+        let controller = day_controller(vec![chore], vec![elsewhere]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        let row = day_view
+            .timeline
+            .unplanned
+            .iter()
+            .find(|row| row.task_id == id);
+        assert!(
+            row.is_none_or(|row| !row.explanation.contains("block today")),
+            "{row:?}"
+        );
+    }
+
+    #[test]
+    fn day_rows_carry_the_repeat_label() {
+        let today = date(2026, 11, 25);
+        let chore = admin_chore();
+        let id = chore.id;
+        let mut planned = active_day_task(SECOND, "plain", Kind::Admin, 30);
+        let block = day_block(today, 15 * 60, 17 * 60, BlockKind::Admin);
+        planned.block_id = Some(block.id);
+        let mut copy_in_block = admin_chore();
+        copy_in_block.id = THIRD.parse().unwrap();
+        copy_in_block.series_id = Some(copy_in_block.id);
+        copy_in_block.block_id = Some(block.id);
+        let controller = day_controller(vec![chore, planned, copy_in_block], vec![block]);
+        let mut day_view = DayViewModel::new();
+        day_view.refresh(&controller);
+        let items: Vec<&DayItemRow> = day_view
+            .timeline
+            .blocks
+            .iter()
+            .flat_map(|block| &block.items)
+            .chain(&day_view.timeline.unplanned)
+            .collect();
+        let label = |id: TaskId| {
+            items
+                .iter()
+                .find(|row| row.task_id == id)
+                .map(|row| row.repeat_label.clone())
+        };
+        assert_eq!(label(id).as_deref(), Some("every 3 days"), "proposed");
+        assert_eq!(
+            label(THIRD.parse().unwrap()).as_deref(),
+            Some("every 3 days"),
+            "planned"
+        );
+        assert_eq!(label(SECOND.parse().unwrap()).as_deref(), Some(""));
+    }
+
     #[test]
     fn place_puts_the_unplanned_row_in_the_first_block_it_fits_and_one_undo_reverses_it() {
         let (mut controller, first_id, second_id, block_id) = crowded_day();
@@ -13009,6 +13759,19 @@ mod round2_layout_tests {
             "P1 · Deep · due tomorrow · Work · Ops"
         );
         assert_eq!(preview(&f, "Chase it /to:priya"), "→ Priya · Inbox");
+    }
+
+    #[test]
+    fn the_capture_preview_names_a_repeat_rule() {
+        let f = fixture();
+        assert_eq!(
+            preview(&f, "Water the plants *every 3 days"),
+            "every 3 days · Inbox"
+        );
+        assert_eq!(
+            preview(&f, "Pay rent !p2 *monthly on the 1st @work"),
+            "P2 · monthly on the 1st · Work"
+        );
     }
 
     #[test]

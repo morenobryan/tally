@@ -143,6 +143,12 @@ pub fn localized_error_in(language: Lang, error: &DomainError) -> String {
             "That block is committed to another kind of work. Pick another block or make it flexible.",
         )
         .to_owned(),
+        DomainError::RecurringNeedsDue => {
+            t_in(language, "A repeating task needs a due date. Clear Repeat first.").to_owned()
+        }
+        DomainError::PreferredBlockWrongKind => {
+            t_in(language, "That block is committed to another kind of work.").to_owned()
+        }
         DomainError::NotPlaceable => t_in(
             language,
             "Only active tasks that are not held can be placed. Pick another task.",
@@ -310,6 +316,8 @@ mod tests {
             DomainError::NoRoom,
             DomainError::BlockFull,
             DomainError::BlockWrongKind,
+            DomainError::RecurringNeedsDue,
+            DomainError::PreferredBlockWrongKind,
             DomainError::NotPlaceable,
             DomainError::PlacePastDay,
             DomainError::ArchivedProject,

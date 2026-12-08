@@ -76,6 +76,9 @@ pub struct WaitingBridgeRow {
     pub started: bool,
     /// The task's project name; empty for Inbox work.
     pub project_name: String,
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    pub repeat_label: String,
 }
 
 /// Everything the Waiting screen draws.
@@ -171,6 +174,7 @@ pub fn waiting_snapshot(shell: &Shell) -> WaitingBridgeSnapshot {
             priority: row.priority,
             started: row.started,
             project_name: row.project_name.clone(),
+            repeat_label: row.repeat_label.clone(),
         })
         .collect();
     WaitingBridgeSnapshot {

@@ -1,6 +1,6 @@
 //! Capture grammar: turns one line of typed text into a [`CaptureDraft`].
 //!
-//! The grammar is deliberately small and deterministic. Seven sigils are
+//! The grammar is deliberately small and deterministic. Eight sigils are
 //! recognized:
 //!
 //! | Token | Meaning |
@@ -12,6 +12,7 @@
 //! | `#ops`, `#next week` | section, resolved by name |
 //! | `~today`, `~tomorrow`, `~fri`, `~2026-12-01` | due date |
 //! | `^today`, `^tomorrow`, `^fri`, `^2026-12-01` | deadline |
+//! | `*every 3 days`, `*weekly` | repeat rule (longest run of words that parses) |
 //!
 //! A token is applied only when the whole token parses; otherwise it stays in
 //! the title and is reported in [`CaptureParse::rejected`]. Project, section,
@@ -34,6 +35,7 @@ use jiff::civil::Weekday;
 use crate::calendar::parse_weekday;
 use crate::entities::{PersonId, ProjectId, SectionId};
 use crate::error::DomainError;
+use crate::recurrence::{Recurrence, parse_rule};
 use crate::task::{Kind, Priority};
 use crate::time::LocalDate;
 
@@ -102,6 +104,8 @@ pub struct CaptureDraft {
     pub deadline_on: Option<LocalDate>,
     /// Parsed `/to:` assignee, when the person name resolves uniquely.
     pub assignee_id: Option<PersonId>,
+    /// Parsed `*` repeat rule, e.g. `*every 3 days`.
+    pub recurrence: Option<Recurrence>,
 }
 
 /// A parsed capture plus any sigil tokens the grammar did not understand.
@@ -123,6 +127,7 @@ impl core::fmt::Debug for CaptureDraft {
             .field("due_on", &self.due_on)
             .field("deadline_on", &self.deadline_on)
             .field("assignee_id", &self.assignee_id)
+            .field("recurrence", &self.recurrence)
             .finish_non_exhaustive()
     }
 }
@@ -189,6 +194,7 @@ pub fn parse_capture_in(
     let mut deadline_on = None;
     let mut assignee_id = None;
     let mut sections = Vec::new();
+    let mut rules = Vec::new();
 
     // Priority, kind, dates, projects, and people are read in one pass.
     // Sections are deferred until the pass ends so a `#section` sees an
@@ -240,9 +246,13 @@ pub fn parse_capture_in(
                 }
             }
             Some('#') => sections.push(index),
+            // `*emphasis*` is markdown, never a repeat rule.
+            Some('*') if is_marker_token(token) => rules.push(index),
             _ => {}
         }
     }
+
+    let recurrence = resolve_rules(&tokens, &rules, due_on.unwrap_or(today), &mut consumed);
 
     let project_id = project_id.or(default_project);
 
@@ -287,9 +297,32 @@ pub fn parse_capture_in(
             due_on,
             deadline_on,
             assignee_id,
+            recurrence,
         },
         rejected,
     })
+}
+
+/// Resolves the deferred `*` tokens: the longest run of words after each that
+/// parses as a repeat rule, marking its tokens consumed. The date defaults to
+/// the due date, which may follow the `*` token, so rules are read after the
+/// main pass. The last rule wins.
+fn resolve_rules(
+    tokens: &[&str],
+    rules: &[usize],
+    default_date: LocalDate,
+    consumed: &mut HashSet<usize>,
+) -> Option<Recurrence> {
+    let mut recurrence = None;
+    for &index in rules {
+        if let Some((last, rule)) = longest_name(tokens, index, |text| {
+            parse_rule(text, default_date).map_or(Resolved::NotFound, Resolved::Unique)
+        }) {
+            recurrence = Some(rule);
+            consumed.extend(index..=last);
+        }
+    }
+    recurrence
 }
 
 /// Resolves the deferred `#section` tokens against `project_id`, marking the
@@ -380,15 +413,22 @@ fn next_token_is_plain(tokens: &[&str], index: usize) -> bool {
         .is_some_and(|next| !is_marker_token(next))
 }
 
-/// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`) or
-/// an entity sigil (`@` for a project, `#` for a section).
+/// Returns whether `token` is markdown emphasis (`*x*`, `**x`), not a rule.
+fn is_emphasis(token: &str) -> bool {
+    token.starts_with("**") || (token.len() > 1 && token.starts_with('*') && token.ends_with('*'))
+}
+
+/// Returns whether `token` begins with a token sigil (`!`, `/`, `~`, `^`, `*`)
+/// or an entity sigil (`@` for a project, `#` for a section).
 fn is_marker_token(token: &str) -> bool {
-    // `~~` opens markdown strikethrough, so it is plain text, not a sigil.
+    // `~~` opens markdown strikethrough, and a `*` token that also ends in `*`
+    // (or opens with `**`) is markdown emphasis, so those are plain text.
     !token.starts_with("~~")
+        && !is_emphasis(token)
         && token
             .chars()
             .next()
-            .is_some_and(|c| matches!(c, '!' | '/' | '~' | '^' | '@' | '#'))
+            .is_some_and(|c| matches!(c, '!' | '/' | '~' | '^' | '@' | '#' | '*'))
 }
 
 /// Parses a `!p1`–`!p4` payload, case-insensitively.
@@ -1130,6 +1170,112 @@ mod tests {
             let resolver = FakeResolver::empty();
             let p = parse_capture(&input, date(2026, 11, 25), &resolver).unwrap();
             prop_assert_eq!(p.draft.title.split_whitespace().collect::<Vec<_>>(), words);
+        }
+    }
+
+    fn weeks(interval: u8, days: &[jiff::civil::Weekday]) -> crate::recurrence::Recurrence {
+        crate::recurrence::Recurrence::EveryWeeks {
+            interval,
+            days: crate::recurrence::WeekdaySet::from_days(days),
+        }
+    }
+
+    #[test]
+    fn star_rule_is_parsed_and_removed() {
+        let p = parsed("Water the plants *every 3 days @home ~thu");
+        assert_eq!(p.draft.title, "Water the plants @home");
+        assert_eq!(
+            p.draft.recurrence,
+            Some(crate::recurrence::Recurrence::EveryDays(3))
+        );
+        assert_eq!(p.draft.due_on, Some(date(2026, 11, 26)));
+    }
+
+    #[test]
+    fn star_rule_longest_run_stops_at_next_sigil() {
+        use jiff::civil::Weekday::{Monday, Thursday};
+        let p = parsed("Review *every mon thu !p2");
+        assert_eq!(p.draft.title, "Review");
+        assert_eq!(p.draft.recurrence, Some(weeks(1, &[Monday, Thursday])));
+        assert_eq!(p.draft.priority, Priority::P2);
+    }
+
+    #[test]
+    fn pt_br_every_day_does_not_swallow_a_following_number() {
+        let p = parsed("Alongar *todo dia 5 min");
+        assert_eq!(
+            p.draft.recurrence,
+            Some(crate::recurrence::Recurrence::EveryDays(1))
+        );
+        assert_eq!(p.draft.title, "Alongar 5 min");
+    }
+
+    #[test]
+    fn unparseable_star_stays_in_title() {
+        let p = parsed("Plan *every blue moon");
+        assert_eq!(p.draft.title, "Plan *every blue moon");
+        assert_eq!(p.draft.recurrence, None);
+        assert_eq!(p.rejected, vec!["*every".to_owned()]);
+    }
+
+    #[test]
+    fn star_markdown_is_not_a_rule() {
+        for input in ["*urgent* call mom", "**every day**"] {
+            let p = parsed(input);
+            assert_eq!(p.draft.title, input);
+            assert_eq!(p.draft.recurrence, None);
+            assert_eq!(p.rejected.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_bare_star_is_a_rejected_sigil_not_emphasis() {
+        // A lone `*` opens no rule and is not `*x*` emphasis, so it is
+        // reported like any other sigil without a payload.
+        let p = parsed("buy milk *");
+        assert_eq!(p.draft.title, "buy milk *");
+        assert_eq!(p.draft.recurrence, None);
+        assert_eq!(p.rejected, vec!["*".to_owned()]);
+    }
+
+    #[test]
+    fn draft_debug_names_the_rule_but_not_the_title() {
+        let p = parsed("Secret errand *daily");
+        let shown = format!("{:?}", p.draft);
+        assert!(shown.starts_with("CaptureDraft"), "{shown}");
+        assert!(shown.contains("recurrence: Some(EveryDays(1))"), "{shown}");
+        assert!(!shown.contains("Secret"), "{shown}");
+    }
+
+    #[test]
+    fn last_star_rule_wins() {
+        let p = parsed("Pay *daily rent *every 2 days");
+        assert_eq!(
+            p.draft.recurrence,
+            Some(crate::recurrence::Recurrence::EveryDays(2))
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn emphasis_tokens_are_never_rules(
+            words in prop::collection::vec("[a-z]{1,8}", 1..6),
+            emphasized in prop::collection::vec("\\*{1,2}[a-z]{1,8}\\*{1,2}", 1..4),
+        ) {
+            let mut parts: Vec<String> = words;
+            parts.extend(emphasized);
+            let input = parts.join(" ");
+            let p = parse_capture(&input, date(2026, 11, 25), &FakeResolver::empty()).unwrap();
+            prop_assert_eq!(p.draft.recurrence, None);
+            prop_assert_eq!(p.draft.title, input);
+        }
+
+        #[test]
+        fn plain_words_never_gain_a_rule(words in prop::collection::vec("[a-z]{1,8}", 1..12)) {
+            let input = words.join(" ");
+            let p = parse_capture(&input, date(2026, 11, 25), &FakeResolver::empty()).unwrap();
+            prop_assert_eq!(p.draft.recurrence, None);
+            prop_assert_eq!(p.draft.title, input);
         }
     }
 }

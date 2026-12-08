@@ -128,6 +128,23 @@ impl Flexibility {
     }
 }
 
+/// Whether a task's preferred block on a date can take it, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreferredBlockFit {
+    /// The block exists and has room for the task.
+    Takes(BlockId),
+    /// No block starts at the preferred time that day.
+    Missing,
+    /// The block at the preferred time is of this other kind.
+    OtherKind(BlockKind),
+    /// The block is committed to its kind and does not take the task's kind.
+    Refuses,
+    /// The block has no room left for the task's minutes.
+    Full,
+    /// The block is today and already ended.
+    Ended,
+}
+
 /// One committed interval on a calendar date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
