@@ -20,6 +20,11 @@ fn controller(tasks: Vec<Task>) -> Controller<MemSink> {
 
 /// [`controller`] with `blocks` already on the calendar.
 fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<MemSink> {
+    controller_at(tasks, blocks, FixedClock::at(today()))
+}
+
+/// [`controller_with_blocks`] on `clock`.
+fn controller_at(tasks: Vec<Task>, blocks: Vec<Block>, clock: FixedClock) -> Controller<MemSink> {
     let templates = [
         Weekday::Monday,
         Weekday::Tuesday,
@@ -46,7 +51,7 @@ fn controller_with_blocks(tasks: Vec<Task>, blocks: Vec<Block>) -> Controller<Me
             cap_persisted: false,
         },
         MemSink::seeded(tasks, blocks),
-        Box::new(FixedClock::at(today())),
+        Box::new(clock),
     )
 }
 
@@ -1059,6 +1064,174 @@ fn undo_of_completion_removes_an_auto_planned_next_copy() {
     c.redo().unwrap();
     assert_eq!(c.get(next).unwrap(), copy, "the same copy, still planned");
     assert_eq!(c.block_used_min(block), 30);
+}
+
+/// An Admin block today from `start_min` to `end_min`.
+fn admin_block(start_min: u16, end_min: u16) -> Block {
+    let now = FixedClock::at(today()).now;
+    Block::new(
+        today(),
+        start_min,
+        end_min,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        now,
+    )
+    .unwrap()
+}
+
+/// A copy due today preferring the Admin block at `start_min`.
+fn preferring_at(start_min: u16) -> Task {
+    let mut copy = preferring(today());
+    copy.pref_block = Some(PreferredBlock {
+        start_min,
+        kind: BlockKind::Admin,
+    });
+    copy
+}
+
+/// A clock at `hour:minute` today.
+fn clock_at(hour: i8, minute: i8) -> FixedClock {
+    FixedClock {
+        now: ts_within(today(), hour, minute),
+        date: today(),
+    }
+}
+
+#[test]
+fn a_block_that_already_ended_today_is_not_a_target() {
+    let copy = preferring_at(540);
+    let id = copy.id;
+    let mut c = controller_at(vec![copy], vec![admin_block(540, 600)], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+
+    let task = c.get(id).unwrap();
+    assert_eq!(task.block_id, None);
+    assert_eq!(task.pref_block_offered_on, Some(today()), "still offered");
+}
+
+#[test]
+fn a_block_ending_at_the_current_minute_has_ended() {
+    let copy = preferring_at(960);
+    let id = copy.id;
+    let mut c = controller_at(vec![copy], vec![admin_block(960, 1020)], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(today()).unwrap(), Vec::<TaskId>::new());
+    assert_eq!(c.get(id).unwrap().block_id, None);
+}
+
+#[test]
+fn a_later_or_running_block_today_still_takes_the_copy() {
+    for (start, end) in [(1080, 1140), (960, 1021)] {
+        let copy = preferring_at(start);
+        let id = copy.id;
+        let block = admin_block(start, end);
+        let block_id = block.id;
+        let mut c = controller_at(vec![copy], vec![block], clock_at(17, 0));
+
+        assert_eq!(c.plan_recurring(today()).unwrap(), [id]);
+        assert_eq!(c.get(id).unwrap().block_id, Some(block_id));
+    }
+}
+
+#[test]
+fn an_ended_block_on_another_day_is_judged_by_that_day() {
+    // At 17:00 today, tomorrow's 09:00 block has not ended.
+    let tomorrow = date(2026, 12, 9);
+    let mut copy = preferring(tomorrow);
+    copy.pref_block = Some(PreferredBlock {
+        start_min: 540,
+        kind: BlockKind::Admin,
+    });
+    let id = copy.id;
+    let now = FixedClock::at(today()).now;
+    let block = Block::new(
+        tomorrow,
+        540,
+        600,
+        BlockKind::Admin,
+        Flexibility::Flexible,
+        now,
+    )
+    .unwrap();
+    let mut c = controller_at(vec![copy], vec![block], clock_at(17, 0));
+
+    assert_eq!(c.plan_recurring(tomorrow).unwrap(), [id]);
+}
+
+#[test]
+fn preferred_block_fit_names_each_reason() {
+    let clock = clock_at(12, 0);
+    let fit = |tasks: Vec<Task>, blocks: Vec<Block>, id: TaskId| {
+        let c = controller_at(tasks, blocks, clock);
+        c.preferred_block_fit(&c.get(id).unwrap(), today())
+    };
+    let copy = preferring_at(900);
+    let id = copy.id;
+
+    let mut plain = copy.clone();
+    plain.pref_block = None;
+    assert_eq!(fit(vec![plain], Vec::new(), id), None);
+    assert_eq!(
+        fit(vec![copy.clone()], vec![admin_block(600, 660)], id),
+        Some(PreferredBlockFit::Missing)
+    );
+
+    let now = FixedClock::at(today()).now;
+    let deep = Block::new(
+        today(),
+        900,
+        960,
+        BlockKind::Deep,
+        Flexibility::Committed,
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        fit(vec![copy.clone()], vec![deep.clone()], id),
+        Some(PreferredBlockFit::OtherKind(BlockKind::Deep))
+    );
+    let admin = admin_block(900, 960);
+    assert_eq!(
+        fit(vec![copy.clone()], vec![deep, admin.clone()], id),
+        Some(PreferredBlockFit::Takes(admin.id)),
+        "a block of the preferred kind wins at a shared start"
+    );
+
+    let mut committed = admin_block(900, 960);
+    committed.flexibility = Flexibility::Committed;
+    let mut deep_task = copy.clone();
+    deep_task.kind = Kind::Deep;
+    assert_eq!(
+        fit(vec![deep_task], vec![committed], id),
+        Some(PreferredBlockFit::Refuses)
+    );
+
+    let mut big = copy.clone();
+    big.estimate_min = Some(61);
+    assert_eq!(
+        fit(vec![big], vec![admin_block(900, 960)], id),
+        Some(PreferredBlockFit::Full)
+    );
+    let mut exact = copy.clone();
+    exact.estimate_min = Some(60);
+    let block = admin_block(900, 960);
+    assert_eq!(
+        fit(vec![exact], vec![block.clone()], id),
+        Some(PreferredBlockFit::Takes(block.id)),
+        "a task that fills the block exactly fits"
+    );
+
+    let mut morning = copy;
+    morning.pref_block = Some(PreferredBlock {
+        start_min: 540,
+        kind: BlockKind::Admin,
+    });
+    assert_eq!(
+        fit(vec![morning], vec![admin_block(540, 600)], id),
+        Some(PreferredBlockFit::Ended)
+    );
 }
 
 #[test]

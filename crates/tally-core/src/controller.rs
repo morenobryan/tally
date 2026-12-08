@@ -33,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::capture::{CaptureDraft, NameResolver, Resolved, parse_capture_in};
 use crate::day::{
-    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, ProposedAction, TemplateBlock,
+    Block, BlockId, BlockKind, Flexibility, HeldId, HeldItem, PreferredBlockFit, ProposedAction,
+    TemplateBlock,
 };
 use crate::entities::{
     Folder, FolderId, IconTarget, Person, PersonId, Project, ProjectId, ProjectMeta, Section,
@@ -2331,21 +2332,11 @@ impl<S: TaskSink> Controller<S> {
         let Some(task) = self.index.get(id).cloned() else {
             return Ok(false);
         };
-        let Some(pref) = task.pref_block else {
-            return Ok(false);
+        let target = match self.preferred_block_fit(&task, date) {
+            Some(PreferredBlockFit::Takes(block)) => Some(block),
+            Some(_) => None,
+            None => return Ok(false),
         };
-        let minutes = task
-            .estimate_min
-            .unwrap_or_else(|| task.kind.default_estimate_min());
-        let target = self
-            .blocks(date)
-            .into_iter()
-            .find(|block| block.start_min == pref.start_min && block.kind == pref.kind)
-            .filter(|block| {
-                planner::task_fits(&task, block)
-                    && self.block_used_min(block.id).saturating_add(minutes) <= block.duration_min()
-            })
-            .map(|block| block.id);
         let before = snapshot(&task);
         let mut updated = task;
         updated.pref_block_offered_on = Some(date);
@@ -2361,6 +2352,49 @@ impl<S: TaskSink> Controller<S> {
         self.sink.commit_update(&updated, &event)?;
         self.index.upsert(updated);
         Ok(target.is_some())
+    }
+
+    /// Returns whether `task`'s preferred block on `date` can take it, or
+    /// `None` when the task has no preferred block.
+    ///
+    /// The block is the one starting at the preferred minute, preferring one
+    /// of the preferred kind when several start there. On today, a block that
+    /// ends at or before the current local minute has ended. A block of the
+    /// preferred kind takes the task when [`planner::task_fits`] admits it
+    /// and its planned minutes plus the task's estimate fit its length.
+    #[must_use]
+    pub fn preferred_block_fit(&self, task: &Task, date: LocalDate) -> Option<PreferredBlockFit> {
+        let pref = task.pref_block?;
+        let blocks = self.blocks(date);
+        let at_start = || {
+            blocks
+                .iter()
+                .filter(|block| block.start_min == pref.start_min)
+        };
+        let Some(block) = at_start()
+            .find(|block| block.kind == pref.kind)
+            .or_else(|| at_start().next())
+        else {
+            return Some(PreferredBlockFit::Missing);
+        };
+        if block.kind != pref.kind {
+            return Some(PreferredBlockFit::OtherKind(block.kind));
+        }
+        let now = self.now();
+        let (today, zone) = self.clock.local_calendar(now);
+        if date == today && block.end_min <= held::minute_of_day(now, &zone) {
+            return Some(PreferredBlockFit::Ended);
+        }
+        if !planner::task_fits(task, block) {
+            return Some(PreferredBlockFit::Refuses);
+        }
+        let minutes = task
+            .estimate_min
+            .unwrap_or_else(|| task.kind.default_estimate_min());
+        if self.block_used_min(block.id).saturating_add(minutes) > block.duration_min() {
+            return Some(PreferredBlockFit::Full);
+        }
+        Some(PreferredBlockFit::Takes(block.id))
     }
 
     /// Test-only write access to the sink.
