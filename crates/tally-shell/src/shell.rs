@@ -41,6 +41,8 @@ use crate::view_model::{
 };
 
 #[cfg(test)]
+mod recurring_tests;
+#[cfg(test)]
 mod refresh_tests;
 #[cfg(test)]
 mod tests;
