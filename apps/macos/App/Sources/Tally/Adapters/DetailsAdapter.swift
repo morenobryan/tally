@@ -65,6 +65,22 @@ final class DetailsAdapter: DetailsBackend {
         return notes.roots.map { Self.block(at: $0, in: notes.blocks) }
     }
 
+    func repeatPreview(taskID: String, input: String, due: DetailsDate?) -> RepeatPreview {
+        let preview = session.detailsRepeatPreview(taskId: taskID, input: input, due: due?.description)
+        return RepeatPreview(ok: preview.ok, text: preview.text)
+    }
+
+    func blockChoices(taskID: String) -> [RepeatBlockChoice] {
+        session.detailsBlockChoices(taskId: taskID).map {
+            RepeatBlockChoice(startMin: $0.startMin, kind: $0.kind, label: $0.label, flexible: $0.flexible)
+        }
+    }
+
+    var repeatLabels: RepeatFieldLabels {
+        let labels = detailsRepeatLabels()
+        return RepeatFieldLabels(repeat: labels.repeat, block: labels.block, noBlock: labels.noBlock)
+    }
+
     func save(_ draft: DetailsDraft) -> DetailsSaveResult {
         switch session.detailsSave(draft: DetailsDraftRecord(draft)) {
         case .saved: .saved

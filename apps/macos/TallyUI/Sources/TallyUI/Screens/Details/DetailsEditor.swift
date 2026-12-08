@@ -16,15 +16,21 @@ import Observation
 
 /// Which part of the modal owns the keyboard, in Tab order.
 public enum DetailsField: Int, CaseIterable, Hashable, Sendable {
-    case title, notes, due, deadline, project, section, person, priority
+    case title, notes, due, deadline, `repeat`, block, project, section, person, priority
 
     /// Whether the field edits text, so typing and caret keys apply to it.
-    public var isText: Bool { rawValue <= DetailsField.deadline.rawValue }
+    public var isText: Bool {
+        switch self {
+        case .title, .notes, .due, .deadline, .repeat: true
+        default: false
+        }
+    }
     var isDate: Bool { self == .due || self == .deadline }
 
-    /// The picker a row opens: Project, Section and Person are drop-downs.
+    /// The picker a row opens: Block, Project, Section and Person are drop-downs.
     var pickerKind: DetailsPickerKind? {
         switch self {
+        case .block: .block
         case .project: .project
         case .section: .section
         case .person: .person
@@ -35,7 +41,7 @@ public enum DetailsField: Int, CaseIterable, Hashable, Sendable {
 
 /// Which text control should be first responder.
 enum DetailsFocusTarget: Hashable {
-    case title, notes, due, deadline
+    case title, notes, due, deadline, `repeat`
     /// The open picker's filter.
     case filter
 
@@ -45,7 +51,8 @@ enum DetailsFocusTarget: Hashable {
         case .notes: self = .notes
         case .due: self = .due
         case .deadline: self = .deadline
-        case .project, .section, .person, .priority: return nil
+        case .repeat: self = .repeat
+        case .block, .project, .section, .person, .priority: return nil
         }
     }
 
@@ -55,13 +62,24 @@ enum DetailsFocusTarget: Hashable {
         case .notes: .notes
         case .due: .due
         case .deadline: .deadline
+        case .repeat: .repeat
         case .filter: nil
         }
     }
 }
 
 public enum DetailsPickerKind: Hashable, Sendable {
-    case project, section, person
+    case block, project, section, person
+
+    /// The row that opens this picker.
+    var field: DetailsField {
+        switch self {
+        case .block: .block
+        case .project: .project
+        case .section: .section
+        case .person: .person
+        }
+    }
 }
 
 /// The open project, section or person picker (`view_model::Picker`).
@@ -71,10 +89,14 @@ public struct DetailsPicker: Hashable, Sendable {
     public var selected = 0
 }
 
-/// One row of an open picker; `id` is nil for `No project`/`No section`.
+/// One row of an open picker; `id` is nil for `No project`/`No section`/`No block`.
 struct DetailsPickerRow: Hashable {
     var id: String?
     var label: String
+    /// A Block row's kind, for its colour dot.
+    var kind: CalendarBlockKind? = nil
+    /// Muted words after the label (a Block row's "Flexible").
+    var detail: String? = nil
 }
 
 /// Why the modal closed, so the host knows whether to refresh.
@@ -118,6 +140,15 @@ public final class DetailsEditor {
     public private(set) var projectID: String?
     public private(set) var sectionID: String?
     public private(set) var priority: Int
+    /// The Repeat field's text: the rule's label, or what is being typed.
+    public private(set) var repeatText: String
+    /// The picked block's start and kind, or nil for "No block".
+    public private(set) var blockStart: UInt16?
+    public private(set) var blockKind: String?
+    /// The line under Repeat, refreshed when Repeat or Due changes.
+    public private(set) var repeatPreview: RepeatPreview = .empty
+    /// The Repeat and Block labels, translated by the backend.
+    public let repeatLabels: RepeatFieldLabels
 
     /// The field receiving keys.
     public private(set) var focus: DetailsField = .title
@@ -171,6 +202,11 @@ public final class DetailsEditor {
         projectID = task.projectID
         sectionID = task.sectionID
         priority = task.priority
+        repeatText = task.repeat
+        blockStart = task.repeatBlockStart
+        blockKind = task.repeatBlockKind
+        repeatLabels = backend.repeatLabels
+        refreshRepeatPreview()
     }
 
     var today: DetailsDate { backend.today }
@@ -184,8 +220,7 @@ public final class DetailsEditor {
             taskID: task.id, title: title, notes: notes, due: due, deadline: deadline,
             originalDue: selectedDue, originalDeadline: selectedDeadline,
             projectID: projectID, sectionID: sectionID, priority: priority,
-            repeat: task.repeat, repeatBlockStart: task.repeatBlockStart,
-            repeatBlockKind: task.repeatBlockKind
+            repeat: repeatText, repeatBlockStart: blockStart, repeatBlockKind: blockKind
         )
     }
 
@@ -195,6 +230,7 @@ public final class DetailsEditor {
         case .notes: notes
         case .due: due
         case .deadline: deadline
+        case .repeat: repeatText
         default: ""
         }
     }
@@ -208,28 +244,69 @@ public final class DetailsEditor {
         case .notes: notes = value
         case .due: due = value
         case .deadline: deadline = value
+        case .repeat: repeatText = value
         default: return
         }
         if field.isDate {
             calendarOffset = 0
             calendarCursor = nil
         }
+        if field == .repeat || field == .due { refreshRepeatPreview() }
         error = nil
+    }
+
+    // MARK: Repeat
+
+    /// Asks the backend what the Repeat text means against the Due field.
+    private func refreshRepeatPreview() {
+        repeatPreview = backend.repeatPreview(taskID: task.id, input: repeatText,
+                                              due: DetailsRefusal.dueDate(of: draft, backend: backend))
+    }
+
+    /// The Block field shows only once Repeat holds a rule.
+    public var blockVisible: Bool {
+        repeatPreview.ok && !repeatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The task's Block choices, asked for once per open picker.
+    private var blockChoices: [RepeatBlockChoice] { backend.blockChoices(taskID: task.id) }
+
+    /// The picked block's label ("15:00 Admin"), or nil for "No block". A
+    /// stored pair the task's kind no longer fits is still named.
+    var blockLabel: String? {
+        guard let blockStart, let blockKind else { return nil }
+        if let choice = blockChoices.first(where: { $0.startMin == blockStart && $0.kind == blockKind }) {
+            return choice.label
+        }
+        let time = String(format: "%02d:%02d", Int(blockStart) / 60, Int(blockStart) % 60)
+        guard let kind = CalendarBlockKind(rawValue: blockKind) else { return time }
+        return "\(time) \(CalendarChrome.kindLabel(kind))"
     }
 
     // MARK: Focus
 
-    /// The field after `focus` in the Tab cycle; Person is skipped when the
-    /// task cannot be delegated.
-    func nextField() -> DetailsField {
-        let next = DetailsField(rawValue: (focus.rawValue + 1) % DetailsField.allCases.count)!
-        return next == .person && !canDelegate ? .priority : next
+    /// The field after `focus` in the Tab cycle: Title, Notes, Due,
+    /// Deadline, Repeat, then Block once Repeat parses, and the rows. Person
+    /// is skipped when the task cannot be delegated.
+    func nextField() -> DetailsField { field(after: focus, step: 1) }
+
+    func prevField() -> DetailsField { field(after: focus, step: -1) }
+
+    private func field(after start: DetailsField, step: Int) -> DetailsField {
+        let count = DetailsField.allCases.count
+        var raw = start.rawValue
+        repeat {
+            raw = (raw + step + count) % count
+        } while !isReachable(DetailsField(rawValue: raw)!)
+        return DetailsField(rawValue: raw)!
     }
 
-    func prevField() -> DetailsField {
-        let count = DetailsField.allCases.count
-        let prev = DetailsField(rawValue: (focus.rawValue + count - 1) % count)!
-        return prev == .person && !canDelegate ? .section : prev
+    private func isReachable(_ field: DetailsField) -> Bool {
+        switch field {
+        case .person: canDelegate
+        case .block: blockVisible
+        default: true
+        }
     }
 
     /// Focuses `field` with the caret at the end, closing any picker or
@@ -279,8 +356,16 @@ public final class DetailsEditor {
         togglePicker(.person)
     }
 
+    /// Opens the Block picker, only while Repeat holds a rule.
+    func openBlockPicker() {
+        error = nil
+        guard blockVisible else { return }
+        togglePicker(.block)
+    }
+
     func openPicker(_ kind: DetailsPickerKind) {
         switch kind {
+        case .block: openBlockPicker()
         case .project: openProjectPicker()
         case .section: openSectionPicker()
         case .person: openPersonPicker()
@@ -297,6 +382,7 @@ public final class DetailsEditor {
         }
         picker = DetailsPicker(kind: kind)
         let current: String? = switch kind {
+        case .block: blockStart.flatMap { start in blockKind.map { RepeatBlockChoice.pickerID(startMin: start, kind: $0) } }
         case .project: projectID
         case .section: sectionID
         case .person: task.assigneeID
@@ -321,6 +407,14 @@ public final class DetailsEditor {
     var pickerRows: [DetailsPickerRow] {
         guard let picker else { return [] }
         switch picker.kind {
+        case .block:
+            let query = picker.query.lowercased()
+            let choices = blockChoices.filter { query.isEmpty || $0.label.lowercased().contains(query) }
+            return [DetailsPickerRow(id: nil, label: repeatLabels.noBlock)]
+                + choices.map {
+                    DetailsPickerRow(id: $0.id, label: $0.label, kind: CalendarBlockKind(rawValue: $0.kind),
+                                     detail: $0.flexible ? L("Flexible") : nil)
+                }
         case .project:
             return [DetailsPickerRow(id: nil, label: L("No project"))]
                 + backend.projects(matching: picker.query).map { DetailsPickerRow(id: $0.id, label: $0.name) }
@@ -367,6 +461,12 @@ public final class DetailsEditor {
         guard let current = picker else { return }
         let rows = pickerRows
         switch current.kind {
+        case .block:
+            let chosen = rows.indices.contains(current.selected) ? rows[current.selected].id : nil
+            let choice = chosen.flatMap { id in blockChoices.first { $0.id == id } }
+            blockStart = choice?.startMin
+            blockKind = choice?.kind
+            picker = nil
         case .project:
             let chosen = rows.indices.contains(current.selected) ? rows[current.selected].id : nil
             if chosen != projectID { sectionID = nil }
@@ -457,6 +557,7 @@ public final class DetailsEditor {
         case .due:
             selectedDue = date
             due = formatted
+            refreshRepeatPreview()
         case .deadline:
             selectedDeadline = date
             deadline = formatted
@@ -755,6 +856,9 @@ public final class DetailsEditor {
             full = LF("Person: {} · chase {}", marker, chase)
         case .section:
             full = LF("Section: {}", marker)
+        case .block:
+            // The field's own label, translated by the backend, names the picker.
+            full = "\(repeatLabels.block): \(marker)"
         default:
             full = LF("Project: {}", marker)
         }

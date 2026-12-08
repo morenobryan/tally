@@ -115,7 +115,7 @@ public struct DetailsTask: Hashable, Sendable {
     /// The repeat rule's label ("every 3 days"), empty when it does not repeat.
     public var `repeat`: String
     /// The preferred block's start (minutes after midnight) and kind (`deep`,
-    /// `reactive`, `admin`), carried through until the Block field exists.
+    /// `reactive`, `admin`), or nil for none.
     public var repeatBlockStart: UInt16?
     public var repeatBlockKind: String?
 
@@ -201,6 +201,63 @@ public struct DetailsDraft: Hashable, Sendable {
     }
 }
 
+/// The line under the Repeat field (`details_repeat_preview`): what the text
+/// was understood as and the next dates, or the inline refusal.
+public struct RepeatPreview: Hashable, Sendable {
+    /// Whether the text is empty or a rule.
+    public var ok: Bool
+    /// The preview ("Every 3 days · next Thu 10 Dec, then Sun 13, Wed 16"),
+    /// empty for an empty field, or the refusal when not `ok`.
+    public var text: String
+
+    public init(ok: Bool, text: String) {
+        self.ok = ok
+        self.text = text
+    }
+
+    /// An empty field: no rule and nothing to say.
+    public static let empty = RepeatPreview(ok: true, text: "")
+}
+
+/// One Block picker row (`details_block_choices`): a start time and kind the
+/// task's weekday templates hold.
+public struct RepeatBlockChoice: Hashable, Sendable {
+    /// Minutes after midnight.
+    public var startMin: UInt16
+    /// `deep`, `reactive` or `admin`.
+    public var kind: String
+    /// "15:00 Admin", translated.
+    public var label: String
+    /// No template commits this pair, so the planner may move it.
+    public var flexible: Bool
+
+    public init(startMin: UInt16, kind: String, label: String, flexible: Bool) {
+        self.startMin = startMin
+        self.kind = kind
+        self.label = label
+        self.flexible = flexible
+    }
+
+    /// The picker row's id: start and kind together.
+    var id: String { Self.pickerID(startMin: startMin, kind: kind) }
+
+    static func pickerID(startMin: UInt16, kind: String) -> String { "\(startMin):\(kind)" }
+}
+
+/// The Repeat and Block field labels, translated by Rust (`details_repeat_labels`).
+public struct RepeatFieldLabels: Hashable, Sendable {
+    public var `repeat`: String
+    public var block: String
+    /// The picker's empty choice.
+    public var noBlock: String
+
+    public init(repeat: String, block: String, noBlock: String) {
+        self.repeat = `repeat`
+        self.block = block
+        self.noBlock = noBlock
+    }
+}
+
 /// What a save did.
 public enum DetailsSaveResult: Hashable, Sendable {
     /// The edit was dispatched.
@@ -281,6 +338,14 @@ public protocol DetailsBackend: AnyObject {
     /// Block markdown of notes (`markdown::parse_notes`).
     func parseNotes(_ raw: String) -> [DetailsNoteBlock]
 
+    /// The line under the Repeat field for `input`, against the date the Due
+    /// field holds (nil when undated) (`details_repeat_preview`).
+    func repeatPreview(taskID: String, input: String, due: DetailsDate?) -> RepeatPreview
+    /// The Block picker's pairs for the task, by start (`details_block_choices`).
+    func blockChoices(taskID: String) -> [RepeatBlockChoice]
+    /// The Repeat and Block field labels (`details_repeat_labels`).
+    var repeatLabels: RepeatFieldLabels { get }
+
     /// Validates and dispatches the draft (`TaskListView::save_details`):
     /// unchanged closes, `DetailsDraft::command` errors and dispatch errors refuse.
     func save(_ draft: DetailsDraft) -> DetailsSaveResult
@@ -318,6 +383,18 @@ enum DetailsRefusal {
             if let original, text == backend.formatDate(original) { continue }
             if backend.parseDate(text, today: backend.today) == nil { return field }
         }
+        if !backend.repeatPreview(taskID: draft.taskID, input: draft.repeat, due: dueDate(of: draft, backend: backend)).ok {
+            return .repeat
+        }
         return nil
+    }
+
+    /// The date the Due field holds: the picked one while its text still
+    /// shows it, else the parsed text; nil when empty or unreadable.
+    static func dueDate(of draft: DetailsDraft, backend: DetailsBackend) -> DetailsDate? {
+        let text = draft.due.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if let original = draft.originalDue, text == backend.formatDate(original) { return original }
+        return backend.parseDate(text, today: backend.today)
     }
 }

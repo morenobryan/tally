@@ -31,6 +31,8 @@ public final class MockListBackend: ListBackend {
         public var snoozedUntilDay: Int?
         /// Creation order, for the index's tie-break.
         public var order: Int
+        /// The repeat rule's label ("every 3 days"); empty when it does not repeat.
+        public var repeatLabel = ""
 
         var snoozed: Bool { snoozedUntilDay != nil }
 
@@ -116,20 +118,27 @@ public final class MockListBackend: ListBackend {
         project: String? = nil,
         section: String? = nil,
         dueOn: Int? = nil,
-        snoozedUntilDay: Int? = nil
+        snoozedUntilDay: Int? = nil,
+        repeatLabel: String = ""
     ) -> String {
         nextOrder += 1
         let id = String(format: "01MOCK%020d", nextOrder)
         tasks[id] = MockTask(
             id: id, title: title, state: state, started: started, priority: priority,
             dueOn: dueOn, deadlineOn: nil, project: project, section: section,
-            person: nil, chaseOn: nil, snoozedUntilDay: snoozedUntilDay, order: nextOrder
+            person: nil, chaseOn: nil, snoozedUntilDay: snoozedUntilDay, order: nextOrder,
+            repeatLabel: repeatLabel
         )
         return id
     }
 
     /// Rebuilds the rows after fixture changes.
     public func reload() { refresh() }
+
+    /// Makes a task repeat, as far as its row shows: the rule's label.
+    public func setRepeatLabel(_ label: String, for id: String) {
+        tasks[id]?.repeatLabel = label
+    }
 
     // MARK: ListBackend
 
@@ -749,7 +758,8 @@ public final class MockListBackend: ListBackend {
         let snoozedLabel = task.snoozedUntilDay.map { LF("snoozed until {} {}", Self.relativeDate($0), "09:00") } ?? ""
         let dueTone: TaskList.Row.DueTone = task.dueOn.map { $0 < today ? .overdue : ($0 == today ? .today : .none) } ?? .none
         if let cached = rowCache[task.id], cached.title == task.title, cached.started == task.isStarted,
-           cached.dueLabel == dueLabel, cached.dueTone == dueTone, cached.snoozedLabel == snoozedLabel { return cached }
+           cached.dueLabel == dueLabel, cached.dueTone == dueTone, cached.snoozedLabel == snoozedLabel,
+           cached.repeatLabel == task.repeatLabel { return cached }
         let spans: [InlineSpanModel]
         if let cached = spanCache[task.title] {
             spans = cached
@@ -759,7 +769,7 @@ public final class MockListBackend: ListBackend {
         }
         let row = TaskList.Row(id: task.id, title: task.title, titleSpans: spans, meta: meta(for: task), priority: "P\(task.priority)",
                               started: task.isStarted, dueLabel: dueLabel, dueTone: dueTone,
-                              snoozedLabel: snoozedLabel)
+                              snoozedLabel: snoozedLabel, repeatLabel: task.repeatLabel)
         rowCache[task.id] = row
         return row
     }

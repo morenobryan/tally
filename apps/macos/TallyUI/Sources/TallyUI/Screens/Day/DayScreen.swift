@@ -781,6 +781,8 @@ struct DayItemRowView: View {
     /// Proposals draw in italics (plus the muted colour and the VoiceOver value);
     /// the word "proposed" is once per block, in its header.
     static func titleIsItalic(_ item: DayItemRow) -> Bool { item.proposed }
+    /// A repeating task draws the repeat icon before its title.
+    static func showsRepeat(_ item: DayItemRow) -> Bool { !item.repeatLabel.isEmpty }
 
     let item: DayItemRow
     let kind: CalendarBlockKind
@@ -800,6 +802,7 @@ struct DayItemRowView: View {
                     .opacity(past ? 0.55 : 1)
                 TaskRing(priority: item.priority, started: item.started, selected: selected)
                     .opacity(past ? 0.55 : 1)
+                DayRepeatGlyph(item: item)
                 dayTitle(item.titleSpans, color: dayTitleColor(proposed: item.proposed || past))
                     .italic(Self.titleIsItalic(item))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -819,6 +822,20 @@ struct DayItemRowView: View {
         .contentShape(Rectangle())
         .proposedMark(item.proposed)
         .draggable(dayDragPayload(item.taskId, title: item.title))
+    }
+}
+
+/// The repeat icon before a repeating task's title, named for VoiceOver and
+/// the tooltip by its rule ("every 3 days"); nothing for other tasks.
+struct DayRepeatGlyph: View {
+    let item: DayItemRow
+
+    var body: some View {
+        if DayItemRowView.showsRepeat(item) {
+            TallyIcon("tabler:" + TaskRowCell.repeatIcon, size: TaskRowCell.repeatIconSize, color: PaperInk.muted)
+                .help(item.repeatLabel)
+                .accessibilityLabel(item.repeatLabel)
+        }
     }
 }
 
@@ -974,6 +991,7 @@ struct DayUnplannedRow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 TaskRing(priority: item.priority, started: item.started, selected: selected)
+                DayRepeatGlyph(item: item)
                 InlineMarkdownText(item.titleSpans, look: .title(size: 12.5, color: dayTitleColor(proposed: item.proposed)),
                                    lineLimit: Self.titleLines)
                     .italic(DayItemRowView.titleIsItalic(item))

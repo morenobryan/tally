@@ -26,7 +26,8 @@ final class DetailsEditorTests: XCTestCase {
 
     func testTabVisitsEveryFieldInReadingOrderAndBack() {
         let (_, editor) = make(draftTask())
-        let order: [DetailsField] = [.title, .notes, .due, .deadline, .project, .section, .person, .priority]
+        // Repeat follows Deadline; Block joins only once Repeat parses.
+        let order: [DetailsField] = [.title, .notes, .due, .deadline, .repeat, .project, .section, .person, .priority]
         var seen = [editor.focus]
         for _ in order { editor.handle(.tab); seen.append(editor.focus) }
         XCTAssertEqual(Array(seen.prefix(order.count)), order)
@@ -101,6 +102,8 @@ final class DetailsEditorTests: XCTestCase {
         XCTAssertNil(editor.calendar)
 
         editor.handle(.tab); editor.handle(.tab)
+        XCTAssertEqual(editor.focus, .repeat)
+        editor.handle(.tab)
         XCTAssertEqual(editor.focus, .project)
         editor.handle(.enter)
         XCTAssertEqual(editor.picker?.kind, .project)

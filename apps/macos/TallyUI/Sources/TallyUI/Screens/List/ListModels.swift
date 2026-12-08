@@ -33,6 +33,9 @@ public enum TaskList {
         public var blockLabel: String
         /// That block's kind, for the chip's colour.
         public var blockKind: CalendarBlockKind?
+        /// `repeat_label`: the repeat rule's short label ("every 3 days");
+        /// empty when the task does not repeat.
+        public var repeatLabel: String
 
         /// `DueTone`: how urgent a row's due date is.
         public enum DueTone: Hashable, Sendable {
@@ -47,7 +50,8 @@ public enum TaskList {
         public init(
             id: String, title: String, titleSpans: [InlineSpanModel], meta: String, priority: String,
             started: Bool = false, dueLabel: String = "", dueTone: DueTone = .none,
-            snoozedLabel: String = "", blockLabel: String = "", blockKind: CalendarBlockKind? = nil
+            snoozedLabel: String = "", blockLabel: String = "", blockKind: CalendarBlockKind? = nil,
+            repeatLabel: String = ""
         ) {
             self.id = id
             self.title = title
@@ -60,6 +64,7 @@ public enum TaskList {
             self.snoozedLabel = snoozedLabel
             self.blockLabel = blockLabel
             self.blockKind = blockKind
+            self.repeatLabel = repeatLabel
         }
 
         /// 1 (most urgent) through 4, for `PaperInk.priority`.

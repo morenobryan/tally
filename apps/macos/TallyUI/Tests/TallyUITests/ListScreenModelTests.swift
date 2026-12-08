@@ -810,4 +810,54 @@ final class ListScreenModelTests: XCTestCase {
                                  "\(filter): the strip (76 pt minimum) sits above the title")
         }
     }
+
+    // MARK: Repeat
+
+    func testTheRepeatLabelPassesThroughToTheRow() {
+        let water = backend.addTask("Water the plants", repeatLabel: "every 3 days")
+        let taxes = backend.addTask("File the taxes")
+        makeModel()
+        XCTAssertEqual(model.rows.first { $0.id == water }?.repeatLabel, "every 3 days")
+        XCTAssertEqual(model.rows.first { $0.id == taxes }?.repeatLabel, "")
+    }
+
+    func testARepeatingRowDrawsTheIconAndRuleAfterTheBlockAndProject() {
+        let row = TaskList.Row(
+            id: "1", title: "Water the plants", titleSpans: [InlineSpanModel(text: "Water the plants")],
+            meta: "Home", priority: "P3", blockLabel: "Today 15:00", blockKind: .admin, repeatLabel: "every 3 days")
+        let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
+        cell.configure(.init(row: row, selected: false, completingSince: nil))
+        XCTAssertEqual(cell.drawnTexts.meta, "● Today 15:00 · Home · \u{FFFC} every 3 days",
+                       "the repeat icon, then the rule, after the block and the project")
+        XCTAssertTrue(TaskRowCell.hasMetaLine(row))
+        var bare = row
+        bare.meta = ""
+        bare.blockLabel = ""
+        XCTAssertTrue(TaskRowCell.hasMetaLine(bare), "the rule alone earns the second line")
+        XCTAssertNotNil(TablerIcons.image(TaskRowCell.repeatIcon), "the Tabler repeat icon exists")
+    }
+
+    func testARowWithAnEmptyRepeatLabelDrawsNoRepeatElement() {
+        let row = TaskList.Row(
+            id: "1", title: "File the taxes", titleSpans: [InlineSpanModel(text: "File the taxes")],
+            meta: "Home", priority: "P3", blockLabel: "Today 15:00", blockKind: .admin)
+        XCTAssertEqual(row.repeatLabel, "")
+        let cell = TaskRowCell(frame: NSRect(x: 0, y: 0, width: 800, height: PaperInk.listRowHeight))
+        cell.configure(.init(row: row, selected: false, completingSince: nil))
+        XCTAssertEqual(cell.drawnTexts.meta, "● Today 15:00 · Home", "exactly as before")
+        XCTAssertFalse(cell.drawnTexts.meta.contains("\u{FFFC}"))
+        var bare = row
+        bare.meta = ""
+        bare.blockLabel = ""
+        XCTAssertFalse(TaskRowCell.hasMetaLine(bare))
+    }
+
+    func testDayItemsCarryTheRepeatLabelAndDrawTheIconOnlyWhenSet() {
+        let item = DayItemRow(taskId: "a", title: "Water the plants", minutes: 15, proposed: false,
+                              repeatLabel: "every 3 days")
+        XCTAssertTrue(DayItemRowView.showsRepeat(item))
+        let plain = DayItemRow(taskId: "b", title: "File the taxes", minutes: 15, proposed: false)
+        XCTAssertEqual(plain.repeatLabel, "")
+        XCTAssertFalse(DayItemRowView.showsRepeat(plain))
+    }
 }

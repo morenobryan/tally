@@ -30,10 +30,13 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
     public var priority: Int
     /// Active and started: the ring's half-fill.
     public var started: Bool
+    /// The repeat rule's short label ("every 3 days"); empty when the task
+    /// does not repeat.
+    public var repeatLabel: String
 
     public var id: String { (proposed ? "p:" : "t:") + taskId }
 
-    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, overdue: Bool = false, priority: Int = 4, started: Bool = false) {
+    public init(taskId: DayTaskID, title: String, titleSpans: [InlineSpanModel]? = nil, minutes: Int, explanation: String = "", proposed: Bool, hardDeadline: Bool = false, overdue: Bool = false, priority: Int = 4, started: Bool = false, repeatLabel: String = "") {
         self.taskId = taskId
         self.title = title
         self.titleSpans = titleSpans ?? [InlineSpanModel(text: title)]
@@ -44,6 +47,7 @@ public struct DayItemRow: Hashable, Sendable, Identifiable {
         self.overdue = overdue
         self.priority = priority
         self.started = started
+        self.repeatLabel = repeatLabel
     }
 }
 
