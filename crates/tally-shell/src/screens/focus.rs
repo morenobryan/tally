@@ -116,6 +116,7 @@ pub(crate) mod tests {
                 held: Vec::new(),
                 cap: WipCap::default(),
                 cap_persisted: false,
+                calendar_prefs: tally_core::CalendarPrefs::default(),
             },
             store,
             Box::new(FixedClock::at(day)),

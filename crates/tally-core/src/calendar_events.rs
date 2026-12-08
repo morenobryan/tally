@@ -54,6 +54,7 @@ pub struct CalendarEvent {
 
 /// Which calendars and kinds of events the user wants to see.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CalendarPrefs {
     /// Calendars switched on.
     pub enabled: Vec<CalendarRef>,
@@ -431,6 +432,19 @@ mod tests {
         assert_eq!(CalendarPrefs::parse(None), CalendarPrefs::default());
         assert_eq!(CalendarPrefs::parse(Some("")), CalendarPrefs::default());
         assert_eq!(CalendarPrefs::parse(Some("{")), CalendarPrefs::default());
+    }
+
+    #[test]
+    fn prefs_parse_keeps_fields_when_one_is_missing() {
+        let prefs = CalendarPrefs::parse(Some(r#"{"show_all_day": true}"#));
+        assert!(prefs.show_all_day);
+        assert_eq!(
+            prefs,
+            CalendarPrefs {
+                show_all_day: true,
+                ..CalendarPrefs::default()
+            }
+        );
     }
 
     #[test]

@@ -73,6 +73,7 @@ fn every_screen_app(dir: &tempfile::TempDir) -> (Shell, [TaskId; 3]) {
             held: Vec::new(),
             cap: WipCap::default(),
             cap_persisted: false,
+            calendar_prefs: tally_core::CalendarPrefs::default(),
         },
         store,
         Box::new(FixedClock::at(day)),

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Weekday;
 use tally_core::{
-    Command, Controller, ControllerSeed, LocalDate, ProjectId, SystemClock, TaskId, TaskSink,
-    TemplateBlock, UNDO_LIMIT, parse_stored_cap, settings_key,
+    CALENDAR_PREFS_KEY, CalendarPrefs, Command, Controller, ControllerSeed, LocalDate, ProjectId,
+    SystemClock, TaskId, TaskSink, TemplateBlock, UNDO_LIMIT, parse_stored_cap, settings_key,
 };
 use tally_platform::MacKeychain;
 use tally_store::{KeyProvider, TaskStore, VaultLock};
@@ -254,6 +254,12 @@ impl Shell {
             .map_err(|error| StartupError::from_store(&error))?;
         let cap_persisted = stored_cap.is_some();
         let cap = parse_stored_cap(stored_cap.as_deref());
+        let calendar_prefs = CalendarPrefs::parse(
+            store
+                .get_setting(CALENDAR_PREFS_KEY)
+                .map_err(|error| StartupError::from_store(&error))?
+                .as_deref(),
+        );
         let folders = store
             .all_folders()
             .map_err(|error| StartupError::from_store(&error))?;
@@ -275,6 +281,7 @@ impl Shell {
                 held,
                 cap,
                 cap_persisted,
+                calendar_prefs,
             },
             store,
             Box::new(SystemClock),
