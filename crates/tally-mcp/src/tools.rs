@@ -481,7 +481,7 @@ impl<'a> ToolService<'a> {
         let tasks = self.store.all()?;
         let matching: Vec<&Task> = tasks
             .iter()
-            .filter(|task| query.matches(task, context.now))
+            .filter(|task| query.matches(task, context.now, context.today))
             .collect();
         let total = matching.len();
         let page: Vec<Value> = matching
@@ -1032,11 +1032,13 @@ impl ListQuery {
         })
     }
 
-    fn matches(&self, task: &Task, now: Timestamp) -> bool {
+    fn matches(&self, task: &Task, now: Timestamp, today: LocalDate) -> bool {
+        // Upcoming recurring copies are hidden alongside future snoozes.
         if !self.include_snoozed
-            && task
+            && (task
                 .snooze_until
                 .is_some_and(|snooze_until| snooze_until > now)
+                || task.is_upcoming(today))
         {
             return false;
         }
@@ -3796,6 +3798,42 @@ mod tests {
             shown["tasks"][0]["snooze_until"], "2026-12-04T09:00:00Z",
             "the summary exposes snooze_until"
         );
+    }
+
+    #[test]
+    fn list_tasks_hides_upcoming_unless_include_snoozed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[9_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        // The context's local today is 2026-12-03.
+        let mut upcoming = active("Water the plants", now);
+        upcoming.due_on = Some(d(2026, 12, 4));
+        upcoming.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        upcoming.recur_anchor = upcoming.due_on;
+        upcoming.series_id = Some(upcoming.id);
+        store.insert(&upcoming).unwrap();
+        let mut due = upcoming.clone();
+        due.id = TaskId::new();
+        due.title = "Feed the cat".into();
+        due.due_on = Some(d(2026, 12, 3));
+        due.recur_anchor = due.due_on;
+        store.insert(&due).unwrap();
+        let mut later = active("File the taxes", now);
+        later.due_on = Some(d(2026, 12, 4));
+        store.insert(&later).unwrap();
+
+        let hidden = invoke(&store, "list_tasks", json!({}));
+        assert_eq!(hidden["total"], 2, "the upcoming copy is hidden: {hidden}");
+        let titles: Vec<&str> = hidden["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["title"].as_str().unwrap())
+            .collect();
+        assert!(!titles.contains(&"Water the plants"), "{titles:?}");
+
+        let shown = invoke(&store, "list_tasks", json!({ "include_snoozed": true }));
+        assert_eq!(shown["total"], 3);
     }
 
     #[test]

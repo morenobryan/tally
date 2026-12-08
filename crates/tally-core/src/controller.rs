@@ -1347,14 +1347,27 @@ impl<S: TaskSink> Controller<S> {
 
     /// Returns the tasks matching `q`, in the index's documented order.
     #[must_use]
+    ///
+    /// A query without [`Query::today`] is given the clock's local date, so
+    /// upcoming recurring copies are hidden unless snoozed work is included.
     pub fn tasks(&self, q: &Query) -> Vec<&Task> {
-        self.index.query(q)
+        self.index.query(&self.dated(q))
     }
 
     /// Returns the matching tasks and the next snooze visibility change.
+    ///
+    /// [`Query::today`] is filled as in [`tasks`](Self::tasks).
     #[must_use]
     pub fn tasks_with_next_wake(&self, q: &Query) -> (Vec<&Task>, Option<Timestamp>) {
-        self.index.query_with_next_wake(q)
+        self.index.query_with_next_wake(&self.dated(q))
+    }
+
+    /// `q` with [`Query::today`] defaulted to the clock's local date.
+    fn dated(&self, q: &Query) -> Query {
+        Query {
+            today: q.today.or_else(|| Some(self.today())),
+            ..q.clone()
+        }
     }
 
     /// Returns the non-terminal tasks planned into `id`, in plan order.
@@ -1363,10 +1376,11 @@ impl<S: TaskSink> Controller<S> {
         self.index.tasks_in_block(id)
     }
 
-    /// Returns the active tasks that have no block, hiding future snoozes.
+    /// Returns the active tasks that have no block, hiding future snoozes and
+    /// upcoming recurring copies.
     #[must_use]
     pub fn unscheduled_active(&self) -> Vec<&Task> {
-        self.index.unscheduled_active(self.now())
+        self.index.unscheduled_active(self.now(), self.today())
     }
 
     /// Returns the inbox tasks, oldest first, hiding future snoozes.
@@ -2245,6 +2259,7 @@ impl<S: TaskSink> Controller<S> {
     fn planning_candidates(&self, now: Timestamp) -> Vec<&Task> {
         let query = Query {
             states: vec![State::Active],
+            today: Some(self.today()),
             ..Query::new(now)
         };
         self.index
@@ -4880,10 +4895,10 @@ impl<S: TaskSink> Controller<S> {
         );
         self.sink.commit_insert(&next, &event)?;
         let id = next.id;
+        // An upcoming copy is out of sight, so it must not claim a held slot yet.
+        let upcoming = next.is_upcoming(today);
         self.index.upsert(next);
-        // Interim stand-in for `Task::is_upcoming`: a copy due after today is
-        // out of sight, so it must not claim a held slot yet.
-        if next_due <= today {
+        if !upcoming {
             self.maybe_auto_hold(id, now);
         }
         Ok(Some((id, next_due, skipped)))
@@ -5152,6 +5167,7 @@ const fn all_tasks_query(now: Timestamp) -> Query {
         text: None,
         include_snoozed: true,
         now,
+        today: None,
         project: None,
         section: None,
         block: None,

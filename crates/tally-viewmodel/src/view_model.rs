@@ -501,7 +501,7 @@ impl TaskListViewModel {
             Some(all) => controller
                 .tasks(&all)
                 .into_iter()
-                .filter(|task| is_snoozed(task, now))
+                .filter(|task| is_snoozed(task, now, today))
                 .filter(|task| self.view_filter != ViewFilter::Today || in_today(task, today))
                 .count(),
             None => self
@@ -536,7 +536,7 @@ impl TaskListViewModel {
             // Snoozed rows are the outermost key: they follow every awake row.
             tasks.sort_by_key(|task| {
                 (
-                    is_snoozed(task, now),
+                    is_snoozed(task, now, today),
                     !is_started(task),
                     !is_overdue(task, today),
                 )
@@ -571,7 +571,7 @@ impl TaskListViewModel {
                     task.section_id
                         .and_then(|section| positions.get(&section).copied())
                         .unwrap_or(u32::MAX),
-                    is_snoozed(task, now),
+                    is_snoozed(task, now, today),
                     !is_started(task),
                     !is_overdue(task, today),
                 )
@@ -1361,12 +1361,17 @@ impl TaskListViewModel {
         controller: &mut Controller<S>,
     ) -> Option<ViewAction> {
         let id = self.selected?;
+        // An upcoming copy is labelled like a snoozed row but has no snooze to
+        // wake, so the row must also carry a snooze.
         let snoozed = self
             .rows
             .iter()
             .position(|row| *row == id)
             .and_then(|index| self.display_rows.get(index))
-            .is_some_and(|row| !row.snoozed_label.is_empty());
+            .is_some_and(|row| !row.snoozed_label.is_empty())
+            && controller
+                .get(id)
+                .is_some_and(|task| task.snooze_until.is_some());
         if !snoozed {
             return Some(ViewAction::Snooze(id));
         }
@@ -5589,12 +5594,14 @@ fn is_overdue(task: &Task, today: LocalDate) -> bool {
     task.due_on.is_some_and(|due| due < today)
 }
 
-/// Whether the task is snoozed into the future at `now`.
-fn is_snoozed(task: &Task, now: Timestamp) -> bool {
-    task.snooze_until.is_some_and(|until| until > now)
+/// Whether the task is out of sight at `now`: snoozed into the future, or an
+/// upcoming recurring copy. The snoozed list and its count include both.
+fn is_snoozed(task: &Task, now: Timestamp, today: LocalDate) -> bool {
+    task.snooze_until.is_some_and(|until| until > now) || task.is_upcoming(today)
 }
 
-/// "snoozed until Mon 09:00" for a task snoozed at `now`, else empty.
+/// "snoozed until Mon 09:00" for a task snoozed at `now`; "next on Friday,
+/// 11 December · 09:00 Admin" for an upcoming copy; else empty.
 fn snoozed_label<S: TaskSink>(
     controller: &Controller<S>,
     task: &Task,
@@ -5602,12 +5609,30 @@ fn snoozed_label<S: TaskSink>(
     today: LocalDate,
 ) -> String {
     let Some(until) = task.snooze_until.filter(|&until| until > now) else {
-        return String::new();
+        return upcoming_label(task, today);
     };
     let at = controller.local_datetime(until);
     let day = crate::i18n::relative_date(crate::i18n::lang(), at.date(), today);
     let time = format!("{:02}:{:02}", at.hour(), at.minute());
     tf("snoozed until {} {}", &[&day, &time])
+}
+
+/// "next on Friday, 11 December", plus " · 09:00 Admin" when the series has a
+/// preferred block, for an upcoming copy; else empty.
+fn upcoming_label(task: &Task, today: LocalDate) -> String {
+    let Some(due) = task.due_on.filter(|_| task.is_upcoming(today)) else {
+        return String::new();
+    };
+    let day = crate::i18n::long_date(crate::i18n::lang(), due);
+    let label = tf("next on {}", &[&day]);
+    match task.pref_block {
+        Some(block) => format!(
+            "{label} · {} {}",
+            clock_time(block.start_min),
+            block_kind_label(block.kind)
+        ),
+        None => label,
+    }
 }
 
 /// Whether the Today filter and its sidebar count include the task: due today
@@ -7415,6 +7440,91 @@ mod tests {
         vm.refresh(&controller, now);
         assert_eq!(vm.rows, awake_order);
         assert_eq!(vm.snoozed_count, 1);
+    }
+
+    /// An active copy repeating every three days, due on 2026-12-11.
+    fn upcoming_fixture(id: &str, title: &str) -> Task {
+        let mut task = fixture_task(id, title);
+        task.state = State::Active;
+        task.due_on = Some(date(2026, 12, 11));
+        task.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        task.recur_anchor = task.due_on;
+        task.series_id = Some(task.id);
+        task
+    }
+
+    #[test]
+    fn snoozed_count_includes_upcoming_copies() {
+        let mut later = fixture_task(SECOND, "file the taxes");
+        later.state = State::Active;
+        later.due_on = Some(date(2026, 12, 11));
+        let controller = controller_with(
+            vec![upcoming_fixture(FIRST, "water the plants"), later],
+            FixedClock::at(date(2026, 12, 8)),
+        );
+        let now = controller.now();
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, now);
+        assert_eq!(
+            vm.rows,
+            [SECOND.parse::<TaskId>().unwrap()],
+            "a plain task due later stays visible; the upcoming copy is hidden"
+        );
+        assert_eq!(vm.snoozed_count, 1);
+        assert_eq!(
+            badge(&vm, SidebarKind::All),
+            1,
+            "the sidebar counts what the list shows"
+        );
+
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, now);
+        assert_eq!(vm.rows.len(), 2);
+        assert_eq!(vm.rows[1], upcoming, "upcoming rows sort last");
+        let expected = format!(
+            "next on {}",
+            crate::i18n::long_date(crate::i18n::Lang::En, date(2026, 12, 11))
+        );
+        assert_eq!(expected, "next on Friday, 11 December");
+        assert_eq!(vm.display_rows[1].snoozed_label, expected);
+        assert_eq!(vm.display_rows[0].snoozed_label, "");
+        assert_eq!(vm.snoozed_count, 1);
+    }
+
+    #[test]
+    fn upcoming_label_names_the_preferred_block() {
+        let mut copy = upcoming_fixture(FIRST, "water the plants");
+        copy.pref_block = Some(tally_core::PreferredBlock {
+            start_min: 9 * 60,
+            kind: BlockKind::Admin,
+        });
+        let controller = controller_with(vec![copy], FixedClock::at(date(2026, 12, 8)));
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        assert_eq!(
+            vm.display_rows[0].snoozed_label,
+            "next on Friday, 11 December · 09:00 Admin"
+        );
+    }
+
+    #[test]
+    fn snooze_key_on_an_upcoming_copy_asks_to_snooze_it() {
+        let mut controller = controller_with(
+            vec![upcoming_fixture(FIRST, "water the plants")],
+            FixedClock::at(date(2026, 12, 8)),
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.set_show_snoozed(true);
+        vm.refresh(&controller, controller.now());
+        let upcoming: TaskId = FIRST.parse().unwrap();
+        vm.selected = Some(upcoming);
+        assert_eq!(
+            vm.handle_key(ViewKey::Snooze, &mut controller),
+            Some(ViewAction::Snooze(upcoming)),
+            "there is no snooze to wake"
+        );
     }
 
     #[test]

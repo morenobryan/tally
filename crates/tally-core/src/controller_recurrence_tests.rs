@@ -739,3 +739,66 @@ proptest! {
         prop_assert_eq!(open[0].recur_anchor, Some(anchor));
     }
 }
+
+/// Every task id the proposal for `date` mentions, placed or not.
+fn proposed(c: &Controller<MemSink>, date: LocalDate) -> Vec<TaskId> {
+    let proposal = c.proposal(date);
+    proposal
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.iter())
+        .chain(proposal.unplanned.iter())
+        .map(|item| item.task_id)
+        .collect()
+}
+
+#[test]
+fn upcoming_copy_is_not_a_planning_candidate() {
+    let due = date(2026, 12, 11);
+    let copy = recurring("every 3 days", due);
+    let id = copy.id;
+    let c = controller(vec![copy.clone()]);
+
+    assert!(!proposed(&c, today()).contains(&id));
+    assert!(
+        !proposed(&c, due).contains(&id),
+        "the clock decides, not the date planned"
+    );
+    assert!(!c.unscheduled_active().iter().any(|task| task.id == id));
+    assert_eq!(c.tasks(&Query::new(c.now())).len(), 0);
+
+    let c = controller_with(vec![copy], FixedClock::at(due));
+    assert!(proposed(&c, due).contains(&id));
+    assert!(c.unscheduled_active().iter().any(|task| task.id == id));
+}
+
+#[test]
+fn a_non_recurring_task_due_later_is_still_a_candidate() {
+    let task = active(Kind::Admin, Some(date(2026, 12, 11)));
+    let id = task.id;
+    let c = controller(vec![task]);
+
+    assert!(proposed(&c, today()).contains(&id));
+    assert!(c.unscheduled_active().iter().any(|task| task.id == id));
+    assert_eq!(c.tasks(&Query::new(c.now())).len(), 1);
+}
+
+#[test]
+fn rollover_still_sees_an_upcoming_copy() {
+    let block = Block::new(
+        date(2026, 12, 7),
+        540,
+        660,
+        BlockKind::Admin,
+        Flexibility::Committed,
+        FixedClock::at(today()).now,
+    )
+    .unwrap();
+    let mut copy = recurring("every 3 days", date(2026, 12, 11));
+    copy.block_id = Some(block.id);
+    copy.planned_order = Some(0);
+    let id = copy.id;
+    let mut c = controller_with_blocks(vec![copy], vec![block]);
+
+    assert_eq!(c.rollover(today()).unwrap(), [id]);
+}

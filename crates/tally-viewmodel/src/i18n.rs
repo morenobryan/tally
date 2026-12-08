@@ -1534,6 +1534,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("new block", "novo bloco"),
     ("new task", "nova tarefa"),
     ("next / previous tab", "aba seguinte / anterior"),
+    ("next on {}", "próxima em {}"),
     ("next task", "próxima tarefa"),
     ("no block with id {}", "nenhum bloco com o id {}"),
     ("no chase date", "sem data de cobrança"),

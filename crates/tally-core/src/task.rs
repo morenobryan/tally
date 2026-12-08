@@ -621,6 +621,16 @@ impl Task {
         self.state == State::Waiting && self.chase_on.is_some_and(|chase_on| chase_on <= today)
     }
 
+    /// Returns whether the task is an upcoming copy of a recurring series: an
+    /// active task with a rule whose due date is after `today`.
+    ///
+    /// Upcoming copies stay out of sight until they fall due, like a future
+    /// snooze, without touching [`Task::snooze_until`].
+    #[must_use]
+    pub fn is_upcoming(&self, today: LocalDate) -> bool {
+        self.state == State::Active && self.recurrence.is_some() && self.due_on > Some(today)
+    }
+
     /// Returns whether the task is done or dropped.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
