@@ -66,7 +66,10 @@ public struct DetailsOverlay: View {
             editor.hasTextResponder = { [windowRef] in detailsHasTextResponder(windowRef.window) }
             // A click on the focused date's text opens its grid; a
             // click from another field arrives as a focus change instead.
-            windowRef.onClickInFocusedText = { [editor] in
+            // Weak: the editor's closures above hold `windowRef`, so a
+            // strong editor here would keep both alive after the modal closes.
+            windowRef.onClickInFocusedText = { [weak editor] in
+                guard let editor else { return }
                 if editor.picker == nil, editor.focus.isDate { editor.openCalendar(editor.focus, toggle: false) }
             }
             // The title opens focused with its text selected, so typing

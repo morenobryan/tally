@@ -1,6 +1,8 @@
 // The details editor's routing and state, ported from the editor tests in
 // the original Rust details view and its tests.
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import TallyUI
 @testable import TallyUIMocks
@@ -578,5 +580,29 @@ final class DetailsEditorTests: XCTestCase {
         XCTAssertNil(try key(124, "", .command), "⌘→ stays with the field")
         XCTAssertNil(try key(6, "z", .command), "⌘Z goes to the menus")
         XCTAssertEqual(try key(18, "1"), .character("1"))
+    }
+
+    /// The overlay wires the editor and its window reference to each other
+    /// (focus checks one way, clicks in the focused field the other); once
+    /// the modal is gone neither may keep the other alive.
+    func testClosingTheModalReleasesItsEditor() {
+        weak var released: DetailsEditor?
+        autoreleasepool {
+            let (_, editor) = make(draftTask())
+            released = editor
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: DetailsOverlay(editor: editor) { _ in }.frame(width: 760, height: 560))
+            window.orderBack(nil)
+            for _ in 0..<4 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertNil(released, "the closed modal's editor was freed")
     }
 }
