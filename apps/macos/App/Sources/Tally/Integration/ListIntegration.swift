@@ -97,6 +97,20 @@ private struct ListScreenHost: View {
                         if case let .project(id) = item.kind { return id }
                         return nil
                     }.first ?? ""
+                }, perform: { [core] action in
+                    switch action {
+                    case "list": core.show(.list)
+                    case "day": core.show(.day)
+                    case "focus": core.show(.focus)
+                    case "waiting": core.show(.waiting)
+                    case "triage": core.toggleTriage()
+                    case "today": core.chooseSidebar(.today)
+                    case "inbox": core.chooseSidebar(.inbox)
+                    case "all": core.chooseSidebar(.all)
+                    case "undo": core.undo()
+                    case "redo": core.redo()
+                    default: AppLaunch.log("list-pilot: unknown action \(action)")
+                    }
                 })
             }
             .onChange(of: core.revision) { _, _ in syncWithCore() }
