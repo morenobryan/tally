@@ -3,7 +3,8 @@
 //
 // Tabler.bin is the whole set (5,525 outline SVGs plus name, category and tags)
 // in the build.rs layout, DEFLATE-compressed; make-tabler-blob.py regenerates
-// it from assets/icons/tabler. It is decoded once, on first use (a few ms);
+// it from assets/icons/tabler. It is decoded once, on first use (a few ms;
+// the app warms it off the main thread at launch with `prewarm()`);
 // every lookup after that is a dictionary hit. Unknown names render nothing
 // rather than failing, so a vault written by a newer build still opens.
 
@@ -107,6 +108,13 @@ public enum TablerIcons {
     }
 
     static let catalogue: Catalogue = load()
+
+    /// Decodes the catalogue on a background thread, so the first icon drawn
+    /// does not pay for it on the main thread. A static `let` initialises
+    /// once and thread-safely: a lookup racing the warm-up waits for it.
+    public static func prewarm() {
+        DispatchQueue.global(qos: .userInitiated).async { _ = catalogue }
+    }
 
     private static func load() -> Catalogue {
         guard let url = Bundle.module.url(forResource: "Tabler", withExtension: "bin"),

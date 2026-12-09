@@ -94,6 +94,7 @@ enum AppLaunch {
         // `defaults write dev.tally AppleFontSmoothing` still overrides it.
         UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
         RustLocalization.install()
+        TablerIcons.prewarm()
         registerFontsIfNeeded()
         scheduleScriptedQuit()
         switch SessionLauncher.open() {
