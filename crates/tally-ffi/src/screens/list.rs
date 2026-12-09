@@ -522,6 +522,12 @@ impl ListBridge {
         self.notice = None;
     }
 
+    /// How many slots the row table holds (the soak benchmark watches it).
+    #[cfg(test)]
+    pub(crate) const fn table_len(&self) -> usize {
+        self.slots.len()
+    }
+
     /// The visible rows against the row table, adding the rows it lacks.
     fn table_rows(&mut self, reset: bool) -> ListRows {
         if reset {

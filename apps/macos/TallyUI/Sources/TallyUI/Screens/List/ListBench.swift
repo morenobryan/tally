@@ -15,7 +15,9 @@
 //                                  "· 3 snoozed" link)
 //   TALLY_REDUCE_MOTION=1          behave as if Reduce Motion were on
 //   TALLY_LIST_KEYS=steps          run steps, log state after each, then quit:
-//       <n>x<key>   key: down up j k return esc space n cmdk s x d tab question backspace
+//       <n>x<key>   key: down up left right j k return esc space n cmdk s x d b tab
+//                   question backspace, 1–4 (priority), cmd1–cmd6 (sidebar rows and
+//                   screens), cmdz cmdshiftz (undo, redo)
 //       type:<text> one key per character (`_` is a space)
 //       held:<n>    n ↓ presses ~30 per second (a held key), each timed from
 //                   dispatch to the end of the run-loop turn. Synthetic
@@ -23,10 +25,15 @@
 //                   TALLY_LIST_HELD_PLAIN=1 to send plain presses (the list
 //                   treats ↓ presses and repeats alike)
 //       time:on … time:off:<label>   time every key in between the same way
+//                   (p50/p95/p99/max; the run ends with a `total` line over
+//                   every timed key)
 //       click:<slot> dclick:<slot> rclick:<slot> check:<slot>  (check = the
 //                   completion circle), drag:<slot>/<x>/<y>, wclick:<x>/<y>,
 //                   wrclick:<x>/<y> (window points from the top left). Mouse
 //                   steps are NSEvents sent to the window, never the cursor.
+//       do:<action> a window action the host performs, timed like a key (the
+//                   app: list day focus waiting triage, today inbox all,
+//                   undo redo; posted ⌘ keys do not reach SwiftUI's menus)
 //       wait:<ms>   pause;  log:<label>  print state
 //       shot:<label> log "shot <label>" and pause 1.5 s for a screenshot
 //       filter:<all|inbox|today|waiting|project>
@@ -120,6 +127,8 @@ final class ListAutopilot {
     static var current: ListAutopilot?
     /// The project `filter:project` opens (the mock's by default).
     static var projectID: () -> String = { "pr-planning" }
+    /// What a `do:<action>` step asks of the host (the app's window actions).
+    static var perform: (String) -> Void = { _ in }
 
     private enum Step {
         case key(code: CGKeyCode, chars: String, flags: CGEventFlags, label: String)
@@ -129,6 +138,7 @@ final class ListAutopilot {
         case log(String)
         case filter(String)
         case timing(String?)
+        case perform(String)
     }
 
     private let model: TaskListScreenModel
@@ -140,6 +150,11 @@ final class ListAutopilot {
     private var monitor: Any?
     private var observer: CFRunLoopObserver?
     private var pendingStart: CFTimeInterval?
+    /// The step that posted the key being timed (`type` for typed text).
+    private var keyLabel = "held"
+    private var pendingLabel = "held"
+    /// Every timed key by its step, for the per-key lines `finish` prints.
+    private var byKey: [String: [Double]] = [:]
     private var samples: [Double] = []
 
     static func start(model: TaskListScreenModel, intents: @escaping () -> [String]) {
@@ -156,6 +171,7 @@ final class ListAutopilot {
     }
 
     private static func parse(_ raw: String) -> [Step] {
+        if raw.hasPrefix("do:") { return [.perform(String(raw.dropFirst(3)))] }
         if raw.hasPrefix("wait:") { return [.wait((Double(raw.dropFirst(5)) ?? 0) / 1000)] }
         if raw.hasPrefix("log:") { return [.log(String(raw.dropFirst(4)))] }
         if raw.hasPrefix("shot:") { return [.log("shot " + raw.dropFirst(5)), .wait(1.5)] }
@@ -211,10 +227,24 @@ final class ListAutopilot {
         case "s": (1, "s", [])
         case "x": (7, "x", [])
         case "d": (2, "d", [])
-        default: nil
+        case "b": (11, "b", [])
+        case "left": (123, fn(NSLeftArrowFunctionKey), [.maskNumericPad, .maskSecondaryFn])
+        case "right": (124, fn(NSRightArrowFunctionKey), [.maskNumericPad, .maskSecondaryFn])
+        case "cmdz": (6, "z", [.maskCommand])
+        case "cmdshiftz": (6, "z", [.maskCommand, .maskShift])
+        default: digit(name)
         }
         guard let (code, chars, flags) = spec else { return nil }
         return .key(code: code, chars: chars, flags: flags, label: name)
+    }
+
+    /// `1`–`4` (priority) and `cmd1`–`cmd6` (the sidebar's fixed rows and
+    /// screens, see ShellShortcuts).
+    private static func digit(_ name: String) -> (CGKeyCode, String, CGEventFlags)? {
+        let command = name.hasPrefix("cmd")
+        guard let digit = Int(command ? String(name.dropFirst(3)) : name), (1...6).contains(digit) else { return nil }
+        let codes: [CGKeyCode] = [18, 19, 20, 21, 23, 22]
+        return (codes[digit - 1], String(digit), command ? [.maskCommand] : [])
     }
 
     private func next() {
@@ -233,7 +263,8 @@ final class ListAutopilot {
         let step = steps[index]
         index += 1
         switch step {
-        case let .key(code, chars, flags, _):
+        case let .key(code, chars, flags, label):
+            keyLabel = label.hasPrefix("type ") ? "type" : label
             post(code: code, chars: chars, flags: flags, isRepeat: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.next() }
         case let .held(count):
@@ -245,6 +276,15 @@ final class ListAutopilot {
         case let .mouse(kind, slot):
             mouse(kind: kind, slot: slot)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.next() }
+        case let .perform(action):
+            // Timed like a key: from the call to the end of the run-loop turn.
+            keyLabel = "do:" + action
+            if monitor != nil {
+                pendingStart = CACurrentMediaTime()
+                pendingLabel = keyLabel
+            }
+            Self.perform(action)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.next() }
         case let .wait(seconds):
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { self.next() }
         case let .log(label):
@@ -395,12 +435,15 @@ final class ListAutopilot {
         samples = []
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.pendingStart = CACurrentMediaTime()
+            self?.pendingLabel = self?.keyLabel ?? ""
             return event
         }
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, let start = self.pendingStart else { return }
-                self.samples.append((CACurrentMediaTime() - start) * 1000)
+                let ms = (CACurrentMediaTime() - start) * 1000
+                self.samples.append(ms)
+                self.byKey[self.pendingLabel, default: []].append(ms)
                 self.pendingStart = nil
             }
         }
@@ -423,14 +466,24 @@ final class ListAutopilot {
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         monitor = nil
         observer = nil
+        allSamples += samples
+        report(label: label, samples: samples)
+    }
+
+    /// Every timed key so far, for the `total` line `finish` prints.
+    private var allSamples: [Double] = []
+
+    private func report(label: String, samples: [Double]) {
         let sorted = samples.sorted()
         func pct(_ p: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] }
         let impl = ListGalleryOptions.useSwiftUIList ? "swiftui-list" : "nstableview"
-        print(String(format: "list-bench %@ %@ rows=%d steps=%d main-thread ms p50=%.2f p95=%.2f max=%.2f", impl, label, model.rows.count, sorted.count, pct(0.5), pct(0.95), sorted.last ?? 0))
+        print(String(format: "list-bench %@ %@ rows=%d steps=%d main-thread ms p50=%.2f p95=%.2f p99=%.2f max=%.2f over100=%d", impl, label, model.rows.count, sorted.count, pct(0.5), pct(0.95), pct(0.99), sorted.last ?? 0, sorted.filter { $0 > 100 }.count))
         fflush(stdout)
     }
 
     private func finish() {
+        for (key, samples) in byKey.sorted(by: { $0.key < $1.key }) { report(label: "key:" + key, samples: samples) }
+        if !allSamples.isEmpty { report(label: "total", samples: allSamples) }
         print("list-pilot done: \(describe())")
         fflush(stdout)
         if !ListGalleryOptions.keepOpen {
@@ -446,9 +499,11 @@ public enum ListDevPilot {
     public static func start(
         model: TaskListScreenModel,
         intents: @escaping () -> [String] = { [] },
-        projectID: (() -> String)? = nil
+        projectID: (() -> String)? = nil,
+        perform: ((String) -> Void)? = nil
     ) {
         if let projectID { ListAutopilot.projectID = projectID }
+        if let perform { ListAutopilot.perform = perform }
         ListAutopilot.start(model: model, intents: intents)
     }
 }

@@ -4,6 +4,9 @@
 //! over six projects (two to four sections each), a few people, P1–P4,
 //! some due dates and deadlines, an inbox share and a few delegated tasks.
 //! The data is deterministic for a given count and date, so runs compare.
+//! With `TALLY_DEV_SEED_HISTORY=1` it writes [`seed_history_store`]'s
+//! lived-in vault instead: two years of mostly finished tasks, notes,
+//! repeating tasks and day blocks, the shape the soak benchmark measures.
 //!
 //! Projects, sections and people go through the store's ordinary inserts.
 //! Tasks are written with one [`TaskStore::apply_ops`] batch of
@@ -17,8 +20,9 @@ use std::time::Instant;
 
 use jiff::{SignedDuration, Timestamp, ToSpan as _};
 use tally_core::{
-    Clock as _, Kind, LocalDate, Person, PersonId, Priority, Project, ProjectId, Section,
-    SectionId, State, SystemClock, Task, UndoOp,
+    Block, BlockKind, Clock as _, Flexibility, Kind, LocalDate, Person, PersonId, Priority,
+    Project, ProjectId, Recurrence, Section, SectionId, State, SystemClock, Task, UndoOp,
+    WeekdaySet,
 };
 use tally_store::TaskStore;
 
@@ -101,9 +105,29 @@ const OBJECTS: [&str; 24] = [
 /// example because a session holds it open), and [`DevError::Seed`] when a
 /// fixture row is rejected.
 pub fn seed_vault(dir: &Path, count: u32) -> Result<SeedReport, DevError> {
+    let history = std::env::var_os(DEV_SEED_HISTORY_ENV).is_some_and(|value| value == "1");
+    seed_vault_with(dir, count, history)
+}
+
+/// The environment variable switching [`seed_vault`] to
+/// [`seed_history_store`]: `TALLY_DEV_SEED_HISTORY=1`.
+pub const DEV_SEED_HISTORY_ENV: &str = "TALLY_DEV_SEED_HISTORY";
+
+/// [`seed_vault`] with the fixture chosen by the caller: `history` writes
+/// [`seed_history_store`]'s years of finished work, otherwise
+/// [`seed_store`]'s open tasks.
+///
+/// # Errors
+///
+/// As [`seed_vault`].
+pub fn seed_vault_with(dir: &Path, count: u32, history: bool) -> Result<SeedReport, DevError> {
     let started = Instant::now();
     let store = dev::recreate_store(dir)?;
-    seed_store(&store, count)?;
+    if history {
+        seed_history_store(&store, count)?;
+    } else {
+        seed_store(&store, count)?;
+    }
     // Close explicitly so the checkpoint and any close error happen here, not
     // silently on drop.
     let (_lock, closed) = store.close();
@@ -124,7 +148,207 @@ pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), DevError> {
     let now = clock.now_utc();
     let today = clock.local_calendar(now).0;
 
-    let mut projects: Vec<(ProjectId, Vec<SectionId>)> = Vec::with_capacity(PROJECTS.len());
+    let (projects, people) = seed_entities(store, now)?;
+
+    let graph = Graph {
+        projects: &projects,
+        people: &people,
+        now,
+        today,
+    };
+    let mut ops = (0..count)
+        .map(|index| {
+            graph
+                .task(index)
+                .map(|task| UndoOp::RestoreTask(Box::new(task)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(seconds) = wake_seconds_from_env() {
+        ops.push(UndoOp::RestoreTask(Box::new(wake_task(now, seconds)?)));
+    }
+    store.apply_ops(&ops).map_err(DevError::seed)
+}
+
+/// Writes a vault that looks lived in: `count` tasks spread over two years,
+/// most of them finished, plus day blocks on every weekday from 60 days ago
+/// to 14 days ahead. Of the tasks:
+///
+/// - about 78% are done and 3% dropped, finished hours to days after they
+///   were created;
+/// - the rest are open as in [`seed_store`] (inbox, delegated, due dates,
+///   deadlines), a few snoozed or started, and about 5% of the open ones
+///   repeat; open tasks with a due date are planned into the blocks from
+///   today on;
+/// - about 15% carry markdown notes.
+///
+/// Like [`seed_store`], deterministic for a given count and date.
+///
+/// # Errors
+///
+/// Returns [`DevError::Seed`] when any row is rejected.
+pub fn seed_history_store(store: &TaskStore, count: u32) -> Result<(), DevError> {
+    let clock = SystemClock;
+    let now = clock.now_utc();
+    let today = clock.local_calendar(now).0;
+    let (projects, people) = seed_entities(store, now)?;
+    let graph = Graph {
+        projects: &projects,
+        people: &people,
+        now,
+        today,
+    };
+
+    let blocks = history_blocks(today, now)?;
+    // Blocks from today on take the planned open tasks, two at most each,
+    // so every block keeps room for more.
+    let mut plannable = blocks
+        .iter()
+        .filter(|block| block.date >= today)
+        .flat_map(|block| (0_u16..2).map(move |order| (block.id, order)));
+    // Two years of history, oldest last, whatever the count.
+    let step_secs = (2 * 365 * 24 * 60 * 60 / i64::from(count.max(1))).max(1);
+    let mut started = 0;
+    let mut ops: Vec<UndoOp> = blocks.iter().cloned().map(UndoOp::RestoreBlock).collect();
+    for index in 0..count {
+        let mut task = graph.task(index)?;
+        let mut roll = Roll::new(index ^ 0x5EED_0000);
+        let created_at = now
+            .checked_sub(SignedDuration::from_secs(step_secs * i64::from(index)))
+            .map_err(DevError::seed)?;
+        task.created_at = created_at;
+        task.updated_at = created_at;
+        if task.activated_at.is_some() {
+            task.activated_at = Some(created_at);
+        }
+        if roll.below(100) < 15 {
+            task.notes = Some(note_for(&task.title, index));
+        }
+        match roll.below(100) {
+            0..78 => {
+                let finished = finish_time(created_at, now, &mut roll)?;
+                if task.state == State::Inbox {
+                    task.state = State::Active;
+                    task.activated_at = Some(created_at);
+                }
+                task.complete(finished).map_err(DevError::seed)?;
+            }
+            78..81 => {
+                let finished = finish_time(created_at, now, &mut roll)?;
+                task.drop_task(finished).map_err(DevError::seed)?;
+            }
+            _ => open_task(&mut task, &graph, &mut roll, &mut started, &mut plannable)?,
+        }
+        ops.push(UndoOp::RestoreTask(Box::new(task)));
+    }
+    store.apply_ops(&ops).map_err(DevError::seed)
+}
+
+/// Shapes an open history task: some repeat, a few are snoozed or started,
+/// and those due from today on are planned into a block.
+fn open_task(
+    task: &mut Task,
+    graph: &Graph<'_>,
+    roll: &mut Roll,
+    started: &mut u32,
+    plannable: &mut impl Iterator<Item = (tally_core::BlockId, u16)>,
+) -> Result<(), DevError> {
+    let active = task.state == State::Active;
+    let pick = roll.below(100);
+    if active && pick < 5 {
+        let due = graph.offset(roll.below(7), 0)?;
+        task.due_on = Some(due);
+        task.recurrence = Some(if pick < 3 {
+            Recurrence::EveryDays(u16::try_from(1 + roll.below(6)).unwrap_or(1))
+        } else {
+            Recurrence::EveryWeeks {
+                interval: 1,
+                days: WeekdaySet::from_days(&[due.weekday()]),
+            }
+        });
+        task.recur_anchor = Some(due);
+        task.series_id = Some(task.id);
+    } else if pick < 8 {
+        let until = graph
+            .now
+            .checked_add(SignedDuration::from_hours(i64::from(1 + roll.below(72))))
+            .map_err(DevError::seed)?;
+        task.snooze(graph.now, until).map_err(DevError::seed)?;
+    } else if active && *started < 2 {
+        task.started_at = Some(graph.now);
+        *started += 1;
+    }
+    if active
+        && task.snooze_until.is_none()
+        && task.due_on.is_some_and(|due| due >= graph.today)
+        && let Some((block, order)) = plannable.next()
+    {
+        task.block_id = Some(block);
+        task.planned_order = Some(order);
+        task.estimate_min = Some(20);
+    }
+    Ok(())
+}
+
+/// When a task created at `created_at` was finished: hours to a few weeks
+/// later, never after `now`.
+fn finish_time(
+    created_at: Timestamp,
+    now: Timestamp,
+    roll: &mut Roll,
+) -> Result<Timestamp, DevError> {
+    let after = SignedDuration::from_hours(i64::from(1 + roll.below(24 * 21)));
+    Ok(created_at
+        .checked_add(after)
+        .map_err(DevError::seed)?
+        .min(now))
+}
+
+/// Four blocks on every weekday from 60 days ago to 14 days ahead.
+fn history_blocks(today: LocalDate, now: Timestamp) -> Result<Vec<Block>, DevError> {
+    const SHAPE: [(u16, u16, BlockKind); 4] = [
+        (9 * 60, 11 * 60, BlockKind::Deep),
+        (11 * 60, 12 * 60, BlockKind::Reactive),
+        (14 * 60, 16 * 60, BlockKind::Deep),
+        (16 * 60, 17 * 60, BlockKind::Admin),
+    ];
+    let mut blocks = Vec::new();
+    for offset in -60_i64..=14 {
+        let date = today.checked_add(offset.days()).map_err(DevError::seed)?;
+        if matches!(
+            date.weekday(),
+            jiff::civil::Weekday::Saturday | jiff::civil::Weekday::Sunday
+        ) {
+            continue;
+        }
+        for (start, end, kind) in SHAPE {
+            blocks.push(
+                Block::new(date, start, end, kind, Flexibility::Flexible, now)
+                    .map_err(DevError::seed)?,
+            );
+        }
+    }
+    Ok(blocks)
+}
+
+/// A few lines of markdown notes, different per task.
+fn note_for(title: &str, index: u32) -> String {
+    format!(
+        "Context for **{title}** (fixture {index}).\n\n\
+         - [x] gather the inputs\n\
+         - [ ] write it up\n\
+         - [ ] send for review\n\n\
+         See https://example.com/notes/{index} and keep `v{}` in mind.",
+        index % 7
+    )
+}
+
+/// Each project with its sections.
+type Projects = Vec<(ProjectId, Vec<SectionId>)>;
+
+/// Projects with their sections, and people: the entities every fixture
+/// spreads tasks over.
+fn seed_entities(store: &TaskStore, now: Timestamp) -> Result<(Projects, Vec<PersonId>), DevError> {
+    let mut projects: Projects = Vec::with_capacity(PROJECTS.len());
     for (name, color, sections) in PROJECTS {
         let mut project = Project::new(name, now).map_err(DevError::seed)?;
         project.set_color(Some(color)).map_err(DevError::seed)?;
@@ -145,24 +369,7 @@ pub fn seed_store(store: &TaskStore, count: u32) -> Result<(), DevError> {
         store.insert_person(&person).map_err(DevError::seed)?;
         people.push(person.id);
     }
-
-    let graph = Graph {
-        projects: &projects,
-        people: &people,
-        now,
-        today,
-    };
-    let mut ops = (0..count)
-        .map(|index| {
-            graph
-                .task(index)
-                .map(|task| UndoOp::RestoreTask(Box::new(task)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(seconds) = wake_seconds_from_env() {
-        ops.push(UndoOp::RestoreTask(Box::new(wake_task(now, seconds)?)));
-    }
-    store.apply_ops(&ops).map_err(DevError::seed)
+    Ok((projects, people))
 }
 
 /// The environment variable adding one inbox task, "wake check", snoozed
@@ -347,6 +554,31 @@ mod tests {
         assert_eq!(
             task.snooze_until,
             Some(now.checked_add(SignedDuration::from_secs(60)).unwrap())
+        );
+    }
+
+    #[test]
+    fn the_history_fixture_is_mostly_finished_work_with_blocks() {
+        let temp = tempfile::tempdir().unwrap();
+        seed_vault_with(temp.path(), 1_000, true).unwrap();
+        let store = dev::open_store(temp.path()).unwrap();
+        let tasks = store.all().unwrap();
+        assert_eq!(tasks.len(), 1_000);
+        let done = tasks
+            .iter()
+            .filter(|task| task.state == State::Done)
+            .count();
+        assert!((700..=860).contains(&done), "{done} done");
+        assert!(tasks.iter().any(|task| task.state == State::Dropped));
+        assert!(tasks.iter().any(|task| task.recurrence.is_some()));
+        assert!(tasks.iter().any(|task| task.notes.is_some()));
+        assert!(tasks.iter().any(|task| task.block_id.is_some()));
+        assert!(tasks.iter().any(|task| task.snooze_until.is_some()));
+        assert!(store.all_blocks().unwrap().len() > 200);
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task.created_at <= SystemClock.now_utc())
         );
     }
 

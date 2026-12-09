@@ -42,6 +42,9 @@ pub mod seed;
 pub mod session;
 pub mod worker;
 
+#[cfg(test)]
+mod soak_tests;
+
 pub use error::{BridgeError, StartupError};
 pub use i18n::{init_i18n, interface_language, plural, translate, weekday_short};
 pub use session::TallySession;
