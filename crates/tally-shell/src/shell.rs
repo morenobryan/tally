@@ -459,6 +459,17 @@ impl Shell {
         self.refresh_now_strip();
     }
 
+    /// Rebuilds the list rows after the search text changed. The sidebar,
+    /// the counts and the Now strip never depend on the search, so a
+    /// keystroke leaves them be
+    /// ([`refresh_for_query`](tally_viewmodel::view_model::TaskListViewModel::refresh_for_query)).
+    pub fn refresh_query_rows(&mut self) {
+        if let Some(controller) = &self.controller {
+            self.view_model
+                .refresh_for_query(controller, controller.now());
+        }
+    }
+
     /// Returns whether the journal has an entry that can be undone.
     #[must_use]
     pub fn can_undo(&self) -> bool {

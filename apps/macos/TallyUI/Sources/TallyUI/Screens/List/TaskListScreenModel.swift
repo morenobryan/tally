@@ -37,6 +37,20 @@ public final class TaskListScreenModel {
             commit()
         }
     }
+    /// How long the search field must rest before its text refilters the rows.
+    public static let searchDelay: Duration = .milliseconds(80)
+    /// Schedules sending the search text once typing rests for `searchDelay`.
+    /// Tests replace it to send by hand, or at once.
+    @ObservationIgnored public var scheduleSearch: (@escaping @MainActor () -> Void) -> Void = { send in
+        Task { @MainActor in
+            try? await Task.sleep(for: TaskListScreenModel.searchDelay)
+            send()
+        }
+    }
+    /// Search text typed but not yet sent to the backend.
+    @ObservationIgnored private var pendingQuery: String?
+    /// Advances on every edit, so only the newest scheduled send runs.
+    @ObservationIgnored private var searchGeneration = 0
 
     // MARK: Snapshot fields (assigned only when they change)
 
@@ -186,6 +200,8 @@ public final class TaskListScreenModel {
         if snapshot.selected != selected { selected = snapshot.selected }
         if snapshot.query != query {
             query = snapshot.query
+            // The backend moved the query on; text still waiting is stale.
+            pendingQuery = nil
             if searchText != query { searchText = query }
             relayout = true
         }
@@ -293,6 +309,9 @@ public final class TaskListScreenModel {
 
     /// `TaskListView::apply`: sends one interpreted key and applies the answer.
     public func apply(_ key: TaskList.ViewKey) {
+        // A key acts on the rows the field's text selects. esc clears the
+        // query anyway, so text still waiting is dropped instead of sent.
+        if key == .escape { pendingQuery = nil } else { flushSearch() }
         clearAppNotice()
         listInfo = nil
         let searchFocused = focus == .search
@@ -332,6 +351,9 @@ public final class TaskListScreenModel {
         case .clearSearch:
             if focus == .search { focus = .list }
             reload()
+            // Text dropped before it was sent left the backend's query as it
+            // was, so the snapshot alone may not empty the field.
+            if searchText != query { searchText = query }
             setNotice(nil)
             return
         case let .snooze(id):
@@ -363,10 +385,30 @@ public final class TaskListScreenModel {
 
     // MARK: Search and composer
 
-    /// The search field's text changed (`sync_search_input`).
+    /// The search field's text changed (`sync_search_input`). The field
+    /// shows every keystroke at once; the rows refilter once the text rests
+    /// for `searchDelay`, so a burst of typing costs one refilter.
     public func searchTextChanged(_ text: String) {
-        guard text != query else { return }
+        guard text != (pendingQuery ?? query) else { return }
         clearAppNotice()
+        searchGeneration &+= 1
+        guard text != query else {
+            // Typed back to the rows already shown: nothing to send.
+            pendingQuery = nil
+            return
+        }
+        pendingQuery = text
+        let generation = searchGeneration
+        scheduleSearch { [weak self] in
+            guard let self, generation == searchGeneration else { return }
+            flushSearch()
+        }
+    }
+
+    /// Sends search text still waiting out `searchDelay` now.
+    public func flushSearch() {
+        guard let text = pendingQuery else { return }
+        pendingQuery = nil
         backend.setQuery(text)
         reload()
         setNotice(nil)

@@ -34,10 +34,9 @@ const CLOCK_RECHECK: Duration = Duration::from_secs(1);
 pub struct TaskListRow {
     /// Task this row represents.
     pub id: TaskId,
-    /// Title, copied once per data change.
+    /// Title, copied once per data change. The bridge parses its markdown
+    /// only for rows it sends, so a refilter never parses every title.
     pub title: String,
-    /// Title parsed once as inline markdown, for styled drawing.
-    pub title_spans: Vec<InlineSpan>,
     /// Priority and date hint, formatted once per data change.
     pub meta: String,
     /// Priority label (`P1` through `P4`), for the row colour.
@@ -90,7 +89,6 @@ impl TaskListRow {
         Self {
             id: task.id,
             title: task.title.clone(),
-            title_spans: parse_title(&task.title),
             meta: meta_line(task, project, section, person, today),
             priority: priority_label(task.priority),
             started: is_started(task),
@@ -418,12 +416,35 @@ impl TaskListViewModel {
         self.show_snoozed = on;
     }
 
-    /// Rebuilds `rows` from the controller and keeps the selection sensible.
+    /// Rebuilds `rows`, the sidebar and the counts from the controller, and
+    /// keeps the selection sensible.
     ///
     /// The previously selected task stays selected when it is still visible.
     /// Otherwise the row that moved into its place is selected, so completing
     /// a task leaves the cursor on the next one. An empty list clears it.
     pub fn refresh<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        self.refresh_rows(controller, now);
+        self.refresh_summaries(controller, now);
+    }
+
+    /// Rebuilds the rows after the search text changed.
+    ///
+    /// The sidebar and the counts never depend on the search, so they are
+    /// kept, unless a snooze expired or the day turned since they were built
+    /// (the same test as [`refresh_for_time`](Self::refresh_for_time)): then
+    /// everything is rebuilt, as rows built now must not sit beside counts
+    /// from before the boundary.
+    pub fn refresh_for_query<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
+        if self.crossed_boundary(controller, now) {
+            self.refresh(controller, now);
+        } else {
+            self.refresh_rows(controller, now);
+        }
+    }
+
+    /// Rebuilds `rows`, their display cache, the headings and the snoozed
+    /// count; the sidebar is [`refresh_summaries`](Self::refresh_summaries).
+    fn refresh_rows<S: TaskSink>(&mut self, controller: &Controller<S>, now: Timestamp) {
         let previous = self.selected;
         let previous_index = previous.and_then(|id| self.rows.iter().position(|row| *row == id));
         let text = self.query.trim();
@@ -439,34 +460,28 @@ impl TaskListViewModel {
             ViewFilter::All | ViewFilter::Today => {}
         }
         // Inbox and Waiting never list snoozed work: waiting tasks cannot be
-        // snoozed (R18), and the inbox is the triage queue.
-        let lists_snoozed = matches!(
+        // snoozed (R18), and the inbox is the triage queue. The other views
+        // always ask for their snoozed rows, so one pass both counts them
+        // (the header says they exist with the toggle off) and lists them.
+        query.include_snoozed = matches!(
             self.view_filter,
             ViewFilter::All | ViewFilter::Today | ViewFilter::Project(_)
         );
-        let show_snoozed = self.show_snoozed && lists_snoozed;
-        // With the toggle off the snoozed rows stay hidden but are still
-        // counted, so the header can say they exist.
-        let hidden_query = (lists_snoozed && !show_snoozed).then(|| Query {
-            include_snoozed: true,
-            ..query.clone()
-        });
-        query.include_snoozed = show_snoozed;
-        let (mut tasks, mut next_wake) = controller.tasks_with_next_wake(&query);
-        if show_snoozed {
-            // The query reports no wake while it includes snoozed rows, so the
-            // soonest expiry is read from the rows themselves: an expired
-            // snooze must turn into a plain row on the next rebuild.
-            next_wake = tasks
-                .iter()
-                .filter_map(|task| task.snooze_until.filter(|&until| until > now))
-                .min();
-        }
+        let mut tasks = controller.tasks(&query);
         let today = controller.today();
         if self.view_filter == ViewFilter::Today {
             // The index has no due-date filter; Today is due today or earlier
             // or already started, and other undated work never belongs there.
             tasks.retain(|task| in_today(task, today));
+        }
+        // The index hides exactly these rows when it is not asked for them.
+        let snoozed = tasks
+            .iter()
+            .filter(|task| is_snoozed(task, now, today))
+            .count();
+        self.snoozed_count = count(snoozed);
+        if !self.show_snoozed && snoozed > 0 {
+            tasks.retain(|task| !is_snoozed(task, now, today));
         }
         self.order_tasks(controller, &mut tasks, now, today);
         // Resolve display names once per rebuild, never per frame.
@@ -475,8 +490,7 @@ impl TaskListViewModel {
         // section: meta repeats neither.
         let in_project_view = matches!(self.view_filter, ViewFilter::Project(_));
         self.refreshed_at = Some(now);
-        self.refreshed_on = Some(controller.today());
-        self.next_wake = next_wake;
+        self.refreshed_on = Some(today);
         self.rows = tasks.iter().map(|task| task.id).collect();
         self.display_rows = Rc::new(
             tasks
@@ -506,19 +520,6 @@ impl TaskListViewModel {
                 })
                 .collect(),
         );
-        self.snoozed_count = count(match hidden_query {
-            Some(all) => controller
-                .tasks(&all)
-                .into_iter()
-                .filter(|task| is_snoozed(task, now, today))
-                .filter(|task| self.view_filter != ViewFilter::Today || in_today(task, today))
-                .count(),
-            None => self
-                .display_rows
-                .iter()
-                .filter(|row| !row.snoozed_label.is_empty())
-                .count(),
-        });
         self.headings = self.section_headings(controller);
         self.selected = self.selection_after_refresh(previous, previous_index);
         if self.delegate_picker.is_some() && self.selected.is_none_or(|id| !self.rows.contains(&id))
@@ -526,7 +527,16 @@ impl TaskListViewModel {
             self.delegate_picker = None;
         }
         self.error = None;
-        self.refresh_summaries(controller, now);
+    }
+
+    /// Whether a snooze expired, the clock went back, or the local date
+    /// changed since the last rebuild.
+    fn crossed_boundary<S: TaskSink>(&self, controller: &Controller<S>, now: Timestamp) -> bool {
+        self.refreshed_at.is_none_or(|previous| now < previous)
+            || self.next_wake.is_some_and(|wake| now >= wake)
+            || self
+                .refreshed_on
+                .is_none_or(|day| day != controller.today())
     }
 
     /// Orders the rows for the current filter. Snoozed rows are the outermost
@@ -602,11 +612,14 @@ impl TaskListViewModel {
 
         // Counts must match what the corresponding filter renders: future
         // snoozes are hidden in every list, so they are hidden here too.
-        let open = controller.tasks(&Query {
+        // The soonest of them to expire schedules the next rebuild: it covers
+        // every open task, so whatever any list or count shows wakes on time.
+        let (open, next_wake) = controller.tasks_with_next_wake(&Query {
             states: OPEN_STATES.to_vec(),
             include_snoozed: false,
             ..Query::new(now)
         });
+        self.next_wake = next_wake;
         let all_count = count(open.len());
         let today = controller.today();
         let today_count = count(open.iter().filter(|task| in_today(task, today)).count());
@@ -643,12 +656,13 @@ impl TaskListViewModel {
         // Manual order is the dragged order (`MoveProject`); a new vault's
         // projects start in name order.
         let meta = controller.project_meta();
-        let position = |project: &Project| meta.get(&project.id).map_or(0, |meta| meta.position);
-        projects.sort_by(|a, b| {
-            position(a)
-                .cmp(&position(b))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
+        // Each name is lowercased once, not once per comparison.
+        projects.sort_by_cached_key(|project| {
+            (
+                meta.get(&project.id).map_or(0, |meta| meta.position),
+                project.name.to_lowercase(),
+                project.id,
+            )
         });
 
         let mut by_folder: HashMap<Option<FolderId>, Vec<&Project>> = HashMap::new();
@@ -865,12 +879,7 @@ impl TaskListViewModel {
         controller: &Controller<S>,
         now: Timestamp,
     ) -> bool {
-        if self.refreshed_at.is_none_or(|previous| now < previous)
-            || self.next_wake.is_some_and(|wake| now >= wake)
-            || self
-                .refreshed_on
-                .is_none_or(|day| day != controller.today())
-        {
+        if self.crossed_boundary(controller, now) {
             let notice = self.error.take();
             self.refresh(controller, now);
             self.error = notice;
@@ -7336,16 +7345,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_cache_title_spans_at_refresh() {
-        let task = fixture_task(FIRST, "**ship**");
-        let row =
-            TaskListRow::from_task(&task, None, None, None, date(2026, 11, 25), String::new());
-        assert_eq!(row.title, "**ship**");
-        assert_eq!(row.title_spans, crate::markdown::parse_title("**ship**"));
-        assert!(row.title_spans.iter().any(|span| span.style.bold));
-    }
-
-    #[test]
     fn only_refresh_rebuilds_the_cached_display_rows() {
         let mut controller = controller();
         let mut vm = TaskListViewModel::on_all();
@@ -7977,6 +7976,84 @@ mod tests {
         assert_eq!(vm.snoozed_count, 0);
         assert_eq!(vm.rows.len(), 1);
         assert_eq!(vm.display_rows[0].snoozed_label, "");
+    }
+
+    #[test]
+    fn a_new_query_rebuilds_the_rows_and_keeps_the_sidebar() {
+        let day = date(2026, 11, 25);
+        let controller = controller_with(
+            vec![
+                fixture_task(FIRST, "buy milk"),
+                snoozed_fixture(SECOND, "buy bread", ts_within(day, 12, 0)),
+            ],
+            FixedClock::at(day),
+        );
+        let now = ts_within(day, 11, 0);
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, now);
+        let sidebar = Rc::clone(&vm.sidebar);
+        let rows = Rc::clone(&vm.display_rows);
+
+        vm.query = "milk".to_owned();
+        vm.refresh_for_query(&controller, now);
+        assert!(!Rc::ptr_eq(&vm.display_rows, &rows), "the rows refilter");
+        assert!(Rc::ptr_eq(&vm.sidebar, &sidebar), "the sidebar is kept");
+        assert_eq!(vm.rows, vec![FIRST.parse::<TaskId>().unwrap()]);
+        assert_eq!(vm.snoozed_count, 0, "the snoozed count follows the query");
+
+        vm.query = "bread".to_owned();
+        vm.refresh_for_query(&controller, now);
+        assert_eq!(vm.rows, Vec::<TaskId>::new());
+        assert_eq!(vm.snoozed_count, 1);
+        assert!(Rc::ptr_eq(&vm.sidebar, &sidebar));
+    }
+
+    #[test]
+    fn a_new_query_after_a_snooze_expired_rebuilds_the_sidebar_too() {
+        let day = date(2026, 11, 25);
+        let until = ts_within(day, 12, 0);
+        let controller = controller_with(
+            vec![
+                fixture_task(FIRST, "buy milk"),
+                snoozed_fixture(SECOND, "buy bread", until),
+            ],
+            FixedClock::at(day),
+        );
+        let mut vm = TaskListViewModel::on_all();
+        vm.refresh(&controller, ts_within(day, 11, 0));
+        let all = |vm: &TaskListViewModel| {
+            vm.sidebar
+                .iter()
+                .find(|item| item.kind == SidebarKind::All)
+                .map(|item| item.count)
+        };
+        assert_eq!(all(&vm), Some(1));
+
+        vm.query = "buy".to_owned();
+        vm.refresh_for_query(&controller, ts_within(day, 12, 30));
+        assert_eq!(vm.rows.len(), 2, "the woken task is listed");
+        assert_eq!(all(&vm), Some(2), "and counted");
+        assert_eq!(vm.next_wake, None);
+    }
+
+    #[test]
+    fn the_wake_covers_snoozes_outside_the_current_view() {
+        let day = date(2026, 11, 25);
+        let until = ts_within(day, 12, 0);
+        let mut inbox = fixture_task(FIRST, "triage me");
+        inbox.state = State::Inbox;
+        let controller = controller_with(
+            vec![inbox, snoozed_fixture(SECOND, "napping", until)],
+            FixedClock::at(day),
+        );
+        let mut vm = TaskListViewModel::showing(ViewFilter::Inbox);
+        vm.query = "triage".to_owned();
+        vm.refresh(&controller, ts_within(day, 11, 0));
+        assert_eq!(
+            vm.next_wake,
+            Some(until),
+            "an active snooze expiring changes the sidebar counts"
+        );
     }
 
     #[test]

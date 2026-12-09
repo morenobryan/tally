@@ -22,6 +22,15 @@ final class ListScreenModelTests: XCTestCase {
         model = TaskListScreenModel(backend: backend)
         model.onIntent = { [unowned self] in self.intents.append($0) }
         model.scheduleCompletion = { [unowned self] commit in self.commits.append(commit) }
+        // Search sends at once unless a test holds the sends to fire by hand.
+        model.scheduleSearch = { send in send() }
+    }
+
+    /// Holds every scheduled search send instead of running it.
+    private func holdSearches() -> () -> [() -> Void] {
+        var held: [() -> Void] = []
+        model.scheduleSearch = { send in held.append(send) }
+        return { held }
     }
 
     private func press(_ event: ListKeyEvent) { model.handleListKey(event) }
@@ -285,6 +294,84 @@ final class ListScreenModelTests: XCTestCase {
         XCTAssertEqual(selectedTitle, "b")
         XCTAssertEqual(model.focus, .search)
         XCTAssertFalse(model.handleSearchKey(.char("j")), "letters type into the field")
+    }
+
+    func testTypingRefiltersOnceWhenTheFieldRests() {
+        backend.addTask("buy milk")
+        backend.addTask("call ana")
+        makeModel()
+        let held = holdSearches()
+        model.focusSearch()
+        for text in ["m", "mi", "mil", "milk"] {
+            model.searchText = text
+            model.searchTextChanged(text)
+        }
+        XCTAssertEqual(model.searchText, "milk", "the field shows every keystroke")
+        XCTAssertEqual(model.query, "", "nothing is sent while typing")
+        XCTAssertEqual(titles.count, 2)
+        XCTAssertEqual(held().count, 4)
+
+        held().dropLast().forEach { $0() }
+        XCTAssertEqual(model.query, "", "a superseded send does nothing")
+        XCTAssertEqual(titles.count, 2)
+        held().last?()
+        XCTAssertEqual(model.query, "milk")
+        XCTAssertEqual(titles, ["buy milk"])
+    }
+
+    func testKeysInSearchActOnTextNotYetSent() {
+        backend.addTask("buy milk")
+        backend.addTask("call ana")
+        backend.addTask("call bo")
+        makeModel()
+        let held = holdSearches()
+        model.focusSearch()
+        model.searchText = "call"
+        model.searchTextChanged("call")
+        XCTAssertTrue(model.handleSearchKey(ListKeyEvent(.down)))
+        XCTAssertEqual(model.query, "call", "the arrow sent the waiting text first")
+        XCTAssertEqual(titles, ["call ana", "call bo"])
+        XCTAssertEqual(selectedTitle, "call bo")
+
+        model.searchText = "call a"
+        model.searchTextChanged("call a")
+        model.submitSearch()
+        XCTAssertEqual(model.focus, .list)
+        XCTAssertEqual(titles, ["call ana"], "↵ sent it too")
+        XCTAssertTrue(commits.isEmpty, "and completed nothing")
+        held().forEach { $0() }
+        XCTAssertEqual(titles, ["call ana"], "the held sends are spent")
+    }
+
+    func testEscDropsTextNotYetSent() {
+        backend.addTask("buy milk")
+        backend.addTask("call ana")
+        makeModel()
+        let held = holdSearches()
+        model.focusSearch()
+        model.searchText = "zzz"
+        model.searchTextChanged("zzz")
+        model.cancelSearch()
+        XCTAssertEqual(model.focus, .list)
+        XCTAssertEqual(model.searchText, "", "the field empties")
+        XCTAssertEqual(model.query, "")
+        held().forEach { $0() }
+        XCTAssertEqual(model.query, "", "the dropped text is never sent")
+        XCTAssertEqual(titles.count, 2)
+    }
+
+    func testTypingBackToTheShownQuerySendsNothing() {
+        backend.addTask("buy milk")
+        backend.addTask("call ana")
+        makeModel()
+        let held = holdSearches()
+        model.searchText = "m"
+        model.searchTextChanged("m")
+        model.searchText = ""
+        model.searchTextChanged("")
+        held().forEach { $0() }
+        XCTAssertEqual(model.query, "")
+        XCTAssertEqual(titles.count, 2)
     }
 
     func testEmptySearchResultMakesTheSearchingEmptyState() {
