@@ -54,10 +54,19 @@ final class TallyCore {
     let devVaultPath: String?
     /// Window-level state: mode, notices, undo availability, sidebar.
     private(set) var shell: TallyFFI.ShellSnapshot {
-        didSet { if shell.overdueCount != oldValue.overdueCount { DockBadge.show(overdue: shell.overdueCount) } }
+        didSet {
+            shellGeneration &+= 1
+            if shell.overdueCount != oldValue.overdueCount { DockBadge.show(overdue: shell.overdueCount) }
+        }
     }
+    /// Moves with every new `shell`, so readers can tell it changed without
+    /// comparing it (ShellAdapter maps it once per generation).
+    @ObservationIgnored private(set) var shellGeneration: UInt64 = 0
     /// Moves after every change other screens must re-read (see the header).
     private(set) var revision: UInt64 = 0
+    /// The screen whose own change moved `revision` last, if one said so
+    /// (`dataChanged(by:)`); nil for anything else.
+    @ObservationIgnored private var revisionSource: AppMode?
     /// The modal covering the window, if any.
     private(set) var overlay: AppOverlay?
     /// Text editors screens reported open (`setTextEditor`).
@@ -114,7 +123,12 @@ final class TallyCore {
 
     /// Re-reads the window-level snapshot only.
     func refreshShell() {
-        let next = session.shellSnapshot()
+        adopt(session.shellSnapshot())
+    }
+
+    /// Takes a shell snapshot Rust returned, closing the management overlay
+    /// when Rust closed its panel.
+    private func adopt(_ next: TallyFFI.ShellSnapshot) {
         let managementClosed = shell.managementOpen && !next.managementOpen
         if next != shell { shell = next }
         // Rust closes the panel on every `show_*` but the list's.
@@ -123,10 +137,33 @@ final class TallyCore {
 
     /// Something changed that other screens or the sidebar counts can see:
     /// re-read the shell and tell every screen to re-read its snapshot.
-    func dataChanged() {
+    ///
+    /// The list is not read here: its screen re-reads on `revision` while it
+    /// shows, and again whenever it appears (ListIntegration).
+    ///
+    /// - Parameter source: the screen that made the change and already holds
+    ///   its result, so it may skip re-reading (`isOwnChange`).
+    func dataChanged(by source: AppMode? = nil) {
         refreshShell()
-        list.refresh()
+        bumpRevision(by: source)
+    }
+
+    /// `dataChanged()` with the shell snapshot an intent already returned.
+    private func dataChanged(adopting next: TallyFFI.ShellSnapshot) {
+        adopt(next)
+        bumpRevision(by: nil)
+    }
+
+    private func bumpRevision(by source: AppMode?) {
         revision &+= 1
+        revisionSource = source
+    }
+
+    /// Whether `revision` moved from `old` to `new` by one step, and that step
+    /// was `screen`'s own `dataChanged(by:)`. Anything else (another screen,
+    /// a wake, an MCP write, or several changes seen at once) is not.
+    func isOwnChange(of screen: AppMode, from old: UInt64, to new: UInt64) -> Bool {
+        old &+ 1 == new && new == revision && revisionSource == screen
     }
 
     /// The WIP gauge's cap menu, from any screen that shows the Now strip. The cap is global,
@@ -140,7 +177,7 @@ final class TallyCore {
     /// Calendar events or calendar settings changed: only the Day screen
     /// shows them, and no vault data moved, so screens re-read and nothing else.
     func calendarChanged() {
-        revision &+= 1
+        bumpRevision(by: nil)
     }
 
     /// Kept for callers from wave 2: same as `dataChanged()`.
@@ -260,15 +297,13 @@ final class TallyCore {
             listModel?.closeDelegatePicker()
             if overlay != nil { dropOverlay() }
         }
-        shell = session.shellShow(mode: BridgeAppMode(mode))
-        dataChanged()
+        dataChanged(adopting: session.shellShow(mode: BridgeAppMode(mode)))
     }
 
     /// Tab: list ⇄ triage.
     func toggleTriage() {
         if mode == .list { session.shellFlushCompletions() }
-        shell = session.shellToggleTriage()
-        dataChanged()
+        dataChanged(adopting: session.shellToggleTriage())
     }
 
     /// A sidebar row was clicked: through the list's model when it exists
@@ -278,19 +313,16 @@ final class TallyCore {
         if mode != .list { session.shellFlushCompletions() }
         if let listModel, let filter = kind.filter {
             listModel.chooseFilter(TaskList.ViewFilter(filter))
-            if AppMode(session.shellSnapshot().mode) != .list {
-                _ = session.shellShow(mode: .list)
-            }
+            let next = session.shellSnapshot()
+            dataChanged(adopting: AppMode(next.mode) != .list ? session.shellShow(mode: .list) : next)
         } else {
-            shell = session.shellChooseSidebar(id: id)
+            dataChanged(adopting: session.shellChooseSidebar(id: id))
         }
-        dataChanged()
     }
 
     /// Collapses or expands a folder.
     func toggleFolder(_ id: String) {
-        shell = session.shellToggleFolder(id: id)
-        dataChanged()
+        dataChanged(adopting: session.shellToggleFolder(id: id))
     }
 
     /// A task dropped on a sidebar row: the list's drop (`taskDropDestination`

@@ -5,6 +5,7 @@
 // string here (labels, explanations, cost lines) is already localised by Rust.
 
 import Foundation
+import os
 
 public typealias DayBlockID = String
 public typealias DayTaskID = String
@@ -310,16 +311,54 @@ public struct WeekStrip: Hashable, Sendable {
     }
 
     private static func shortDate(_ iso: String) -> String? {
+        DayDateFormat.string(iso, .dayMonth)
+    }
+}
+
+/// Formats the ISO dates the Day screen names itself, in the app language.
+/// The formatters are built once per language and pattern: building one is
+/// the expensive part, and the week strip and empty text redraw often.
+enum DayDateFormat {
+    enum Pattern: Sendable {
+        /// "Saturday" / "sábado".
+        case weekday
+        /// "Nov 30" / "30 de nov.".
+        case dayMonth
+    }
+
+    private static let utc = TimeZone(identifier: "UTC")!
+
+    // DateFormatter is not Sendable, but formatting with one is thread-safe;
+    // the lock guards only the dictionary.
+    private static let formatters = OSAllocatedUnfairLock<[String: DateFormatter]>(uncheckedState: [:])
+
+    /// `iso` (`YYYY-MM-DD`) in `pattern`, or nil when it is not a date.
+    static func string(_ iso: String, _ pattern: Pattern) -> String? {
         let parts = iso.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("dMMM")
-        return formatter.string(from: date)
+        calendar.timeZone = utc
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else {
+            return nil
+        }
+        return formatter(pattern).string(from: date)
+    }
+
+    private static func formatter(_ pattern: Pattern) -> DateFormatter {
+        let locale = Localization.isPortuguese ? "pt_BR" : "en_US"
+        let key = "\(locale) \(pattern)"
+        return formatters.withLockUnchecked { cache in
+            if let built = cache[key] { return built }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: locale)
+            formatter.timeZone = utc
+            switch pattern {
+            case .weekday: formatter.dateFormat = "EEEE"
+            case .dayMonth: formatter.setLocalizedDateFormatFromTemplate("dMMM")
+            }
+            cache[key] = formatter
+            return formatter
+        }
     }
 }
 
