@@ -45,6 +45,7 @@ use crate::error::DomainError;
 use crate::held::{self, ExpireHeldError, HeldResolution, SwapPreview, should_hold};
 use crate::ids::TaskId;
 use crate::index::TaskIndex;
+use crate::journal::{RowChange, Rows};
 use crate::planner::{self, DayProposal};
 use crate::ports::{Event, EventKind, SinkError, TaskSink};
 use crate::query::Query;
@@ -918,8 +919,10 @@ pub struct Controller<S: TaskSink> {
     section_icons: HashMap<SectionId, String>,
     sections: Vec<Section>,
     persons: Vec<Person>,
-    blocks: Vec<Block>,
-    held: Vec<HeldItem>,
+    /// Every block, on any date; writes are journalled for undo.
+    blocks: Rows<Block>,
+    /// The held lane, oldest arrival first; writes are journalled for undo.
+    held: Rows<HeldItem>,
     cap: WipCap,
     cap_persisted: bool,
     calendar_prefs: CalendarPrefs,
@@ -982,8 +985,8 @@ impl<S: TaskSink> Controller<S> {
             section_icons: HashMap::new(),
             sections,
             persons,
-            blocks,
-            held,
+            blocks: blocks.into(),
+            held: held.into(),
             cap,
             cap_persisted,
             calendar_prefs,
@@ -1118,13 +1121,13 @@ impl<S: TaskSink> Controller<S> {
             // were, so toggling a calendar never costs the user their redo.
             return self.dispatch_inner(cmd, now);
         }
-        let before = self.journal_snapshot(now);
+        let before = self.begin_journal();
         let label = cmd.undo_label();
         let result = self.dispatch_inner(cmd, now);
         let succeeded = result.is_ok();
         // Record even a partial effect: re-flow can move some blocks and then
         // fail on a later write, and those moves must remain undoable.
-        self.record_undo(label, now, &before, succeeded);
+        self.record_undo(label, now, before, succeeded);
         result
     }
 
@@ -1141,7 +1144,7 @@ impl<S: TaskSink> Controller<S> {
     /// The first command's refusal, as [`Self::dispatch`] returns it.
     pub fn dispatch_group(&mut self, commands: Vec<Command>) -> Result<Vec<Change>, DomainError> {
         let now = self.now();
-        let before = self.journal_snapshot(now);
+        let before = self.begin_journal();
         let mut label = "edit task";
         let mut changes = Vec::with_capacity(commands.len());
         let mut failure = None;
@@ -1155,7 +1158,7 @@ impl<S: TaskSink> Controller<S> {
                 }
             }
         }
-        self.record_undo(label, now, &before, failure.is_none());
+        self.record_undo(label, now, before, failure.is_none());
         failure.map_or(Ok(changes), Err)
     }
 
@@ -1175,7 +1178,7 @@ impl<S: TaskSink> Controller<S> {
         follow_up: impl FnOnce(&Change) -> Vec<Command>,
     ) -> Result<Vec<Change>, DomainError> {
         let now = self.now();
-        let before = self.journal_snapshot(now);
+        let before = self.begin_journal();
         let mut label = first.undo_label();
         let mut changes = Vec::new();
         let mut failure = None;
@@ -1196,7 +1199,7 @@ impl<S: TaskSink> Controller<S> {
             }
             Err(error) => failure = Some(error),
         }
-        self.record_undo(label, now, &before, failure.is_none());
+        self.record_undo(label, now, before, failure.is_none());
         failure.map_or(Ok(changes), Err)
     }
 
@@ -1625,9 +1628,8 @@ impl<S: TaskSink> Controller<S> {
         let blocks: Vec<Block> = self.blocks(today).into_iter().cloned().collect();
         let planned: Vec<Task> = self
             .index
-            .query(&all_tasks_query(now))
+            .filter_sorted(|candidate| !candidate.is_terminal() && candidate.block_id.is_some())
             .into_iter()
-            .filter(|candidate| !candidate.is_terminal() && candidate.block_id.is_some())
             .cloned()
             .collect();
         let idle_days = self.project_idle_days(today);
@@ -1954,16 +1956,13 @@ impl<S: TaskSink> Controller<S> {
     fn forget_section(&mut self, id: SectionId) {
         self.sections.retain(|section| section.id != id);
         self.section_icons.remove(&id);
-        for block in &mut self.blocks {
-            if block.section_id == Some(id) {
-                block.section_id = None;
-            }
-        }
-        let now = self.now();
+        self.blocks.update_where(
+            |block| block.section_id == Some(id),
+            |block| block.section_id = None,
+        );
         let named: Vec<Task> = self
             .index
-            .query(&all_tasks_query(now))
-            .into_iter()
+            .iter()
             .filter(|task| task.section_id == Some(id))
             .cloned()
             .collect();
@@ -2003,11 +2002,7 @@ impl<S: TaskSink> Controller<S> {
         self.restore_people_and_sections(ops);
         for op in ops {
             if let UndoOp::RestoreBlock(block) = op {
-                if let Some(slot) = self.blocks.iter_mut().find(|other| other.id == block.id) {
-                    *slot = block.clone();
-                } else {
-                    self.blocks.push(block.clone());
-                }
+                self.blocks.upsert(block.clone());
             }
         }
         for op in ops {
@@ -2028,11 +2023,7 @@ impl<S: TaskSink> Controller<S> {
         }
         for op in ops {
             if let UndoOp::RestoreHeld(item) = op {
-                if let Some(slot) = self.held.iter_mut().find(|other| other.id == item.id) {
-                    *slot = item.clone();
-                } else {
-                    self.held.push(item.clone());
-                }
+                self.held.upsert(item.clone());
             }
         }
         for op in ops {
@@ -2121,24 +2112,39 @@ impl<S: TaskSink> Controller<S> {
         }
     }
 
-    /// Captures the mutable state an undo entry compares before and after.
-    fn journal_snapshot(&self, now: Timestamp) -> JournalSnapshot {
-        let tasks = self
-            .index
-            .query(&all_tasks_query(now))
-            .into_iter()
-            .map(|task| (task.id, task.clone()))
-            .collect();
-        JournalSnapshot {
-            tasks,
-            blocks: self.blocks.clone(),
-            held: self.held.clone(),
+    /// Starts journalling the task, block, and held writes of a command and
+    /// returns the WIP cap it starts from.
+    ///
+    /// Each journalled collection records a row's value the first time the
+    /// command writes it, so [`Self::record_undo`] compares only those rows.
+    fn begin_journal(&mut self) -> CapMark {
+        self.index.begin_journal();
+        self.blocks.begin_journal();
+        self.held.begin_journal();
+        CapMark {
             cap: self.cap,
             cap_persisted: self.cap_persisted,
         }
     }
 
-    /// Records one journal entry when `before` differs from the current state.
+    /// Stops journalling and returns the command's inverse and forward
+    /// operations, for every row it changed and the WIP cap.
+    fn finish_journal(&mut self, before: CapMark) -> (Vec<UndoOp>, Vec<UndoOp>) {
+        let after = CapMark {
+            cap: self.cap,
+            cap_persisted: self.cap_persisted,
+        };
+        journal_ops(
+            self.index.take_changes(),
+            self.blocks.take_changes(),
+            self.held.take_changes(),
+            before,
+            after,
+        )
+    }
+
+    /// Records one journal entry when the command begun at `before` changed
+    /// any journalled state.
     ///
     /// A successful command always invalidates redo, even when it changed no
     /// journalled row (creating or archiving an entity); the redo side is
@@ -2148,11 +2154,10 @@ impl<S: TaskSink> Controller<S> {
         &mut self,
         label: &'static str,
         now: Timestamp,
-        before: &JournalSnapshot,
+        before: CapMark,
         succeeded: bool,
     ) {
-        let after = self.journal_snapshot(now);
-        let (mut undo_ops, mut redo_ops) = journal_ops(before, &after);
+        let (mut undo_ops, mut redo_ops) = self.finish_journal(before);
         let (pending_undo, pending_redo) = std::mem::take(&mut self.pending_journal);
         undo_ops.extend(pending_undo);
         redo_ops.extend(pending_redo);
@@ -2194,7 +2199,7 @@ impl<S: TaskSink> Controller<S> {
 
     /// Records a targeted journal entry for a non-task command.
     ///
-    /// Folder and icon commands do not appear in [`JournalSnapshot`], so they
+    /// Folder and icon commands are not journalled rows, so they
     /// build their inverse operations directly. Recording is best-effort in the
     /// same way as task entries: the command is already durable.
     fn record_entity_undo(
@@ -2259,17 +2264,18 @@ impl<S: TaskSink> Controller<S> {
     /// cleared before the failure stay cleared in the store and in memory.
     pub fn rollover(&mut self, today: LocalDate) -> Result<Vec<TaskId>, DomainError> {
         let now = self.now();
+        let mut block_dates: HashMap<BlockId, LocalDate> =
+            HashMap::with_capacity(self.blocks.len());
+        for block in self.blocks.iter() {
+            block_dates.entry(block.id).or_insert(block.date);
+        }
         let stale: Vec<Task> = self
             .index
-            .query(&Query {
-                include_snoozed: true,
-                ..all_tasks_query(now)
+            .filter_sorted(|task| {
+                task.block_id
+                    .is_some_and(|block| block_dates.get(&block).is_none_or(|&date| date < today))
             })
             .into_iter()
-            .filter(|task| {
-                task.block_id
-                    .is_some_and(|block| self.block_date_of(block).is_none_or(|date| date < today))
-            })
             .cloned()
             .collect();
         let mut unplanned = Vec::with_capacity(stale.len());
@@ -2318,8 +2324,7 @@ impl<S: TaskSink> Controller<S> {
         }
         let mut candidates: Vec<(LocalDate, TaskId)> = self
             .index
-            .query(&all_tasks_query(now))
-            .into_iter()
+            .iter()
             .filter(|task| self.offers_preferred_block(task, date))
             .filter_map(|task| {
                 let due = task.due_on?;
@@ -2368,7 +2373,7 @@ impl<S: TaskSink> Controller<S> {
         let mut updated = task;
         updated.pref_block_offered_on = Some(date);
         let kind = if let Some(block) = target {
-            let order = self.next_order(block, now, &[id]);
+            let order = self.next_order(block, &[id]);
             updated.plan(Some(block), Some(order), now);
             EventKind::TaskPlanned
         } else {
@@ -2453,8 +2458,7 @@ impl<S: TaskSink> Controller<S> {
         }
         let mut due: Vec<(LocalDate, TaskId)> = self
             .index
-            .query(&all_tasks_query(now))
-            .into_iter()
+            .iter()
             .filter(|task| {
                 task.recurrence.is_some()
                     && task.block_id.is_none()
@@ -2501,7 +2505,7 @@ impl<S: TaskSink> Controller<S> {
     }
 
     fn started_count(&self) -> u32 {
-        wip::started_count(self.index.query(&all_tasks_query(self.now())))
+        self.index.wip_count()
     }
 
     /// Returns held rows whose task still exists and is not terminal.
@@ -2544,7 +2548,7 @@ impl<S: TaskSink> Controller<S> {
     /// Returns the minutes already committed to each block by planned tasks.
     fn planned_minutes(&self) -> HashMap<BlockId, u16> {
         let mut used: HashMap<BlockId, u16> = HashMap::new();
-        for task in self.index.query(&all_tasks_query(self.now())) {
+        for task in self.index.iter() {
             if task.is_terminal() {
                 continue;
             }
@@ -2567,7 +2571,7 @@ impl<S: TaskSink> Controller<S> {
     /// no starvation bonus.
     fn project_idle_days(&self, date: LocalDate) -> HashMap<ProjectId, u32> {
         let mut latest: HashMap<ProjectId, LocalDate> = HashMap::new();
-        for block in &self.blocks {
+        for block in self.blocks.iter() {
             let Some(project) = block.project_id else {
                 continue;
             };
@@ -2618,7 +2622,7 @@ impl<S: TaskSink> Controller<S> {
     ) -> Result<Vec<(TaskId, BlockId, u16)>, DomainError> {
         let mut used_min: u16 = 0;
         let mut next_order: u16 = 0;
-        for task in self.index.query(&all_tasks_query(self.now())) {
+        for task in self.index.iter() {
             if task.is_terminal() || task.block_id != Some(block.block_id) {
                 continue;
             }
@@ -2769,7 +2773,7 @@ impl<S: TaskSink> Controller<S> {
         let Some((block, _)) = fit else {
             return Err(DomainError::NoRoom);
         };
-        let order = self.next_order(block, now, &[id]);
+        let order = self.next_order(block, &[id]);
         self.commit_plan(date, &[(id, block, order)], now)?;
         Ok(Change::TaskPlanned(id))
     }
@@ -2812,7 +2816,7 @@ impl<S: TaskSink> Controller<S> {
         if used.saturating_add(minutes) > block.duration_min() {
             return Err(DomainError::BlockFull);
         }
-        let order = self.next_order(block_id, now, &[id]);
+        let order = self.next_order(block_id, &[id]);
         let before = snapshot(&task);
         let mut updated = task;
         if updated.state == State::Inbox {
@@ -2924,7 +2928,7 @@ impl<S: TaskSink> Controller<S> {
         self.sink
             .commit_block(&moved, &event)
             .map_err(block_failure)?;
-        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+        if let Some(slot) = self.blocks.get_mut(id) {
             *slot = moved;
         }
         Ok(Change::BlockMoved(id))
@@ -2979,7 +2983,7 @@ impl<S: TaskSink> Controller<S> {
         self.sink
             .commit_block(&edited, &event)
             .map_err(block_failure)?;
-        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+        if let Some(slot) = self.blocks.get_mut(id) {
             *slot = edited;
         }
         Ok(Change::BlockChanged(id))
@@ -3120,7 +3124,7 @@ impl<S: TaskSink> Controller<S> {
         self.sink
             .commit_block(&updated, &event)
             .map_err(block_failure)?;
-        if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+        if let Some(slot) = self.blocks.get_mut(id) {
             *slot = updated;
         }
         Ok(Change::BlockChanged(id))
@@ -3370,7 +3374,7 @@ impl<S: TaskSink> Controller<S> {
             self.sink
                 .commit_block(&updated, &event)
                 .map_err(block_failure)?;
-            if let Some(slot) = self.blocks.iter_mut().find(|block| block.id == id) {
+            if let Some(slot) = self.blocks.get_mut(id) {
                 *slot = updated;
             }
             moved.push(id);
@@ -3538,7 +3542,7 @@ impl<S: TaskSink> Controller<S> {
                 state: current.state,
             });
         }
-        wip::can_start(self.index.query(&all_tasks_query(now)), self.cap)?;
+        wip::can_start(self.index.iter(), self.cap)?;
         self.transition(
             id,
             now,
@@ -3647,7 +3651,7 @@ impl<S: TaskSink> Controller<S> {
             .get(id)
             .is_some_and(|task| task.state == State::Waiting && task.started_at.is_some());
         if needs_slot {
-            wip::can_start(self.index.query(&all_tasks_query(now)), self.cap)?;
+            wip::can_start(self.index.iter(), self.cap)?;
         }
         self.transition(
             id,
@@ -4098,7 +4102,7 @@ impl<S: TaskSink> Controller<S> {
                             .iter()
                             .map(|(task_id, _)| *task_id)
                             .collect();
-                        let order = self.next_order(preview.block_id, now, &unplan);
+                        let order = self.next_order(preview.block_id, &unplan);
                         assignments.push((task.id, preview.block_id, order));
                     }
                     HeldResolution::Defer => {
@@ -4122,7 +4126,7 @@ impl<S: TaskSink> Controller<S> {
                             planner::next_fit(&self.blocks, task, tomorrow, &used_min, None)
                         };
                         if let Some((block, _)) = fit {
-                            let order = self.next_order(block, now, &[]);
+                            let order = self.next_order(block, &[]);
                             assignments.push((task.id, block, order));
                         } else {
                             notice = Some("no compatible block today or tomorrow; left unplanned");
@@ -4238,9 +4242,9 @@ impl<S: TaskSink> Controller<S> {
     }
 
     /// Returns the next free order in `block`, ignoring `excluded` tasks.
-    fn next_order(&self, block: BlockId, now: Timestamp, excluded: &[TaskId]) -> u16 {
+    fn next_order(&self, block: BlockId, excluded: &[TaskId]) -> u16 {
         let mut next = 0_u16;
-        for task in self.index.query(&all_tasks_query(now)) {
+        for task in self.index.iter() {
             if task.is_terminal() || task.block_id != Some(block) || excluded.contains(&task.id) {
                 continue;
             }
@@ -4713,9 +4717,8 @@ impl<S: TaskSink> Controller<S> {
         let icon = self.section_icons.get(&id).cloned();
         let affected = self
             .index
-            .query(&all_tasks_query(now))
+            .filter_sorted(|task| task.section_id == Some(id))
             .into_iter()
-            .filter(|task| task.section_id == Some(id))
             .map(|task| task.id.to_string())
             .collect::<Vec<_>>();
         let event = entity_event(
@@ -5335,132 +5338,97 @@ const REFLOW_NOTICE: &str = "a flexible block had no free slot and stayed put";
 /// Notice returned when a re-flow after a held resolution failed outright.
 const REFLOW_FAILED_NOTICE: &str = "the day could not be re-flowed";
 
-/// The mutable state an undo entry compares before and after a command.
-struct JournalSnapshot {
-    tasks: HashMap<TaskId, Task>,
-    blocks: Vec<Block>,
-    held: Vec<HeldItem>,
+/// The WIP cap at one end of a command, which the undo journal compares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CapMark {
     cap: WipCap,
     cap_persisted: bool,
 }
 
-/// Computes the inverse and forward operation lists for one state transition.
+impl CapMark {
+    /// Returns the stored setting value, or [`None`] when it had no row.
+    fn persisted(self) -> Option<String> {
+        self.cap_persisted.then(|| self.cap.get().to_string())
+    }
+}
+
+/// Computes the inverse and forward operation lists for one command from the
+/// rows it changed.
 ///
-/// Every row is compared by full struct equality, so a restore carries the
-/// exact timestamps and plan fields the command replaced. Tasks and blocks that
-/// appeared get a delete on the undo side and a restore on redo; rows that
-/// disappeared get the reverse. The store applies each list in phase order, so
-/// listing a task before its block is harmless.
-fn journal_ops(before: &JournalSnapshot, after: &JournalSnapshot) -> (Vec<UndoOp>, Vec<UndoOp>) {
+/// Every row was compared by full struct equality, so a restore carries the
+/// exact timestamps and plan fields the command replaced. Rows that appeared
+/// get a delete on the undo side and a restore on redo; rows that disappeared
+/// get the reverse. Operations list tasks, then blocks, then held items, each
+/// by id, then the cap. The store applies each list in phase order, so listing
+/// a task before its block is harmless.
+fn journal_ops(
+    tasks: Vec<RowChange<TaskId, Task>>,
+    blocks: Vec<RowChange<BlockId, Block>>,
+    held: Vec<RowChange<HeldId, HeldItem>>,
+    before: CapMark,
+    after: CapMark,
+) -> (Vec<UndoOp>, Vec<UndoOp>) {
     let mut undo_ops = Vec::new();
     let mut redo_ops = Vec::new();
-
-    let mut task_ids: Vec<TaskId> = before
-        .tasks
-        .keys()
-        .chain(after.tasks.keys())
-        .copied()
-        .collect();
-    task_ids.sort_unstable();
-    task_ids.dedup();
-    for id in task_ids {
-        match (before.tasks.get(&id), after.tasks.get(&id)) {
-            (Some(old), Some(new)) if old != new => {
-                undo_ops.push(UndoOp::RestoreTask(Box::new(old.clone())));
-                redo_ops.push(UndoOp::RestoreTask(Box::new(new.clone())));
-            }
-            (Some(old), None) => {
-                undo_ops.push(UndoOp::RestoreTask(Box::new(old.clone())));
-                redo_ops.push(UndoOp::DeleteTask(id));
-            }
-            (None, Some(new)) => {
-                undo_ops.push(UndoOp::DeleteTask(id));
-                redo_ops.push(UndoOp::RestoreTask(Box::new(new.clone())));
-            }
-            _ => {}
-        }
-    }
-
-    let before_blocks: HashMap<BlockId, &Block> = before
-        .blocks
-        .iter()
-        .map(|block| (block.id, block))
-        .collect();
-    let after_blocks: HashMap<BlockId, &Block> =
-        after.blocks.iter().map(|block| (block.id, block)).collect();
-    let mut block_ids: Vec<BlockId> = before_blocks
-        .keys()
-        .chain(after_blocks.keys())
-        .copied()
-        .collect();
-    block_ids.sort_unstable();
-    block_ids.dedup();
-    for id in block_ids {
-        match (before_blocks.get(&id), after_blocks.get(&id)) {
-            (Some(old), Some(new)) if old != new => {
-                undo_ops.push(UndoOp::RestoreBlock((*old).clone()));
-                redo_ops.push(UndoOp::RestoreBlock((*new).clone()));
-            }
-            (Some(old), None) => {
-                undo_ops.push(UndoOp::RestoreBlock((*old).clone()));
-                redo_ops.push(UndoOp::DeleteBlock(id));
-            }
-            (None, Some(new)) => {
-                undo_ops.push(UndoOp::DeleteBlock(id));
-                redo_ops.push(UndoOp::RestoreBlock((*new).clone()));
-            }
-            _ => {}
-        }
-    }
-
-    let before_held: HashMap<HeldId, &HeldItem> =
-        before.held.iter().map(|item| (item.id, item)).collect();
-    let after_held: HashMap<HeldId, &HeldItem> =
-        after.held.iter().map(|item| (item.id, item)).collect();
-    let mut held_ids: Vec<HeldId> = before_held
-        .keys()
-        .chain(after_held.keys())
-        .copied()
-        .collect();
-    held_ids.sort_unstable();
-    held_ids.dedup();
-    for id in held_ids {
-        match (before_held.get(&id), after_held.get(&id)) {
-            (Some(old), Some(new)) if old != new => {
-                undo_ops.push(UndoOp::RestoreHeld((*old).clone()));
-                redo_ops.push(UndoOp::RestoreHeld((*new).clone()));
-            }
-            (Some(old), None) => {
-                undo_ops.push(UndoOp::RestoreHeld((*old).clone()));
-                redo_ops.push(UndoOp::DeleteHeld(id));
-            }
-            (None, Some(new)) => {
-                undo_ops.push(UndoOp::DeleteHeld(id));
-                redo_ops.push(UndoOp::RestoreHeld((*new).clone()));
-            }
-            _ => {}
-        }
-    }
-
-    if before.cap != after.cap || before.cap_persisted != after.cap_persisted {
+    push_row_ops(
+        &mut undo_ops,
+        &mut redo_ops,
+        tasks,
+        |task| UndoOp::RestoreTask(Box::new(task)),
+        UndoOp::DeleteTask,
+    );
+    push_row_ops(
+        &mut undo_ops,
+        &mut redo_ops,
+        blocks,
+        UndoOp::RestoreBlock,
+        UndoOp::DeleteBlock,
+    );
+    push_row_ops(
+        &mut undo_ops,
+        &mut redo_ops,
+        held,
+        UndoOp::RestoreHeld,
+        UndoOp::DeleteHeld,
+    );
+    if before != after {
         undo_ops.push(UndoOp::RestoreSetting {
             key: wip::settings_key().to_owned(),
-            value: persisted_cap(before),
+            value: before.persisted(),
         });
         redo_ops.push(UndoOp::RestoreSetting {
             key: wip::settings_key().to_owned(),
-            value: persisted_cap(after),
+            value: after.persisted(),
         });
     }
-
     (undo_ops, redo_ops)
 }
 
-/// Returns the setting value for `snapshot`, or [`None`] when it had no row.
-fn persisted_cap(snapshot: &JournalSnapshot) -> Option<String> {
-    snapshot
-        .cap_persisted
-        .then(|| snapshot.cap.get().to_string())
+/// Appends the undo and redo operation for each changed row, in order.
+fn push_row_ops<Id, T>(
+    undo_ops: &mut Vec<UndoOp>,
+    redo_ops: &mut Vec<UndoOp>,
+    changes: Vec<RowChange<Id, T>>,
+    restore: impl Fn(T) -> UndoOp,
+    delete: impl Fn(Id) -> UndoOp,
+) {
+    for RowChange { id, before, after } in changes {
+        match (before, after) {
+            (Some(old), Some(new)) => {
+                undo_ops.push(restore(old));
+                redo_ops.push(restore(new));
+            }
+            (Some(old), None) => {
+                undo_ops.push(restore(old));
+                redo_ops.push(delete(id));
+            }
+            (None, Some(new)) => {
+                undo_ops.push(delete(id));
+                redo_ops.push(restore(new));
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// The fields [`Command::CreateBlock`] carries, grouped for the handler.
@@ -5501,8 +5469,9 @@ fn block_failure(error: SinkError) -> DomainError {
     }
 }
 
-/// An unfiltered query at `now` that includes snoozed tasks, so the WIP count
-/// sees started work that is temporarily hidden.
+/// An unfiltered query at `now` that includes snoozed tasks: every task, in
+/// the index's total order. Production code iterates the index instead.
+#[cfg(test)]
 const fn all_tasks_query(now: Timestamp) -> Query {
     Query {
         states: Vec::new(),
@@ -12033,6 +12002,10 @@ mod tests {
 #[cfg(test)]
 #[path = "controller_people_tests.rs"]
 mod people_sections_tests;
+
+#[cfg(test)]
+#[path = "controller_journal_tests.rs"]
+mod journal_tests;
 
 #[cfg(test)]
 mod folder_tests {

@@ -24,6 +24,7 @@ pub mod error;
 pub mod held;
 pub mod ids;
 pub mod index;
+mod journal;
 pub mod planner;
 pub mod ports;
 pub mod query;

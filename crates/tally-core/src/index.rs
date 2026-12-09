@@ -5,13 +5,19 @@
 //! Queries collect references, apply the filters, and sort them; at personal
 //! scale (at most tens of thousands of tasks) that is fast enough to rebuild
 //! the ordered view on every read.
+//!
+//! While a command runs the index can keep a journal: the value each task had
+//! before the command first wrote it. The undo journal diffs only those tasks,
+//! so recording a command costs what the command touched, not the whole index.
 
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::day::BlockId;
 use crate::entities::ProjectId;
 use crate::ids::TaskId;
+use crate::journal::{self, RowChange};
 use crate::query::Query;
 use crate::search;
 use crate::task::{State, Task};
@@ -23,6 +29,9 @@ use crate::wip;
 pub struct TaskIndex {
     tasks: Vec<Task>,
     by_id: HashMap<TaskId, usize>,
+    /// Pre-images of the tasks written since [`TaskIndex::begin_journal`]:
+    /// `None` for a task that did not exist yet. `None` while no journal runs.
+    journal: Option<HashMap<TaskId, Option<Task>>>,
 }
 
 impl core::fmt::Debug for TaskIndex {
@@ -46,6 +55,7 @@ impl TaskIndex {
 
     /// Inserts `task`, replacing any task with the same id.
     pub fn upsert(&mut self, task: Task) {
+        self.touch(task.id);
         if let Some(&position) = self.by_id.get(&task.id)
             && let Some(slot) = self.tasks.get_mut(position)
         {
@@ -58,11 +68,46 @@ impl TaskIndex {
 
     /// Removes the task with `id`. Unknown ids are ignored.
     pub fn remove(&mut self, id: TaskId) {
+        self.touch(id);
         if let Some(position) = self.by_id.remove(&id) {
             self.tasks.swap_remove(position);
             if let Some(moved) = self.tasks.get(position) {
                 self.by_id.insert(moved.id, position);
             }
+        }
+    }
+
+    /// Starts recording the pre-image of every task written from now on,
+    /// dropping any journal already running.
+    pub(crate) fn begin_journal(&mut self) {
+        self.journal = Some(HashMap::new());
+    }
+
+    /// Stops recording and returns the tasks written since
+    /// [`begin_journal`](Self::begin_journal) whose value changed, by id.
+    pub(crate) fn take_changes(&mut self) -> Vec<RowChange<TaskId, Task>> {
+        let journal = self.journal.take().unwrap_or_default();
+        journal::sorted_changes(journal, |id| self.get(id))
+    }
+
+    /// Returns how many tasks the running journal has copied.
+    #[cfg(test)]
+    pub(crate) fn journal_len(&self) -> usize {
+        self.journal.as_ref().map_or(0, HashMap::len)
+    }
+
+    /// Records `id`'s current value the first time a running journal sees it.
+    fn touch(&mut self, id: TaskId) {
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        if let Entry::Vacant(slot) = journal.entry(id) {
+            slot.insert(
+                self.by_id
+                    .get(&id)
+                    .and_then(|&position| self.tasks.get(position))
+                    .cloned(),
+            );
         }
     }
 
@@ -204,6 +249,18 @@ impl TaskIndex {
     /// Iterates every task in storage order, without filtering or sorting.
     pub fn iter(&self) -> impl Iterator<Item = &Task> {
         self.tasks.iter()
+    }
+
+    /// Returns every task `keep` accepts, snoozed or not, in the total order
+    /// [`query`](Self::query) uses.
+    ///
+    /// Equal to an unfiltered, snooze-including query followed by `keep`, but
+    /// sorts only the tasks kept.
+    #[must_use]
+    pub fn filter_sorted(&self, keep: impl FnMut(&&Task) -> bool) -> Vec<&Task> {
+        let mut matches: Vec<&Task> = self.tasks.iter().filter(keep).collect();
+        matches.sort_by(|a, b| compare(a, b));
+        matches
     }
 
     /// Returns the non-terminal task count for every project that has one.
@@ -410,6 +467,67 @@ mod tests {
 
         idx.remove(crate::ids::TaskId::new());
         assert_eq!(idx.query(&q_at(ts(10))).len(), 0);
+    }
+
+    #[test]
+    fn filter_sorted_matches_an_unfiltered_snooze_including_query() {
+        let mut snoozed = task_with_priority(0);
+        snoozed.snooze(ts(3), ts(1_000)).unwrap();
+        let mut done = task_with_priority(1);
+        done.complete(ts(2)).unwrap();
+        let idx = TaskIndex::new([task_with_priority(2), snoozed, done, task_with_priority(0)]);
+        let all = Query {
+            include_snoozed: true,
+            ..q_at(ts(10))
+        };
+        let keep = |task: &&Task| task.priority != Priority::P3;
+        let expected: Vec<&Task> = idx.query(&all).into_iter().filter(keep).collect();
+        assert_eq!(idx.filter_sorted(keep), expected);
+        assert_eq!(expected.len(), 3);
+    }
+
+    #[test]
+    fn a_journal_records_the_first_pre_image_of_each_written_task() {
+        let kept = titled("kept", 1);
+        let mut edited = titled("edited", 2);
+        let removed = titled("removed", 3);
+        let mut idx = TaskIndex::new([kept.clone(), edited.clone(), removed.clone()]);
+        idx.upsert(titled("before the journal", 4));
+        idx.begin_journal();
+
+        let original = edited.clone();
+        edited.title = "once".into();
+        idx.upsert(edited.clone());
+        edited.title = "twice".into();
+        idx.upsert(edited.clone());
+        idx.remove(removed.id);
+        idx.upsert(kept.clone());
+        let added = titled("added", 5);
+        idx.upsert(added.clone());
+        assert_eq!(idx.journal_len(), 4, "kept is copied but unchanged");
+
+        let mut expected = vec![
+            RowChange {
+                id: edited.id,
+                before: Some(original),
+                after: Some(edited),
+            },
+            RowChange {
+                id: removed.id,
+                before: Some(removed),
+                after: None,
+            },
+            RowChange {
+                id: added.id,
+                before: None,
+                after: Some(added),
+            },
+        ];
+        expected.sort_by_key(|change| change.id);
+        assert_eq!(idx.take_changes(), expected);
+        assert_eq!(idx.journal_len(), 0);
+        idx.remove(kept.id);
+        assert_eq!(idx.take_changes().len(), 0, "no journal runs after taking");
     }
 
     #[test]
