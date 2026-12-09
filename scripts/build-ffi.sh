@@ -7,7 +7,8 @@
 #   include/tally_ffiFFI.h          the C header the bindings call into
 #   include/module.modulemap        exposes the header as module `tally_ffiFFI`
 #
-# Safe to run repeatedly: every output is regenerated from scratch.
+# Safe to run repeatedly: an output is rewritten only when its content changed,
+# so an unchanged bridge leaves SwiftPM nothing to recompile or relink.
 #
 # Usage: scripts/build-ffi.sh [--debug]
 #   --debug  build the Rust library without optimisations (faster to compile,
@@ -52,16 +53,37 @@ echo "==> generating Swift bindings"
 "$bindgen" generate --library "$static_lib" --language swift --out-dir "$staging" --no-format
 
 # 4. Lay the outputs out for SwiftPM: Swift sources, a C module (header plus
-#    modulemap) and the library, each in its own folder. Start clean so a
-#    renamed or removed output never lingers.
-rm -rf "$out_dir"
-mkdir -p "$out_dir/lib" "$out_dir/include" "$out_dir/Sources"
-cp "$static_lib" "$out_dir/lib/"
-cp "$staging/${lib_name}.swift" "$out_dir/Sources/"
-cp "$staging/${lib_name}FFI.h" "$out_dir/include/"
-# UniFFI names its modulemap `<lib>FFI.modulemap`; Clang and SwiftPM look for
-# `module.modulemap` in an include directory, so rename it.
-cp "$staging/${lib_name}FFI.modulemap" "$out_dir/include/module.modulemap"
+#    modulemap) and the library, each in its own folder. SwiftPM rebuilds on
+#    modification times, so copy a file only when its bytes changed, and
+#    delete anything left over from an older layout.
+#    UniFFI names its modulemap `<lib>FFI.modulemap`; Clang and SwiftPM look
+#    for `module.modulemap` in an include directory, so it is renamed.
+wanted=()
+place() {
+    local src="$1" rel="$2"
+    wanted+=("$rel")
+    mkdir -p "$(dirname "$out_dir/$rel")"
+    if ! cmp -s "$src" "$out_dir/$rel"; then
+        cp "$src" "$out_dir/$rel"
+        echo "    updated $rel"
+    fi
+}
+place "$static_lib" "lib/lib$lib_name.a"
+place "$staging/${lib_name}.swift" "Sources/${lib_name}.swift"
+place "$staging/${lib_name}FFI.h" "include/${lib_name}FFI.h"
+place "$staging/${lib_name}FFI.modulemap" "include/module.modulemap"
+while IFS= read -r -d '' file; do
+    rel="${file#"$out_dir"/}"
+    stale=true
+    for keep in "${wanted[@]}"; do
+        [[ $rel == "$keep" ]] && stale=false
+    done
+    if $stale; then
+        rm -f "$file"
+        echo "    removed $rel"
+    fi
+done < <(find "$out_dir" -type f -print0)
+find "$out_dir" -mindepth 1 -type d -empty -delete
 
 echo "==> wrote $out_dir"
 ( cd "$out_dir" && find . -type f | sort | sed 's/^\.\//    /' )
