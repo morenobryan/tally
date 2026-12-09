@@ -18,8 +18,9 @@ enum WaitingIntegration {
 private struct WaitingHost: View {
     let core: TallyCore
     @State private var adapter: WaitingAdapter
-    /// Bumped whenever the shell snapshot changes (undo, capture, wake), so
-    /// the screen re-reads its own snapshot.
+    /// Bumped whenever `core.revision` moves (undo, capture, wake, an MCP
+    /// write), so the screen re-reads its own snapshot. A data change can
+    /// leave the shell snapshot equal, so the shell is not the signal.
     @State private var revision = 0
     @State private var left = false
 
@@ -47,6 +48,6 @@ private struct WaitingHost: View {
                 )
             }
         }
-        .onChange(of: core.shell) { revision &+= 1 }
+        .onChange(of: core.revision) { revision &+= 1 }
     }
 }

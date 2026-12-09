@@ -530,7 +530,8 @@ created copy. `list_tasks` hides upcoming copies unless `include_snoozed` is
 true.
 
 `day_plan` (read-only) returns one day's blocks with the tasks planned into
-each, the active tasks no block holds yet, and, for a today-or-later day
+each, the active tasks no block holds yet (hiding future snoozes and upcoming
+copies, as Tally's planner does), and, for a today-or-later day
 without blocks, its template slots.
 
 Each call reads the vault independently. A report is **not** a transaction

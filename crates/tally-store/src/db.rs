@@ -38,11 +38,18 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
         .map_err(map_sqlite_error)?;
-    // FULL makes every commit fsync the WAL before returning, so a successful
-    // capture/complete/drop/snooze write survives a crash. Do not let a build
-    // default (which may be NORMAL in WAL mode) weaken that guarantee.
-    conn.execute_batch("PRAGMA synchronous = FULL;")
-        .map_err(map_sqlite_error)?;
+    // FULL makes every commit sync the WAL before returning. Do not let a
+    // build default (which may be NORMAL in WAL mode) weaken that. On macOS a
+    // plain fsync only reaches the drive's volatile cache, so a power loss
+    // can still drop a "synced" commit: `fullfsync` makes commits use
+    // F_FULLFSYNC, and `checkpoint_fullfsync` does the same for WAL
+    // checkpoints. Together they let a successful capture/complete/drop/
+    // snooze write survive a crash or power loss. Elsewhere SQLite ignores
+    // both.
+    conn.execute_batch(
+        "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;",
+    )
+    .map_err(map_sqlite_error)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(map_sqlite_error)?;
     ensure_schema(&conn)?;

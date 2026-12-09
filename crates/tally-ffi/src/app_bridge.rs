@@ -120,21 +120,29 @@ fn serve(
                 let _ = tally_mcp::app_bridge::serve_connection(stream, |tool, arguments| {
                     let tool = tool.to_owned();
                     let arguments = arguments.clone();
-                    let result = worker
+                    let (result, wrote) = worker
                         .call(move |state| {
-                            let controller = state
-                                .shell
-                                .controller
-                                .as_mut()
-                                .ok_or_else(|| "Tally is quitting".to_owned())?;
-                            let payload =
+                            let Some(controller) = state.shell.controller.as_mut() else {
+                                return (Err("Tally is quitting".to_owned()), false);
+                            };
+                            // A refused write can still have written:
+                            // `plan_task` by date opens the day's template
+                            // blocks before planning into one. Whenever the
+                            // vault changed, the screens rebuild and the
+                            // window hears about it.
+                            let before = controller.sink().total_changes();
+                            let result =
                                 tally_mcp::writes::apply_write(controller, &tool, &arguments)
-                                    .map_err(|error| error.message().to_owned())?;
-                            state.shell.refresh_after_write();
-                            Ok(payload)
+                                    .map_err(|error| error.message().to_owned());
+                            let wrote =
+                                result.is_ok() || controller.sink().total_changes() != before;
+                            if wrote {
+                                state.shell.refresh_after_write();
+                            }
+                            (result, wrote)
                         })
-                        .unwrap_or_else(|| Err("Tally is quitting".to_owned()));
-                    changed = result.is_ok();
+                        .unwrap_or_else(|| (Err("Tally is quitting".to_owned()), false));
+                    changed |= wrote;
                     result
                 });
                 if changed {

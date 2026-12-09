@@ -293,3 +293,68 @@ fn an_mcp_write_while_the_app_runs_lands_on_the_live_controller() {
     session.shell_close_for_quit();
     assert!(!socket.exists(), "quitting stops the bridge");
 }
+
+#[test]
+fn a_refused_mcp_write_that_still_wrote_tells_the_window() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counter(AtomicUsize);
+    impl crate::app_bridge::VaultObserver for Counter {
+        fn vault_changed(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let (temp, session) = open_seeded(0);
+    let counter = Arc::new(Counter(AtomicUsize::new(0)));
+    session.set_vault_observer(counter.clone());
+    let socket = tally_mcp::app_bridge::socket_path(&crate::dev::db_path(temp.path()));
+    // A coming day with no blocks yet whose weekday template has some.
+    let date = session
+        .run(|state| {
+            let controller = state.shell.controller.as_ref()?;
+            let today = controller.today();
+            (1..=14)
+                .filter_map(|days| today.checked_add(jiff::Span::new().days(days)).ok())
+                .find(|date| {
+                    controller.blocks(*date).is_empty()
+                        && controller
+                            .template(date.weekday())
+                            .is_some_and(|template| !template.is_empty())
+                })
+        })
+        .flatten()
+        .expect("a weekday with a template");
+
+    // Planning by date opens the day's template blocks first; no block
+    // starts at 06:00, so the plan itself is refused.
+    let refused = tally_mcp::app_bridge::forward(
+        &socket,
+        "plan_task",
+        &serde_json::json!({
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "date": date.to_string(),
+            "start": "06:00",
+        }),
+    )
+    .expect("the app answers");
+    assert!(refused.is_err());
+    let blocks = session
+        .run(move |state| {
+            state
+                .shell
+                .controller
+                .as_ref()
+                .map(|c| c.blocks(date).len())
+        })
+        .flatten();
+    assert!(blocks.is_some_and(|count| count > 0), "the day was opened");
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "the window hears about the opened day"
+    );
+
+    session.shell_close_for_quit();
+}
