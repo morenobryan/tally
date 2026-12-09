@@ -1261,6 +1261,14 @@ fn opening_the_database_enables_full_synchronous_commits() {
         synchronous, 2,
         "commits must fsync the WAL before returning"
     );
+    // On macOS fsync alone stops at the drive cache; F_FULLFSYNC reaches the
+    // platter, for commits and for WAL checkpoints alike.
+    for pragma in ["fullfsync", "checkpoint_fullfsync"] {
+        let on: i64 = conn
+            .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(on, 1, "{pragma} must be on");
+    }
 }
 
 #[test]
