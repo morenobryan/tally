@@ -5,8 +5,10 @@
 // Row revisions: every snapshot passes the revision this adapter holds and
 // gets rows back only when they changed since, so selection moves cross the
 // boundary without a single row. When rows did change, only rows new to the
-// table carry text (converted once to TallyUI's row model here); the rest is
-// slot numbers.
+// table or changed since carry text (converted once to TallyUI's row model
+// here); the rest is slot numbers. A changed row replaces its task's slot, so
+// the table holds one row per task the list has shown, however often rows
+// change.
 //
 // There must be exactly one of these per session (TallyCore.list): the bridge
 // assumes one table mirror that applies every snapshot it receives.
@@ -42,8 +44,15 @@ final class ListAdapter {
             if changes.reset { table.removeAll(keepingCapacity: true) }
             table.reserveCapacity(table.count + changes.added.count)
             for entry in changes.added {
-                assert(Int(entry.slot) == table.count, "slots arrive in order")
-                table.append(Self.row(entry.row))
+                // A task keeps its slot: a changed row replaces the one
+                // there, and only a task new to the table appends.
+                let slot = Int(entry.slot)
+                if slot < table.count {
+                    table[slot] = Self.row(entry.row)
+                } else {
+                    assert(slot == table.count, "new slots arrive in order")
+                    table.append(Self.row(entry.row))
+                }
             }
             var visible: [TaskList.Row] = []
             visible.reserveCapacity(changes.order.count)

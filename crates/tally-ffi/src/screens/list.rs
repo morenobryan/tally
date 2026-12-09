@@ -114,8 +114,10 @@ impl From<DueTone> for ListDueTone {
 /// A row entering the shared row table.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ListRowEntry {
-    /// The slot it occupies. Slots are handed out in order, so each entry's
-    /// slot is the table's length when it arrives.
+    /// The slot it occupies. A task keeps its slot for the life of the
+    /// table: a changed row replaces the one already in its slot, and a
+    /// task new to the table takes the next slot, the table's length when
+    /// it arrives.
     pub slot: u32,
     /// The row.
     pub row: ListRow,
@@ -126,7 +128,8 @@ pub struct ListRowEntry {
 pub struct ListRows {
     /// Empty the table before applying `added`.
     pub reset: bool,
-    /// Rows new to the table, in slot order.
+    /// Rows new to the table or changed since it got them: a slot below the
+    /// table's length replaces that slot's row, the next slot appends.
     pub added: Vec<ListRowEntry>,
     /// The visible rows, top to bottom, as table slots.
     pub order: Vec<u32>,
@@ -477,7 +480,9 @@ pub struct ListBridge {
     revision_rows: Rc<Vec<TaskListRow>>,
     /// Advances whenever the view model rebuilds its rows.
     pub rows_revision: u64,
-    /// Each task's current slot in the table the adapter mirrors.
+    /// Each task's slot in the table the adapter mirrors. A task keeps its
+    /// slot when its row changes, so the table never holds more rows than
+    /// tasks the list has shown, however often rows change.
     slot_of: HashMap<TaskId, u32>,
     /// What each slot holds.
     slots: Vec<SlotRow>,
@@ -503,6 +508,20 @@ struct SlotRow {
 }
 
 impl SlotRow {
+    fn of(row: &TaskListRow) -> Self {
+        Self {
+            title: row.title.clone(),
+            meta: row.meta.clone(),
+            priority: row.priority,
+            started: row.started,
+            due_label: row.due_label.clone(),
+            due_tone: row.due_tone,
+            snoozed_label: row.snoozed_label.clone(),
+            block_label: row.block_label.clone(),
+            block_kind: row.block_kind,
+        }
+    }
+
     fn matches(&self, row: &TaskListRow) -> bool {
         self.priority == row.priority
             && self.title == row.title
@@ -538,32 +557,32 @@ impl ListBridge {
         let mut order = Vec::with_capacity(self.revision_rows.len());
         let rows = Rc::clone(&self.revision_rows);
         for row in rows.iter() {
-            let current = self.slot_of.get(&row.id).copied().filter(|slot| {
-                usize::try_from(*slot)
-                    .ok()
-                    .and_then(|at| self.slots.get(at))
-                    .is_some_and(|held| held.matches(row))
+            let held = self.slot_of.get(&row.id).and_then(|&slot| {
+                let at = usize::try_from(slot).ok()?;
+                Some((slot, self.slots.get_mut(at)?))
             });
-            let slot = current.unwrap_or_else(|| {
-                let slot = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
-                self.slots.push(SlotRow {
-                    title: row.title.clone(),
-                    meta: row.meta.clone(),
-                    priority: row.priority,
-                    started: row.started,
-                    due_label: row.due_label.clone(),
-                    due_tone: row.due_tone,
-                    snoozed_label: row.snoozed_label.clone(),
-                    block_label: row.block_label.clone(),
-                    block_kind: row.block_kind,
-                });
-                self.slot_of.insert(row.id, slot);
-                added.push(ListRowEntry {
-                    slot,
-                    row: list_row(row),
-                });
-                slot
-            });
+            let slot = match held {
+                Some((slot, held)) if held.matches(row) => slot,
+                // Changed since the table got it: replace it in place.
+                Some((slot, held)) => {
+                    *held = SlotRow::of(row);
+                    added.push(ListRowEntry {
+                        slot,
+                        row: list_row(row),
+                    });
+                    slot
+                }
+                None => {
+                    let slot = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+                    self.slots.push(SlotRow::of(row));
+                    self.slot_of.insert(row.id, slot);
+                    added.push(ListRowEntry {
+                        slot,
+                        row: list_row(row),
+                    });
+                    slot
+                }
+            };
             order.push(slot);
         }
         ListRows {

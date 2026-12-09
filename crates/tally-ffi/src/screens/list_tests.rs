@@ -75,12 +75,13 @@ impl Client {
                 self.table.clear();
             }
             for entry in &rows.added {
-                assert_eq!(
-                    entry.slot as usize,
-                    self.table.len(),
-                    "slots arrive in order"
-                );
-                self.table.push(entry.row.clone());
+                let slot = entry.slot as usize;
+                assert!(slot <= self.table.len(), "new slots arrive in order");
+                if slot == self.table.len() {
+                    self.table.push(entry.row.clone());
+                } else {
+                    self.table[slot] = entry.row.clone();
+                }
             }
             self.rows = rows
                 .order
@@ -336,6 +337,41 @@ fn sidebar_choices_filter_the_list_and_return_from_other_screens() {
     // A project view drops the project from each row's meta, so only those rows
     // come back with their fuller meta; every other row is reused.
     assert_eq!(back.added, project.rows.len());
+}
+
+#[test]
+fn a_changed_row_replaces_its_slot_so_the_table_never_outgrows_the_tasks() {
+    let mut client = Client::new(300);
+    let all = client.fresh();
+    let tasks = client.table.len();
+    assert_eq!(tasks, all.rows.len());
+    let home = all.sidebar_id("Home");
+    // Each switch re-sends the project's rows (their meta differs), in the
+    // slots they already have.
+    for _ in 0..5 {
+        let project = client.choose(&home);
+        assert!(project.added > 0);
+        let back = client.choose("all");
+        assert_eq!(back.added, project.rows.len());
+        assert_eq!(back.rows, all.rows);
+    }
+    // Edits replace the edited row in place too.
+    let id = all.rows[3].id.clone();
+    client.select(&id);
+    for level in [1, 2, 3, 4, 1] {
+        let view = client.send(ListKey::Priority { level });
+        assert_eq!(view.added, 1);
+        let row = view.rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.priority, level);
+    }
+    assert_eq!(
+        client.table.len(),
+        tasks,
+        "no slot was added for a known task"
+    );
+    // A captured task is new to the table: it takes the next slot.
+    client.capture("ring the plumber");
+    assert_eq!(client.table.len(), tasks + 1);
 }
 
 #[test]
