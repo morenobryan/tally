@@ -59,10 +59,10 @@ public struct ShellCommands: Commands {
         CommandGroup(replacing: .undoRedo) {
             Button(L("Undo")) { journal(undo: true) }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(!(state?.canUndo ?? false) && !Self.textFieldFocused || focusPickerFiltering == true)
+                .disabled(!registry.canUndo && !Self.textFieldFocused || focusPickerFiltering == true)
             Button(L("Redo")) { journal(undo: false) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!(state?.canRedo ?? false) && !Self.textFieldFocused || focusPickerFiltering == true)
+                .disabled(!registry.canRedo && !Self.textFieldFocused || focusPickerFiltering == true)
         }
         CommandGroup(before: .toolbar) {
             Toggle(L("Show Snoozed"), isOn: Binding(

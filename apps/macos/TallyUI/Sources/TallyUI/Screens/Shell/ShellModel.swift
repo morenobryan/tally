@@ -135,19 +135,45 @@ public final class ShellRegistry: ObservableObject {
     public static let shared = ShellRegistry()
     @Published public private(set) var active: ShellModel?
     @Published public private(set) var snapshot: ShellSnapshot?
+    /// Whether the menus' Undo / Redo can reach the journal (`ShellBackend.canUndo`).
+    /// Followed here rather than through ShellView, so a text field taking the
+    /// keyboard re-validates the menus without redrawing the window.
+    @Published public private(set) var canUndo = false
+    @Published public private(set) var canRedo = false
     /// The app's global capture panel, so Undo/Redo from the menu reach the
     /// journal while the panel is key and its draft is empty.
     public weak var capture: CaptureController?
 
     func register(_ model: ShellModel) {
         MenuRefresher.install()
-        if active !== model { active = model }
+        if active !== model {
+            active = model
+            followUndo(of: model)
+        }
         publish(model)
     }
 
     func publish(_ model: ShellModel) {
-        guard active === model, snapshot != model.snapshot else { return }
-        snapshot = model.snapshot
+        guard active === model else { return }
+        let next = model.snapshot
+        if snapshot != next { snapshot = next }
+    }
+
+    /// Publishes the active shell's undo availability now and after every
+    /// change to what it depends on.
+    private func followUndo(of model: ShellModel) {
+        guard active === model else { return }
+        let (undo, redo) = withObservationTracking {
+            (model.backend.canUndo, model.backend.canRedo)
+        } onChange: { [weak self, weak model] in
+            // Called before the change lands: read again on the next turn.
+            Task { @MainActor in
+                guard let self, let model else { return }
+                self.followUndo(of: model)
+            }
+        }
+        if canUndo != undo { canUndo = undo }
+        if canRedo != redo { canRedo = redo }
     }
 }
 

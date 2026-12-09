@@ -152,7 +152,15 @@ public final class DetailsEditor {
 
     /// The field receiving keys.
     public private(set) var focus: DetailsField = .title
-    public private(set) var picker: DetailsPicker?
+    public private(set) var picker: DetailsPicker? {
+        // Rows are asked of Rust when the picker opens, changes kind or its
+        // query changes; moving the highlight reuses them.
+        didSet {
+            if picker?.kind != oldValue?.kind || picker?.query != oldValue?.query { refreshPickerRows() }
+        }
+    }
+    /// The open picker's rows, with the leading `No project`/`No section` row.
+    private(set) var pickerRows: [DetailsPickerRow] = []
     /// The date field whose month grid is open.
     public private(set) var calendar: DetailsField?
     /// Months browsed away from the parsed date.
@@ -274,11 +282,13 @@ public final class DetailsEditor {
     /// The picked block's label ("15:00 Admin"), or nil for "No block". A
     /// stored pair the task's kind no longer fits is still named, by Rust.
     var blockLabel: String? {
-        guard let blockStart, let blockKind else { return nil }
-        if let choice = blockChoices.first(where: { $0.startMin == blockStart && $0.kind == blockKind }) {
-            return choice.label
+        remembered(&blockLabelMemo, BlockKey(start: blockStart, kind: blockKind)) { key in
+            guard let blockStart = key.start, let blockKind = key.kind else { return nil }
+            if let choice = blockChoices.first(where: { $0.startMin == blockStart && $0.kind == blockKind }) {
+                return choice.label
+            }
+            return backend.blockLabel(startMin: blockStart, kind: blockKind)
         }
-        return backend.blockLabel(startMin: blockStart, kind: blockKind)
     }
 
     // MARK: Focus
@@ -401,8 +411,12 @@ public final class DetailsEditor {
         picker = nil
     }
 
-    /// The open picker's rows, with the leading `No project`/`No section` row.
-    var pickerRows: [DetailsPickerRow] {
+    /// Re-asks the backend for the open picker's rows.
+    private func refreshPickerRows() {
+        pickerRows = makePickerRows()
+    }
+
+    private func makePickerRows() -> [DetailsPickerRow] {
         guard let picker else { return [] }
         switch picker.kind {
         case .block:
@@ -432,7 +446,8 @@ public final class DetailsEditor {
         current.query = query
         current.selected = 0
         picker = current
-        if !query.isEmpty, pickerRows.first?.id == nil, pickerRows.count > 1 {
+        let rows = pickerRows
+        if !query.isEmpty, rows.first?.id == nil, rows.count > 1 {
             picker?.selected = 1
         }
     }
@@ -812,9 +827,51 @@ public final class DetailsEditor {
 
     // MARK: Labels
 
-    var projectLabel: String? { projectID.flatMap(backend.projectName) }
-    var sectionLabel: String? { sectionID.flatMap(backend.sectionName) }
-    var assigneeLabel: String? { task.assigneeID.flatMap(backend.personName) }
+    // The card's body re-runs on every keystroke, so what it shows from Rust
+    // is remembered per input: an edit to one field never re-asks Rust about
+    // the others. The memos are not observed; the inputs they key on are.
+    @ObservationIgnored private var titleSpansMemo: (key: String, value: [InlineSpanModel])?
+    @ObservationIgnored private var noteBlocksMemo: (key: String, value: [DetailsNoteBlock])?
+    @ObservationIgnored private var projectLabelMemo: (key: String?, value: String?)?
+    @ObservationIgnored private var sectionLabelMemo: (key: String?, value: String?)?
+    @ObservationIgnored private var assigneeLabelMemo: (key: String?, value: String?)?
+    @ObservationIgnored private var blockLabelMemo: (key: BlockKey, value: String?)?
+
+    private struct BlockKey: Equatable {
+        var start: UInt16?
+        var kind: String?
+    }
+
+    /// Returns `memo`'s value while its key is `key`, else computes and keeps a new one.
+    private func remembered<Key: Equatable, Value>(_ memo: inout (key: Key, value: Value)?, _ key: Key,
+                                                   _ make: (Key) -> Value) -> Value {
+        if let memo, memo.key == key { return memo.value }
+        let value = make(key)
+        memo = (key, value)
+        return value
+    }
+
+    /// The title's inline markdown, as Rust parses it (the idle title).
+    var titleSpans: [InlineSpanModel] {
+        remembered(&titleSpansMemo, title) { [backend] in backend.parseTitle($0) }
+    }
+
+    /// The notes' markdown blocks, as Rust parses them (the idle notes).
+    var noteBlocks: [DetailsNoteBlock] {
+        remembered(&noteBlocksMemo, notes) { [backend] in backend.parseNotes($0) }
+    }
+
+    var projectLabel: String? {
+        remembered(&projectLabelMemo, projectID) { [backend] in $0.flatMap(backend.projectName) }
+    }
+
+    var sectionLabel: String? {
+        remembered(&sectionLabelMemo, sectionID) { [backend] in $0.flatMap(backend.sectionName) }
+    }
+
+    var assigneeLabel: String? {
+        remembered(&assigneeLabelMemo, task.assigneeID) { [backend] in $0.flatMap(backend.personName) }
+    }
 
     /// Where the task lives, above the title: `Work / Planning`. The status
     /// is its own tag (`statusTag`), not part of the place.

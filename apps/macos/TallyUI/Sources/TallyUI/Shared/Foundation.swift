@@ -3,6 +3,7 @@
 
 import AppKit
 import CoreText
+import os
 import SwiftUI
 
 // MARK: - Localization
@@ -35,11 +36,32 @@ public func LN(_ count: Int, _ one: String, _ other: String) -> String {
 
 @MainActor
 public enum Localization {
-    /// Installed by the app; defaults to English (identity).
-    nonisolated(unsafe) public static var translator: (String) -> String = { $0 }
+    /// Installed by the app; defaults to English (identity). Installing one
+    /// forgets every remembered translation.
+    nonisolated(unsafe) public static var translator: (String) -> String = { $0 } {
+        didSet { translations.withLock { $0 = Translations(generation: $0.generation &+ 1) } }
+    }
+
+    /// Translations already asked of `translator`, which crosses into Rust.
+    /// The language is fixed once the app installed it, and views translate
+    /// the same literals on every redraw, so each is asked once. `LF` remembers
+    /// the template and fills it per call.
+    private struct Translations: Sendable {
+        var generation: UInt64 = 0
+        var byEnglish: [String: String] = [:]
+    }
+
+    nonisolated private static let translations = OSAllocatedUnfairLock(initialState: Translations())
 
     nonisolated public static func translate(_ english: String) -> String {
-        translator(english)
+        let (hit, generation) = translations.withLock { ($0.byEnglish[english], $0.generation) }
+        if let hit { return hit }
+        let translated = translator(english)
+        translations.withLock { cache in
+            // A translator installed meanwhile may have answered differently.
+            if cache.generation == generation { cache.byEnglish[english] = translated }
+        }
+        return translated
     }
 
     /// Installed by the app (Rust `tn`); defaults to the English rule.

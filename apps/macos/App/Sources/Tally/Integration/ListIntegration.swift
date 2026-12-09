@@ -84,7 +84,9 @@ private struct ListScreenHost: View {
         TaskListScreen(model: model)
             // Development autopilot (TALLY_LIST_KEYS); inert otherwise.
             .onAppear {
-                model.nowStrip = NowStrip(core.shell.nowStrip)
+                // The core does not read the list while another screen shows
+                // (`TallyCore.dataChanged`): catch up on coming back.
+                syncWithCore()
                 // Development screenshots only. Not `preferredColorScheme`:
                 // even with nil it took the window's appearance from the
                 // shell, so a saved Light or Dark choice was lost at launch.
@@ -97,13 +99,17 @@ private struct ListScreenHost: View {
                     }.first ?? ""
                 })
             }
-            .onChange(of: core.revision) { _, _ in
-                model.reload()
-                let strip = NowStrip(core.shell.nowStrip)
-                if model.nowStrip != strip { model.nowStrip = strip }
-                if model.appNotice != core.shell.notice { model.appNotice = core.shell.notice }
-                // The kind travels with the text, so a drop confirmation stays info.
-                model.appNoticeStyle = NoticeStyle(core.shell.noticeKind)
-            }
+            .onChange(of: core.revision) { _, _ in syncWithCore() }
+    }
+
+    /// Re-reads the list and takes the shell's strip and notice.
+    private func syncWithCore() {
+        model.reload()
+        let strip = NowStrip(core.shell.nowStrip)
+        if model.nowStrip != strip { model.nowStrip = strip }
+        if model.appNotice != core.shell.notice { model.appNotice = core.shell.notice }
+        // The kind travels with the text, so a drop confirmation stays info.
+        let style = NoticeStyle(core.shell.noticeKind)
+        if model.appNoticeStyle != style { model.appNoticeStyle = style }
     }
 }

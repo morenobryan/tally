@@ -41,12 +41,11 @@ public final class DayScreenModel: ObservableObject {
     /// `apply_day`: clears the shell notice, forwards the key, follows the answer.
     @discardableResult
     public func send(_ key: DayKey) -> DayAction? {
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let accepted = acceptedCount(for: key)
         let placing = key == .placeTask ? placement() : nil
         let action = backend.handle(key)
-        snapshot = backend.snapshot
+        adoptSnapshot()
         switch action {
         case .leave: onLeave()
         case .changed:
@@ -65,19 +64,18 @@ public final class DayScreenModel: ObservableObject {
     public func openBlockEditor(_ id: DayBlockID? = nil) {
         guard !snapshot.isPast, let id = id ?? snapshot.selectedBlock,
               let block = snapshot.timeline.blocks.first(where: { $0.id == id }) else { return }
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let editor = BlockEditorModel(block: block)
         editor.onApply = { [weak self, weak editor] range, kind, flexibility in
             guard let self, let editor, self.blockEditor === editor else { return }
             let action = self.backend.editBlock(editor.blockID, start: range.start, end: range.end,
                                                 kind: kind, flexibility: flexibility)
-            self.snapshot = self.backend.snapshot
+            self.adoptSnapshot()
             if action == nil, let refusal = self.snapshot.notice {
                 // Keep the editor open on the refusal; the banner would repeat it.
                 editor.refuse(refusal)
                 self.backend.setNotice(nil)
-                self.snapshot = self.backend.snapshot
+                self.adoptSnapshot()
                 return
             }
             self.blockEditor = nil
@@ -91,14 +89,13 @@ public final class DayScreenModel: ObservableObject {
 
     /// "Save as template": for this weekday, or every weekday.
     public func saveTemplate(everyWeekday: Bool) {
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let action = backend.saveTemplate(everyWeekday: everyWeekday)
-        snapshot = backend.snapshot
+        adoptSnapshot()
         if action == .changed, let confirmation = snapshot.notice {
             // A confirmation, not a refusal: show it as one.
             backend.setNotice(nil)
-            snapshot = backend.snapshot
+            adoptSnapshot()
             infoNotice = confirmation
         }
     }
@@ -113,10 +110,9 @@ public final class DayScreenModel: ObservableObject {
         let alreadyThere = snapshot.timeline.blocks.first { $0.id == block }?
             .items.contains { $0.taskId == task && !$0.proposed } ?? false
         if alreadyThere { return false }
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let action = backend.planTask(task, into: block)
-        snapshot = backend.snapshot
+        adoptSnapshot()
         guard action == .changed else { return false }
         infoNotice = L("Planned · ⌘Z")
         onChanged()
@@ -129,10 +125,9 @@ public final class DayScreenModel: ObservableObject {
         guard !snapshot.isPast else { return false }
         let planned = snapshot.timeline.blocks.contains { $0.items.contains { $0.taskId == task && !$0.proposed } }
         guard planned else { return false }
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let action = backend.unplanTask(task)
-        snapshot = backend.snapshot
+        adoptSnapshot()
         guard action == .changed else { return false }
         infoNotice = L("Unplanned · ⌘Z")
         onChanged()
@@ -144,10 +139,9 @@ public final class DayScreenModel: ObservableObject {
 
     /// `+` and `−`: moves the WIP cap through the backend, as the List does.
     public func adjustWipCap(_ delta: Int8) {
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         let action = backend.adjustWipCap(delta)
-        snapshot = backend.snapshot
+        adoptSnapshot()
         if action == .changed { onChanged() }
     }
 
@@ -262,17 +256,35 @@ public final class DayScreenModel: ObservableObject {
     /// A click on a strip cell: opens that day, as ←/→ do. A failed template
     /// write shows as the screen's notice.
     public func openDay(_ date: String) {
-        appNotice = nil
-        infoNotice = nil
+        clearNotices()
         if case .failure(let error) = backend.open(date: date) {
             backend.setNotice(error.message)
         }
-        snapshot = backend.snapshot
+        adoptSnapshot()
     }
 
     /// Re-reads the backend after the shell changed it (open, refresh, notice).
     public func reload() {
-        snapshot = backend.snapshot
+        adoptSnapshot()
+    }
+
+    /// Takes the backend's snapshot when it differs: an equal one would
+    /// still redraw the whole screen.
+    private func adoptSnapshot() {
+        let next = backend.snapshot
+        if next != snapshot { snapshot = next }
+    }
+
+    /// Takes the shell's notice when it differs, for the same reason.
+    public func setAppNotice(_ text: String?, style: NoticeStyle) {
+        if appNotice != text { appNotice = text }
+        if appNoticeStyle != style { appNoticeStyle = style }
+    }
+
+    /// Drops the notices before a new action, publishing only real changes.
+    private func clearNotices() {
+        if appNotice != nil { appNotice = nil }
+        if infoNotice != nil { infoNotice = nil }
     }
 
     /// The notice text, whatever its style.
@@ -395,16 +407,7 @@ enum DayEmptyCopy {
 
     /// "Saturday" / "sábado" for an ISO date, in the app language.
     static func weekdayName(_ iso: String) -> String {
-        let parts = iso.split(separator: "-").compactMap { Int($0) }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        guard parts.count == 3,
-              let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return iso }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: Localization.isPortuguese ? "pt_BR" : "en_US")
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "EEEE"
-        return formatter.string(from: date)
+        DayDateFormat.string(iso, .weekday) ?? iso
     }
 }
 

@@ -9,7 +9,9 @@
 // - Calendar events: the adapter asks `core.calendarFeed` for each new date;
 //   the feed's `core.calendarChanged()` reloads the screen through `revision`.
 // - Every core refresh (wakes such as the midnight reopen and held expiry,
-//   undo/redo, mode switches) re-reads the Day snapshot via `core.revision`.
+//   undo/redo, mode switches) re-reads the Day snapshot via `core.revision`,
+//   except the one the screen's own change raised: the model already holds
+//   the snapshot Rust returned with that change.
 
 import SwiftUI
 import TallyUI
@@ -22,7 +24,7 @@ enum DayIntegration {
 
     static func makeModel(core: TallyCore) -> DayScreenModel {
         let model = DayScreenModel(backend: DayAdapter(session: core.session, calendarFeed: core.calendarFeed), onLeave: { core.refresh() })
-        model.onChanged = { core.dataChanged() }
+        model.onChanged = { core.dataChanged(by: .day) }
         model.onDismissAppNotice = { core.clearNotice() }
         return model
     }
@@ -46,15 +48,26 @@ private struct DayIntegrationView: View {
                 if core.mode != .day { core.show(.day) }
                 reload()
             }
-            .onChange(of: core.revision) { _, _ in reload() }
+            .onChange(of: core.revision) { old, new in
+                if core.isOwnChange(of: .day, from: old, to: new) {
+                    syncNotice()
+                } else {
+                    reload()
+                }
+            }
     }
 
     private func reload() {
         guard let adapter = model.backend as? DayAdapter else { return }
         adapter.reload()
         model.reload()
-        model.appNotice = adapter.appNotice
-        model.appNoticeStyle = adapter.appNoticeStyle
+        syncNotice()
+    }
+
+    /// Hands the screen the app notice from the adapter's latest snapshot.
+    private func syncNotice() {
+        guard let adapter = model.backend as? DayAdapter else { return }
+        model.setAppNotice(adapter.appNotice, style: adapter.appNoticeStyle)
     }
 
     #if DEBUG

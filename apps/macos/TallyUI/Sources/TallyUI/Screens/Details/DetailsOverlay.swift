@@ -442,7 +442,7 @@ private struct DetailsCard: View {
                 .opacity(active ? 1 : 0)
                 .allowsHitTesting(active)
             if !active {
-                let spans = editor.backend.parseTitle(editor.title)
+                let spans = editor.titleSpans
                 Group {
                     if spans.isEmpty {
                         Text(L("Task title")).font(TallyType.serif(26)).foregroundStyle(PaperInk.muted)
@@ -499,7 +499,7 @@ private struct DetailsCard: View {
                                 .foregroundStyle(PaperInk.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            DetailsNotesView(blocks: editor.backend.parseNotes(editor.notes))
+                            DetailsNotesView(blocks: editor.noteBlocks)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: notesBoxHeight, alignment: .topLeading)
