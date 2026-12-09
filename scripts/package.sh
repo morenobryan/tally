@@ -71,6 +71,10 @@ bin_dir="$(swift build -c release --package-path "$package_dir" --show-bin-path)
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
 cp "$bin_dir/$executable" "$bundle/Contents/MacOS/$executable"
+# SwiftPM leaves the symbol table in a release executable (the Rust symbols
+# from libtally_ffi.a included; Cargo's `strip` only covers what Cargo links).
+# Strip it as Xcode does for apps; tally-mcp is already stripped by Cargo.
+xcrun strip "$bundle/Contents/MacOS/$executable"
 cp target/release/tally-mcp "$bundle/Contents/MacOS/tally-mcp"
 
 # SwiftPM resource bundles (TallyUI_TallyUI.bundle, ...) go in
