@@ -38,11 +38,12 @@ echo "==> building $crate ($profile)"
 MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}" \
     cargo build --locked -p "$crate" --lib "${cargo_profile_flag[@]}"
 
-# 2. Build the bindgen CLI from the same crate, so its UniFFI version always
-#    matches the scaffolding compiled into the library. A debug build is fine:
-#    it only reads metadata.
+# 2. Build the bindgen CLI (crates/uniffi-bindgen, pinned to the same `uniffi`
+#    version as the bridge). It is its own crate, so this compiles only
+#    UniFFI's bindgen stack, not the Tally crates again. A debug build is
+#    fine: it only reads metadata.
 echo "==> building uniffi-bindgen"
-cargo build --locked -p "$crate" --bin uniffi-bindgen --features bindgen-cli
+cargo build --locked -p uniffi-bindgen
 bindgen="$target_dir/debug/uniffi-bindgen"
 
 # 3. Generate Swift in library mode: UniFFI reads the interface metadata that

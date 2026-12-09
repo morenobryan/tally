@@ -8,22 +8,10 @@ description = "The UniFFI bridge from tally-shell to the SwiftUI app."
 [lib]
 # - `staticlib` is what the Swift side links (`libtally_ffi.a`), so the
 #   app ships as one binary with no dylib to embed or sign.
-# - `lib` (an rlib) lets this crate's own tests and binaries use it.
+# - `lib` (an rlib) lets this crate's own tests use it.
 # UniFFI's library-mode bindgen reads the metadata straight out of the static
 # archive, so no `cdylib` is needed.
 crate-type = ["staticlib", "lib"]
-
-[[bin]]
-# The bindgen CLI, built from this crate so it always matches the `uniffi`
-# version the scaffolding was generated with. `scripts/build-ffi.sh` runs it.
-# Behind a feature so the bindgen dependency tree (clap, askama, goblin, ...)
-# never ends up in the static library.
-name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
-required-features = ["bindgen-cli"]
-
-[features]
-bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 jiff = "1.0.3"
@@ -35,8 +23,9 @@ tally-store = { version = "0.1.0", path = "../tally-store" }
 tally-viewmodel = { version = "0.1.0", path = "../tally-viewmodel" }
 thiserror = "2.0.21"
 # Proc-macro mode only: no UDL file and no build script. `cargo-metadata` is
-# off by default here because only the bindgen CLI needs it.
-uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"] }
+# off because only the bindgen CLI (crates/uniffi-bindgen) needs it. Pinned
+# exactly, like that crate, so the two can never drift apart.
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 [dev-dependencies]
 serde_json = "1.0.154"

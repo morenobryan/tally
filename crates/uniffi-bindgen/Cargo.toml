@@ -1,0 +1,17 @@
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "The UniFFI bindgen CLI that scripts/build-ffi.sh runs over libtally_ffi.a."
+
+# Its own crate, not a feature-gated binary of tally-ffi: building it compiles
+# only UniFFI's bindgen stack, never the Tally crates, and its features (clap,
+# askama, cargo_metadata, ...) never reach the bridge's own build.
+[dependencies]
+# Pinned exactly: library-mode bindgen must read the metadata format that
+# tally-ffi's `uniffi` scaffolding writes. Bump both together.
+uniffi = { version = "=0.33.0", default-features = false, features = ["cli", "cargo-metadata"] }
+
+[lints]
+workspace = true
