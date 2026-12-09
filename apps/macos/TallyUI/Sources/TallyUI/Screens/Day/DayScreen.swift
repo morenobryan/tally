@@ -943,7 +943,11 @@ struct DayUnplannedColumn: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) {
+            // Lazy: the lane lists every active task not yet in a block,
+            // thousands in a large vault, and an eager stack measured and
+            // built every row on each Day snapshot (over a second at 10k
+            // tasks). Only the rows on screen are built now.
+            LazyVStack(alignment: .leading, spacing: 0) {
                 DaySideTabs(day: day, onTab: onTab)
                 if day.timeline.unplanned.isEmpty {
                     Text(Self.emptyText(date: day.date))
