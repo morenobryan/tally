@@ -30,7 +30,33 @@ struct SidebarView: View {
     /// The project being dragged to a new place, and where the pointer is.
     @State private var projectDrag: ProjectDrag?
     /// Where each project and folder row sits, for finding the drop target.
-    @State private var rowFrames: [SidebarKind: CGRect] = [:]
+    /// Read only while a project drags, so rows report their frames into a
+    /// box the view does not observe: a layout pass never redraws the sidebar.
+    @State private var rowFrames = RowFrames()
+
+    final class RowFrames {
+        var frames: [SidebarKind: CGRect] = [:]
+    }
+
+    /// A row's identity in the tree: its kind, or a heading's place among the
+    /// headings (headings carry no id). Stable when rows above come and go.
+    enum TreeRowID: Hashable {
+        case item(SidebarKind)
+        case heading(Int)
+    }
+
+    /// The tree rows after the fixed ones, with their identities.
+    static func treeRows(_ items: [SidebarItem], after fixed: Int) -> [(id: TreeRowID, index: Int, item: SidebarItem)] {
+        var headings = 0
+        return items.indices.dropFirst(fixed).map { index in
+            let item = items[index]
+            if item.kind == .heading {
+                defer { headings += 1 }
+                return (.heading(headings), index, item)
+            }
+            return (.item(item.kind), index, item)
+        }
+    }
 
     /// The coordinate space the project drag and the row frames share.
     static let treeSpace = "sidebar-tree"
@@ -44,7 +70,7 @@ struct SidebarView: View {
     /// The row and edge a project dragged to `point` would land on, or nil
     /// where it can't land (outside the tree, or a no-op).
     func projectTarget(at point: CGPoint, dragged: String, items: [SidebarItem]) -> (kind: SidebarKind, edge: ProjectDropEdge)? {
-        guard let (kind, frame) = rowFrames.first(where: { $0.value.contains(point) }) else { return nil }
+        guard let (kind, frame) = rowFrames.frames.first(where: { $0.value.contains(point) }) else { return nil }
         let isFolder = if case .folder = kind { true } else { false }
         let edge = ProjectDropEdge.at(y: point.y - frame.minY, height: frame.height, folder: isFolder)
         guard Self.projectPlacement(dragged: dragged, onto: kind, edge: edge, items: items) != nil else { return nil }
@@ -61,7 +87,7 @@ struct SidebarView: View {
                 ForEach(Self.fixedRows(items), id: \.entry) { row in
                     fixedRow(row, snapshot: snapshot)
                 }
-                ForEach(Array(items.enumerated().dropFirst(fixed)), id: \.offset) { index, item in
+                ForEach(Self.treeRows(items, after: fixed), id: \.id) { _, index, item in
                     if index == fixed {
                         Rectangle()
                             .fill(PaperInk.border)
@@ -92,7 +118,7 @@ struct SidebarView: View {
                                     .flatMap { $0.kind == item.kind ? $0.edge : nil }
                             },
                             beingDragged: projectDrag.map { .project($0.id) == item.kind } ?? false,
-                            reportFrame: { frame in rowFrames[item.kind] = frame },
+                            reportFrame: { [rowFrames] frame in rowFrames.frames[item.kind] = frame },
                             onProjectDrag: { location in
                                 guard case let .project(id) = item.kind else { return }
                                 projectDrag = ProjectDrag(id: id, label: item.label, location: location)

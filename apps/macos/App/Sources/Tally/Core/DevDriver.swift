@@ -309,13 +309,13 @@ enum DevDriver {
         let s = app.shell.snapshot
         let menuUndo = NSApp.mainMenu.flatMap { item(L("Undo"), in: $0) }
         AppLaunch.log("drive: mode=\(s.mode.rawValue) filter=\(s.viewFilter) notice=\(s.notice ?? "-") "
-            + "canUndo=\(s.canUndo) canRedo=\(s.canRedo) theme=\(s.themeMode.rawValue) "
+            + "canUndo=\(app.shell.canUndo) canRedo=\(app.shell.canRedo) theme=\(s.themeMode.rawValue) "
             + "overlay=\(String(describing: app.core.overlay)) revision=\(app.core.revision) "
             + "rows=\(app.core.list.rows.count) sidebar=\(s.sidebar.count) "
             + "captureVisible=\(app.capture.isVisible) hotkey=\(app.capture.hotkeyStatus) "
             + "undoMenuEnabled=\(menuUndo?.isEnabled ?? false) "
             + "windowAppearance=\(AppLaunch.mainWindow()?.appearance?.name.rawValue ?? "system") "
-            + "registry=\(ShellRegistry.shared.active != nil)/\(ShellRegistry.shared.snapshot?.canUndo == true) "
+            + "registry=\(ShellRegistry.shared.active != nil)/\(ShellRegistry.shared.canUndo) "
             + "keyWindow=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none") "
             + "firstResponder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "none") "
             + "listFocus=\(String(describing: app.core.listModel?.focus)) "

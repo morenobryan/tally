@@ -15,12 +15,23 @@ final class ShellAdapter: ShellBackend {
         self.core = core
     }
 
+    /// The mapped snapshot and what it was mapped from: re-mapped only when
+    /// the core's shell snapshot or the Show Snoozed toggle moves, so the many
+    /// readers (the shell, the sidebar, the menus) share one copy.
+    private var mapped: (generation: UInt64, showSnoozed: Bool, snapshot: TallyUI.ShellSnapshot)?
+
     /// Built from the core's observable state, so the shell redraws (and the
-    /// menus re-validate) when any of it changes.
+    /// menus re-validate) when any of it changes. `canUndo` / `canRedo` here
+    /// are the journal's alone; the undo gate is applied in `canUndo` below,
+    /// so a text field taking the keyboard does not redraw the window.
     var snapshot: TallyUI.ShellSnapshot {
+        // Read through the observable properties, so callers track them.
         let shell = core.shell
-        let blocked = core.undoBlocked
-        return TallyUI.ShellSnapshot(
+        let showSnoozed = core.listModel?.showSnoozed ?? false
+        if let mapped, mapped.generation == core.shellGeneration, mapped.showSnoozed == showSnoozed {
+            return mapped.snapshot
+        }
+        let snapshot = TallyUI.ShellSnapshot(
             sidebar: shell.sidebar.map { item in
                 SidebarItem(kind: SidebarKind(item.kind), label: item.label, count: item.count, due: item.due,
                             overdue: item.overdue, waiting: item.waiting, icon: item.icon, depth: item.depth,
@@ -31,13 +42,19 @@ final class ShellAdapter: ShellBackend {
             // Waiting paints its own refusal; the banner shows the app notice only.
             notice: shell.notice,
             noticeStyle: NoticeStyle(shell.noticeKind),
-            canUndo: shell.canUndo && !blocked,
-            canRedo: shell.canRedo && !blocked,
+            canUndo: shell.canUndo,
+            canRedo: shell.canRedo,
             themeMode: ThemeMode.parse(shell.themeMode),
-            showSnoozed: core.listModel?.showSnoozed ?? false,
+            showSnoozed: showSnoozed,
             nowStrip: NowStrip(shell.nowStrip)
         )
+        mapped = (core.shellGeneration, showSnoozed, snapshot)
+        return snapshot
     }
+
+    /// The journal can undo and nothing holds ⌘Z (`TallyCore.undoBlocked`).
+    var canUndo: Bool { core.shell.canUndo && !core.undoBlocked }
+    var canRedo: Bool { core.shell.canRedo && !core.undoBlocked }
 
     func chooseSidebar(_ kind: SidebarKind) { core.chooseSidebar(kind) }
     func toggleFolder(_ id: String) { core.toggleFolder(id) }

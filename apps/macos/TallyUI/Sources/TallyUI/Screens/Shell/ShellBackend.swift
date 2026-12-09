@@ -201,6 +201,12 @@ public struct StartupErrorModel: Hashable, Sendable {
 public protocol ShellBackend: AnyObject {
     /// The current state.
     var snapshot: ShellSnapshot { get }
+    /// Whether ⌘Z / ⇧⌘Z can reach the journal now. Apart from `snapshot`, so
+    /// the menus can follow state the window never draws (a list text field
+    /// or a picker taking the keyboard) without redrawing the window. The
+    /// default is the snapshot's own `canUndo` / `canRedo`.
+    var canUndo: Bool { get }
+    var canRedo: Bool { get }
 
     /// A sidebar row was clicked (`select_sidebar` → `handle_sidebar`): a folder
     /// toggles; a filter row switches to List and applies its filter; choosing
@@ -250,4 +256,9 @@ public protocol ShellBackend: AnyObject {
     func loadSidebarWidth() -> Double
     /// Remembers the sidebar width after a resize (`save_sidebar_width`).
     func saveSidebarWidth(_ width: Double)
+}
+
+public extension ShellBackend {
+    var canUndo: Bool { snapshot.canUndo }
+    var canRedo: Bool { snapshot.canRedo }
 }
