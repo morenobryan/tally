@@ -636,6 +636,17 @@ impl Task {
         self.state == State::Active && self.recurrence.is_some() && self.due_on > Some(today)
     }
 
+    /// Returns whether default views show the task at `now` on `today`: it is
+    /// neither snoozed past `now` nor an [upcoming](Self::is_upcoming) copy.
+    ///
+    /// This is the visibility a [`Query`](crate::Query) with `today` set and
+    /// `include_snoozed` off applies, for callers that filter tasks outside a
+    /// [`TaskIndex`](crate::TaskIndex).
+    #[must_use]
+    pub fn is_visible(&self, now: Timestamp, today: LocalDate) -> bool {
+        self.snooze_until.is_none_or(|until| until <= now) && !self.is_upcoming(today)
+    }
+
     /// Returns whether the task is done or dropped.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
@@ -1178,6 +1189,41 @@ mod tests {
         assert_eq!(default_chase_date(date(2026, 12, 31)), date(2027, 1, 4));
         // Friday 2026-11-27 plus two working days is Tuesday 2026-12-01.
         assert_eq!(default_chase_date(date(2026, 11, 27)), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn is_visible_hides_future_snoozes_and_upcoming_copies_like_the_index() {
+        let today = date(2026, 12, 8);
+        let mut copy = Task::new("water the plants", ts(1)).unwrap();
+        copy.state = State::Active;
+        copy.due_on = Some(date(2026, 12, 11));
+        copy.recurrence = Some(Recurrence::EveryDays(3));
+        let mut snoozed = Task::new("call back", ts(1)).unwrap();
+        snoozed.snooze(ts(1), ts(100)).unwrap();
+        let plain = Task::new("plain", ts(1)).unwrap();
+        let tasks = [copy.clone(), snoozed.clone(), plain.clone()];
+
+        let query = crate::Query {
+            today: Some(today),
+            ..crate::Query::new(ts(50))
+        };
+        let index = crate::TaskIndex::new(tasks.clone());
+        let mut shown: Vec<TaskId> = index.query(&query).iter().map(|task| task.id).collect();
+        shown.sort_unstable();
+        let mut visible: Vec<TaskId> = tasks
+            .iter()
+            .filter(|task| task.is_visible(ts(50), today))
+            .map(|task| task.id)
+            .collect();
+        visible.sort_unstable();
+        assert_eq!(visible, shown);
+        assert_eq!(visible, [plain.id]);
+
+        assert!(snoozed.is_visible(ts(100), today), "the snooze expired");
+        assert!(
+            copy.is_visible(ts(50), date(2026, 12, 11)),
+            "the copy is due"
+        );
     }
 
     #[test]

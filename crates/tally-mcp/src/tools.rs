@@ -404,13 +404,16 @@ impl<'a> ToolService<'a> {
         } else {
             Vec::new()
         };
+        // The planner's candidates (`Controller::planning_candidates`):
+        // active, in no block, not held, and visible, so upcoming recurring
+        // copies stay out as they do in the app.
         let not_planned: Vec<&Task> = tasks
             .iter()
             .filter(|task| {
                 task.state == State::Active
                     && task.block_id.is_none()
                     && !held.contains(&task.id)
-                    && task.snooze_until.is_none_or(|until| until <= context.now)
+                    && task.is_visible(context.now, context.today)
             })
             .collect();
         let total_not_planned = not_planned.len();
@@ -1036,12 +1039,7 @@ impl ListQuery {
 
     fn matches(&self, task: &Task, now: Timestamp, today: LocalDate) -> bool {
         // Upcoming recurring copies are hidden alongside future snoozes.
-        if !self.include_snoozed
-            && (task
-                .snooze_until
-                .is_some_and(|snooze_until| snooze_until > now)
-                || task.is_upcoming(today))
-        {
+        if !self.include_snoozed && !task.is_visible(now, today) {
             return false;
         }
         if self.state.is_some_and(|state| task.state != state) {
@@ -4162,6 +4160,44 @@ mod tests {
 
         let shown = invoke(&store, "list_tasks", json!({ "include_snoozed": true }));
         assert_eq!(shown["total"], 3);
+    }
+
+    #[test]
+    fn day_plan_leaves_upcoming_copies_out_of_not_planned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TaskStore::open(&dir.path().join("tally.db"), &[9_u8; 32]).unwrap();
+        let now = at(d(2026, 12, 1), 9, 0);
+        // The context's local today is 2026-12-03.
+        let mut upcoming = active("Water the plants", now);
+        upcoming.due_on = Some(d(2026, 12, 4));
+        upcoming.recurrence = Some(tally_core::Recurrence::EveryDays(3));
+        upcoming.recur_anchor = upcoming.due_on;
+        upcoming.series_id = Some(upcoming.id);
+        store.insert(&upcoming).unwrap();
+        let mut due = upcoming.clone();
+        due.id = TaskId::new();
+        due.title = "Feed the cat".into();
+        due.due_on = Some(d(2026, 12, 3));
+        due.recur_anchor = due.due_on;
+        store.insert(&due).unwrap();
+        let mut later = active("File the taxes", now);
+        later.due_on = Some(d(2026, 12, 4));
+        store.insert(&later).unwrap();
+
+        let plan = invoke(&store, "day_plan", json!({ "date": "2026-12-03" }));
+        let mut titles: Vec<&str> = plan["not_planned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["title"].as_str().unwrap())
+            .collect();
+        titles.sort_unstable();
+        assert_eq!(
+            titles,
+            ["Feed the cat", "File the taxes"],
+            "the upcoming copy is not plannable yet: {plan}"
+        );
+        assert_eq!(plan["not_planned_total"], 2, "{plan}");
     }
 
     #[test]
