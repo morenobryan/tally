@@ -499,7 +499,7 @@ instead of a payload.
 | --- | --- |
 | `list_tasks` | Filtered task summaries (`state`, project, person, priority, kind, due/deadline range) with `limit`/`offset`; future snoozes are hidden unless `include_snoozed: true`; never returns notes. |
 | `get_task` | One full task by ULID; `notes` is omitted unless `include_notes: true`. |
-| `search_tasks` | Case-insensitive title-only substring search; returns id, title, state, and project id, never notes. |
+| `search_tasks` | Case-insensitive substring search over titles and notes; returns id, title, state, and project id, never note text. |
 | `day_report` | Historical planned minutes by kind and project, completion/drop/snooze/held counts, WIP peak, and carryover as of the range end from plan/delegation/resume events. |
 | `waiting_report` | Waiting-on ageing by person, including due-today and overdue counts, with each waiting task and days waited. |
 | `project_health` | Per non-archived project: open, overdue, waiting, and stale-active counts, plus days since its latest block. |
@@ -558,8 +558,9 @@ The MCP client is a separate program and may forward whatever it reads to a
 model provider. Tally cannot control that, so the default surface withholds
 free text:
 
-- `list_tasks` and `search_tasks` never return `notes`; search matches titles
-  only, so note text is neither searched nor exposed.
+- `list_tasks` and `search_tasks` never return `notes`. Search matches titles
+  and notes, like the app's search, so a client can learn that a note contains
+  a term it searched for, but the note text itself is never returned.
 - `get_task` omits `notes` unless the call explicitly sets `include_notes:
   true`. That is the only route by which notes leave the vault.
 - Task titles and person names are returned by the list and waiting tools by
