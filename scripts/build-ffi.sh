@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Rust bridge (crates/tally-ffi) and its Swift bindings.
 #
-# Outputs, all in apps/macos/App/Generated/ (git-ignored):
+# Also builds the tally-mcp binary (target/<profile>/tally-mcp) for
+# scripts/package.sh. Outputs, all in apps/macos/App/Generated/ (git-ignored):
 #   lib/libtally_ffi.a              the static library to link
 #   Sources/tally_ffi.swift         UniFFI's generated Swift bindings
 #   include/tally_ffiFFI.h          the C header the bindings call into
@@ -31,12 +32,16 @@ out_dir="$repo_root/apps/macos/App/Generated"
 target_dir="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 static_lib="$target_dir/$profile/lib$lib_name.a"
 
-# 1. Build the static library. `--locked` keeps Cargo.lock authoritative, as in
-#    scripts/check.sh. The macOS deployment target matches the Swift package
-#    (macOS 14) so the linker does not warn about newer object files.
-echo "==> building $crate ($profile)"
+# 1. Build the static library, and the tally-mcp server that scripts/package.sh
+#    ships beside the app, in one invocation: Cargo unifies features per
+#    invocation, so two separate builds would compile tally-core, tally-store
+#    and SQLCipher twice with different feature sets. `--locked` keeps
+#    Cargo.lock authoritative, as in scripts/check.sh. The macOS deployment
+#    target matches the Swift package (macOS 14) so the linker does not warn
+#    about newer object files.
+echo "==> building $crate and tally-mcp ($profile)"
 MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}" \
-    cargo build --locked -p "$crate" --lib "${cargo_profile_flag[@]}"
+    cargo build --locked -p "$crate" -p tally-mcp "${cargo_profile_flag[@]}"
 
 # 2. Build the bindgen CLI (crates/uniffi-bindgen, pinned to the same `uniffi`
 #    version as the bridge). It is its own crate, so this compiles only

@@ -57,16 +57,15 @@ fonts_dir=apps/macos/TallyUI/Sources/TallyUI/Resources/Fonts
 # Absolute, because actool resolves relative paths against its own directory.
 bundle="$PWD/build/$name.app"
 
-# 1. The Rust bridge (release) and its Swift bindings.
+# 1. The Rust bridge (release) and its Swift bindings. The same cargo
+#    invocation builds the MCP server (target/release/tally-mcp), shipped
+#    beside the app so it always reads the vault version the app writes
+#    (point an MCP client at Contents/MacOS/tally-mcp).
 scripts/build-ffi.sh
 
 # 2. The Swift app, release.
 swift build -c release --package-path "$package_dir"
 bin_dir="$(swift build -c release --package-path "$package_dir" --show-bin-path)"
-
-# 2b. The MCP server, shipped beside the app so it always reads the vault
-#     version the app writes (point an MCP client at Contents/MacOS/tally-mcp).
-cargo build --locked --release -p tally-mcp
 
 # 3. The bundle skeleton.
 rm -rf "$bundle"
