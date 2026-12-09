@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Planning tasks into Day blocks: the block picker (`b` in the list and
 /// triage), the list row's block label, and drops on the Day screen.

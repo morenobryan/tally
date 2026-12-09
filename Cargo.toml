@@ -21,3 +21,22 @@ panic = "deny"
 indexing_slicing = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# The release build is what ships: libtally_ffi.a linked into Tally.app, and
+# the tally-mcp binary beside it. Thin LTO with one codegen unit lets the
+# optimiser inline across crates and drop dead code; stripping removes the
+# symbol tables. `panic` stays `unwind`: UniFFI catches a Rust panic at the
+# bridge and reports it to Swift instead of aborting the app.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Line tables are enough for backtraces and test failures; full debug info
+# mostly costs link time and disk.
+[profile.dev]
+debug = "line-tables-only"
+
+# SQLCipher is C: at -O0 its page encryption dominates the store tests.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2

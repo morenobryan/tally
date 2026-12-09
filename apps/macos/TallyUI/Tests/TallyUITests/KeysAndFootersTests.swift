@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Round 2, task 2: every screen's footer names its core keys within six
 /// hints, the new keys route, and the past day is read-only.

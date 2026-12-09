@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// The mock must behave like ManagementViewModel over tally-core (its Rust
 /// tests are the source for these), and the model must route keys like

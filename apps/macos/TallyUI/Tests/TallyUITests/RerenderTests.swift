@@ -5,6 +5,7 @@
 import Combine
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 @MainActor
 final class RerenderTests: XCTestCase {

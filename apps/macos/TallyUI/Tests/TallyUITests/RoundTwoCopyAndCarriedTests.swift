@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Round 2, task 6: copy (one verb, named dates, plain words), the remaining
 /// findings, the carried review items and the parked round-1 items.

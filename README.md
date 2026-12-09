@@ -34,8 +34,10 @@ separate process; see
 cargo install cargo-nextest cargo-deny --locked
 ```
 
-SQLCipher and its OpenSSL are compiled from vendored sources by `rusqlite`;
-Homebrew libraries are not required.
+SQLCipher is compiled from vendored sources by `rusqlite` and encrypts with
+Apple's CommonCrypto (Security.framework), so neither OpenSSL nor Homebrew
+libraries are required. Leave `OPENSSL_DIR` unset: when it is set,
+`libsqlite3-sys` links that OpenSSL instead.
 
 ## Build and run
 

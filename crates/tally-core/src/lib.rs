@@ -25,6 +25,7 @@ pub mod held;
 pub mod ids;
 pub mod index;
 mod journal;
+pub mod key;
 pub mod planner;
 pub mod ports;
 pub mod query;
@@ -59,6 +60,7 @@ pub use error::DomainError;
 pub use held::{ExpireHeldError, HELD_MAX, HeldResolution, SwapPreview, should_hold};
 pub use ids::TaskId;
 pub use index::TaskIndex;
+pub use key::{KeyError, KeyProvider};
 pub use planner::{
     BlockProposal, DayProposal, ProposalItem, ScoredTask, explain, find_slot, next_fit, propose,
     score_task, sort_key, task_fits,

@@ -9,7 +9,7 @@ jiff = "1.0.3"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSDateFormatter", "NSFormatter", "NSLocale", "NSString", "NSTimeZone"] }
 security-framework = "2.11.1"
-tally-store = { version = "0.1.0", path = "../tally-store" }
+tally-core = { version = "0.1.0", path = "../tally-core" }
 
 [lints]
 workspace = true

@@ -57,21 +57,24 @@ fonts_dir=apps/macos/TallyUI/Sources/TallyUI/Resources/Fonts
 # Absolute, because actool resolves relative paths against its own directory.
 bundle="$PWD/build/$name.app"
 
-# 1. The Rust bridge (release) and its Swift bindings.
+# 1. The Rust bridge (release) and its Swift bindings. The same cargo
+#    invocation builds the MCP server (target/release/tally-mcp), shipped
+#    beside the app so it always reads the vault version the app writes
+#    (point an MCP client at Contents/MacOS/tally-mcp).
 scripts/build-ffi.sh
 
 # 2. The Swift app, release.
 swift build -c release --package-path "$package_dir"
 bin_dir="$(swift build -c release --package-path "$package_dir" --show-bin-path)"
 
-# 2b. The MCP server, shipped beside the app so it always reads the vault
-#     version the app writes (point an MCP client at Contents/MacOS/tally-mcp).
-cargo build --locked --release -p tally-mcp
-
 # 3. The bundle skeleton.
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
 cp "$bin_dir/$executable" "$bundle/Contents/MacOS/$executable"
+# SwiftPM leaves the symbol table in a release executable (the Rust symbols
+# from libtally_ffi.a included; Cargo's `strip` only covers what Cargo links).
+# Strip it as Xcode does for apps; tally-mcp is already stripped by Cargo.
+xcrun strip "$bundle/Contents/MacOS/$executable"
 cp target/release/tally-mcp "$bundle/Contents/MacOS/tally-mcp"
 
 # SwiftPM resource bundles (TallyUI_TallyUI.bundle, ...) go in

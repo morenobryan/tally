@@ -10,6 +10,7 @@
 import AppKit
 import SwiftUI
 import TallyUI
+import TallyUIMocks
 
 @main
 struct TallyGalleryApp: App {

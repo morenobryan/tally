@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 final class ListInlineMarkdownTests: XCTestCase {
     func testMockParserCoversTheTitleStyles() {

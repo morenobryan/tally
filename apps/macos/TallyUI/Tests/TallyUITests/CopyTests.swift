@@ -1,5 +1,6 @@
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Goal 7 (copy): hints that name their outcome, the Details vocabulary, the
 /// folder vocabulary, named colours and sentence-case notices.
