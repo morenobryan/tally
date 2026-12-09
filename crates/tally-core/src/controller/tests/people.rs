@@ -1,6 +1,7 @@
 //! Rename, reorder and safe delete for people and sections, and their journal.
 
 use super::*;
+use crate::entities::IconTarget;
 use crate::test_support::*;
 
 fn controller() -> Controller<MemSink> {

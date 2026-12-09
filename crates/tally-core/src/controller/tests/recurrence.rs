@@ -3,7 +3,9 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::day::PreferredBlockFit;
 use crate::day::default_template;
+use crate::recurrence::{PreferredBlock, Recurrence};
 use crate::recurrence::{WeekdaySet, parse_rule};
 use crate::task::Kind;
 use crate::test_support::*;
