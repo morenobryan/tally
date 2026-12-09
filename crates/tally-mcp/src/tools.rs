@@ -549,7 +549,7 @@ impl<'a> ToolService<'a> {
         let tasks = self.store.all()?;
         let matches: Vec<Value> = tasks
             .iter()
-            .filter(|task| task.title.to_lowercase().contains(&needle))
+            .filter(|task| tally_core::search::matches_text(task, &needle))
             .take(limit)
             .map(|task| {
                 json!({
@@ -1459,7 +1459,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool_definition(
             "search_tasks",
-            "Case-insensitive search over task titles only. Notes are never searched or returned.",
+            "Case-insensitive search over task titles and notes. Matches return id, title, state and project id; note text is never returned.",
             &json!({
                 "type": "object",
                 "properties": {
@@ -4233,7 +4233,7 @@ mod tests {
     }
 
     #[test]
-    fn search_matches_titles_only_and_returns_a_small_shape() {
+    fn search_matches_titles_and_notes_and_returns_a_small_shape() {
         let (_dir, store, _fixture) = fixture();
         let hit = invoke(&store, "search_tasks", json!({ "query": "MIGRATION" }));
         assert_eq!(hit["count"], 1);
@@ -4247,8 +4247,17 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["id", "project_id", "state", "title"]);
 
-        let notes_only = invoke(&store, "search_tasks", json!({ "query": "secret" }));
-        assert_eq!(notes_only["count"], 0, "notes must never be searched");
+        let notes_only = invoke(&store, "search_tasks", json!({ "query": "note alpha" }));
+        assert_eq!(notes_only["count"], 1, "notes are searched");
+        let notes_hit = &notes_only["matches"][0];
+        assert!(
+            notes_hit.get("notes").is_none(),
+            "note text is never returned"
+        );
+        assert!(
+            !notes_hit.to_string().to_lowercase().contains("note alpha"),
+            "the note text must not leak into the payload"
+        );
         assert_eq!(
             invoke(&store, "search_tasks", json!({ "query": "priya" }))["count"],
             2

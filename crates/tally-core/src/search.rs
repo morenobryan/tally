@@ -7,7 +7,8 @@ use crate::task::Task;
 ///
 /// `term_lower` must already be lowercased so callers can normalize the search
 /// term once instead of once per task.
-pub(crate) fn matches_text(task: &Task, term_lower: &str) -> bool {
+#[must_use]
+pub fn matches_text(task: &Task, term_lower: &str) -> bool {
     contains_lowercased(&task.title, term_lower)
         || task
             .notes
