@@ -6,7 +6,7 @@
 
 use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::passwords::get_generic_password;
-use tally_store::{KeyError, KeyProvider};
+use tally_core::{KeyError, KeyProvider};
 
 /// `errSecItemNotFound` from `Security/SecBase.h`: no matching item exists.
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25_300;

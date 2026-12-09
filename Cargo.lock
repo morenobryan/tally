@@ -1348,6 +1348,7 @@ name = "tally-core"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "getrandom 0.3.4",
  "insta",
  "jiff",
  "proptest",
@@ -1397,7 +1398,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "security-framework",
- "tally-store",
+ "tally-core",
 ]
 
 [[package]]
