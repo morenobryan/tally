@@ -47,8 +47,9 @@ use tally_shell::Shell;
 use tally_shell::screens::list::DropOutcome;
 use tally_viewmodel::drag::DropTarget;
 use tally_viewmodel::i18n::t;
+use tally_viewmodel::markdown::parse_title;
 use tally_viewmodel::view_model::{
-    DelegatePickerKey, DueTone, TaskListRow, ViewAction, ViewFilter, ViewKey,
+    DelegatePickerKey, DueTone, SidebarItem, TaskListRow, ViewAction, ViewFilter, ViewKey,
 };
 
 use crate::common::{
@@ -480,6 +481,11 @@ pub struct ListBridge {
     slot_of: HashMap<TaskId, u32>,
     /// What each slot holds.
     slots: Vec<SlotRow>,
+    /// The sidebar `sidebar` was converted from; held, like `revision_rows`,
+    /// so the pointer comparison is sound.
+    sidebar_source: Rc<Vec<SidebarItem>>,
+    /// The sidebar as last converted, reused until the view model rebuilds it.
+    sidebar: Vec<BridgeSidebarItem>,
 }
 
 /// What one table slot holds, to tell whether a refreshed row still matches.
@@ -571,6 +577,10 @@ impl ListBridge {
         }
         let rows =
             (known_revision != self.rows_revision).then(|| self.table_rows(known_revision == 0));
+        if !Rc::ptr_eq(&self.sidebar_source, &view_model.sidebar) {
+            self.sidebar_source = Rc::clone(&view_model.sidebar);
+            self.sidebar = bridge_sidebar(&view_model.sidebar);
+        }
         ListSnapshot {
             rows_revision: self.rows_revision,
             rows,
@@ -588,7 +598,7 @@ impl ListBridge {
             title: title(shell),
             query: view_model.query.clone(),
             filter: view_model.view_filter.into(),
-            sidebar: bridge_sidebar(&view_model.sidebar),
+            sidebar: self.sidebar.clone(),
             active_sidebar_id: Some(filter_sidebar_id(view_model.view_filter)),
             inbox_count: view_model.inbox_count,
             wip_started: view_model.wip.0,
@@ -735,7 +745,9 @@ fn list_row(row: &TaskListRow) -> ListRow {
     ListRow {
         id: row.id.to_string(),
         title: row.title.clone(),
-        title_spans: bridge_spans(&row.title_spans),
+        // Parsed here, for the rows that cross, not for every row a refilter
+        // builds: a slot's spans follow from its title, which it is keyed on.
+        title_spans: bridge_spans(&parse_title(&row.title)),
         meta: row.meta.clone(),
         priority: match row.priority {
             "P1" => 1,

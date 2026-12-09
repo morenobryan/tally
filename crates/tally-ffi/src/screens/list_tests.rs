@@ -1016,6 +1016,59 @@ fn held_down_at_50k() {
     );
 }
 
+/// Times typing a search into the list at 50k tasks and erasing it again:
+/// each keystroke's refilter, then the snapshot that carries the new rows.
+/// Run with
+/// `cargo test --release -p tally-ffi -- --ignored --nocapture typing_a_query`.
+#[test]
+#[ignore = "a measurement, not a check; slow in debug builds"]
+fn typing_a_query_at_50k() {
+    use std::time::Instant;
+    const TYPED: &str = "review the";
+    let mut client = Client::new(50_000);
+    client.fresh();
+    // Every prefix as it is typed, then each shorter one as it is erased.
+    let mut queries: Vec<String> = (1..=TYPED.len())
+        .map(|end| TYPED[..end].to_owned())
+        .collect();
+    queries.extend((0..TYPED.len()).rev().map(|end| TYPED[..end].to_owned()));
+    let keystrokes = f64::from(u32::try_from(queries.len()).unwrap());
+    let worker_queries = queries.clone();
+    let report = client.session.run(move |state| {
+        let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+        let mut revision = state.screens.list.rows_revision;
+        let (mut set, mut build) = (0.0, 0.0);
+        for query in &worker_queries {
+            let started = Instant::now();
+            state.shell.list_set_query(query);
+            set += ms(started);
+            let started = Instant::now();
+            revision = state
+                .screens
+                .list
+                .build(&state.shell, revision)
+                .rows_revision;
+            build += ms(started);
+        }
+        vec![
+            format!("set_query {:.3}ms each", set / keystrokes),
+            format!("snapshot {:.3}ms each", build / keystrokes),
+        ]
+    });
+    for line in report.unwrap() {
+        eprintln!("typing: {line}");
+    }
+    let started = Instant::now();
+    for query in queries {
+        client.session.list_set_query(query);
+        client.snapshot();
+    }
+    eprintln!(
+        "typing: over the bridge, set_query + snapshot {:.3}ms each",
+        started.elapsed().as_secs_f64() * 1000.0 / keystrokes
+    );
+}
+
 #[test]
 fn a_repeating_row_carries_its_label_and_a_plain_one_none() {
     let mut client = Client::new(0);

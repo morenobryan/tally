@@ -67,7 +67,8 @@ pub struct DelegatePickerView {
 impl Shell {
     /// `TaskListView::apply` without its view state: one key through
     /// `handle_key_in_mode`, then the rows rebuilt after Complete, Drop,
-    /// Filter and `ClearSearch`.
+    /// Filter and `ClearSearch` (only the rows for `ClearSearch`, which
+    /// changes nothing but the query).
     ///
     /// A [`ViewAction::Snooze`] is returned undone: the caller runs
     /// [`list_snooze`](Self::list_snooze), as the former Rust UI's `apply` did. Afterwards
@@ -78,16 +79,12 @@ impl Shell {
         let action = self
             .view_model
             .handle_key_in_mode(key, search_focused, controller);
-        if matches!(
-            action,
-            Some(
-                ViewAction::Complete(_)
-                    | ViewAction::Drop(_)
-                    | ViewAction::Filter(_)
-                    | ViewAction::ClearSearch
-            )
-        ) {
-            self.refresh_rows();
+        match action {
+            Some(ViewAction::Complete(_) | ViewAction::Drop(_) | ViewAction::Filter(_)) => {
+                self.refresh_rows();
+            }
+            Some(ViewAction::ClearSearch) => self.refresh_query_rows(),
+            _ => {}
         }
         if let Some(notice) = self.view_model.take_notice() {
             self.set_notice(notice, NoticeKind::Info);
@@ -180,14 +177,15 @@ impl Shell {
         switched || matches!(action, Some(ViewAction::Filter(_)))
     }
 
-    /// `TaskListView::sync_search_input`: a new query refilters the rows.
+    /// `TaskListView::sync_search_input`: a new query refilters the rows;
+    /// the sidebar and the counts are kept ([`Shell::refresh_query_rows`]).
     /// Returns whether the query changed.
     pub fn list_set_query(&mut self, query: &str) -> bool {
         if self.view_model.query == query {
             return false;
         }
         query.clone_into(&mut self.view_model.query);
-        self.refresh_rows();
+        self.refresh_query_rows();
         true
     }
 
