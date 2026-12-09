@@ -4,6 +4,7 @@
 // lowercase) and the same refusal messages. Used by the gallery and tests; the
 // real app adapts the Rust view model instead.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

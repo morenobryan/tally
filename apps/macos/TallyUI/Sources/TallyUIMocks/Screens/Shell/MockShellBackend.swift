@@ -5,6 +5,7 @@
 // journal labels, the repeat guards, drop targets and the inbox drop notice,
 // and the sidebar width bounds.
 
+@testable import TallyUI
 import Foundation
 import Observation
 

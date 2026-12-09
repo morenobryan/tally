@@ -6,6 +6,7 @@
 // The Shell normally supplies the sidebar and the title strip; the gallery
 // pads the top by the title strip so the screen sits where it will.
 
+@testable import TallyUI
 import SwiftUI
 
 enum WaitingGallery {

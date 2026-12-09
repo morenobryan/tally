@@ -3,6 +3,7 @@
 // `handle`, the picker, `focus_block`, `focus_next` and `focus_sections`, over
 // a small in-memory world. Domain rules stay in Rust.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

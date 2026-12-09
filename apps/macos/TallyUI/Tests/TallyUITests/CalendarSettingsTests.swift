@@ -1,5 +1,6 @@
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// The Calendar settings pane: which of its three states shows, that toggles
 /// reach the backend by calendar id, and the "New" tag's life.

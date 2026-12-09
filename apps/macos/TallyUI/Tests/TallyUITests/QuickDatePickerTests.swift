@@ -1,5 +1,6 @@
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// The quick date picker (`t` / `⇧T`) and its hosts, the list and triage.
 @MainActor

@@ -4,6 +4,7 @@
 // closely; its date and markdown parsers cover the common cases of
 // `parse_date_input` and `parse_title`/`parse_notes` only.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor
@@ -739,3 +740,5 @@ enum MockDetailsMarkdown {
         return parts.map { inline($0, links: true) }
     }
 }
+
+extension MockDetailsBackend: QuickDateService {}

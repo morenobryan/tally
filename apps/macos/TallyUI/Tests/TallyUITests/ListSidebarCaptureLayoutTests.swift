@@ -5,6 +5,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 // MARK: List and sidebar
 

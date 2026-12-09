@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Calendar events on the Day screen: where their rows go among the tasks and
 /// the cards, and that a day without events draws exactly as before.

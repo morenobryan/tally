@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Editing Day blocks: the time parser, the editor, the nudge keys and
 /// "Save as template".

@@ -6,6 +6,7 @@
 // `focusPickerFiltering` and is disabled while the picker filters, and its
 // counter shows whether an undo got through.
 
+@testable import TallyUI
 import SwiftUI
 
 enum FocusGallery {

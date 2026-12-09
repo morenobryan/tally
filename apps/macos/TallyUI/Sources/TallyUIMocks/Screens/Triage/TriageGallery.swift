@@ -3,6 +3,7 @@
 //   TALLY_GALLERY=triage swift run TallyGallery
 //   TALLY_GALLERY_TRIAGE=empty|picker|person|refusal   start in another state
 
+@testable import TallyUI
 import SwiftUI
 
 enum TriageGallery {

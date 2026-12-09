@@ -39,8 +39,6 @@ public protocol QuickDateService: AnyObject {
     func formatMonthYear(_ date: DetailsDate) -> String
 }
 
-extension MockDetailsBackend: QuickDateService {}
-
 /// The picker's state. The host shows it for one task and gets one call
 /// back: `onApply` with the date (nil clears it) or `onCancel`.
 @MainActor

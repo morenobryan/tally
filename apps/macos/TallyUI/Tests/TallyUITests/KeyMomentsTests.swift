@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 /// Round 2, task 1: the key moments (startup error, shortcut sheet, Details,
 /// folder delete) hold up when something goes wrong or the window is small.

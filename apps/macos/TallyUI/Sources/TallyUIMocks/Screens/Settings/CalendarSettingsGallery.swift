@@ -4,6 +4,7 @@
 //   TALLY_CALENDAR_SETTINGS=granted|notDetermined|denied   (default: granted, with a New calendar)
 //   TALLY_GALLERY_APPEARANCE=dark shows any of them in dark.
 
+@testable import TallyUI
 import SwiftUI
 
 enum CalendarSettingsGallery {

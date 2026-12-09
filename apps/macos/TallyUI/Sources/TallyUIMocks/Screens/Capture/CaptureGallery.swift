@@ -9,6 +9,7 @@
 //   TALLY_GALLERY_CAPTURE=idle|text|notice|info   no stand-in window: the real
 //       CaptureView alone, in that state (for screenshots)
 
+@testable import TallyUI
 import SwiftUI
 
 enum CaptureGallery {

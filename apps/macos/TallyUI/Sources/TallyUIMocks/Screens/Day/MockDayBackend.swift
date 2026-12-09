@@ -10,6 +10,7 @@
 // block, and weekday templates match `default_template`. It exists only so the
 // screen can be exercised without Rust; the real rules stay in Rust.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

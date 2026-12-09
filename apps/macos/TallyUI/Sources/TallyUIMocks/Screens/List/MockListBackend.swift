@@ -7,6 +7,7 @@
 // Domain rules here are copies for development only. The real app runs them
 // in Rust (tally-core's controller) and this file never ships in its logic path.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

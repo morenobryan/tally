@@ -12,6 +12,7 @@
 //   startup-error  the startup error window content
 //   icons          Tabler icons at several sizes and tints
 
+@testable import TallyUI
 import SwiftUI
 
 enum ShellGallery {

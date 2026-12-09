@@ -6,6 +6,7 @@
 //       empty-projects|empty-folders|empty-people|empty-sections: an empty vault
 //   TALLY_GALLERY_TRACE=1   print each snapshot change and action to stderr
 
+@testable import TallyUI
 import SwiftUI
 
 enum ManagementGallery {

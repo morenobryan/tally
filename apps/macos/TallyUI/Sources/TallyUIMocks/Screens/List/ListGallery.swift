@@ -3,6 +3,7 @@
 // switch filters and accept dropped tasks, so drag and drop can be tried.
 // Env switches: see ListBench.swift.
 
+@testable import TallyUI
 import AppKit
 import SwiftUI
 

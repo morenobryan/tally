@@ -5,6 +5,7 @@
 //
 // It exists for the gallery and tests only; the real app goes through Rust.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

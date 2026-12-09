@@ -11,6 +11,7 @@
 //   TALLY_GALLERY_DETAILS_STATE=badrepeat         Repeat holding text that is not a rule: the red line
 //   TALLY_DETAILS_SCRIPT=…                        drive it; see DetailsGalleryScript
 
+@testable import TallyUI
 import SwiftUI
 
 enum DetailsGallery {

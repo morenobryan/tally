@@ -8,6 +8,7 @@
 //   TALLY_GALLERY_APPEARANCE=dark shows any of them in dark.
 //   TALLY_DAY_NOW=810   the gallery's clock, in minutes from midnight (default 600)
 
+@testable import TallyUI
 import SwiftUI
 
 enum DayGallery {

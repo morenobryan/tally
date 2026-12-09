@@ -1,6 +1,7 @@
 // The gallery's screen registry. Owned by the lead; each screen agent fills in
 // its own `<Name>Gallery.make()` in Screens/<Name>/.
 
+@testable import TallyUI
 import SwiftUI
 
 public enum Gallery {

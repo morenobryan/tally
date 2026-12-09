@@ -1,6 +1,7 @@
 // An in-memory `CalendarSettingsBackend` for the gallery and tests. Like the
 // core it marks calendars `new` only on `load()`, never in a setter's snapshot.
 
+@testable import TallyUI
 import Foundation
 
 @MainActor

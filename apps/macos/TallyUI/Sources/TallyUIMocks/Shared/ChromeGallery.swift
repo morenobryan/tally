@@ -3,6 +3,7 @@
 // in both styles, the keycap footer, and the ribbon selection.
 // TALLY_GALLERY_CHROME=strips|gauges|footer picks one section (default all).
 
+@testable import TallyUI
 import SwiftUI
 
 enum ChromeGallery {

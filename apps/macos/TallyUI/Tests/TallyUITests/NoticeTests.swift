@@ -1,5 +1,6 @@
 import XCTest
 @testable import TallyUI
+@testable import TallyUIMocks
 
 @MainActor
 final class NoticeTests: XCTestCase {

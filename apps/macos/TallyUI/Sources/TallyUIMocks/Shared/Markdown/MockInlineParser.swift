@@ -7,6 +7,7 @@
 // `code`, ~~strike~~ and [text](url) (titles flatten links to their text,
 // as Rust does; pass `keepLinks: true` to fake notes).
 
+@testable import TallyUI
 import Foundation
 
 public enum MockInlineParser {

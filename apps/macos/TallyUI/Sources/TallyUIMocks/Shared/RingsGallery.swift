@@ -1,6 +1,7 @@
 // Gallery entry for the task ring: P1 to P4 side by side, each plain, started
 // and snoozed (TALLY_GALLERY=rings).
 
+@testable import TallyUI
 import SwiftUI
 
 enum RingsGallery {
