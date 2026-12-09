@@ -200,6 +200,14 @@ impl TaskStore {
             .query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
+    /// Returns how many rows this store has inserted, updated, or deleted
+    /// since it opened (`sqlite3_total_changes`). Comparing two readings
+    /// tells whether an operation wrote anything, even one that then failed.
+    #[must_use]
+    pub fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     /// Returns the event log, newest last, in insertion order.
     ///
     /// # Errors
