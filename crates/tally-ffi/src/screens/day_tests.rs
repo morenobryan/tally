@@ -778,10 +778,23 @@ fn day_items_carry_the_repeat_label() {
         items.iter().all(|item| item.repeat_label.is_empty()),
         "seeded work does not repeat"
     );
-    let id: TaskId = items[0].task_id.parse().unwrap();
+    let ids: Vec<TaskId> = items
+        .iter()
+        .map(|item| item.task_id.parse().unwrap())
+        .collect();
     session
         .run(move |state| {
             let controller = state.shell.controller.as_mut().unwrap();
+            // A repeat starts today, so a task whose hard deadline has already
+            // passed refuses it (the seed's deadlines move with the date).
+            let id = ids
+                .into_iter()
+                .find(|id| {
+                    controller
+                        .get(*id)
+                        .is_some_and(|task| task.deadline_on.is_none())
+                })
+                .expect("a seeded task without a hard deadline");
             let rule = tally_core::recurrence::parse_rule("every 3 days", today);
             controller
                 .dispatch(Command::SetRecurrence {
