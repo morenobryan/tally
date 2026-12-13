@@ -87,6 +87,32 @@ public final class WaitingScreenModel {
         return true
     }
 
+    /// A click on a row: the cursor walks there with the cursor keys.
+    @discardableResult
+    public func select(_ id: String) -> Bool {
+        let order = snapshot.rows.map(\.id)
+        guard let goal = order.firstIndex(of: id) else { return false }
+        for _ in 0...order.count {
+            let now = snapshot.selected
+            if now == id { return true }
+            let index = now.flatMap { order.firstIndex(of: $0) } ?? -1
+            apply(goal > index ? .next : .prev)
+            if snapshot.selected == now { break }
+        }
+        return snapshot.selected == id
+    }
+
+    /// A row's menu item: selects the row, then runs `key` as its press would.
+    public func act(_ id: String, _ key: WaitingKey) {
+        if select(id) { apply(key) }
+    }
+
+    /// A double-click, or the menu's "Open details…".
+    public func openDetails(_ id: String) {
+        select(id)
+        onOpenDetails(id)
+    }
+
     /// `handle_waiting`.
     public func apply(_ key: WaitingKey) {
         let (action, next) = backend.handle(key)
@@ -160,7 +186,8 @@ public struct WaitingScreen: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            WaitingList(snapshot: snapshot)
+                            WaitingList(snapshot: snapshot, onSelect: { model.select($0) },
+                                        onAct: { model.act($0, $1) }, onOpen: { model.openDetails($0) })
                                 .padding(.horizontal, PaperInk.gutter)
                         }
                         .onChange(of: model.keyCount) {
@@ -221,6 +248,9 @@ struct WaitingHeader: View {
 
 struct WaitingList: View {
     let snapshot: WaitingSnapshot
+    var onSelect: (String) -> Void = { _ in }
+    var onAct: (String, WaitingKey) -> Void = { _, _ in }
+    var onOpen: (String) -> Void = { _ in }
 
     /// The empty state teaches how work gets here.
     static var emptyText: String { L("Delegate from Triage (press d on a task), or set a task's Person in Details.") }
@@ -235,6 +265,15 @@ struct WaitingList: View {
                     ForEach(group.rows) { row in
                         WaitingRowView(row: row, selected: snapshot.selected == row.id)
                             .id(row.id)
+                            .onTapGesture(count: 2) { onOpen(row.id) }
+                            .onTapGesture { onSelect(row.id) }
+                            .contextMenu {
+                                Button(L("Open details…")) { onOpen(row.id) }
+                                Divider()
+                                Button(L("Resume")) { onAct(row.id, .resume) }
+                                Button(L("Chase in 2 working days")) { onAct(row.id, .push) }
+                                Button(L("Chase in 1 week")) { onAct(row.id, .pushWeek) }
+                            }
                     }
                 }
             }

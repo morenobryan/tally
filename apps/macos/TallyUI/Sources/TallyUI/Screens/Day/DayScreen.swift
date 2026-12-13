@@ -189,6 +189,103 @@ public final class DayScreenModel: ObservableObject {
         }
     }
 
+    // MARK: Pointer
+    //
+    // Clicks and context menus act through the keys: they move the cursor to
+    // what was clicked with the same cursor keys, then send the action's key,
+    // so a click and a press share every rule, refusal and undo step.
+
+    /// Steps the cursor with `forward` / `back` until `current()` is `target`
+    /// in `order`, stopping when a step no longer moves it.
+    private func walk<ID: Equatable>(to target: ID, in order: [ID], current: () -> ID?,
+                                     forward: DayKey, back: DayKey) -> Bool {
+        guard let goal = order.firstIndex(of: target) else { return false }
+        for _ in 0...order.count {
+            let now = current()
+            if now == target { return true }
+            let index = now.flatMap { order.firstIndex(of: $0) } ?? -1
+            send(goal > index ? forward : back)
+            if current() == now { break }
+        }
+        return current() == target
+    }
+
+    /// A click on a block card: the timeline takes the keys, the cursor moves there.
+    @discardableResult
+    public func selectBlock(_ id: DayBlockID) -> Bool {
+        guard !snapshot.isPast, snapshot.timeline.blocks.contains(where: { $0.id == id }) else { return false }
+        if snapshot.heldFocused { send(.holdSelected) }
+        if snapshot.unplannedFocused { send(.focusUnplanned) }
+        return walk(to: id, in: snapshot.timeline.blocks.map(\.id), current: { snapshot.selectedBlock },
+                    forward: .nextBlock, back: .prevBlock)
+    }
+
+    /// A click on a planned task: its block, then the task cursor.
+    @discardableResult
+    public func selectTask(_ task: DayTaskID, in block: DayBlockID) -> Bool {
+        guard selectBlock(block),
+              let row = snapshot.timeline.blocks.first(where: { $0.id == block }) else { return false }
+        let planned = row.items.filter { !$0.proposed }.map(\.taskId)
+        return walk(to: task, in: planned, current: { snapshot.selectedTask }, forward: .nextTask, back: .prevTask)
+    }
+
+    /// A click on a held card: the held lane takes the keys, the cursor moves there.
+    @discardableResult
+    public func selectHeld(_ id: DayHeldID) -> Bool {
+        guard snapshot.held.contains(where: { $0.id == id }) else { return false }
+        if !snapshot.heldFocused { send(.holdSelected) }
+        guard snapshot.heldFocused else { return false }
+        return walk(to: id, in: snapshot.held.map(\.id), current: { snapshot.selectedHeld },
+                    forward: .nextHeld, back: .prevHeld)
+    }
+
+    /// A block's menu item: selects the block, then sends `key`.
+    public func blockAction(_ id: DayBlockID, _ key: DayKey) {
+        if selectBlock(id) { send(key) }
+    }
+
+    /// A held card's menu item (swap, defer, dismiss).
+    public func heldAction(_ id: DayHeldID, _ key: DayKey) {
+        if selectHeld(id) { send(key) }
+    }
+
+    /// "Place" on a Not planned row (its menu, or a double-click).
+    public func placeUnplanned(_ task: DayTaskID) {
+        selectUnplanned(task)
+        if snapshot.unplannedFocused, snapshot.selectedUnplanned == task { send(.placeTask) }
+    }
+
+    /// The block menu's kind and flexibility: the editor's one write with only
+    /// that field changed.
+    public func setBlock(_ id: DayBlockID, kind: CalendarBlockKind? = nil, flexibility: CalendarFlexibility? = nil) {
+        guard !snapshot.isPast, let block = snapshot.timeline.blocks.first(where: { $0.id == id }) else { return }
+        clearNotices()
+        let action = backend.editBlock(id, start: block.startMin, end: block.endMin, kind: kind ?? block.kind,
+                                       flexibility: flexibility ?? block.flexibility)
+        adoptSnapshot()
+        if action == .changed { onChanged() }
+    }
+
+    /// Whether any block holds proposals ("Accept all" has work).
+    public var hasProposals: Bool {
+        snapshot.timeline.blocks.contains { $0.items.contains(where: \.proposed) }
+    }
+
+    /// What the timeline's pointer gestures call.
+    var pointer: DayPointer {
+        DayPointer(
+            send: { [weak self] in self?.send($0) },
+            selectBlock: { [weak self] in self?.selectBlock($0) },
+            selectTask: { [weak self] in self?.selectTask($0, in: $1) },
+            block: { [weak self] in self?.blockAction($0, $1) },
+            setBlock: { [weak self] in self?.setBlock($0, kind: $1, flexibility: $2) },
+            unplan: { [weak self] in self?.dropTaskOnUnplanned($0) },
+            selectHeld: { [weak self] in self?.selectHeld($0) },
+            held: { [weak self] in self?.heldAction($0, $1) },
+            place: { [weak self] in self?.placeUnplanned($0) }
+        )
+    }
+
     /// How many proposed tasks `key` would plan, counted before it runs.
     private func acceptedCount(for key: DayKey) -> Int {
         let blocks = snapshot.timeline.blocks
@@ -315,16 +412,17 @@ public struct DayScreen: View {
                     editor: Binding(get: { model.blockEditor }, set: { if $0 == nil { model.closeBlockEditor() } }),
                     onEdit: { model.openBlockEditor($0) },
                     onSaveTemplate: model.canSaveTemplate && !day.isPast ? { model.saveTemplate(everyWeekday: $0) } : nil,
-                    onDropTask: { model.dropTask($0, on: $1) }
+                    onDropTask: { model.dropTask($0, on: $1) },
+                    pointer: model.pointer
                 )
                 // The held panel takes the right-hand column while it owns
                 // the keys, as in the original Rust view. Both lanes name
                 // themselves in a tab pair, so the swap is never silent.
                 if day.heldFocused {
-                    DayHeldColumn(day: day, onTab: model.showSideTab)
+                    DayHeldColumn(day: day, onTab: model.showSideTab, pointer: model.pointer)
                 } else {
                     DayUnplannedColumn(day: day, onTab: model.showSideTab, onSelect: model.selectUnplanned,
-                                       onDropTask: { model.dropTaskOnUnplanned($0) })
+                                       onDropTask: { model.dropTaskOnUnplanned($0) }, pointer: model.pointer)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -349,6 +447,20 @@ public struct DayScreen: View {
         .onAppear { focused = true }
         .reclaimsFocus($focused)
     }
+}
+
+/// The Day screen's mouse routes (`DayScreenModel.pointer`). The defaults do
+/// nothing, so the gallery and tests can draw the views without a model.
+struct DayPointer {
+    var send: (DayKey) -> Void = { _ in }
+    var selectBlock: (DayBlockID) -> Void = { _ in }
+    var selectTask: (DayTaskID, DayBlockID) -> Void = { _, _ in }
+    var block: (DayBlockID, DayKey) -> Void = { _, _ in }
+    var setBlock: (DayBlockID, CalendarBlockKind?, CalendarFlexibility?) -> Void = { _, _, _ in }
+    var unplan: (DayTaskID) -> Void = { _ in }
+    var selectHeld: (DayHeldID) -> Void = { _ in }
+    var held: (DayHeldID, DayKey) -> Void = { _, _ in }
+    var place: (DayTaskID) -> Void = { _ in }
 }
 
 // MARK: - Titles and drags
@@ -463,6 +575,8 @@ struct DayTimelineColumn: View {
     var onSaveTemplate: ((Bool) -> Void)?
     /// A task dropped on a block card; returns whether it planned.
     var onDropTask: ((DayTaskID, DayBlockID) -> Bool)?
+    /// Clicks and context menus.
+    var pointer = DayPointer()
     @State private var nowFrame: CGRect?
     /// The block card a drag is over.
     @State private var dropTarget: DayBlockID?
@@ -501,8 +615,8 @@ struct DayTimelineColumn: View {
                             }
                         }
                         .padding(.top, 12)
-                    } else if let onSaveTemplate {
-                        DayTemplateMenu(date: day.date, save: onSaveTemplate)
+                    } else if !day.isPast {
+                        DayTimelineToolbar(day: day, pointer: pointer, onSaveTemplate: onSaveTemplate)
                     }
                     // The task cursor shows only while the timeline owns the keys.
                     let cursor = day.heldFocused ? nil : day.selectedTask
@@ -516,9 +630,16 @@ struct DayTimelineColumn: View {
                             let selected = day.selectedBlock == block.id
                             DayBlockCard(block: block, selected: selected, selectedTask: selected ? cursor : nil,
                                          quiet: day.unplannedFocused, isPast: day.isPast,
-                                         timing: DayBlockTiming.status(of: block, nowMinute: day.nowMinute))
+                                         timing: DayBlockTiming.status(of: block, nowMinute: day.nowMinute),
+                                         pointer: pointer, onEdit: onEdit)
                                 .id(block.id)
                                 .onTapGesture(count: 2) { onEdit(block.id) }
+                                .onTapGesture { pointer.selectBlock(block.id) }
+                                .contextMenu {
+                                    if !day.isPast {
+                                        DayBlockMenu(block: block, day: day, pointer: pointer, onEdit: onEdit)
+                                    }
+                                }
                                 .overlay {
                                     if dropTarget == block.id {
                                         RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
@@ -671,6 +792,8 @@ struct DayBlockCard: View {
     var quiet = false
     var isPast = false
     var timing: DayBlockTiming = .upcoming
+    var pointer = DayPointer()
+    var onEdit: (DayBlockID) -> Void = { _ in }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
@@ -709,6 +832,15 @@ struct DayBlockCard: View {
                 case .task(let item):
                     DayItemRowView(item: item, kind: block.kind, selected: !item.proposed && selectedTask == item.taskId,
                                    past: past)
+                        .onTapGesture(count: 2) { onEdit(block.id) }
+                        .onTapGesture {
+                            if item.proposed { pointer.selectBlock(block.id) } else { pointer.selectTask(item.taskId, block.id) }
+                        }
+                        .contextMenu {
+                            if !isPast {
+                                DayTaskMenu(item: item, block: block, pointer: pointer, onEdit: onEdit)
+                            }
+                        }
                 case .event(let row, _):
                     DayEventRowView(row: row)
                 }
@@ -939,6 +1071,7 @@ struct DayUnplannedColumn: View {
     var onSelect: (DayTaskID) -> Void = { _ in }
     /// A planned task dropped on the lane; returns whether it unplanned.
     var onDropTask: ((DayTaskID) -> Bool)?
+    var pointer = DayPointer()
     @State private var targeted = false
 
     var body: some View {
@@ -958,7 +1091,13 @@ struct DayUnplannedColumn: View {
                 } else {
                     ForEach(day.timeline.unplanned) { item in
                         DayUnplannedRow(item: item, selected: day.unplannedFocused && day.selectedUnplanned == item.taskId)
+                            .onTapGesture(count: 2) { if !day.isPast { pointer.place(item.taskId) } }
                             .onTapGesture { onSelect(item.taskId) }
+                            .contextMenu {
+                                if !day.isPast, !day.timeline.blocks.isEmpty {
+                                    Button(L("Place in the first block it fits")) { pointer.place(item.taskId) }
+                                }
+                            }
                     }
                 }
             }
@@ -1048,6 +1187,7 @@ struct DayHeldColumn: View {
 
     let day: DaySnapshot
     var onTab: (DaySideTab) -> Void = { _ in }
+    var pointer = DayPointer()
 
     var body: some View {
         ScrollView(.vertical) {
@@ -1057,7 +1197,7 @@ struct DayHeldColumn: View {
                     case .tabs:
                         DaySideTabs(day: day, onTab: onTab)
                     case .preview:
-                        if let preview = day.heldPreview { DayHeldPreviewBox(day: day, preview: preview) }
+                        if let preview = day.heldPreview { DayHeldPreviewBox(day: day, preview: preview, pointer: pointer) }
                     case .rows:
                         if day.held.isEmpty {
                             Text(L("Nothing held. Urgent arrivals wait here."))
@@ -1067,6 +1207,8 @@ struct DayHeldColumn: View {
                         } else {
                             ForEach(day.held) { row in
                                 DayHeldCard(row: row, selected: day.selectedHeld == row.id)
+                                    .onTapGesture { pointer.selectHeld(row.id) }
+                                    .contextMenu { DayHeldMenu(row: row, pointer: pointer) }
                             }
                         }
                     }
@@ -1123,6 +1265,7 @@ struct DayHeldPreviewBox: View {
 
     let day: DaySnapshot
     let preview: DayHeldPreview
+    var pointer = DayPointer()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DayBlockCard.radius, style: .continuous)
@@ -1144,9 +1287,11 @@ struct DayHeldPreviewBox: View {
                 .contentShape(Rectangle())
                 .draggable(dayDragPayload(row.taskId, title: row.title))
             }
-            Text(L("s confirm swap · esc cancel"))
-                .font(TallyType.caption)
-                .foregroundStyle(PaperInk.muted)
+            HStack(spacing: 8) {
+                DayPillButton(title: L("Confirm swap"), key: "s", prominent: true) { pointer.send(.resolveSwap) }
+                DayPillButton(title: L("Cancel"), key: "esc") { pointer.send(.escape) }
+            }
+            .padding(.top, 4)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

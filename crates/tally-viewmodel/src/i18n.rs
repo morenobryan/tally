@@ -451,7 +451,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("1–4 priority", "1–4 prioridade"),
     ("5 Dec", "5 dez"),
     ("? keys", "? teclas"),
-    ("? or esc to close", "? ou esc para fechar"),
     (
         "A WIP cap of {} is out of range. Choose a number from 1 to 32.",
         "Um limite de WIP de {} está fora do intervalo. Escolha um número de 1 a 32.",
@@ -488,10 +487,20 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "A {} with that name already exists. Pick another name.",
         "Já existe {} com esse nome. Escolha outro nome.",
     ),
+    ("Accept all", "Aceitar tudo"),
+    ("Accept all proposals", "Aceitar todas as propostas"),
+    (
+        "Accept proposals in this block",
+        "Aceitar as propostas deste bloco",
+    ),
     ("Accepted {} task · ⌘Z", "{} tarefa aceita · ⌘Z"),
     ("Accepted {} tasks · ⌘Z", "{} tarefas aceitas · ⌘Z"),
     ("Active", "Ativa"),
     ("Add a block", "Adicionar um bloco"),
+    (
+        "Add a block after the selected one",
+        "Adicionar um bloco depois do selecionado",
+    ),
     (
         "Add a block to this day before saving it as a template.",
         "Adicione um bloco a este dia antes de salvá-lo como modelo.",
@@ -504,6 +513,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Add a title, then try again.",
         "Adicione um título e tente de novo.",
     ),
+    ("Add block", "Adicionar bloco"),
+    ("Add block after this one", "Adicionar bloco depois deste"),
     ("Add notes…", "Adicionar notas…"),
     ("Add section", "Adicionar seção"),
     ("Add section…", "Adicionar seção…"),
@@ -569,6 +580,8 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Change icon…", "Alterar ícone…"),
     ("Changes discarded", "Alterações descartadas"),
     ("Charts", "Gráficos"),
+    ("Chase in 1 week", "Cobrar em 1 semana"),
+    ("Chase in 2 working days", "Cobrar em 2 dias úteis"),
     ("Chase {}", "Cobrar {}"),
     (
         "Check that your home folder is writable and has room for the database.",
@@ -599,6 +612,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Escolha um projeto para focar",
     ),
     ("Choose an icon", "Escolher um ícone"),
+    (
+        "Click an action to run it · ? or esc to close",
+        "Clique numa ação para executá-la · ? ou esc para fechar",
+    ),
     ("Close", "Fechar"),
     ("Colour", "Cor"),
     ("Committed", "Comprometido"),
@@ -613,6 +630,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Concluída “{}” · próxima em {}",
     ),
     ("Computers", "Computadores"),
+    ("Confirm swap", "Confirmar troca"),
     (
         "Could not accept the block.",
         "Não foi possível aceitar o bloco..",
@@ -806,6 +824,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Day plan · {}", "Plano do dia · {}"),
     ("Deep", "Foco profundo"),
     ("Deep work", "Trabalho profundo"),
+    ("Defer", "Adiar"),
     (
         "Delegate from Triage (press d on a task), or set a task's Person in Details.",
         "Delegue pela Triagem (pressione d em uma tarefa) ou defina a Pessoa da tarefa em Detalhes.",
@@ -814,6 +833,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Delegated · ⌘Z", "Delegada · ⌘Z"),
     ("Delegate…", "Delegar…"),
     ("Delete", "Excluir"),
+    ("Delete block", "Excluir bloco"),
     ("Delete this folder?", "Excluir esta pasta?"),
     ("Delete {}?", "Excluir {}?"),
     ("Deleted {}", "Excluído: {}"),
@@ -821,6 +841,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Design", "Design gráfico"),
     ("Development", "Desenvolvimento"),
     ("Devices", "Dispositivos"),
+    ("Dismiss", "Dispensar"),
     ("Document", "Documento"),
     ("Done", "Concluída"),
     ("Drop", "Descartar"),
@@ -831,12 +852,16 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Descartada “{}” · próxima em {}",
     ),
     ("Due", "Data"),
+    ("Due date…", "Data de vencimento…"),
     (
         "Due is when you plan to work on it.",
         "O vencimento é quando você pretende trabalhar nela.",
     ),
     ("Due today", "Vence hoje"),
     ("Edit block", "Editar bloco"),
+    ("Edit block…", "Editar bloco…"),
+    ("End 15 min earlier", "Terminar 15 min antes"),
+    ("End 15 min later", "Terminar 15 min depois"),
     (
         "Events are only shown. Tally never changes your calendar, and the planner doesn't count them.",
         "Os eventos são só exibidos. O Tally nunca altera seu calendário, e o planejador não os conta.",
@@ -867,6 +892,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Global", "Global"),
     ("Graphite", "Grafite"),
     ("Hard due", "Vencimento fixo"),
+    ("Hard due date…", "Vencimento fixo…"),
     (
         "Hard due is the date it must be finished by.",
         "O vencimento fixo é a data limite para concluir.",
@@ -901,15 +927,18 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Suas {} tarefas ficam sem seção. Feche este painel e pressione ⌘Z para desfazer.",
     ),
     ("Jump to the running block", "Ir para o bloco em andamento"),
+    ("Keep", "Manter"),
     ("Kept · ⌘Z", "Mantida · ⌘Z"),
     ("Keyboard", "Teclado"),
     ("Keyboard Shortcuts", "Atalhos de teclado"),
+    ("Kind", "Tipo"),
     ("Light", "Claro"),
     ("List", "Lista"),
     ("Lower the WIP cap", "Diminuir o limite de WIP"),
     ("Manage sections", "Gerenciar seções"),
     ("Management", "Gerenciamento"),
     ("Missing task", "Tarefa não encontrada"),
+    ("Move", "Mover"),
     ("Move down", "Mover para baixo"),
     (
         "Move the file aside and relaunch Tally to create a new vault.",
@@ -1065,6 +1094,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Escolha um projeto primeiro e pressione return.",
     ),
     (
+        "Place in the first block it fits",
+        "Colocar no primeiro bloco em que couber",
+    ),
+    (
         "Placed '{}' in {}. '{}' and {} more moved to Not planned. ⌘Z undoes.",
         "'{}' posicionada em {}. '{}' e mais {} foram para Não planejadas. ⌘Z desfaz.",
     ),
@@ -1075,6 +1108,10 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     (
         "Placed '{}' in {}. ⌘Z undoes.",
         "'{}' posicionada em {}. ⌘Z desfaz.",
+    ),
+    (
+        "Plan every proposed task where it is proposed",
+        "Planejar cada tarefa proposta onde ela foi proposta",
     ),
     ("Plan into a block", "Planejar em um bloco"),
     ("Plan into a block…", "Planejar em um bloco…"),
@@ -1109,6 +1146,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Project name", "Nome do projeto"),
     ("Project: {}", "Projeto: {}"),
     ("Projects", "Projetos"),
+    ("Project…", "Projeto…"),
     ("Quit Tally", "Encerrar o Tally"),
     (
         "Quit and relaunch Tally to open the vault for writing, then try the backup again.",
@@ -1166,6 +1204,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Restore the matching keychain item from a backup. If you no longer have it, the encrypted data cannot be recovered.",
         "Restaure o item correspondente do chaveiro a partir de um backup. Se você não o tem mais, os dados criptografados não podem ser recuperados.",
     ),
+    ("Resume", "Retomar"),
     ("Sage", "Sálvia"),
     ("Save as template", "Salvar como modelo"),
     (
@@ -1183,6 +1222,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Section: {}", "Seção: {}"),
     ("Sections", "Seções"),
     ("Sections ›", "Seções ›"),
+    ("Section…", "Seção…"),
     ("Select a task first.", "Selecione uma tarefa primeiro."),
     (
         "Set the HOME environment variable and relaunch Tally.",
@@ -1207,9 +1247,19 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Mostra ou oculta tarefas adiadas",
     ),
     ("Slate blue", "Azul-ardósia"),
+    ("Snooze", "Adiar"),
     ("Snooze to tomorrow", "Adiar para amanhã"),
     ("Snoozed · ⌘Z", "Adiada · ⌘Z"),
     ("Sound on Complete", "Som ao concluir"),
+    ("Start", "Iniciar"),
+    (
+        "Start and end 15 min earlier",
+        "Começar e terminar 15 min antes",
+    ),
+    (
+        "Start and end 15 min later",
+        "Começar e terminar 15 min depois",
+    ),
     ("Started", "Iniciada"),
     ("State", "Estado"),
     ("Status: {}", "Situação: {}"),
@@ -1217,6 +1267,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("Suggested", "Sugeridos"),
     ("Suggested for {}", "Sugerida para {}"),
     ("Swap into {}", "Trocar com {}"),
+    ("Swap in…", "Trocar…"),
     (
         "Switch to the running copy of Tally, or quit it with Command-Q, then choose Try Again. Do not delete the vault lock file.",
         "Mude para a cópia do Tally em execução ou feche-a com Command-Q e escolha Tentar de novo. Não apague o arquivo de bloqueio do cofre.",
@@ -1506,6 +1557,7 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
         "Unlock your login keychain, allow Tally to use the db-key item (service dev.tally), and relaunch Tally.",
         "Desbloqueie o chaveiro de login, permita que o Tally use o item db-key (serviço dev.tally) e abra o Tally de novo.",
     ),
+    ("Unplan", "Desplanejar"),
     ("Unplanned · ⌘Z", "Desplanejada · ⌘Z"),
     (
         "Update Tally to a version that understands this database, or restore an older database backup. Do not let an older build write to it.",
@@ -1723,10 +1775,6 @@ pub(crate) static PT_BR: &[(&str, &str)] = &[
     ("resume", "retomar"),
     ("resume task", "retomar tarefa"),
     ("s add section", "s adicionar seção"),
-    (
-        "s confirm swap · esc cancel",
-        "s confirma a troca · esc cancela",
-    ),
     ("s snooze", "s adiar"),
     ("s swap", "s trocar"),
     ("s wake", "s despertar"),

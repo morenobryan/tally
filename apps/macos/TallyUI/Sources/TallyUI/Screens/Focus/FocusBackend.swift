@@ -357,6 +357,28 @@ public final class FocusModel {
         }
     }
 
+    /// A click on a task row puts the cursor there.
+    public func select(_ id: String) {
+        if snapshot.cursorOrder.contains(id) { selectedTaskId = id }
+    }
+
+    /// A double-click (or the menu) opens the task's Details, as ↵ does.
+    public func openDetails(_ id: String) {
+        select(id)
+        onIntent(.openDetails(id))
+    }
+
+    /// A click on a picker row: the picker's cursor walks there, then ↵.
+    public func choosePickerRow(_ index: Int) {
+        for _ in 0...snapshot.pickerRows.count {
+            guard let picker = snapshot.picker, picker.selected != index else { break }
+            let before = picker.selected
+            send(index > before ? .pickerDown : .pickerUp)
+            if snapshot.picker?.selected == before { return }
+        }
+        if snapshot.picker?.selected == index { send(.confirm) }
+    }
+
     public func send(_ key: FocusKey) {
         let action = backend.handle(key)
         snapshot = backend.snapshot

@@ -418,7 +418,18 @@ struct TaskTable: NSViewRepresentable {
             menu.addItem(ClosureMenuItem(L("Open details…")) { model.openDetails(id) })
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Complete")) { model.taskMenu(id, .complete) })
+            if !row.started, row.snoozedLabel.isEmpty {
+                menu.addItem(ClosureMenuItem(L("Start")) { model.rowKey(id, ListKeyEvent(.space, characters: " ")) })
+            }
+            menu.addItem(ClosureMenuItem(L("Delegate…")) { model.rowKey(id, .char("d")) })
+            menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Due today")) { model.taskMenu(id, .setDueToday) })
+            if model.dateService != nil {
+                menu.addItem(ClosureMenuItem(L("Due date…")) { model.rowKey(id, .char("t")) })
+                menu.addItem(ClosureMenuItem(L("Hard due date…")) {
+                    model.rowKey(id, ListKeyEvent(.other, characters: "T", shift: true))
+                })
+            }
             if model.blockService != nil {
                 menu.addItem(ClosureMenuItem(L("Plan into a block…")) { model.openBlockPicker(for: id) })
             }

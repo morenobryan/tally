@@ -302,7 +302,7 @@ public struct TriageScreen: View {
             ), blockPicker: Binding(
                 get: { model.blockPicker },
                 set: { if $0 == nil { model.closeBlockPicker() } }
-            ))
+            ), onKey: { _ = model.press($0) })
                 .noticeOverlay(model.displayedNotice(appNotice: appNotice, appNoticeStyle: appNoticeStyle),
                                onDismiss: { model.dismissNotice(appNotice: appNotice) })
             KeyFooter(hints: FooterHints.triage(hasTask: snapshot.current != nil, pickerOpen: snapshot.pickerOpen))
@@ -322,6 +322,7 @@ public struct TriageScreen: View {
         .onChange(of: model.datePicker == nil && model.blockPicker == nil) { _, closed in
             if closed { focused = true }
         }
+        .reclaimsFocus($focused)
         .onAppear {
             model.enter()
             afterAppear(model)
@@ -364,11 +365,15 @@ struct TriageStage: View {
     /// The block picker, anchored the same way.
     var blockPicker: Binding<BlockPickerModel?> = .constant(nil)
     var onCardFrame: (CGRect) -> Void = { _ in }
+    /// The card's right-click menu sends its items as the keys they name.
+    var onKey: (TriageWaitingKeystroke) -> Void = { _ in }
 
     var body: some View {
         Group {
             if let task {
                 TriageCard(task: task, datePicker: datePicker, blockPicker: blockPicker)
+                    .contentShape(Rectangle())
+                    .contextMenu { TriageCardMenu(onKey: onKey) }
                     .background(GeometryReader { proxy in
                         Color.clear
                             .onAppear { onCardFrame(proxy.frame(in: .global)) }
@@ -386,6 +391,37 @@ struct TriageStage: View {
                     .padding(.bottom, 16)
             }
         }
+    }
+}
+
+/// Every triage action, as the card's right-click menu. Each item is the key
+/// the footer and the `?` sheet name, so it runs the same rules.
+struct TriageCardMenu: View {
+    let onKey: (TriageWaitingKeystroke) -> Void
+
+    private func item(_ title: String, _ key: String, shift: Bool = false, role: ButtonRole? = nil) -> some View {
+        Button(title, role: role) {
+            onKey(TriageWaitingKeystroke(key: key, keyChar: shift ? key.uppercased() : key, shift: shift))
+        }
+    }
+
+    var body: some View {
+        Button(L("Keep")) { onKey(TriageWaitingKeystroke(key: "enter")) }
+        item(L("Snooze"), "s")
+        item(L("Drop"), "x", role: .destructive)
+        Divider()
+        item(L("Due date…"), "t")
+        item(L("Hard due date…"), "t", shift: true)
+        item(L("Plan into a block…"), "b")
+        Menu(L("Priority")) {
+            ForEach(1...4, id: \.self) { level in item("P\(level)", String(level)) }
+        }
+        Divider()
+        item(L("Project…"), "p")
+        item(L("Section…"), "g")
+        item(L("Delegate…"), "d")
+        Divider()
+        item(L("Open details…"), "e")
     }
 }
 

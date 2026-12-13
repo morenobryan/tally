@@ -1,6 +1,8 @@
-// The keyboard reference shown by "?" (on every screen) and ⌘/. Display only:
-// dispatch lives in the screens. The group for the screen you are on comes
-// first (`groups(for:)`).
+// The keyboard reference shown by "?" (on every screen) and ⌘/. Dispatch
+// lives in the screens: a click on a row of the current screen's group (or
+// Global) closes the sheet and sends that row's key (`KeyClick`), so the
+// reference doubles as a menu of every action. The group for the screen you
+// are on comes first (`groups(for:)`).
 
 import SwiftUI
 
@@ -20,14 +22,26 @@ public struct ShortcutRow: Hashable, Sendable {
 public enum ShortcutReference {
     /// The reference with the current screen's group first; the rest keep
     /// their order.
-    public static func groups(for mode: AppMode) -> [ShortcutGroup] {
-        let scope: String = switch mode {
+    /// The scope name of `mode`'s group.
+    public static func scope(for mode: AppMode) -> String {
+        switch mode {
         case .list: L("List")
         case .day: L("Day")
         case .triage: L("Triage")
         case .focus: L("Focus")
         case .waiting: L("Waiting")
         }
+    }
+
+    /// Whether a click on `group`'s rows can run them on `mode`'s screen:
+    /// its own group and Global. Another screen's keys mean something else
+    /// here, and Management's only work while its window is open.
+    public static func isClickable(_ group: ShortcutGroup, on mode: AppMode) -> Bool {
+        group.scope == scope(for: mode) || group.scope == L("Global")
+    }
+
+    public static func groups(for mode: AppMode) -> [ShortcutGroup] {
+        let scope = scope(for: mode)
         let all = groups
         guard let current = all.first(where: { $0.scope == scope }) else { return all }
         return [current] + all.filter { $0.scope != scope }
@@ -219,13 +233,18 @@ struct ShortcutSheet: View {
     /// The groups laid out in their columns.
     struct ColumnsView: View {
         let columns: [[ShortcutGroup]]
+        /// The screen underneath, whose rows a click runs; nil draws them inert.
+        var mode: AppMode?
+        var close: () -> Void = {}
 
         var body: some View {
             HStack(alignment: .top, spacing: ShortcutSheet.columnGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(Array(column.enumerated()), id: \.offset) { _, group in
-                            GroupColumn(group: group)
+                            GroupColumn(group: group,
+                                        clickable: mode.map { ShortcutReference.isClickable(group, on: $0) } ?? false,
+                                        close: close)
                         }
                     }
                 }
@@ -274,14 +293,14 @@ struct ShortcutSheet: View {
                 Text(L("Keyboard"))
                     .font(TallyType.serif(26))
                 Spacer()
-                Text(L("? or esc to close"))
+                Text(L("Click an action to run it · ? or esc to close"))
                     .font(TallyType.sans(11))
                     .foregroundStyle(PaperInk.muted)
             }
             .frame(height: Self.headerHeight)
             ScrollView(.vertical) {
                 let columns = Self.columns(ShortcutReference.groups(for: mode), count: Self.columnCount(forPanelWidth: size.width))
-                ColumnsView(columns: columns)
+                ColumnsView(columns: columns, mode: mode, close: close)
                 .background(GeometryReader { geo in
                     Color.clear.onAppear { contentHeight = geo.size.height }
                         .onChange(of: geo.size.height) { _, new in contentHeight = new }
@@ -312,6 +331,8 @@ struct ShortcutSheet: View {
 
     fileprivate struct GroupColumn: View {
         let group: ShortcutGroup
+        var clickable = false
+        var close: () -> Void = {}
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
@@ -320,19 +341,62 @@ struct ShortcutSheet: View {
                     .foregroundStyle(PaperInk.muted)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(group.rows.enumerated()), id: \.offset) { _, row in
-                        HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            Text(verbatim: row.keys)
-                                .font(TallyType.serif(12))
-                                .foregroundStyle(PaperInk.text)
-                            Spacer(minLength: 0)
-                            Text(row.action)
-                                .font(TallyType.sans(12))
-                                .foregroundStyle(PaperInk.muted)
-                        }
+                        ShortcutRowView(row: row, clickable: clickable, close: close)
                     }
                 }
             }
             .frame(width: ShortcutSheet.columnWidth, alignment: .leading)
+        }
+    }
+
+    /// One row. Clickable rows highlight on hover; a click on the row sends
+    /// its first key, a click on one of its keys sends that key.
+    fileprivate struct ShortcutRowView: View {
+        let row: ShortcutRow
+        let clickable: Bool
+        let close: () -> Void
+        @State private var hovered = false
+
+        private var first: KeyStroke? { clickable ? KeyLabel.strokes(row.keys).first : nil }
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                keys
+                    .font(TallyType.serif(12))
+                    .foregroundStyle(PaperInk.text)
+                Spacer(minLength: 0)
+                Text(row.action)
+                    .font(TallyType.sans(12))
+                    .foregroundStyle(first != nil && hovered ? PaperInk.text : PaperInk.muted)
+            }
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(first != nil && hovered ? PaperInk.hover : .clear))
+            .padding(.horizontal, -4)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .onTapGesture {
+                // An inert row closes the sheet, as a click anywhere does.
+                guard let first else { return close() }
+                KeyClick.run(first, before: close)
+            }
+            .accessibilityAddTraits(first != nil ? .isButton : [])
+        }
+
+        @ViewBuilder
+        private var keys: some View {
+            if clickable {
+                HStack(spacing: 3) {
+                    ForEach(Array(KeyLabel.segments(row.keys).enumerated()), id: \.offset) { _, segment in
+                        switch segment {
+                        case .key(let glyph, let stroke): ClickableKeyGlyph(glyph: glyph, stroke: stroke, before: close)
+                        case .text(let text): Text(verbatim: text)
+                        }
+                    }
+                }
+            } else {
+                Text(verbatim: row.keys)
+            }
         }
     }
 }

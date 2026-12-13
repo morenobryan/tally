@@ -464,6 +464,15 @@ public final class TaskListScreenModel {
         }
     }
 
+    /// A row menu item that has a key: selects the row, then presses the key,
+    /// so the menu and the keyboard run one path (pickers, refusals, undo).
+    public func rowKey(_ id: String, _ event: ListKeyEvent) {
+        select(id)
+        activateList()
+        guard selected == id else { return }
+        _ = handleListKey(event)
+    }
+
     /// A click anywhere on the list: the list takes the keyboard.
     public func activateList() {
         if focus != .list { focus = .list }

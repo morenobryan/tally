@@ -5,7 +5,8 @@
 // never colour alone.
 //
 // Each hint draws its key in a keycap (a bordered box) and its verb muted, so
-// the key reads first. A hint may carry a tooltip (`help`) for the exact rule behind
+// the key reads first. Hints are clickable: a click sends the key (`KeyClick`),
+// so every footer action has a mouse route. A hint may carry a tooltip (`help`) for the exact rule behind
 // a short verb.
 //
 // Where a text filter is open (the Triage and Focus pickers), `?` is typed
@@ -237,6 +238,8 @@ struct KeyFooter: View {
 
 /// A key glyph in its keycap: a box with a 1 pt `border` stroke, a 5 pt radius
 /// and 6 pt of horizontal padding.
+///
+/// Each glyph is clickable: it sends its own key ("j k" is two targets).
 struct FooterKeycap: View {
     static let radius: CGFloat = 5
     static let horizontalPadding: CGFloat = 6
@@ -246,7 +249,14 @@ struct FooterKeycap: View {
     let color: Color
 
     var body: some View {
-        Text(verbatim: text)
+        HStack(spacing: 3) {
+            ForEach(Array(KeyLabel.segments(text).enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .key(let glyph, let stroke): ClickableKeyGlyph(glyph: glyph, stroke: stroke)
+                case .text(let text): Text(verbatim: text)
+                }
+            }
+        }
             .font(TallyType.sans(11, weight: .semibold))
             .foregroundStyle(color)
             .lineLimit(1)
@@ -283,6 +293,9 @@ struct FooterHintLabel: View {
         }
         .lineLimit(1)
         .fixedSize()
+        .contentShape(Rectangle())
+        // A click on the hint sends its first key, as pressing it would.
+        .onTapGesture { KeyClick.run(KeyLabel.strokes(hint.keyPart).first) }
         .help(hint.help ?? "")
     }
 }
