@@ -58,6 +58,11 @@ public struct TaskListScreen: View {
             focus = .list
             model.focus = .list
         }
+        // A closed modal or sheet: the list takes the keyboard again, unless
+        // a field of this column still has it.
+        .onReceive(NotificationCenter.default.publisher(for: ScreenFocus.reclaimNotification)) { _ in
+            if focus == nil { focus = .list }
+        }
         .onChange(of: reduceMotion) { _, value in model.reduceMotion = value || ListGalleryOptions.forceReduceMotion }
         // Keep SwiftUI focus and the model's focus in step, both ways.
         .onChange(of: model.focus) { _, value in

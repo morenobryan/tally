@@ -54,12 +54,14 @@ public struct FocusScreen: View {
             Self.header(snapshot, strip: model.nowStrip, adjust: model.onAdjustWip)
             VStack(spacing: 0) {
                 if let picker = snapshot.picker {
-                    FocusPickerPanel(picker: picker, rows: snapshot.pickerRows, current: snapshot.project)
+                    FocusPickerPanel(picker: picker, rows: snapshot.pickerRows, current: snapshot.project,
+                                     onChoose: { model.choosePickerRow($0) })
                 }
                 if snapshot.project == nil {
                     FocusPrompt(pickerOpen: snapshot.picker != nil)
                 } else {
-                    FocusProjectBody(snapshot: snapshot, selected: model.selectedTaskId)
+                    FocusProjectBody(snapshot: snapshot, selected: model.selectedTaskId,
+                                     rows: FocusRowActions(select: { model.select($0) }, open: { model.openDetails($0) }))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,6 +104,8 @@ struct FocusPickerPanel: View {
     let rows: [FocusProjectRow]
     /// The project Focus is on now, marked in the list.
     var current: String?
+    /// A click on a row chooses it (its index in `rows`).
+    var onChoose: (Int) -> Void = { _ in }
 
     /// The filter field is real text input, so it shows a caret.
     static let fieldShowsCaret = true
@@ -180,6 +184,8 @@ struct FocusPickerPanel: View {
                                         index == picker.selected ? FocusPickerPanel.highlight : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { onChoose(index) }
                                     .id(index)
                             }
                         }
@@ -203,21 +209,37 @@ struct FocusPickerPanel: View {
     }
 }
 
+/// A task row's clicks: select, and open its Details.
+struct FocusRowActions {
+    var select: (String) -> Void = { _ in }
+    var open: (String) -> Void = { _ in }
+}
+
+extension View {
+    /// A click selects the task, a double-click or the menu opens its Details.
+    func focusRowClicks(_ id: String, _ rows: FocusRowActions) -> some View {
+        onTapGesture(count: 2) { rows.open(id) }
+            .onTapGesture { rows.select(id) }
+            .contextMenu { Button(L("Open details…")) { rows.open(id) } }
+    }
+}
+
 private struct FocusProjectBody: View {
     let snapshot: FocusSnapshot
     let selected: String?
+    var rows = FocusRowActions()
 
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 12) {
-                FocusNextPanel(next: snapshot.next, selected: selected)
+                FocusNextPanel(next: snapshot.next, selected: selected, rows: rows)
                 FocusSummaryCard(open: snapshot.openCount, planned: snapshot.plannedCount)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 8) {
                 CalendarChrome.Label(FocusScreen.sectionColumnLabel)
-                FocusSectionColumn(sections: snapshot.remainingSections, allShownAbove: !snapshot.next.isEmpty, selected: selected)
+                FocusSectionColumn(sections: snapshot.remainingSections, allShownAbove: !snapshot.next.isEmpty, selected: selected, rows: rows)
             }
             .frame(width: 300)
         }
@@ -277,6 +299,7 @@ struct FocusNextPanel: View {
 
     let next: [FocusItem]
     let selected: String?
+    var rows = FocusRowActions()
 
     var body: some View {
         FocusCard(filled: FocusScreen.nextCardIsFilled) {
@@ -305,6 +328,7 @@ struct FocusNextPanel: View {
                                 .padding(.leading, 10).padding(.trailing, 4)
                                 .ribbonSelection(selected == item.taskId)
                                 .contentShape(Rectangle())
+                                .focusRowClicks(item.taskId, rows)
                                 .focusTaskDraggable(item)
                                 .id(item.taskId)
                                 if !item.explanation.isEmpty {
@@ -335,6 +359,7 @@ private struct FocusSectionColumn: View {
     /// The priorities card already shows every planned task.
     var allShownAbove = false
     let selected: String?
+    var rows = FocusRowActions()
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -378,6 +403,7 @@ private struct FocusSectionColumn: View {
                                 .padding(.leading, 10).padding(.trailing, 4)
                                 .ribbonSelection(selected == task.taskId)
                                 .contentShape(Rectangle())
+                                .focusRowClicks(task.taskId, rows)
                                 .focusTaskDraggable(task)
                                 .id(task.taskId)
                             }
